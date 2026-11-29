@@ -17,6 +17,7 @@ class DesktopPaths(
     val wallpapersDir: File get() = File(dataDir, "wallpapers")
     val stickersDir: File get() = File(dataDir, "local_stickers")
     val stickerStateFile: File get() = File(dataDir, "local_sticker_state.json")
+    val stickerSyncBaselineFile: File get() = File(dataDir, "local_sticker_sync_baseline.json")
 
     fun ensureDirectories() {
         configDir.mkdirs()

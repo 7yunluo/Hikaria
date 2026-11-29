@@ -354,6 +354,8 @@ class LocalStickerLibrary(
 
     private val lock = Any()
 
+    val rootDirectory: File get() = rootDir
+
     fun packDirectory(packId: String): File {
         if (packId == DEFAULT_LOCAL_STICKER_PACK_ID) return rootDir
         requireSafeSingleSegment(packId, "无效的表情包目录")

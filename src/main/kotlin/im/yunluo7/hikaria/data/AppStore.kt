@@ -274,6 +274,12 @@ class AppStore(
     var isImportingStickers by mutableStateOf(false)
         private set
 
+    var supportsBridgeStickerSync by mutableStateOf(false)
+        private set
+
+    var isSyncingStickers by mutableStateOf(false)
+        private set
+
     var selfProfile by mutableStateOf<SelfProfile?>(null)
         private set
 
@@ -487,6 +493,12 @@ class AppStore(
     val localStickerLibrary: LocalStickerLibrary? by lazy {
         paths?.let { LocalStickerLibrary(it.stickersDir, it.stickerStateFile) }
     }
+    private val stickerSyncCoordinator: StickerSyncCoordinator? by lazy {
+        paths?.let { StickerSyncCoordinator(it.stickersDir, it.stickerSyncBaselineFile) }
+    }
+    private var stickerSyncDebounceJob: Job? = null
+    @Volatile
+    private var pendingStickerResync = false
 
     init {
         injectedMediaCache?.let(::attachMediaCacheCallbacks)
@@ -666,6 +678,10 @@ class AppStore(
                     syncForegroundService()
                     if (account.uin > 0L) {
                         scheduleAvatarRefresh(listOf(account.uin))
+                    }
+                    supportsBridgeStickerSync = bridgeClient.supportsStickerSync
+                    if (prefsState.bridgeStickerSync && supportsBridgeStickerSync) {
+                        scheduleStickerSync(300L)
                     }
                     refreshContactsFromBridge()
                     refreshSystemRequests()
@@ -927,6 +943,16 @@ class AppStore(
                     }
                 }
 
+                override fun onStickerSyncCapabilityChanged(supported: Boolean) = onMain {
+                    supportsBridgeStickerSync = supported
+                }
+
+                override fun onStickerSyncUpdated(revision: Long) = onMain {
+                    if (prefsState.bridgeStickerSync && supportsBridgeStickerSync) {
+                        scheduleStickerSync(200L)
+                    }
+                }
+
                 override fun onDisconnected() = onMain {
                     cachedCookiesByDomain.clear()
                     groupEssenceIndexByRoom = emptyMap()
@@ -937,6 +963,9 @@ class AppStore(
                     selfProfile = null
                     qqOfflineReason = null
                     isReLoggingInQq = false
+                    supportsBridgeStickerSync = false
+                    stickerSyncDebounceJob?.cancel()
+                    stickerSyncDebounceJob = null
                     if (sessionState !is BridgeSessionState.AuthFailed) {
                         sessionState = BridgeSessionState.Disconnected
                     }
@@ -5745,6 +5774,76 @@ class AppStore(
         }
     }
 
+    fun setBridgeStickerSyncEnabled(enabled: Boolean) {
+        if (prefsState.bridgeStickerSync == enabled) return
+        updatePrefs { it.copy(bridgeStickerSync = enabled) }
+        if (enabled && isBridgeConnected && supportsBridgeStickerSync) {
+            scheduleStickerSync(100L)
+        }
+    }
+
+    fun scheduleStickerSync(delayMs: Long = 800L) {
+        if (!prefsState.bridgeStickerSync || !isBridgeConnected || !supportsBridgeStickerSync) return
+        stickerSyncDebounceJob?.cancel()
+        stickerSyncDebounceJob = ioScope.launch {
+            delay(delayMs)
+            onMain {
+                syncLocalStickersWithBridge(manual = false)
+            }
+        }
+    }
+
+    fun syncLocalStickersWithBridge(manual: Boolean = false) {
+        val lib = localStickerLibrary ?: return
+        val coordinator = stickerSyncCoordinator ?: return
+        if (!isBridgeConnected || !supportsBridgeStickerSync) {
+            if (manual) emitToast("当前 Bridge 不支持或未连接表情同步")
+            return
+        }
+        if (isSyncingStickers) {
+            pendingStickerResync = true
+            return
+        }
+        isSyncingStickers = true
+        ioScope.launch(stickerWriteDispatcher) {
+            var finalResult = StickerSyncResult(ok = false, error = "未执行同步")
+            try {
+                do {
+                    pendingStickerResync = false
+                    val url = bridgeClient.currentBaseUrl
+                    if (url.isBlank() || !bridgeClient.isConnected || !bridgeClient.supportsStickerSync) {
+                        finalResult = StickerSyncResult(ok = false, error = "Bridge 连接已断开")
+                        break
+                    }
+                    finalResult = coordinator.syncOnce(url, bridgeClient.stickerSyncTransport())
+                    val loaded = runCatching { lib.loadIndex() }.getOrNull()
+                    if (loaded != null) {
+                        onMain { localStickerIndex = loaded }
+                    }
+                } while (pendingStickerResync && prefsState.bridgeStickerSync && bridgeClient.isConnected)
+            } finally {
+                onMain {
+                    isSyncingStickers = false
+                    if (manual) {
+                        if (!finalResult.ok) {
+                            emitToast("表情包同步失败：${finalResult.error ?: "未知错误"}")
+                        } else {
+                            val parts = listOfNotNull(
+                                finalResult.uploaded.takeIf { it > 0 }?.let { "上传 $it" },
+                                finalResult.downloaded.takeIf { it > 0 }?.let { "下载 $it" },
+                                finalResult.deletedLocal.takeIf { it > 0 }?.let { "删除本地 $it" },
+                                finalResult.deletedRemote.takeIf { it > 0 }?.let { "删除远端 $it" },
+                            )
+                            emitToast(
+                                if (parts.isNotEmpty()) "表情包同步完成（${parts.joinToString("，")}）" else "表情包已是最新",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun recordRecentQqFace(faceId: Int) {
         localStickerIndex = localStickerIndex.copy(
             recentFaceIds = recordRecentFaceId(localStickerIndex.recentFaceIds, faceId),
@@ -5854,6 +5953,7 @@ class AppStore(
                     }
                     emitToast(msg)
                     onComplete?.invoke(msg)
+                    if (imported.importedCount > 0) scheduleStickerSync()
                 }.onFailure { err ->
                     val msg = err.message ?: "导入图片失败"
                     emitToast(msg)
@@ -5891,6 +5991,7 @@ class AppStore(
                     }
                     emitToast(msg)
                     onComplete?.invoke(msg)
+                    if (imported.importedCount > 0) scheduleStickerSync()
                 }.onFailure { err ->
                     val msg = err.message ?: "导入 ZIP 表情包失败"
                     emitToast(msg)
@@ -5928,6 +6029,7 @@ class AppStore(
                     }
                     emitToast(msg)
                     onComplete?.invoke(msg)
+                    if (imported.importedCount > 0) scheduleStickerSync()
                 }.onFailure { err ->
                     val msg = err.message ?: "导入文件夹失败"
                     emitToast(msg)
@@ -5945,6 +6047,7 @@ class AppStore(
                 res.onSuccess { updated ->
                     localStickerIndex = updated
                     emitToast("已重命名表情包")
+                    scheduleStickerSync()
                 }.onFailure { err ->
                     emitToast(err.message ?: "重命名表情包失败")
                 }
@@ -5968,6 +6071,7 @@ class AppStore(
                 res.onSuccess { updated ->
                     localStickerIndex = updated
                     emitToast("已删除本地表情包")
+                    scheduleStickerSync()
                 }.onFailure { err ->
                     emitToast(err.message ?: "删除本地表情包失败")
                 }
@@ -5983,6 +6087,7 @@ class AppStore(
                 res.onSuccess { updated ->
                     localStickerIndex = updated
                     emitToast("已移出表情")
+                    scheduleStickerSync()
                 }.onFailure { err ->
                     emitToast(err.message ?: "移出表情失败")
                 }
@@ -6019,6 +6124,7 @@ class AppStore(
                     emitToast(
                         if (savedPack != null) "已保存到「${savedPack.name}」" else "已保存到本地表情库",
                     )
+                    scheduleStickerSync()
                 }.onFailure { err ->
                     emitToast(err.message ?: "保存表情失败")
                 }
@@ -6078,6 +6184,7 @@ class AppStore(
                     emitToast(
                         if (savedPack != null) "已保存到「${savedPack.name}」" else "已保存到本地表情库",
                     )
+                    scheduleStickerSync()
                 }.onFailure { err ->
                     emitToast(err.message ?: "保存到本地表情库失败")
                 }

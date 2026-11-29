@@ -298,6 +298,26 @@ private fun BridgeSettingsTab(
         }
     }
 
+    SettingsGroupCard("Bridge 同步") {
+        SettingsSwitchRow(
+            title = "通过 Bridge 同步表情包",
+            summary = "开启后与 Bridge 双向同步本地表情目录",
+            checked = prefs.bridgeStickerSync,
+            onCheckedChange = { store.setBridgeStickerSyncEnabled(it) },
+        )
+        if (prefs.bridgeStickerSync && store.isBridgeConnected && store.supportsBridgeStickerSync) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsActionBtn(
+                    text = if (store.isSyncingStickers) "同步中…" else "立即同步",
+                    primary = true,
+                    enabled = !store.isSyncingStickers,
+                ) {
+                    store.syncLocalStickersWithBridge(manual = true)
+                }
+            }
+        }
+    }
+
     if (store.ignoredChats.isNotEmpty()) {
         SettingsGroupCard("已忽略的会话 (${store.ignoredChats.size})") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

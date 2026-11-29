@@ -49,6 +49,7 @@ class DesktopStorageTest {
         assertEquals(File("/tmp/xdg-data/hikaria-desktop/wallpapers"), paths.wallpapersDir)
         assertEquals(File("/tmp/xdg-data/hikaria-desktop/local_stickers"), paths.stickersDir)
         assertEquals(File("/tmp/xdg-data/hikaria-desktop/local_sticker_state.json"), paths.stickerStateFile)
+        assertEquals(File("/tmp/xdg-data/hikaria-desktop/local_sticker_sync_baseline.json"), paths.stickerSyncBaselineFile)
     }
 
     @Test
@@ -78,6 +79,7 @@ class DesktopStorageTest {
                 enterToSend = false,
                 closeToTray = false,
                 videoPlaybackMode = VideoPlaybackMode.EXTERNAL,
+                bridgeStickerSync = true,
             ),
         )
         val loaded = prefs.load()
@@ -90,6 +92,7 @@ class DesktopStorageTest {
         assertEquals(false, loaded.enterToSend)
         assertEquals(false, loaded.closeToTray)
         assertEquals(VideoPlaybackMode.EXTERNAL, loaded.videoPlaybackMode)
+        assertTrue(loaded.bridgeStickerSync)
 
         // Legacy JSON without follow_system_ui_scale infers default vs custom scale
         prefsFile.writeText("""{"ui_scale": 1.0}""")
