@@ -36,7 +36,7 @@ class ChatSearchTest {
         val oldTime = now - 20L * 86_400_000L
         val m1 = msg("1", 10L, "Alice", "Hello Android", now - 2_000L)
         val m2 = msg("2", 20L, "Bob", "unrelated", now - 1_000L)
-        val m3 = msg("3", 10L, "Alice", "hello telegram", now)
+        val m3 = msg("3", 10L, "Alice", "hello hikaria", now)
         val mOld = msg("4", 10L, "Alice", "hello old", oldTime)
 
         val matches = filterLocalSearchMatches(

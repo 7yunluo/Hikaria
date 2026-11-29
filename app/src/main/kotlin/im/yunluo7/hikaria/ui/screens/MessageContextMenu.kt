@@ -75,6 +75,7 @@ import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.QqReactionCatalog
@@ -82,6 +83,7 @@ import im.yunluo7.hikaria.protocol.ReactionChoice
 import im.yunluo7.hikaria.protocol.ReactionPickerCategory
 import im.yunluo7.hikaria.protocol.RecallInfoFormatter
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -163,7 +165,7 @@ internal fun canShowAndroidMessageReactions(
 )
 
 @Composable
-internal fun TelegramMessageContextMenu(
+internal fun MessageContextMenu(
     anchor: MessageMenuAnchor?,
     isGroup: Boolean,
     canSetMessageReaction: Boolean = true,
@@ -285,11 +287,15 @@ internal fun TelegramMessageContextMenu(
 
     val currentAnchor = displayedAnchor ?: return
     val msg = currentAnchor.message
-    val copyText = remember(msg.id, msg.content, msg.code, msg.deleted, msg.recallInfo, msg.isMarkdown) {
-        MessageFormatter.toPlainPreviewText(
-            RecallInfoFormatter.sanitizePreservedBody(msg),
-            msg.code,
-            isMarkdown = msg.isMarkdown,
+    val textOptions = LocalChatTextDisplayOptions.current
+    val copyText = remember(msg.id, msg.content, msg.code, msg.deleted, msg.recallInfo, msg.isMarkdown, textOptions) {
+        MessageTextPostProcessor.processPlainPreviewText(
+            MessageFormatter.toPlainPreviewText(
+                RecallInfoFormatter.sanitizePreservedBody(msg),
+                msg.code,
+                isMarkdown = msg.isMarkdown,
+            ),
+            textOptions,
         ).trim()
     }
     val hasCopyableText = copyText.isNotEmpty()
@@ -586,14 +592,14 @@ internal fun TelegramMessageContextMenu(
                             .border(0.5.dp, MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.65f), menuShape),
                     ) {
                         if (!readOnlyMode && !msg.deleted) {
-                            TelegramMenuRow(
+                            MessageMenuRow(
                                 icon = MiuixIcons.Reply,
                                 label = "回复",
                                 onClick = { if (anchor != null) onReply(msg) },
                             )
                         }
                         if (!readOnlyMode && canRepeat) {
-                            TelegramMenuCustomRow(
+                            MessageMenuCustomRow(
                                 label = "复读",
                                 onClick = { if (anchor != null) onRepeat(msg) },
                                 iconContent = {
@@ -605,20 +611,20 @@ internal fun TelegramMessageContextMenu(
                             )
                         }
                         if (hasCopyableText) {
-                            TelegramMenuRow(
+                            MessageMenuRow(
                                 icon = MiuixIcons.Copy,
                                 label = "复制",
                                 onClick = { if (anchor != null) onCopy(msg, copyText) },
                             )
                         }
                         if (canSaveImage) {
-                            TelegramMenuRow(
+                            MessageMenuRow(
                                 icon = MiuixIcons.Download,
                                 label = if (isStickerMessage) "保存表情" else "保存图片",
                                 onClick = { if (anchor != null) onSaveImage(msg) },
                             )
                             if (onSaveToLocalStickers != null) {
-                                TelegramMenuRow(
+                                MessageMenuRow(
                                     icon = MiuixIcons.Favorites,
                                     label = "存到表情库",
                                     onClick = { if (anchor != null) onSaveToLocalStickers(msg) },
@@ -626,18 +632,18 @@ internal fun TelegramMessageContextMenu(
                             }
                         }
                         if (!msg.deleted) {
-                            TelegramMenuRow(
+                            MessageMenuRow(
                                 icon = MiuixIcons.Forward,
                                 label = "转发",
                                 onClick = { if (anchor != null) onForward(msg) },
                             )
                             if (!readOnlyMode) {
-                                TelegramMenuRow(
+                                MessageMenuRow(
                                     icon = MiuixIcons.SelectAll,
                                     label = "多选",
                                     onClick = { if (anchor != null) onMultiSelect(msg) },
                                 )
-                                TelegramMenuRow(
+                                MessageMenuRow(
                                     icon = MiuixIcons.Messages,
                                     label = "从此条标为未读",
                                     onClick = { if (anchor != null) onMarkUnreadFrom(msg) },
@@ -645,7 +651,7 @@ internal fun TelegramMessageContextMenu(
                             }
                         }
                         if (!readOnlyMode && isGroup && msg.senderId > 0L) {
-                            TelegramMenuRow(
+                            MessageMenuRow(
                                 icon = MiuixIcons.Filter,
                                 label = "只看TA的发言",
                                 onClick = { if (anchor != null) onFilterBySender(msg) },
@@ -654,26 +660,26 @@ internal fun TelegramMessageContextMenu(
                         if (!readOnlyMode && onSetEssence != null && GroupManagementPolicy.canManageEssence(isGroup, msg, selfRole)) {
                             when (resolveEssenceState(msg)) {
                                 MessageEssenceState.ESSENCE -> {
-                                    TelegramMenuRow(
+                                    MessageMenuRow(
                                         icon = MiuixIcons.Unpin,
                                         label = "移出精华",
                                         onClick = { if (anchor != null) onSetEssence(msg, false) },
                                     )
                                 }
                                 MessageEssenceState.NOT_ESSENCE -> {
-                                    TelegramMenuRow(
+                                    MessageMenuRow(
                                         icon = MiuixIcons.Favorites,
                                         label = "设为精华",
                                         onClick = { if (anchor != null) onSetEssence(msg, true) },
                                     )
                                 }
                                 MessageEssenceState.UNKNOWN -> {
-                                    TelegramMenuRow(
+                                    MessageMenuRow(
                                         icon = MiuixIcons.Favorites,
                                         label = "设为精华",
                                         onClick = { if (anchor != null) onSetEssence(msg, true) },
                                     )
-                                    TelegramMenuRow(
+                                    MessageMenuRow(
                                         icon = MiuixIcons.Unpin,
                                         label = "移出精华",
                                         onClick = { if (anchor != null) onSetEssence(msg, false) },
@@ -682,14 +688,14 @@ internal fun TelegramMessageContextMenu(
                             }
                         }
                         if (!msg.code.isNullOrBlank() && onViewCardSource != null) {
-                            TelegramMenuRow(
+                            MessageMenuRow(
                                 icon = MiuixIcons.Info,
                                 label = "查看卡片源码",
                                 onClick = { if (anchor != null) onViewCardSource(msg) },
                             )
                         }
                         if (!readOnlyMode && !msg.deleted && onFetchHistoryFrom != null && CloudHistoryPolicy.isValidCloudAnchorMessageId(msg.id)) {
-                            TelegramMenuRow(
+                            MessageMenuRow(
                                 icon = MiuixIcons.Refresh,
                                 label = "补拉云端历史",
                                 onClick = { if (anchor != null) onFetchHistoryFrom(msg) },
@@ -702,7 +708,7 @@ internal fun TelegramMessageContextMenu(
                                     .height(0.5.dp)
                                     .background(MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f)),
                             )
-                            TelegramMenuRow(
+                            MessageMenuRow(
                                 icon = if (isPending) MiuixIcons.Delete else MiuixIcons.Undo,
                                 label = if (isPending) "删除失败消息" else "撤回",
                                 tint = dangerColor,
@@ -854,13 +860,13 @@ internal fun TelegramMessageContextMenu(
 }
 
 @Composable
-private fun TelegramMenuRow(
+private fun MessageMenuRow(
     icon: ImageVector,
     label: String,
     tint: Color = MiuixTheme.colorScheme.onSurface,
     onClick: () -> Unit,
 ) {
-    TelegramMenuCustomRow(
+    MessageMenuCustomRow(
         label = label,
         tint = tint,
         onClick = onClick,
@@ -876,7 +882,7 @@ private fun TelegramMenuRow(
 }
 
 @Composable
-private fun TelegramMenuCustomRow(
+private fun MessageMenuCustomRow(
     label: String,
     tint: Color = MiuixTheme.colorScheme.onSurface,
     onClick: () -> Unit,

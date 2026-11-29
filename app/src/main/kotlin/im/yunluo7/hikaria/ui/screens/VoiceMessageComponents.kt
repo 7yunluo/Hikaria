@@ -58,7 +58,7 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.VoicePlaybackSpeed
 import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
-import im.yunluo7.hikaria.ui.components.telegramGlassPill
+import im.yunluo7.hikaria.ui.components.glassPillSurface
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -68,7 +68,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
 
 @Composable
-fun TelegramWaveformSeekBar(
+fun VoiceWaveformSeekBar(
     waveform: List<Int>,
     progress: Float,
     playedColor: Color,
@@ -206,7 +206,7 @@ fun TelegramWaveformSeekBar(
 }
 
 @Composable
-fun TelegramVoiceMessageContent(
+fun VoiceMessageContent(
     message: Message,
     file: MessageFile,
     waveform: List<Int>,
@@ -319,7 +319,7 @@ fun TelegramVoiceMessageContent(
         Column(
             modifier = Modifier.width(waveformWidthDp),
         ) {
-            TelegramWaveformSeekBar(
+            VoiceWaveformSeekBar(
                 waveform = effectiveWaveform,
                 progress = displayedProgress,
                 playedColor = playedColor,
@@ -384,7 +384,7 @@ fun VoicePlaybackTopBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
-            .telegramGlassPill(
+            .glassPillSurface(
                 shape = pillShape,
                 backdrop = backdrop,
             )
@@ -554,7 +554,7 @@ fun VoiceMicHoldOverlay(
             modifier = Modifier
                 .offset { IntOffset(0, lockOffsetDp.roundToPx()) }
                 .size(width = 36.dp, height = 46.dp)
-                .telegramGlassPill(
+                .glassPillSurface(
                     shape = RoundedCornerShape(18.dp),
                     backdrop = backdrop,
                 )

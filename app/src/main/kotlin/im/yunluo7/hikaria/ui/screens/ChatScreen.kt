@@ -170,6 +170,7 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
 import im.yunluo7.hikaria.data.ChatWallpaperType
 import im.yunluo7.hikaria.data.ComposerDraftResult
+import im.yunluo7.hikaria.data.DEFAULT_COMPOSER_PLACEHOLDER
 import im.yunluo7.hikaria.data.LocalStickerEntry
 import im.yunluo7.hikaria.data.LocalStickerPack
 import im.yunluo7.hikaria.data.MediaCacheKey
@@ -206,6 +207,8 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
@@ -225,12 +228,13 @@ import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.LocalChatWallpaperStyle
 import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
-import im.yunluo7.hikaria.ui.components.TELEGRAM_BUBBLE_TAIL_WIDTH_DP
+import im.yunluo7.hikaria.ui.components.CHAT_BUBBLE_TAIL_WIDTH_DP
 import im.yunluo7.hikaria.ui.components.computeMessageGrouping
 import im.yunluo7.hikaria.ui.components.rememberChatWallpaperStyle
-import im.yunluo7.hikaria.ui.components.telegramEdgeFadeBackground
-import im.yunluo7.hikaria.ui.components.telegramGlassPill
+import im.yunluo7.hikaria.ui.components.edgeFadeBackground
+import im.yunluo7.hikaria.ui.components.glassPillSurface
 import im.yunluo7.hikaria.ui.media.AndroidAudioDecoder
+import im.yunluo7.hikaria.ui.media.PhotoEditorTab
 import im.yunluo7.hikaria.ui.media.PickerMediaType
 import im.yunluo7.hikaria.ui.media.VoicePlayerController
 import im.yunluo7.hikaria.ui.media.VoiceRecorderController
@@ -238,6 +242,7 @@ import im.yunluo7.hikaria.ui.media.saveImageUrlToGallery
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -274,7 +279,7 @@ import kotlin.math.hypot
 
 internal const val MAX_FILE_UPLOAD_BYTES = 100L * 1024L * 1024L
 
-private val TelegramChatRevealEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+private val ChatRevealEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
 internal fun isPokeNoticeMessage(
     message: Message,
@@ -374,6 +379,7 @@ fun ChatScreen(
     var showAttachPanel by remember(room.roomId) { mutableStateOf(false) }
     var showStickerPanel by remember(room.roomId) { mutableStateOf(false) }
     var showRoomInfo by remember { mutableStateOf(false) }
+    var showGroupProfileDialog by remember { mutableStateOf(false) }
     var showGroupMembersDialog by remember { mutableStateOf(false) }
     var showGroupNickDialog by remember { mutableStateOf(false) }
     var groupNickInput by remember { mutableStateOf("") }
@@ -409,6 +415,7 @@ fun ChatScreen(
     var pendingMediaPreview by remember(room.roomId) { mutableStateOf<List<PendingMediaPreviewItem>>(emptyList()) }
     var previewIsVideoMode by remember(room.roomId) { mutableStateOf(false) }
     var sendOriginalImages by remember(room.roomId) { mutableStateOf(false) }
+    var initialPreviewEditorTab by remember(room.roomId) { mutableStateOf<PhotoEditorTab?>(null) }
     var galleryState by remember { mutableStateOf<Pair<List<GalleryImageItem>, Int>?>(null) }
     var stickerViewerState by remember { mutableStateOf<Pair<List<GalleryImageItem>, Int>?>(null) }
     var activeForwardCard by remember { mutableStateOf<ForwardCardInfo?>(null) }
@@ -544,7 +551,7 @@ fun ChatScreen(
             voiceRecorder.cancel()
             val filesToDelete = buildList {
                 pendingCameraFile?.let(::add)
-                pendingMediaPreview.mapNotNullTo(this) { it.cleanupFile }
+                pendingMediaPreview.forEach { addAll(it.allCleanupFiles()) }
             }
             if (filesToDelete.isNotEmpty()) {
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
@@ -571,9 +578,10 @@ fun ChatScreen(
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         showAttachPanel = false
-        pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+        pendingMediaPreview.forEach { item -> item.allCleanupFiles().forEach { it.delete() } }
         previewIsVideoMode = false
         sendOriginalImages = false
+        initialPreviewEditorTab = null
         pendingMediaPreview = uris
             .distinct()
             .take(OutgoingMediaPolicy.MAX_PREVIEW_IMAGES)
@@ -599,9 +607,10 @@ fun ChatScreen(
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         showAttachPanel = false
-        pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+        pendingMediaPreview.forEach { item -> item.allCleanupFiles().forEach { it.delete() } }
         previewIsVideoMode = true
         sendOriginalImages = false
+        initialPreviewEditorTab = null
         pendingMediaPreview = uris.distinct().take(5).map { uri ->
             buildPendingMediaPreviewItem(context, uri, isVideo = true)
         }
@@ -619,9 +628,10 @@ fun ChatScreen(
             return@rememberLauncherForActivityResult
         }
         showAttachPanel = false
-        pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+        pendingMediaPreview.forEach { item -> item.allCleanupFiles().forEach { it.delete() } }
         previewIsVideoMode = false
         sendOriginalImages = false
+        initialPreviewEditorTab = null
         pendingMediaPreview = listOf(
             buildPendingMediaPreviewItem(context, uri, isVideo = false, cleanupFile = photoFile),
         )
@@ -1021,7 +1031,7 @@ fun ChatScreen(
         if (contentReady) {
             contentReveal.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 220, easing = TelegramChatRevealEasing),
+                animationSpec = tween(durationMillis = 220, easing = ChatRevealEasing),
             )
         }
     }
@@ -1442,6 +1452,9 @@ fun ChatScreen(
             onRetryPending = { msg ->
                 store.retryPendingMessage(room.roomId, msg.id)
             },
+            onRepeatMessage = { msg ->
+                store.repeatMessage(room.roomId, msg)
+            },
             onReEditRecalled = { msg ->
                 val sanitized = RecallInfoFormatter.sanitizePreservedBody(msg)
                 val (editableText, mentions) = MessageFormatter.extractEditableTextAndMentions(sanitized)
@@ -1483,10 +1496,13 @@ fun ChatScreen(
                     val canOpenMenu = if (!msg.deleted) {
                         true
                     } else if (shouldRenderAsRecalledBubble(msg, currentAntiRecall)) {
-                        val copyText = MessageFormatter.toPlainPreviewText(
-                            RecallInfoFormatter.sanitizePreservedBody(msg),
-                            msg.code,
-                            isMarkdown = msg.isMarkdown,
+                        val copyText = MessageTextPostProcessor.processPlainPreviewText(
+                            MessageFormatter.toPlainPreviewText(
+                                RecallInfoFormatter.sanitizePreservedBody(msg),
+                                msg.code,
+                                isMarkdown = msg.isMarkdown,
+                            ),
+                            store.prefsState.chatTextDisplayOptions,
                         ).trim()
                         val hasSaveableImage = msg.files.any { it.isImage && it.url.isNotBlank() }
                         copyText.isNotEmpty() ||
@@ -1723,6 +1739,9 @@ fun ChatScreen(
                             )
                         }
                     }
+                    val plusOneMessageIds = remember(displayedMessages) {
+                        MessageRepeatPolicy.computePlusOneMessageIds(displayedMessages)
+                    }
                     LazyColumn(
                         state = listState,
                         reverseLayout = true,
@@ -1864,6 +1883,7 @@ fun ChatScreen(
                                     voiceProgress = if (!voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id) voicePlayer.progress else 0f,
                                     voicePositionMs = if (!voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id) voicePlayer.currentPositionMs else 0L,
                                     isVoicePlayed = store.isVoicePlayed(msg.id),
+                                    showPlusOne = !multiSelectMode && !isSearchActive && msg.id in plusOneMessageIds,
                                     cacheRevision = store.cacheRevision,
                                     callbacks = rowCallbacks,
                                 )
@@ -2119,7 +2139,7 @@ fun ChatScreen(
                     val selectedTimeRangeLabel = selectedSearchTimeRange
                         .takeIf { it != SearchTimeRange.ALL }
                         ?.label
-                    TelegramChatSearchTopBar(
+                    ChatSearchTopBar(
                         insets = insets,
                         backdrop = backdrop,
                         query = searchQuery,
@@ -2170,6 +2190,8 @@ fun ChatScreen(
                                     userId = room.roomId,
                                     nameHint = room.roomName,
                                 )
+                            } else if (room.isGroup && room.roomId < 0L) {
+                                showGroupProfileDialog = true
                             } else {
                                 showRoomInfo = true
                             }
@@ -2327,7 +2349,7 @@ fun ChatScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .height(bottomBarHeightDp + 18.dp)
-                .telegramEdgeFadeBackground(
+                .edgeFadeBackground(
                     wallpaperBackdrop = wallpaperBackdrop,
                     edgeColor = wallpaperStyle.bottomEdgeFadeColor,
                     fromTop = false,
@@ -2420,7 +2442,7 @@ fun ChatScreen(
             if (showSearch && !searchListViewMode && searchMatches.isNotEmpty()) {
                 val canStepOlder = currentSearchMatchIndex < searchMatches.lastIndex || store.remoteSearchHasMore
                 val canStepNewer = currentSearchMatchIndex > 0
-                TelegramSearchMatchNavButtons(
+                SearchMatchNavButtons(
                     backdrop = backdrop,
                     canStepOlder = canStepOlder,
                     canStepNewer = canStepNewer,
@@ -2473,12 +2495,16 @@ fun ChatScreen(
                     selectedCount = selectedMessageIds.size,
                     backdrop = backdrop,
                     onCopy = {
+                        val textOptions = store.prefsState.chatTextDisplayOptions
                         val chosen = allMessages.filter { selectedMessageIds.containsKey(it.id) }
                         val combined = chosen.joinToString("\n") { m ->
-                            val body = MessageFormatter.toPlainPreviewText(
-                                m.content,
-                                m.code,
-                                isMarkdown = m.isMarkdown,
+                            val body = MessageTextPostProcessor.processPlainPreviewText(
+                                MessageFormatter.toPlainPreviewText(
+                                    m.content,
+                                    m.code,
+                                    isMarkdown = m.isMarkdown,
+                                ),
+                                textOptions,
                             ).trim().ifBlank { "[消息]" }
                             "${m.username}: $body"
                         }
@@ -2508,7 +2534,7 @@ fun ChatScreen(
                     isSearching = store.isSearchingRemote,
                     hasActiveFilter = hasAnySearchFilter,
                 )
-                TelegramChatSearchBottomBar(
+                ChatSearchBottomBar(
                     backdrop = backdrop,
                     isGroup = room.isGroup,
                     selectedTimeRange = selectedSearchTimeRange,
@@ -2637,6 +2663,7 @@ fun ChatScreen(
                     },
                     enterToSend = enterToSend,
                     chatFontSizeSp = chatFontSizeSp,
+                    composerPlaceholder = store.prefsState.effectiveComposerPlaceholder,
                     isGroup = room.isGroup,
                     mentionCandidates = mentionCandidates,
                     onSelectMention = { mention ->
@@ -2832,9 +2859,10 @@ fun ChatScreen(
                             val uri = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).uri else null
                             val mime = uri?.let { context.contentResolver.getType(it) }.orEmpty()
                             if (uri != null && mime.startsWith("image/")) {
-                                pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+                                pendingMediaPreview.forEach { item -> item.allCleanupFiles().forEach { it.delete() } }
                                 previewIsVideoMode = false
                                 sendOriginalImages = false
+                                initialPreviewEditorTab = null
                                 pendingMediaPreview = listOf(
                                     buildPendingMediaPreviewItem(context, uri, isVideo = false),
                                 )
@@ -2888,7 +2916,7 @@ fun ChatScreen(
                 store.ensureGroupEssenceIndexLoaded(room.roomId)
             }
         }
-        TelegramMessageContextMenu(
+        MessageContextMenu(
             anchor = menuAnchor,
             isGroup = room.isGroup,
             canSetMessageReaction = store.canSetMessageReaction,
@@ -2997,7 +3025,7 @@ fun ChatScreen(
             },
         )
 
-        TelegramAvatarContextMenu(
+        AvatarContextMenu(
             anchor = avatarMenuAnchor,
             isGroup = room.isGroup,
             selfUin = chatSelfUin,
@@ -3095,9 +3123,21 @@ fun ChatScreen(
                 },
                 onPreviewSelected = { items, useOriginal, editedCaption ->
                     showInAppImagePicker = false
-                    pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+                    pendingMediaPreview.forEach { item -> item.allCleanupFiles().forEach { it.delete() } }
                     previewIsVideoMode = false
                     sendOriginalImages = useOriginal
+                    initialPreviewEditorTab = null
+                    if (editedCaption != store.draftFor(room.roomId)) {
+                        store.updateDraft(room.roomId, editedCaption)
+                    }
+                    pendingMediaPreview = items
+                },
+                onEditSelected = { items, useOriginal, editedCaption ->
+                    showInAppImagePicker = false
+                    pendingMediaPreview.forEach { item -> item.allCleanupFiles().forEach { it.delete() } }
+                    previewIsVideoMode = false
+                    sendOriginalImages = useOriginal
+                    initialPreviewEditorTab = PhotoEditorTab.CROP
                     if (editedCaption != store.draftFor(room.roomId)) {
                         store.updateDraft(room.roomId, editedCaption)
                     }
@@ -3139,9 +3179,10 @@ fun ChatScreen(
                 },
                 onPreviewSelected = { items, useOriginal, editedCaption ->
                     showInAppVideoPicker = false
-                    pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+                    pendingMediaPreview.forEach { item -> item.allCleanupFiles().forEach { it.delete() } }
                     previewIsVideoMode = true
                     sendOriginalImages = useOriginal
+                    initialPreviewEditorTab = null
                     if (editedCaption != store.draftFor(room.roomId)) {
                         store.updateDraft(room.roomId, editedCaption)
                     }
@@ -3164,16 +3205,32 @@ fun ChatScreen(
                 isVideoMode = previewIsVideoMode,
                 initialCaption = store.draftFor(room.roomId),
                 sendOriginal = sendOriginalImages,
+                initialEditorTab = initialPreviewEditorTab,
                 onToggleSendOriginal = { sendOriginalImages = it },
+                onUpdateItemAt = { idx, updatedItem ->
+                    if (idx in pendingMediaPreview.indices) {
+                        val oldItem = pendingMediaPreview[idx]
+                        val oldEdited = oldItem.editedFile
+                        if (oldEdited != null && oldEdited != updatedItem.editedFile) {
+                            scope.launch(Dispatchers.IO) {
+                                runCatching { oldEdited.delete() }
+                            }
+                        }
+                        pendingMediaPreview = pendingMediaPreview.mapIndexed { i, item ->
+                            if (i == idx) updatedItem else item
+                        }
+                    }
+                },
                 onRemoveAt = { idx ->
                     if (idx in pendingMediaPreview.indices) {
                         val removed = pendingMediaPreview[idx]
-                        removed.cleanupFile?.delete()
+                        removed.allCleanupFiles().forEach { it.delete() }
                         val next = pendingMediaPreview.filterIndexed { i, _ -> i != idx }
                         pendingMediaPreview = next
                         if (next.isEmpty()) {
                             previewIsVideoMode = false
                             sendOriginalImages = false
+                            initialPreviewEditorTab = null
                         }
                     }
                 },
@@ -3187,6 +3244,7 @@ fun ChatScreen(
                     pendingMediaPreview = emptyList()
                     previewIsVideoMode = false
                     sendOriginalImages = false
+                    initialPreviewEditorTab = null
 
                     val cleanCaption = editedCaption.trim()
                     val activeMentions = filterActiveMentions(cleanCaption, pendingMentions)
@@ -3205,21 +3263,28 @@ fun ChatScreen(
                             sendOriginal = useOriginal,
                         )
                     } else {
+                        val unusedSources = chosen.mapNotNull { it.unusedSourceCleanupFile() }
+                        if (unusedSources.isNotEmpty()) {
+                            scope.launch(Dispatchers.IO) {
+                                unusedSources.forEach { runCatching { it.delete() } }
+                            }
+                        }
                         store.sendImageUris(
                             roomId = room.roomId,
                             uris = chosen.map { it.uri },
                             caption = cleanCaption,
                             mentions = activeMentions,
-                            cleanupFiles = chosen.mapNotNull { it.cleanupFile },
+                            cleanupFiles = chosen.map { it.activeUriCleanupFile() },
                             sendOriginal = useOriginal,
                         )
                     }
                 },
                 onDismiss = {
-                    pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+                    pendingMediaPreview.forEach { item -> item.allCleanupFiles().forEach { it.delete() } }
                     pendingMediaPreview = emptyList()
                     previewIsVideoMode = false
                     sendOriginalImages = false
+                    initialPreviewEditorTab = null
                 },
             )
         }
@@ -4018,6 +4083,67 @@ fun ChatScreen(
             )
         }
 
+        if (showGroupProfileDialog && room.isGroup) {
+            GroupProfileDialog(
+                roomId = room.roomId,
+                nameHint = room.roomName,
+                store = store,
+                isAlreadyInGroupChat = true,
+                onDismiss = { showGroupProfileDialog = false },
+                onOpenGroupChat = { showGroupProfileDialog = false },
+                onOpenUserProfile = { tgt ->
+                    showGroupProfileDialog = false
+                    userProfileTarget = tgt
+                },
+                onOpenSearch = {
+                    showGroupProfileDialog = false
+                    showSearch = true
+                    showStickerPanel = false
+                    showAttachPanel = false
+                    searchListViewMode = false
+                    showSearchTimeFilter = false
+                },
+                onOpenGroupMembers = {
+                    store.loadGroupMembersIfNeeded(room.roomId)
+                    showGroupProfileDialog = false
+                    showGroupMembersDialog = true
+                },
+                onOpenGroupManagement = {
+                    store.loadGroupMembersIfNeeded(room.roomId)
+                    showGroupProfileDialog = false
+                    showGroupManagementDialog = true
+                },
+                onOpenGroupAnnouncements = {
+                    showGroupProfileDialog = false
+                    showGroupAnnouncementsDialog = true
+                },
+                onOpenGroupEssence = {
+                    showGroupProfileDialog = false
+                    showGroupEssenceDialog = true
+                },
+                onOpenGroupAlbum = {
+                    showGroupProfileDialog = false
+                    showGroupAlbumDialog = true
+                },
+                onOpenGroupHonor = {
+                    showGroupProfileDialog = false
+                    showGroupHonorDialog = true
+                },
+                onOpenGroupActiveData = {
+                    showGroupProfileDialog = false
+                    showGroupActiveDataDialog = true
+                },
+                onOpenGroupFiles = {
+                    showGroupProfileDialog = false
+                    showGroupFilesDialog = true
+                },
+                onOpenRoomSettings = {
+                    showGroupProfileDialog = false
+                    showRoomInfo = true
+                },
+            )
+        }
+
         if (showGroupManagementDialog && room.isGroup) {
             GroupManagementDialog(
                 room = room,
@@ -4416,6 +4542,7 @@ private class ChatRowCallbacks(
     val onLocateInContext: (Message) -> Unit,
     val onToggleReaction: (Message, MessageReaction) -> Unit,
     val onRetryPending: (Message) -> Unit,
+    val onRepeatMessage: (Message) -> Unit = {},
     val onReEditRecalled: (Message) -> Unit = {},
     val onLongClick: (Message, Rect) -> Unit,
 )
@@ -4452,6 +4579,7 @@ private fun ChatMessageListRow(
     voiceProgress: Float = 0f,
     voicePositionMs: Long = 0L,
     isVoicePlayed: Boolean = true,
+    showPlusOne: Boolean = false,
     cacheRevision: Int,
     callbacks: ChatRowCallbacks,
 ) {
@@ -4509,6 +4637,8 @@ private fun ChatMessageListRow(
         onLocateInContext = { callbacks.onLocateInContext(message) },
         onToggleReaction = { reaction -> callbacks.onToggleReaction(message, reaction) },
         onRetryPending = { callbacks.onRetryPending(message) },
+        onRepeatMessage = { callbacks.onRepeatMessage(message) },
+        showPlusOne = showPlusOne,
         onReEditRecalled = { callbacks.onReEditRecalled(message) },
         onLongClick = { bounds -> callbacks.onLongClick(message, bounds) },
     )
@@ -4567,6 +4697,8 @@ internal fun MessageRow(
     onLocateInContext: () -> Unit = {},
     onToggleReaction: (MessageReaction) -> Unit,
     onRetryPending: () -> Unit = {},
+    onRepeatMessage: () -> Unit = {},
+    showPlusOne: Boolean = false,
     onReEditRecalled: () -> Unit = {},
     onLongClick: (Rect) -> Unit,
     canSwipeReply: Boolean = false,
@@ -4839,8 +4971,8 @@ internal fun MessageRow(
                 senderHeader = bubbleSenderHeader,
             )
 
-            val belowBubbleStart = if (message.isSelf) 0.dp else TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp
-            val belowBubbleEnd = if (message.isSelf) TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
+            val belowBubbleStart = if (message.isSelf) 0.dp else CHAT_BUBBLE_TAIL_WIDTH_DP.dp
+            val belowBubbleEnd = if (message.isSelf) CHAT_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
 
             if (showAsRecalledBubble) {
                 val chatColors = LocalChatColors.current
@@ -4968,6 +5100,13 @@ internal fun MessageRow(
                 }
             }
         }
+        if (showPlusOne && !message.isSelf && !multiSelectMode) {
+            Spacer(modifier = Modifier.width(6.dp))
+            MessagePlusOneButton(
+                onClick = onRepeatMessage,
+                modifier = Modifier.padding(bottom = 2.dp),
+            )
+        }
         if (message.isSelf && showSelfAvatar) {
             Spacer(modifier = Modifier.width(4.dp))
             if (showSelfAvatarImage) {
@@ -5043,6 +5182,31 @@ internal fun MessageRow(
     }
 }
 
+@Composable
+private fun MessagePlusOneButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 28.dp, minHeight = 28.dp)
+            .clip(CircleShape)
+            .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f))
+            .border(0.75.dp, MiuixTheme.colorScheme.dividerLine, CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "+1",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MiuixTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
+    }
+}
+
 @Immutable
 private data class MentionCandidate(
     val mention: AtMention,
@@ -5057,6 +5221,7 @@ private fun ChatComposer(
     onDraftChange: (String) -> Unit,
     enterToSend: Boolean,
     chatFontSizeSp: Float,
+    composerPlaceholder: String = DEFAULT_COMPOSER_PLACEHOLDER,
     isGroup: Boolean,
     mentionCandidates: List<MentionCandidate>,
     onSelectMention: (AtMention) -> Unit,
@@ -5239,7 +5404,11 @@ private fun ChatComposer(
 
         AnimatedVisibility(visible = replyTo != null) {
             replyTo?.let { reply ->
+                val textOptions = LocalChatTextDisplayOptions.current
                 val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+                val previewText = remember(displayInfo.text, textOptions) {
+                    MessageTextPostProcessor.processPlainPreviewText(displayInfo.text, textOptions)
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -5288,7 +5457,7 @@ private fun ChatComposer(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = displayInfo.text,
+                                text = previewText,
                                 fontSize = 12.sp,
                                 color = MiuixTheme.colorScheme.onBackgroundVariant,
                                 maxLines = 1,
@@ -5309,7 +5478,7 @@ private fun ChatComposer(
         }
 
         AnimatedVisibility(visible = showStickerPanel) {
-            TelegramEmojiStickerPanel(
+            EmojiStickerPanel(
                 recentFaceIds = recentFaceIds,
                 recentStickers = recentStickers,
                 roamingStamps = roamingStamps,
@@ -5400,7 +5569,7 @@ private fun ChatComposer(
                         modifier = Modifier
                             .weight(1f)
                             .height(46.dp)
-                            .telegramGlassPill(
+                            .glassPillSurface(
                                 shape = pillShape,
                                 backdrop = backdrop,
                             )
@@ -5463,7 +5632,7 @@ private fun ChatComposer(
                         modifier = Modifier
                             .weight(1f)
                             .height(46.dp)
-                            .telegramGlassPill(
+                            .glassPillSurface(
                                 shape = pillShape,
                                 backdrop = backdrop,
                             )
@@ -5521,7 +5690,7 @@ private fun ChatComposer(
                                     )
                                 }
                             }
-                            TelegramWaveformSeekBar(
+                            VoiceWaveformSeekBar(
                                 waveform = voiceRecorder.previewWaveform,
                                 progress = previewProgress,
                                 playedColor = MiuixTheme.colorScheme.onPrimary,
@@ -5567,7 +5736,7 @@ private fun ChatComposer(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 46.dp)
-                            .telegramGlassPill(
+                            .glassPillSurface(
                                 shape = pillShape,
                                 backdrop = backdrop,
                             )
@@ -5659,7 +5828,7 @@ private fun ChatComposer(
                                 decorationBox = { inner ->
                                     if (draft.isEmpty()) {
                                         Text(
-                                            text = "输入消息…",
+                                            text = composerPlaceholder,
                                             style = MiuixTheme.textStyles.body1.copy(fontSize = chatFontSizeSp.sp),
                                             color = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.6f),
                                         )
@@ -5701,7 +5870,7 @@ private fun ChatComposer(
             Box(
                 modifier = Modifier
                     .size(46.dp)
-                    .telegramGlassPill(
+                    .glassPillSurface(
                         shape = CircleShape,
                         backdrop = backdrop,
                         accentTint = if (sendEnabled) {
@@ -5773,7 +5942,7 @@ private fun MultiSelectBottomBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .telegramGlassPill(
+                .glassPillSurface(
                     shape = pillShape,
                     backdrop = backdrop,
                 )
@@ -5846,7 +6015,7 @@ internal fun queryDisplayNameAndSize(context: android.content.Context, uri: Uri)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TelegramJumpFab(
+private fun ChatJumpFab(
     visible: Boolean,
     badgeText: String?,
     pointsUp: Boolean,
@@ -5874,7 +6043,7 @@ private fun TelegramJumpFab(
                     modifier = Modifier
                         .padding(top = 11.dp)
                         .size(46.dp)
-                        .telegramGlassPill(
+                        .glassPillSurface(
                             shape = CircleShape,
                             backdrop = backdrop,
                         )
@@ -6119,7 +6288,7 @@ private fun ChatJumpFabOverlay(
             }
         }
     }
-    TelegramJumpFab(
+    ChatJumpFab(
         visible = showJumpButton,
         badgeText = badgeText,
         pointsUp = pointsUp,

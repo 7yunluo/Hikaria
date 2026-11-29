@@ -94,6 +94,7 @@ import im.yunluo7.hikaria.protocol.FormattedSegment
 import im.yunluo7.hikaria.protocol.ImageVisualKind
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
@@ -105,17 +106,19 @@ import im.yunluo7.hikaria.protocol.StandaloneFaceContent
 import im.yunluo7.hikaria.protocol.VoiceMetadataCache
 import im.yunluo7.hikaria.ui.components.LocalChatWallpaperStyle
 import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
-import im.yunluo7.hikaria.ui.components.TELEGRAM_BUBBLE_TAIL_WIDTH_DP
-import im.yunluo7.hikaria.ui.components.TelegramBubbleShape
-import im.yunluo7.hikaria.ui.components.telegramPhotoShape
-import im.yunluo7.hikaria.ui.components.telegramSenderNameColor
+import im.yunluo7.hikaria.ui.components.CHAT_BUBBLE_TAIL_WIDTH_DP
+import im.yunluo7.hikaria.ui.components.ChatBubbleShape
+import im.yunluo7.hikaria.ui.components.chatPhotoShape
+import im.yunluo7.hikaria.ui.components.chatSenderNameColor
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.QqSuperEmojiLottie
-import im.yunluo7.hikaria.ui.media.TelegramMediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.VideoPosterManager
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
+import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import top.yukonga.miuix.kmp.basic.Icon
@@ -373,14 +376,14 @@ internal fun MessageVisualContent(
 ) {
     val chatColors = LocalChatColors.current
     val bubbleShape = remember(message.isSelf, grouping) {
-        TelegramBubbleShape(
+        ChatBubbleShape(
             isSelf = message.isSelf,
             isTopNear = grouping.isTopNear,
             isBottomNear = grouping.isBottomNear,
         )
     }
-    val tailInsetStart = if (message.isSelf) 0.dp else TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp
-    val tailInsetEnd = if (message.isSelf) TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
+    val tailInsetStart = if (message.isSelf) 0.dp else CHAT_BUBBLE_TAIL_WIDTH_DP.dp
+    val tailInsetEnd = if (message.isSelf) CHAT_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
     val bubbleBg = if (message.isSelf) chatColors.myBubble else chatColors.otherBubble
     val effectiveBubbleBg = if (isRecalled) {
         bubbleBg.copy(alpha = if (chatColors.isDark) 0.78f else 0.86f)
@@ -675,7 +678,7 @@ internal fun MessageVisualContent(
                         }
                     }
 
-                    TelegramTimestampPill(
+                    MediaTimestampPill(
                         message = message,
                         containerAlpha = 0.40f,
                         onRetryPending = { if (!previewMode) onRetryPending() },
@@ -712,7 +715,7 @@ internal fun MessageVisualContent(
                     }
 
                     val mediaShape = remember(message.isSelf, grouping) {
-                        telegramPhotoShape(
+                        chatPhotoShape(
                             isSelf = message.isSelf,
                             isTopNear = grouping.isTopNear,
                             isBottomNear = grouping.isBottomNear,
@@ -769,7 +772,7 @@ internal fun MessageVisualContent(
                                 modifier = Modifier.size(displaySize.widthDp.dp, displaySize.heightDp.dp),
                             )
                         } else {
-                            TelegramPhotoAlbumGrid(
+                            PhotoAlbumGrid(
                                 roomId = message.roomId,
                                 messageId = message.id,
                                 files = message.files,
@@ -777,7 +780,7 @@ internal fun MessageVisualContent(
                                 animatedFlags = detectedAnimatedFlags,
                                 onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
                                 onClickFile = { idx, f ->
-                                    if (previewMode) return@TelegramPhotoAlbumGrid
+                                    if (previewMode) return@PhotoAlbumGrid
                                     when {
                                         multiSelectMode -> onToggleSelect()
                                         isSearchActive -> onLocateInContext()
@@ -789,7 +792,7 @@ internal fun MessageVisualContent(
                             )
                         }
 
-                        TelegramTimestampPill(
+                        MediaTimestampPill(
                             message = message,
                             containerAlpha = 0.50f,
                             onRetryPending = { if (!previewMode) onRetryPending() },
@@ -827,7 +830,7 @@ internal fun MessageVisualContent(
                     }
 
                     val mediaShape = remember(message.isSelf, grouping) {
-                        telegramPhotoShape(
+                        chatPhotoShape(
                             isSelf = message.isSelf,
                             isTopNear = grouping.isTopNear,
                             isBottomNear = grouping.isBottomNear,
@@ -896,7 +899,7 @@ internal fun MessageVisualContent(
                                     onLongClick = onLongPressAction,
                                 )
                                 if (idx == message.files.lastIndex) {
-                                    TelegramTimestampPill(
+                                    MediaTimestampPill(
                                         message = message,
                                         containerAlpha = 0.50f,
                                         onRetryPending = { if (!previewMode) onRetryPending() },
@@ -1123,7 +1126,7 @@ internal fun MessageVisualContent(
                                     }
                                 }
                             } else {
-                                TelegramPhotoAlbumGrid(
+                                PhotoAlbumGrid(
                                     roomId = message.roomId,
                                     messageId = message.id,
                                     files = message.files,
@@ -1131,7 +1134,7 @@ internal fun MessageVisualContent(
                                     animatedFlags = detectedAnimatedFlags,
                                     onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
                                     onClickFile = { idx, f ->
-                                        if (previewMode) return@TelegramPhotoAlbumGrid
+                                        if (previewMode) return@PhotoAlbumGrid
                                         when {
                                             multiSelectMode -> onToggleSelect()
                                             isSearchActive -> onLocateInContext()
@@ -1311,7 +1314,7 @@ internal fun MessageVisualContent(
                                         onPrefetchVoice(file)
                                     }
                                 }
-                                TelegramVoiceMessageContent(
+                                VoiceMessageContent(
                                     message = message,
                                     file = file,
                                     waveform = cachedVoiceMeta?.waveform ?: file.waveform,
@@ -1447,8 +1450,14 @@ internal fun MessageVisualContent(
                     }
 
                     if (forwardCard != null) {
-                        val previewLines = remember(forwardCard.previewLines) {
-                            forwardCard.previewLines.map { MessageFormatter.toPlainPreviewText(it) }
+                        val textOptions = LocalChatTextDisplayOptions.current
+                        val previewLines = remember(forwardCard.previewLines, textOptions) {
+                            forwardCard.previewLines.map {
+                                MessageTextPostProcessor.processPlainPreviewText(
+                                    MessageFormatter.toPlainPreviewText(it),
+                                    textOptions,
+                                )
+                            }
                         }
                         Column(
                             modifier = Modifier
@@ -1649,9 +1658,13 @@ private fun StandaloneReplyCard(
     modifier: Modifier = Modifier,
 ) {
     val chatColors = LocalChatColors.current
+    val textOptions = LocalChatTextDisplayOptions.current
     val cardBg = if (isSelf) chatColors.myBubble.copy(alpha = 0.88f) else chatColors.otherBubble.copy(alpha = 0.88f)
     val fg = if (isSelf) chatColors.onMyBubble else chatColors.onOtherBubble
     val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+    val previewText = remember(displayInfo.text, textOptions) {
+        MessageTextPostProcessor.processPlainPreviewText(displayInfo.text, textOptions)
+    }
     Row(
         modifier = modifier
             .widthIn(min = 120.dp, max = 260.dp)
@@ -1695,7 +1708,7 @@ private fun StandaloneReplyCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = displayInfo.text,
+                text = previewText,
                 fontSize = 12.sp,
                 color = fg.copy(alpha = 0.82f),
                 maxLines = 1,
@@ -1715,7 +1728,11 @@ private fun BubbleReplyBlock(
     onClick: () -> Unit,
 ) {
     val chatColors = LocalChatColors.current
+    val textOptions = LocalChatTextDisplayOptions.current
     val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+    val previewText = remember(displayInfo.text, textOptions) {
+        MessageTextPostProcessor.processPlainPreviewText(displayInfo.text, textOptions)
+    }
     Row(
         modifier = Modifier
             .clip(BubbleReplyShape)
@@ -1758,7 +1775,7 @@ private fun BubbleReplyBlock(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = displayInfo.text,
+                text = previewText,
                 fontSize = 12.sp,
                 color = bubbleFg.copy(alpha = 0.78f),
                 maxLines = 1,
@@ -1842,7 +1859,7 @@ internal fun ReplyThumbnailBox(
                             modifier = Modifier.fillMaxSize(),
                         )
                         if (isLoading) {
-                            TelegramMediaLoadingSpinner(
+                            MediaLoadingSpinner(
                                 size = 18.dp,
                                 strokeWidth = 2.dp,
                                 showBackdrop = false,
@@ -1894,7 +1911,7 @@ internal fun ReplyThumbnailBox(
                             .padding(3.dp),
                     )
                     if (isLoading) {
-                        TelegramMediaLoadingSpinner(
+                        MediaLoadingSpinner(
                             size = 18.dp,
                             strokeWidth = 2.dp,
                             showBackdrop = false,
@@ -1936,7 +1953,7 @@ internal fun ReplyThumbnailBox(
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (isLoading) {
-                        TelegramMediaLoadingSpinner(
+                        MediaLoadingSpinner(
                             size = 18.dp,
                             strokeWidth = 2.dp,
                             showBackdrop = false,
@@ -2069,12 +2086,16 @@ internal fun ReplyThumbnailBox(
 }
 
 @Composable
-private fun TelegramTimestampPill(
+private fun MediaTimestampPill(
     message: Message,
     containerAlpha: Float,
     onRetryPending: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val showSeconds = LocalShowMessageSeconds.current
+    val formattedTimestamp = remember(message.timestamp, message.time, showSeconds) {
+        MessageFormatter.formatMessageTimestamp(message, showSeconds)
+    }
     Row(
         modifier = modifier
             .clip(CircleShape)
@@ -2099,7 +2120,7 @@ private fun TelegramTimestampPill(
             )
         }
         Text(
-            text = message.timestamp,
+            text = formattedTimestamp,
             fontSize = 10.sp,
             color = Color.White.copy(alpha = 0.94f),
         )
@@ -2113,6 +2134,10 @@ private fun BubbleTimestampRow(
     onRetryPending: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val showSeconds = LocalShowMessageSeconds.current
+    val formattedTimestamp = remember(message.timestamp, message.time, showSeconds) {
+        MessageFormatter.formatMessageTimestamp(message, showSeconds)
+    }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -2141,7 +2166,7 @@ private fun BubbleTimestampRow(
             }
         }
         Text(
-            text = message.timestamp,
+            text = formattedTimestamp,
             fontSize = 11.sp,
             lineHeight = 13.sp,
             color = bubbleFg.copy(alpha = 0.52f),
@@ -2156,7 +2181,13 @@ private fun RichMessageText(
     onTextLayout: (TextLayoutResult) -> Unit = {},
 ) {
     val primaryAccent = MiuixTheme.colorScheme.primary
-    val segments = remember(displayBody) { MessageFormatter.tokenizeRichText(displayBody) }
+    val textOptions = LocalChatTextDisplayOptions.current
+    val segments = remember(displayBody, textOptions) {
+        MessageTextPostProcessor.processRichSegments(
+            MessageFormatter.tokenizeRichText(displayBody),
+            textOptions,
+        )
+    }
     val richText = remember(segments, primaryAccent) {
         buildAnnotatedString {
             segments.forEach { seg ->
@@ -2381,7 +2412,7 @@ private fun ChatStickerItem(
                 modifier = Modifier.fillMaxSize(),
             )
             if (isLoading && !hasDecoded) {
-                TelegramMediaLoadingSpinner(
+                MediaLoadingSpinner(
                     progress = downloadProgress,
                     size = 30.dp,
                 )
@@ -2530,7 +2561,7 @@ private fun ChatPhotoItem(
                 modifier = Modifier.fillMaxSize(),
             )
             if (isLoading && !hasDecoded) {
-                TelegramMediaLoadingSpinner(
+                MediaLoadingSpinner(
                     progress = downloadProgress,
                     size = if (contentScale == ContentScale.Crop) 32.dp else 42.dp,
                 )
@@ -2703,7 +2734,7 @@ private fun ChatVideoItem(
             )
         }
 
-        // Top-left Telegram duration / size / progress badge
+        // Top-left duration / size / progress badge
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -2723,7 +2754,7 @@ private fun ChatVideoItem(
 
         // Center play button or loading spinner
         if (activeProgress != null) {
-            TelegramMediaLoadingSpinner(
+            MediaLoadingSpinner(
                 progress = activeProgress,
                 size = 48.dp,
             )
@@ -2754,7 +2785,7 @@ private fun ChatVideoItem(
 }
 
 @Composable
-private fun TelegramPhotoAlbumGrid(
+private fun PhotoAlbumGrid(
     roomId: Long,
     messageId: String,
     files: List<MessageFile>,
@@ -3054,7 +3085,7 @@ private fun RichCardBlock(
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (thumbLoading) {
-                        TelegramMediaLoadingSpinner(size = 24.dp, strokeWidth = 2.dp)
+                        MediaLoadingSpinner(size = 24.dp, strokeWidth = 2.dp)
                     }
                 }
             }
@@ -3134,7 +3165,7 @@ private fun InlineBubbleSenderHeader(
     modifier: Modifier = Modifier,
 ) {
     val nameColor = remember(header.senderId, isDarkBubble) {
-        telegramSenderNameColor(header.senderId, isDarkBubble)
+        chatSenderNameColor(header.senderId, isDarkBubble)
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,

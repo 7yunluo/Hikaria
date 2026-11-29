@@ -429,7 +429,7 @@ fun BackButton(onClick: () -> Unit, backdrop: LayerBackdrop? = null) {
     Box(
         modifier = Modifier
             .size(44.dp)
-            .telegramGlassPill(shape = CircleShape, backdrop = null)
+            .glassPillSurface(shape = CircleShape, backdrop = null)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,

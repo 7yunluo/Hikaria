@@ -49,8 +49,8 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.SearchTimeRange
 import im.yunluo7.hikaria.ui.components.BackButton
-import im.yunluo7.hikaria.ui.components.telegramEdgeFadeBackground
-import im.yunluo7.hikaria.ui.components.telegramGlassPill
+import im.yunluo7.hikaria.ui.components.edgeFadeBackground
+import im.yunluo7.hikaria.ui.components.glassPillSurface
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
@@ -272,7 +272,7 @@ private val ChevronDownIcon: ImageVector by lazy {
 }
 
 @Composable
-internal fun TelegramChatSearchTopBar(
+internal fun ChatSearchTopBar(
     insets: WindowInsets,
     backdrop: LayerBackdrop?,
     query: String,
@@ -295,7 +295,7 @@ internal fun TelegramChatSearchTopBar(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .telegramEdgeFadeBackground(
+                .edgeFadeBackground(
                     wallpaperBackdrop = edgeFadeBackdrop,
                     edgeColor = edgeFadeColor,
                     fromTop = true,
@@ -315,7 +315,7 @@ internal fun TelegramChatSearchTopBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp)
-                    .telegramGlassPill(
+                    .glassPillSurface(
                         shape = pillShape,
                         backdrop = backdrop,
                     )
@@ -414,7 +414,7 @@ private fun SearchFilterTagChip(
 }
 
 @Composable
-internal fun TelegramChatSearchBottomBar(
+internal fun ChatSearchBottomBar(
     backdrop: LayerBackdrop?,
     isGroup: Boolean,
     selectedTimeRange: SearchTimeRange,
@@ -447,7 +447,7 @@ internal fun TelegramChatSearchBottomBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .telegramGlassPill(
+                    .glassPillSurface(
                         shape = RoundedCornerShape(22.dp),
                         backdrop = backdrop,
                     )
@@ -484,7 +484,7 @@ internal fun TelegramChatSearchBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .telegramGlassPill(
+                .glassPillSurface(
                     shape = pillShape,
                     backdrop = backdrop,
                 )
@@ -578,7 +578,7 @@ internal fun TelegramChatSearchBottomBar(
 }
 
 @Composable
-internal fun TelegramSearchMatchNavButtons(
+internal fun SearchMatchNavButtons(
     backdrop: LayerBackdrop?,
     canStepOlder: Boolean,
     canStepNewer: Boolean,
@@ -621,7 +621,7 @@ private fun SearchNavCircleButton(
         modifier = Modifier
             .size(42.dp)
             .alpha(if (enabled) 1f else 0.42f)
-            .telegramGlassPill(
+            .glassPillSurface(
                 shape = CircleShape,
                 backdrop = backdrop,
             )

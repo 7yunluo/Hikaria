@@ -108,10 +108,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
-import im.yunluo7.hikaria.ui.components.TELEGRAM_FROSTED_BLUR_DP
-import im.yunluo7.hikaria.ui.components.TELEGRAM_FROSTED_TINT_ALPHA_DARK
-import im.yunluo7.hikaria.ui.components.TELEGRAM_FROSTED_TINT_ALPHA_LIGHT
-import im.yunluo7.hikaria.ui.components.telegramFrostedRimBrush
+import im.yunluo7.hikaria.ui.components.GLASS_FROSTED_BLUR_DP
+import im.yunluo7.hikaria.ui.components.GLASS_FROSTED_TINT_ALPHA_DARK
+import im.yunluo7.hikaria.ui.components.GLASS_FROSTED_TINT_ALPHA_LIGHT
+import im.yunluo7.hikaria.ui.components.glassFrostedRimBrush
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BadgedBox
 import top.yukonga.miuix.kmp.basic.Icon
@@ -369,9 +369,9 @@ internal fun LiquidGlassNavigationBar(
     val containerColor = when {
         useLiquidGlass -> surfaceContainer.copy(alpha = BAR_TINT_ALPHA)
         useFrostedGlass -> if (isDark) {
-            surfaceContainer.copy(alpha = TELEGRAM_FROSTED_TINT_ALPHA_DARK)
+            surfaceContainer.copy(alpha = GLASS_FROSTED_TINT_ALPHA_DARK)
         } else {
-            Color.White.copy(alpha = TELEGRAM_FROSTED_TINT_ALPHA_LIGHT)
+            Color.White.copy(alpha = GLASS_FROSTED_TINT_ALPHA_LIGHT)
         }
         else -> surfaceContainer
     }
@@ -625,11 +625,11 @@ internal fun LiquidGlassNavigationBar(
                             shape = { pillShape },
                             effects = {
                                 downscaleFactor = 4
-                                blur(TELEGRAM_FROSTED_BLUR_DP.dp.toPx(), TELEGRAM_FROSTED_BLUR_DP.dp.toPx())
+                                blur(GLASS_FROSTED_BLUR_DP.dp.toPx(), GLASS_FROSTED_BLUR_DP.dp.toPx())
                             },
                             onDrawSurface = { drawRect(containerColor) },
                         )
-                        .border(0.55.dp, telegramFrostedRimBrush(isDark), pillShape)
+                        .border(0.55.dp, glassFrostedRimBrush(isDark), pillShape)
                 }
                 else -> Modifier.background(containerColor, pillShape)
             },
@@ -982,9 +982,9 @@ internal fun LiquidGlassPillBar(
     val containerColor = when {
         liquidGlassActive -> barTint.copy(alpha = BAR_TINT_ALPHA)
         frostedActive -> if (isDark) {
-            barTint.copy(alpha = TELEGRAM_FROSTED_TINT_ALPHA_DARK)
+            barTint.copy(alpha = GLASS_FROSTED_TINT_ALPHA_DARK)
         } else {
-            Color.White.copy(alpha = TELEGRAM_FROSTED_TINT_ALPHA_LIGHT)
+            Color.White.copy(alpha = GLASS_FROSTED_TINT_ALPHA_LIGHT)
         }
         else -> barTint
     }
@@ -1248,11 +1248,11 @@ internal fun LiquidGlassPillBar(
                             shape = { pillShape },
                             effects = {
                                 downscaleFactor = 4
-                                blur(TELEGRAM_FROSTED_BLUR_DP.dp.toPx(), TELEGRAM_FROSTED_BLUR_DP.dp.toPx())
+                                blur(GLASS_FROSTED_BLUR_DP.dp.toPx(), GLASS_FROSTED_BLUR_DP.dp.toPx())
                             },
                             onDrawSurface = { drawRect(containerColor) },
                         )
-                        .border(0.55.dp, telegramFrostedRimBrush(isDark), pillShape)
+                        .border(0.55.dp, glassFrostedRimBrush(isDark), pillShape)
                 }
                 else -> Modifier.background(containerColor, pillShape)
             },
@@ -1541,9 +1541,9 @@ private fun LiquidGlassButtonSurface(
         useFrostedGlass -> if (active) {
             accentColor.copy(alpha = 0.22f)
         } else if (isDark) {
-            surfaceContainer.copy(alpha = TELEGRAM_FROSTED_TINT_ALPHA_DARK)
+            surfaceContainer.copy(alpha = GLASS_FROSTED_TINT_ALPHA_DARK)
         } else {
-            Color.White.copy(alpha = TELEGRAM_FROSTED_TINT_ALPHA_LIGHT)
+            Color.White.copy(alpha = GLASS_FROSTED_TINT_ALPHA_LIGHT)
         }
         else -> if (active) accentColor.copy(alpha = 0.18f) else surfaceContainer
     }
@@ -1623,11 +1623,11 @@ private fun LiquidGlassButtonSurface(
                                 shape = { shape },
                                 effects = {
                                     downscaleFactor = 4
-                                    blur(TELEGRAM_FROSTED_BLUR_DP.dp.toPx(), TELEGRAM_FROSTED_BLUR_DP.dp.toPx())
+                                    blur(GLASS_FROSTED_BLUR_DP.dp.toPx(), GLASS_FROSTED_BLUR_DP.dp.toPx())
                                 },
                                 onDrawSurface = { drawRect(containerColor) },
                             )
-                            .border(0.55.dp, telegramFrostedRimBrush(isDark), shape)
+                            .border(0.55.dp, glassFrostedRimBrush(isDark), shape)
                     }
                     else -> Modifier.background(containerColor, shape)
                 },

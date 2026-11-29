@@ -98,14 +98,14 @@ import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.TwoPaneResizeHandleOverlay
 import im.yunluo7.hikaria.ui.components.clampTwoPaneLeftRatio
 import im.yunluo7.hikaria.ui.components.computeOverlayParallaxProgress
-import im.yunluo7.hikaria.ui.components.drawTelegramSwipeBackEdgeShadow
+import im.yunluo7.hikaria.ui.components.drawSwipeBackEdgeShadow
 import im.yunluo7.hikaria.ui.components.isTwoPane
 import im.yunluo7.hikaria.ui.components.needsLocalNetworkPermission
 import im.yunluo7.hikaria.ui.components.rememberImeTargetVisible
 import im.yunluo7.hikaria.ui.components.rememberLocalNetworkAction
 import im.yunluo7.hikaria.ui.components.rememberStableInsets
-import im.yunluo7.hikaria.ui.components.rememberTelegramSwipeBackState
-import im.yunluo7.hikaria.ui.components.telegramSwipeBack
+import im.yunluo7.hikaria.ui.components.rememberSwipeBackState
+import im.yunluo7.hikaria.ui.components.swipeBackGesture
 import im.yunluo7.hikaria.ui.liquid.LiquidGlassNavigationBar
 import im.yunluo7.hikaria.ui.liquid.NAVIGATION_BAR_THICKNESS
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
@@ -176,7 +176,7 @@ private val ContactsTabIcon: ImageVector by lazy {
     }.build()
 }
 
-private val TelegramEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+private val PanelEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
 @Composable
 fun MainScreen(store: AppStore) {
@@ -315,13 +315,13 @@ fun MainScreen(store: AppStore) {
 
     val chatBackProgress = remember { Animatable(0f) }
     var chatBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
-    val chatSwipeState = rememberTelegramSwipeBackState()
+    val chatSwipeState = rememberSwipeBackState()
     var chatSwipeBackEnabled by remember { mutableStateOf(true) }
     var skipNextChatExitAnim by remember { mutableStateOf(false) }
 
     val groupAssistantBackProgress = remember { Animatable(0f) }
     var groupAssistantBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
-    val groupAssistantSwipeState = rememberTelegramSwipeBackState()
+    val groupAssistantSwipeState = rememberSwipeBackState()
     var skipNextAssistantExitAnim by remember { mutableStateOf(false) }
 
     val settingsBackProgress = remember { Animatable(0f) }
@@ -419,27 +419,27 @@ fun MainScreen(store: AppStore) {
     val twoPaneAssistantProgress = remember { Animatable(if (showTwoPaneGroupAssistant) 1f else 0f) }
     LaunchedEffect(showTwoPaneGroupAssistant) {
         if (showTwoPaneGroupAssistant) {
-            twoPaneAssistantProgress.animateTo(1f, tween(240, easing = TelegramEaseOutQuint))
+            twoPaneAssistantProgress.animateTo(1f, tween(240, easing = PanelEaseOutQuint))
         } else {
-            twoPaneAssistantProgress.animateTo(0f, tween(220, easing = TelegramEaseOutQuint))
+            twoPaneAssistantProgress.animateTo(0f, tween(220, easing = PanelEaseOutQuint))
         }
     }
     LaunchedEffect(showSinglePaneGroupAssistant) {
         if (showSinglePaneGroupAssistant) {
-            groupAssistantOverlayProgress.animateTo(1f, tween(260, easing = TelegramEaseOutQuint))
+            groupAssistantOverlayProgress.animateTo(1f, tween(260, easing = PanelEaseOutQuint))
         } else if (skipNextAssistantExitAnim) {
             groupAssistantOverlayProgress.snapTo(0f)
         } else {
-            groupAssistantOverlayProgress.animateTo(0f, tween(220, easing = TelegramEaseOutQuint))
+            groupAssistantOverlayProgress.animateTo(0f, tween(220, easing = PanelEaseOutQuint))
         }
     }
     LaunchedEffect(showSinglePaneChat) {
         if (showSinglePaneChat) {
-            chatOverlayProgress.animateTo(1f, tween(260, easing = TelegramEaseOutQuint))
+            chatOverlayProgress.animateTo(1f, tween(260, easing = PanelEaseOutQuint))
         } else if (skipNextChatExitAnim) {
             chatOverlayProgress.snapTo(0f)
         } else {
-            chatOverlayProgress.animateTo(0f, tween(220, easing = TelegramEaseOutQuint))
+            chatOverlayProgress.animateTo(0f, tween(220, easing = PanelEaseOutQuint))
         }
     }
 
@@ -683,8 +683,8 @@ fun MainScreen(store: AppStore) {
                         )
                         androidx.compose.animation.AnimatedVisibility(
                             visible = showTwoPaneGroupAssistant,
-                            enter = slideInHorizontally(animationSpec = tween(240, easing = TelegramEaseOutQuint)) { it },
-                            exit = slideOutHorizontally(animationSpec = tween(220, easing = TelegramEaseOutQuint)) { it },
+                            enter = slideInHorizontally(animationSpec = tween(240, easing = PanelEaseOutQuint)) { it },
+                            exit = slideOutHorizontally(animationSpec = tween(220, easing = PanelEaseOutQuint)) { it },
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             Box(
@@ -909,10 +909,10 @@ fun MainScreen(store: AppStore) {
                         drawRect(Color.Black.copy(alpha = 0.24f * p))
                     }
                     if (!showSinglePaneGroupAssistant && chatSwipeState.progress > 0.001f) {
-                        drawTelegramSwipeBackEdgeShadow(chatSwipeState.progress)
+                        drawSwipeBackEdgeShadow(chatSwipeState.progress)
                     }
                     if (groupAssistantSwipeState.progress > 0.001f) {
-                        drawTelegramSwipeBackEdgeShadow(groupAssistantSwipeState.progress)
+                        drawSwipeBackEdgeShadow(groupAssistantSwipeState.progress)
                     }
                 }
                 .then(
@@ -930,11 +930,11 @@ fun MainScreen(store: AppStore) {
 
         AnimatedVisibility(
             visible = showSinglePaneGroupAssistant,
-            enter = slideInHorizontally(animationSpec = tween(260, easing = TelegramEaseOutQuint)) { it },
+            enter = slideInHorizontally(animationSpec = tween(260, easing = PanelEaseOutQuint)) { it },
             exit = if (skipNextAssistantExitAnim) {
                 ExitTransition.None
             } else {
-                slideOutHorizontally(animationSpec = tween(220, easing = TelegramEaseOutQuint)) { it }
+                slideOutHorizontally(animationSpec = tween(220, easing = PanelEaseOutQuint)) { it }
             },
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -944,7 +944,7 @@ fun MainScreen(store: AppStore) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .telegramSwipeBack(
+                    .swipeBackGesture(
                         state = groupAssistantSwipeState,
                         enabled = {
                             showSinglePaneGroupAssistant &&
@@ -1034,7 +1034,7 @@ fun MainScreen(store: AppStore) {
                                 drawRect(Color.Black.copy(alpha = 0.24f * chatP))
                             }
                             if (chatSwipeState.progress > 0.001f) {
-                                drawTelegramSwipeBackEdgeShadow(chatSwipeState.progress)
+                                drawSwipeBackEdgeShadow(chatSwipeState.progress)
                             }
                         },
                 )
@@ -1043,11 +1043,11 @@ fun MainScreen(store: AppStore) {
 
         AnimatedVisibility(
             visible = showSinglePaneChat,
-            enter = slideInHorizontally(animationSpec = tween(260, easing = TelegramEaseOutQuint)) { it },
+            enter = slideInHorizontally(animationSpec = tween(260, easing = PanelEaseOutQuint)) { it },
             exit = if (skipNextChatExitAnim) {
                 ExitTransition.None
             } else {
-                slideOutHorizontally(animationSpec = tween(220, easing = TelegramEaseOutQuint)) { it }
+                slideOutHorizontally(animationSpec = tween(220, easing = PanelEaseOutQuint)) { it }
             },
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -1059,7 +1059,7 @@ fun MainScreen(store: AppStore) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .telegramSwipeBack(
+                        .swipeBackGesture(
                             state = chatSwipeState,
                             enabled = {
                                 showSinglePaneChat &&

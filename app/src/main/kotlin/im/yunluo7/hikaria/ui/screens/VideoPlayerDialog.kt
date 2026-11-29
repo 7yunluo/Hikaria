@@ -105,7 +105,7 @@ import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
-import im.yunluo7.hikaria.ui.media.TelegramMediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.VideoPosterManager
 import im.yunluo7.hikaria.ui.media.saveVideoFileToGallery
 import kotlinx.coroutines.CoroutineStart
@@ -676,7 +676,7 @@ fun VideoPlayerDialog(
                         } else {
                             null
                         }
-                        TelegramMediaLoadingSpinner(
+                        MediaLoadingSpinner(
                             progress = dlProg,
                             size = 44.dp,
                             showBackdrop = false,

@@ -266,7 +266,7 @@ internal fun ComposerBackspaceIcon(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TelegramEmojiStickerPanel(
+internal fun EmojiStickerPanel(
     recentFaceIds: List<Int>,
     recentStickers: List<RecentStickerEntry> = emptyList(),
     roamingStamps: List<StickerItem>,

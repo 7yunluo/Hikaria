@@ -145,7 +145,7 @@ internal fun resolveAndroidAvatarMenuActions(
 }
 
 @Composable
-internal fun TelegramAvatarContextMenu(
+internal fun AvatarContextMenu(
     anchor: AvatarMenuAnchor?,
     isGroup: Boolean,
     selfUin: Long,

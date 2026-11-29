@@ -140,7 +140,7 @@ internal fun formatReplyPreviewSummary(message: Message): String {
     return if (firstNamed != null) "[文件] $firstNamed" else "[文件]"
 }
 
-private val TelegramDecelerateEasing = CubicBezierEasing(0f, 0f, 0.2f, 1f)
+private val ReplyDecelerateEasing = CubicBezierEasing(0f, 0f, 0.2f, 1f)
 
 private class SwipeAnimHolder {
     val visibility = Animatable(0f)
@@ -157,7 +157,7 @@ private class ReplyArrowRenderCache {
 }
 
 /**
- * Wraps a message row with Telegram-style left-swipe-to-reply physics, haptic feedback,
+ * Wraps a message row with fluid left-swipe-to-reply physics, haptic feedback,
  * and a spring-animated circular reply indicator drawn at the trailing edge.
  */
 @Composable
@@ -340,7 +340,7 @@ internal fun SwipeToReplyRow(
                                     targetValue = 0f,
                                     animationSpec = tween(
                                         durationMillis = SwipeToReplyDefaults.SnapBackDurationMs,
-                                        easing = TelegramDecelerateEasing,
+                                        easing = ReplyDecelerateEasing,
                                     ),
                                 ) { value, _ ->
                                     currentOffsetPx = value
@@ -456,7 +456,7 @@ internal fun SwipeToReplyRow(
                     translate(left = cx, top = cy)
                     scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
                 }) {
-                    drawTelegramReplyArrow(color = iconTint, cache = arrowCache)
+                    drawReplyArrow(color = iconTint, cache = arrowCache)
                 }
             }
         }
@@ -479,7 +479,7 @@ internal fun SwipeToReplyRow(
     }
 }
 
-private fun DrawScope.drawTelegramReplyArrow(
+private fun DrawScope.drawReplyArrow(
     color: Color,
     cache: ReplyArrowRenderCache,
 ) {

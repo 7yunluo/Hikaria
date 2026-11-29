@@ -89,10 +89,12 @@ import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
-import im.yunluo7.hikaria.ui.media.TelegramMediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
+import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -141,7 +143,7 @@ internal fun computeFittedImageSize(
 }
 
 /**
- * Computes symmetric pan limits `(maxPanX, maxPanY)` matching Telegram's `PhotoViewer.updateMinMax`.
+ * Computes symmetric pan limits `(maxPanX, maxPanY)` matching `PhotoViewer.updateMinMax` semantics.
  */
 internal fun computePanBounds(
     containerWidth: Float,
@@ -157,7 +159,7 @@ internal fun computePanBounds(
 
 /**
  * Locks vertical swipe-to-dismiss once vertical movement exceeds [thresholdPx] with a 2x vertical bias,
- * matching Telegram's `dy >= dp(30) && dy / 2 > dx`.
+ * matching `dy >= dp(30) && dy / 2 > dx`.
  */
 internal fun shouldLockVerticalDismissDrag(
     totalDx: Float,
@@ -679,10 +681,11 @@ private fun BaseMediaViewer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    val showSeconds = LocalShowMessageSeconds.current
                     val dims = if (currentItem.file.width != null && currentItem.file.height != null) {
                         "${currentItem.file.width} × ${currentItem.file.height}"
                     } else {
-                        currentItem.message.timestamp
+                        MessageFormatter.formatMessageTimestamp(currentItem.message, showSeconds)
                     }
                     Text(
                         text = dims,
@@ -1179,7 +1182,7 @@ private fun ZoomableGalleryImage(
                     },
             )
             if (isLoading) {
-                TelegramMediaLoadingSpinner(
+                MediaLoadingSpinner(
                     progress = downloadProgress,
                     size = 48.dp,
                 )

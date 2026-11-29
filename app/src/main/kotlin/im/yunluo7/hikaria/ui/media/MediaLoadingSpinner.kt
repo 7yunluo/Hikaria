@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun TelegramMediaLoadingSpinner(
+fun MediaLoadingSpinner(
     progress: Float? = null,
     size: Dp = 42.dp,
     strokeWidth: Dp = 2.5.dp,

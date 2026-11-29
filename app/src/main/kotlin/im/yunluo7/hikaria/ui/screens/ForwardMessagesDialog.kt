@@ -673,7 +673,7 @@ fun ForwardMessagesDialog(
                 }
             }
 
-            TelegramMessageContextMenu(
+            MessageContextMenu(
                 anchor = menuAnchor,
                 isGroup = true,
                 canSetMessageReaction = false,

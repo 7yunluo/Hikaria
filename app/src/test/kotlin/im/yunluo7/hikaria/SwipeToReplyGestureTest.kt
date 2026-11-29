@@ -17,7 +17,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class TelegramSwipeToReplyTest {
+class SwipeToReplyGestureTest {
 
     private fun fakeMsg(
         id: String = "msg-1",

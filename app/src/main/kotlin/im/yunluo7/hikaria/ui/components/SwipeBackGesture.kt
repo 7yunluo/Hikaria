@@ -35,7 +35,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-internal object TelegramSwipeBackDefaults {
+internal object SwipeBackDefaults {
     val LockSlopDp = 24.dp
     const val HorizontalBiasRatio = 3f
     const val DismissDistanceFraction = 1f / 3f
@@ -55,7 +55,7 @@ internal fun shouldLockSwipeBack(
     totalDx: Float,
     totalDy: Float,
     lockSlopPx: Float,
-): Boolean = totalDx >= lockSlopPx && totalDx > abs(totalDy) * TelegramSwipeBackDefaults.HorizontalBiasRatio
+): Boolean = totalDx >= lockSlopPx && totalDx > abs(totalDy) * SwipeBackDefaults.HorizontalBiasRatio
 
 internal fun shouldAbortSwipeBackBeforeLock(
     totalDx: Float,
@@ -76,7 +76,7 @@ internal fun shouldDismissSwipeBack(
 ): Boolean {
     if (containerWidthPx <= 0f) return false
     if (velocityXPxPerSec < -flingCancelVelocityPxPerSec) return false
-    if (offsetPx >= containerWidthPx * TelegramSwipeBackDefaults.DismissDistanceFraction) return true
+    if (offsetPx >= containerWidthPx * SwipeBackDefaults.DismissDistanceFraction) return true
     return velocityXPxPerSec >= flingDismissVelocityPxPerSec && abs(velocityXPxPerSec) >= abs(velocityYPxPerSec)
 }
 
@@ -96,24 +96,24 @@ internal fun computeSwipeBackFinishDurationMs(
     dismissing: Boolean,
 ): Int {
     if (containerWidthPx <= 0f) {
-        return if (dismissing) TelegramSwipeBackDefaults.DismissFullDurationMs else TelegramSwipeBackDefaults.CancelMinDurationMs
+        return if (dismissing) SwipeBackDefaults.DismissFullDurationMs else SwipeBackDefaults.CancelMinDurationMs
     }
     val clampedOffset = offsetPx.coerceIn(0f, containerWidthPx)
     return if (dismissing) {
         val ratio = (containerWidthPx - clampedOffset) / containerWidthPx
-        (TelegramSwipeBackDefaults.DismissFullDurationMs * ratio)
+        (SwipeBackDefaults.DismissFullDurationMs * ratio)
             .toInt()
-            .coerceIn(TelegramSwipeBackDefaults.DismissMinDurationMs, TelegramSwipeBackDefaults.DismissFullDurationMs)
+            .coerceIn(SwipeBackDefaults.DismissMinDurationMs, SwipeBackDefaults.DismissFullDurationMs)
     } else {
         val ratio = clampedOffset / containerWidthPx
-        (TelegramSwipeBackDefaults.CancelFullDurationMs * ratio)
+        (SwipeBackDefaults.CancelFullDurationMs * ratio)
             .toInt()
-            .coerceIn(TelegramSwipeBackDefaults.CancelMinDurationMs, TelegramSwipeBackDefaults.CancelFullDurationMs)
+            .coerceIn(SwipeBackDefaults.CancelMinDurationMs, SwipeBackDefaults.CancelFullDurationMs)
     }
 }
 
 @Stable
-class TelegramSwipeBackState {
+class SwipeBackState {
     var progress by mutableFloatStateOf(0f)
         internal set
     var isDragging by mutableStateOf(false)
@@ -132,22 +132,22 @@ class TelegramSwipeBackState {
 }
 
 @Composable
-fun rememberTelegramSwipeBackState(): TelegramSwipeBackState = remember { TelegramSwipeBackState() }
+fun rememberSwipeBackState(): SwipeBackState = remember { SwipeBackState() }
 
-fun Modifier.telegramSwipeBack(
-    state: TelegramSwipeBackState,
+fun Modifier.swipeBackGesture(
+    state: SwipeBackState,
     enabled: Boolean,
     onBeginSlide: () -> Unit = {},
     onDismissComplete: () -> Unit,
-): Modifier = telegramSwipeBack(
+): Modifier = swipeBackGesture(
     state = state,
     enabled = { enabled },
     onBeginSlide = onBeginSlide,
     onDismissComplete = onDismissComplete,
 )
 
-fun Modifier.telegramSwipeBack(
-    state: TelegramSwipeBackState,
+fun Modifier.swipeBackGesture(
+    state: SwipeBackState,
     enabled: () -> Boolean,
     onBeginSlide: () -> Unit = {},
     onDismissComplete: () -> Unit,
@@ -160,10 +160,10 @@ fun Modifier.telegramSwipeBack(
     val currentOnBeginSlide by rememberUpdatedState(onBeginSlide)
     val currentOnDismissComplete by rememberUpdatedState(onDismissComplete)
 
-    val lockSlopPx = with(density) { TelegramSwipeBackDefaults.LockSlopDp.toPx() }
+    val lockSlopPx = with(density) { SwipeBackDefaults.LockSlopDp.toPx() }
     val touchSlopPx = viewConfig.touchSlop
-    val flingDismissVelPx = with(density) { TelegramSwipeBackDefaults.FlingDismissVelocityDpPerSec.toPx() }
-    val flingCancelVelPx = with(density) { TelegramSwipeBackDefaults.FlingCancelVelocityDpPerSec.toPx() }
+    val flingDismissVelPx = with(density) { SwipeBackDefaults.FlingDismissVelocityDpPerSec.toPx() }
+    val flingCancelVelPx = with(density) { SwipeBackDefaults.FlingCancelVelocityDpPerSec.toPx() }
 
     pointerInput(state, lockSlopPx, touchSlopPx, flingDismissVelPx, flingCancelVelPx) {
         awaitEachGesture {
@@ -284,7 +284,7 @@ fun Modifier.telegramSwipeBack(
                                         initialValue = state.progress,
                                         targetValue = 1f,
                                         animationSpec = tween(
-                                            durationMillis = TelegramSwipeBackDefaults.DismissFullDurationMs,
+                                            durationMillis = SwipeBackDefaults.DismissFullDurationMs,
                                             easing = SwipeBackDecelerateEasing,
                                         ),
                                     ) { value, _ ->
@@ -318,12 +318,12 @@ internal fun computeOverlayParallaxProgress(
     return (effectiveOverlay * (1f - dismissProgress)).coerceIn(0f, 1f)
 }
 
-fun DrawScope.drawTelegramSwipeBackEdgeShadow(swipeProgress: Float) {
+fun DrawScope.drawSwipeBackEdgeShadow(swipeProgress: Float) {
     if (swipeProgress <= 0.001f || swipeProgress >= 0.999f) return
-    val shadowWidthPx = TelegramSwipeBackDefaults.EdgeShadowWidthDp.toPx()
+    val shadowWidthPx = SwipeBackDefaults.EdgeShadowWidthDp.toPx()
     val rightX = size.width * swipeProgress
     val leftX = rightX - shadowWidthPx
-    val alpha = TelegramSwipeBackDefaults.EdgeShadowMaxAlpha * (1f - swipeProgress).coerceIn(0f, 1f)
+    val alpha = SwipeBackDefaults.EdgeShadowMaxAlpha * (1f - swipeProgress).coerceIn(0f, 1f)
     if (alpha <= 0.001f) return
     drawRect(
         brush = Brush.horizontalGradient(

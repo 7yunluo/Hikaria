@@ -53,7 +53,7 @@ class ImageViewerGestureTest {
     }
 
     @Test
-    fun computePanBoundsMatchesTelegramUpdateMinMax() {
+    fun computePanBoundsMatchesExpectedMinMax() {
         // Fitted landscape image: 1080 x 600 inside 1080 x 2400 container
         val (maxX1, maxY1) = computePanBounds(1080f, 2400f, 1080f, 600f, scale = 1f)
         assertEquals(0f, maxX1, 0.01f)
@@ -71,7 +71,7 @@ class ImageViewerGestureTest {
     }
 
     @Test
-    fun verticalDismissLockAndAbortFollowTelegramThresholds() {
+    fun verticalDismissLockAndAbortFollowExpectedThresholds() {
         val threshold = 90f
         val touchSlop = 24f
 

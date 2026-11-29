@@ -14,7 +14,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class TelegramSwipeBackTest {
+class SwipeBackGestureTest {
 
     @Test
     fun shouldLockRequiresRightwardHorizontalBiasAndSlop() {
@@ -117,7 +117,7 @@ class TelegramSwipeBackTest {
     }
 
     @Test
-    fun finishDurationScalesAndClampsWithinTelegramBounds() {
+    fun finishDurationScalesAndClampsWithinExpectedBounds() {
         assertEquals(200, computeSwipeBackFinishDurationMs(0f, 1000f, dismissing = true))
         assertEquals(100, computeSwipeBackFinishDurationMs(500f, 1000f, dismissing = true))
         assertEquals(50, computeSwipeBackFinishDurationMs(950f, 1000f, dismissing = true))
