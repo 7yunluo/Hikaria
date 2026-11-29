@@ -1,0 +1,29 @@
+name: CI Test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  ci-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: Run shared, desktop & Android tests + Debug APK build
+        run: ./gradlew :shared:desktopTest :shared:testAndroidHostTest :desktopApp:test :androidApp:testDebugUnitTest :androidApp:assembleDebug --no-daemon --console=plain
+
+      - name: Verify desktop-only Gradle configuration
+        run: ./gradlew :shared:desktopTest :desktopApp:test -Phikaria.desktopOnly=true --no-daemon --console=plain

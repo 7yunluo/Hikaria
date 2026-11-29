@@ -1,0 +1,44 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: Verify JDK 25 patch version
+        run: java -version
+
+      - name: Run Android & shared host unit tests
+        run: ./gradlew :shared:testAndroidHostTest :androidApp:testDebugUnitTest --no-daemon --console=plain
+
+      - name: Assemble Debug & Release APKs
+        run: ./gradlew :androidApp:assembleDebug :androidApp:assembleRelease --no-daemon --console=plain
+
+      - name: Upload Android APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hikaria-Android-APKs
+          path: |
+            androidApp/build/outputs/apk/debug/*.apk
+            androidApp/build/outputs/apk/release/*.apk
+          if-no-files-found: error

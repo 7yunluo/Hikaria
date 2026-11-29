@@ -28,21 +28,21 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Run Kotlin unit tests
+      - name: Run shared & desktop unit tests
         shell: pwsh
-        run: .\gradlew.bat test --no-daemon --console=plain
+        run: .\gradlew.bat :shared:desktopTest :desktopApp:test -Phikaria.desktopOnly=true --no-daemon --console=plain
 
       - name: Run installer unit tests
         shell: pwsh
-        run: cargo test --manifest-path packaging/windows/installer/Cargo.toml
+        run: cargo test --manifest-path desktopApp/packaging/windows/installer/Cargo.toml
 
       - name: Build Hikaria Windows Setup (.exe)
         shell: pwsh
-        run: pwsh -File packaging/windows/build-installer.ps1
+        run: pwsh -File desktopApp/packaging/windows/build-installer.ps1
 
       - name: Upload Windows Setup artifact
         uses: actions/upload-artifact@v4
         with:
           name: Hikaria-Windows-Setup
-          path: build/distributions/Hikaria-*-Setup.exe
+          path: desktopApp/build/distributions/Hikaria-*-Setup.exe
           if-no-files-found: error

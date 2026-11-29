@@ -37,10 +37,10 @@ jobs:
         run: java -version
 
       - name: Build native macOS bridge dylib
-        run: bash native/macos/build-dylib.sh --arch ${{ matrix.arch }}
+        run: bash desktopApp/native/macos/build-dylib.sh --arch ${{ matrix.arch }}
 
-      - name: Run Kotlin unit tests
-        run: ./gradlew test --no-daemon --console=plain
+      - name: Run shared & desktop unit tests
+        run: ./gradlew :shared:desktopTest :desktopApp:test -Phikaria.desktopOnly=true --no-daemon --console=plain
 
       - name: Build Hikaria macOS DMG
         env:
@@ -48,13 +48,13 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: bash packaging/macos/build-dmg.sh --arch ${{ matrix.arch }}
+        run: bash desktopApp/packaging/macos/build-dmg.sh --arch ${{ matrix.arch }}
 
       - name: Audit macOS app bundle and dylib
         env:
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
-          APP_PATH="$(find build/compose/binaries -maxdepth 5 -type d -name 'Hikaria.app' | head -n 1)"
+          APP_PATH="$(find desktopApp/build/compose/binaries -maxdepth 5 -type d -name 'Hikaria.app' | head -n 1)"
           test -n "$APP_PATH"
           plutil -lint "$APP_PATH/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$APP_PATH/Contents/Info.plist"
@@ -66,7 +66,7 @@ jobs:
           if [[ -n "$MACOS_SIGN_IDENTITY" ]]; then
             codesign --verify --deep --strict --verbose=2 "$APP_PATH"
             spctl -a -t exec -vv "$APP_PATH" || true
-            DMG_FILE="$(find build/distributions -maxdepth 1 -name 'Hikaria-*-macos-*.dmg' | head -n 1)"
+            DMG_FILE="$(find desktopApp/build/distributions -maxdepth 1 -name 'Hikaria-*-macos-*.dmg' | head -n 1)"
             if [[ -n "$DMG_FILE" ]]; then
               xcrun stapler validate "$DMG_FILE" || true
             fi
@@ -76,5 +76,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Hikaria-macOS-${{ matrix.arch }}
-          path: build/distributions/Hikaria-*-macos-*.dmg
+          path: desktopApp/build/distributions/Hikaria-*-macos-*.dmg
           if-no-files-found: error
