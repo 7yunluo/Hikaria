@@ -3517,13 +3517,6 @@ fun ChatScreen(
                 initialCard = card,
                 store = store,
                 onDismiss = { activeForwardCard = null },
-                onPreviewImage = { items, index, isSticker ->
-                    if (isSticker) {
-                        stickerViewerState = items to index
-                    } else {
-                        galleryState = items to index
-                    }
-                },
             )
         }
 
@@ -4421,7 +4414,7 @@ private class ChatRowCallbacks(
 
 private class LayoutCoordsHolder(var coords: LayoutCoordinates? = null)
 
-private fun shouldRenderAsRecalledBubble(message: Message, antiRecallEnabled: Boolean): Boolean =
+internal fun shouldRenderAsRecalledBubble(message: Message, antiRecallEnabled: Boolean): Boolean =
     message.deleted && !message.system && antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message)
 
 @Composable
@@ -4515,7 +4508,7 @@ private fun ChatMessageListRow(
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun MessageRow(
+internal fun MessageRow(
     message: Message,
     originalReplyMessage: Message? = null,
     isGroup: Boolean,
@@ -5813,7 +5806,7 @@ private fun filterActiveMentions(draft: String, pendingMentions: List<AtMention>
         .filter { draft.contains(it.text) }
         .distinctBy { it.isAll to (it.userId ?: 0L) }
 
-private fun openExternalUrl(context: android.content.Context, rawUrl: String) {
+internal fun openExternalUrl(context: android.content.Context, rawUrl: String) {
     val clean = rawUrl.trim()
     if (clean.isEmpty()) return
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean))
@@ -6198,7 +6191,7 @@ private fun ChatUnreadAboveBannerOverlay(
     }
 }
 
-private object MessageDayLabelFormatter {
+internal object MessageDayLabelFormatter {
     private const val MILLIS_PER_DAY = 86_400_000L
     private val sameYearFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.getDefault())
     private val otherYearFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.getDefault())

@@ -167,6 +167,7 @@ internal fun TelegramMessageContextMenu(
     anchor: MessageMenuAnchor?,
     isGroup: Boolean,
     canSetMessageReaction: Boolean = true,
+    readOnlyMode: Boolean = false,
     recentReactionKeys: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onReact: (Message, ReactionChoice) -> Unit,
@@ -307,7 +308,7 @@ internal fun TelegramMessageContextMenu(
     val isPending = msg.isSelf && msg.id.startsWith("pending-") && !msg.deleted
     val canRecall = GroupManagementPolicy.canRecallMessage(isGroup, msg, selfRole, targetRole)
     val isSelf = msg.isSelf
-    val canReact = canShowAndroidMessageReactions(isGroup, msg, canSetMessageReaction)
+    val canReact = !readOnlyMode && canShowAndroidMessageReactions(isGroup, msg, canSetMessageReaction)
     LaunchedEffect(canReact) {
         if (!canReact) {
             reactionExpanded = false
@@ -584,14 +585,14 @@ internal fun TelegramMessageContextMenu(
                             .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                             .border(0.5.dp, MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.65f), menuShape),
                     ) {
-                        if (!msg.deleted) {
+                        if (!readOnlyMode && !msg.deleted) {
                             TelegramMenuRow(
                                 icon = MiuixIcons.Reply,
                                 label = "回复",
                                 onClick = { if (anchor != null) onReply(msg) },
                             )
                         }
-                        if (canRepeat) {
+                        if (!readOnlyMode && canRepeat) {
                             TelegramMenuCustomRow(
                                 label = "复读",
                                 onClick = { if (anchor != null) onRepeat(msg) },
@@ -630,25 +631,27 @@ internal fun TelegramMessageContextMenu(
                                 label = "转发",
                                 onClick = { if (anchor != null) onForward(msg) },
                             )
-                            TelegramMenuRow(
-                                icon = MiuixIcons.SelectAll,
-                                label = "多选",
-                                onClick = { if (anchor != null) onMultiSelect(msg) },
-                            )
-                            TelegramMenuRow(
-                                icon = MiuixIcons.Messages,
-                                label = "从此条标为未读",
-                                onClick = { if (anchor != null) onMarkUnreadFrom(msg) },
-                            )
+                            if (!readOnlyMode) {
+                                TelegramMenuRow(
+                                    icon = MiuixIcons.SelectAll,
+                                    label = "多选",
+                                    onClick = { if (anchor != null) onMultiSelect(msg) },
+                                )
+                                TelegramMenuRow(
+                                    icon = MiuixIcons.Messages,
+                                    label = "从此条标为未读",
+                                    onClick = { if (anchor != null) onMarkUnreadFrom(msg) },
+                                )
+                            }
                         }
-                        if (isGroup && msg.senderId > 0L) {
+                        if (!readOnlyMode && isGroup && msg.senderId > 0L) {
                             TelegramMenuRow(
                                 icon = MiuixIcons.Filter,
                                 label = "只看TA的发言",
                                 onClick = { if (anchor != null) onFilterBySender(msg) },
                             )
                         }
-                        if (onSetEssence != null && GroupManagementPolicy.canManageEssence(isGroup, msg, selfRole)) {
+                        if (!readOnlyMode && onSetEssence != null && GroupManagementPolicy.canManageEssence(isGroup, msg, selfRole)) {
                             when (resolveEssenceState(msg)) {
                                 MessageEssenceState.ESSENCE -> {
                                     TelegramMenuRow(
@@ -685,14 +688,14 @@ internal fun TelegramMessageContextMenu(
                                 onClick = { if (anchor != null) onViewCardSource(msg) },
                             )
                         }
-                        if (!msg.deleted && onFetchHistoryFrom != null && CloudHistoryPolicy.isValidCloudAnchorMessageId(msg.id)) {
+                        if (!readOnlyMode && !msg.deleted && onFetchHistoryFrom != null && CloudHistoryPolicy.isValidCloudAnchorMessageId(msg.id)) {
                             TelegramMenuRow(
                                 icon = MiuixIcons.Refresh,
                                 label = "补拉云端历史",
                                 onClick = { if (anchor != null) onFetchHistoryFrom(msg) },
                             )
                         }
-                        if (canRecall || isPending) {
+                        if (!readOnlyMode && (canRecall || isPending)) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
