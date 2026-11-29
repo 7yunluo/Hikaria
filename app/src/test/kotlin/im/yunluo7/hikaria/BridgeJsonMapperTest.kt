@@ -12,6 +12,7 @@ import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -1253,5 +1254,124 @@ class BridgeJsonMapperTest {
             ),
         )
         assertEquals("您", room.lastMessage.username)
+    }
+
+    @Test
+    fun parsesGroupProfileAndClampsProfileDialogWidth() {
+        val parsed = BridgeJsonMapper.parseGroupProfile(
+            JSONObject(
+                """
+                {
+                  "group_id": 123456789,
+                  "group_name": "琉光测试群",
+                  "group_remark": "null",
+                  "member_count": 42,
+                  "max_member_count": 500,
+                  "active_member_count": 18,
+                  "owner_id": 987654321,
+                  "grade": 5,
+                  "create_time": 1700000000,
+                  "shutup_time_whole": 2000000000,
+                  "shutup_time_me": 0
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertNotNull(parsed)
+        assertEquals(-123456789L, parsed!!.roomId)
+        assertEquals(123456789L, parsed.groupId)
+        assertEquals("琉光测试群", parsed.groupName)
+        assertEquals("", parsed.remark)
+        assertEquals("琉光测试群", parsed.primaryName)
+        assertEquals(42, parsed.memberCount)
+        assertEquals(500, parsed.maxMemberCount)
+        assertEquals(18, parsed.activeMemberCount)
+        assertEquals(987654321L, parsed.ownerId)
+        assertEquals(5, parsed.grade)
+        assertEquals(1_700_000_000_000L, parsed.createTime)
+        assertTrue(parsed.isWholeMuted(nowMs = 1_900_000_000_000L))
+        assertFalse(parsed.isSelfMuted(nowMs = 1_900_000_000_000L))
+
+        val withRemark = parsed.copy(remark = "工作群")
+        assertEquals("工作群", withRemark.primaryName)
+        assertNull(BridgeJsonMapper.parseGroupProfile(JSONObject("""{"group_id": 0, "group_name": "Invalid"}""")))
+
+        assertEquals(358, im.yunluo7.hikaria.ui.screens.resolveProfileDialogWidthDp(390))
+        assertEquals(490, im.yunluo7.hikaria.ui.screens.resolveProfileDialogWidthDp(600))
+        assertEquals(490, im.yunluo7.hikaria.ui.screens.resolveProfileDialogWidthDp(1000))
+    }
+
+    @Test
+    fun stripsAtMentionMetadataForPrivateChatsWhilePreservingGroupChats() {
+        val dmRoom = BridgeJsonMapper.parseRoom(
+            JSONObject(
+                """
+                {
+                  "roomId": 123456,
+                  "roomName": "好友",
+                  "unreadCount": 1,
+                  "at": true,
+                  "atMessageId": "m-reply-1",
+                  "lastMessage": {"content": "回复你的话", "username": "好友"}
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(MentionType.NONE, dmRoom.mention)
+        assertNull(dmRoom.atMessageId)
+
+        val dmMessage = BridgeJsonMapper.parseMessage(
+            JSONObject(
+                """
+                {
+                  "_id": "m-reply-1",
+                  "roomId": 123456,
+                  "senderId": 123456,
+                  "username": "好友",
+                  "content": "回复你",
+                  "at": true
+                }
+                """.trimIndent(),
+            ),
+            fallbackRoomId = 123456L,
+            selfUin = 999L,
+            serverBaseUrl = "http://127.0.0.1:6789",
+        )
+        assertEquals(MentionType.NONE, dmMessage.mention)
+
+        val dmNotify = BridgeJsonMapper.parseNotifyEvent(
+            JSONObject(
+                """
+                {
+                  "roomId": 123456,
+                  "name": "好友",
+                  "body": "回复你",
+                  "isAt": true,
+                  "msgId": "m-reply-1",
+                  "senderId": 123456
+                }
+                """.trimIndent(),
+            ),
+            serverBaseUrl = "http://127.0.0.1:6789",
+        )
+        assertNotNull(dmNotify)
+        assertEquals(MentionType.NONE, dmNotify!!.mention)
+
+        val groupRoom = BridgeJsonMapper.parseRoom(
+            JSONObject(
+                """
+                {
+                  "roomId": -987654,
+                  "roomName": "测试群",
+                  "unreadCount": 1,
+                  "at": true,
+                  "atMessageId": "m-group-1",
+                  "lastMessage": {"content": "@你", "username": "群友"}
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(MentionType.ME, groupRoom.mention)
+        assertEquals("m-group-1", groupRoom.atMessageId)
     }
 }

@@ -10,6 +10,7 @@ import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.GfsEntry
 import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.GroupProfile
 import im.yunluo7.hikaria.model.IgnoredChat
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.MentionType
@@ -56,9 +57,9 @@ object BridgeJsonMapper {
         } else {
             LastMessage()
         }
-        val mention = parseMentionValue(obj.opt("at"))
         val roomId = obj.optLong("roomId", 0L)
         val isGroup = roomId < 0L
+        val mention = if (isGroup) parseMentionValue(obj.opt("at")) else MentionType.NONE
         val priority = obj.optInt("priority", 3).coerceIn(1, 5)
         val rawNotifyMode = if (obj.has("notifyMode") && !obj.isNull("notifyMode")) obj.optInt("notifyMode") else null
         return Room(
@@ -70,7 +71,7 @@ object BridgeJsonMapper {
             notifyMode = RoomNotifyMode.fromCode(rawNotifyMode, isGroup = isGroup, fallbackPriority = priority),
             utime = obj.optLong("utime", 0L),
             mention = mention,
-            atMessageId = obj.optNullableString("atMessageId"),
+            atMessageId = if (isGroup) obj.optNullableString("atMessageId") else null,
             lastMessage = lastMsg,
             online = if (obj.has("online") && !obj.isNull("online")) obj.optTruthyBoolean("online", false) else null,
         )
@@ -154,7 +155,7 @@ object BridgeJsonMapper {
             buttonRows = parseButtonRows(obj.optJSONArray("button_rows")),
             isMarkdown = obj.optTruthyBoolean("markdown", false),
             roomName = obj.optNullableString("_roomName"),
-            mention = parseMentionValue(obj.opt("at")),
+            mention = if (roomId < 0L) parseMentionValue(obj.opt("at")) else MentionType.NONE,
         )
     }
 
@@ -179,7 +180,7 @@ object BridgeJsonMapper {
                 RoomNotifyMode.fromCode(it, isGroup = roomId < 0L, fallbackPriority = priority)
             },
             roomId = roomId,
-            mention = parseMentionValue(obj.opt("at")),
+            mention = if (roomId < 0L) parseMentionValue(obj.opt("at")) else MentionType.NONE,
             isSelfMsg = obj.optTruthyBoolean("isSelfMsg", false),
             title = dataObj?.optNullableString("title").orEmpty(),
             body = dataObj?.optNullableString("body").orEmpty(),
@@ -256,6 +257,27 @@ object BridgeJsonMapper {
             category = "群聊",
             isGroup = true,
             memberCount = obj.optInt("member_count", 0),
+        )
+    }
+
+    fun parseGroupProfile(obj: JSONObject): GroupProfile? {
+        val rawGid = kotlin.math.abs(obj.optLong("group_id", 0L))
+        if (rawGid <= 0L) return null
+        val groupName = cleanProfileField(obj.optCleanString("group_name"))
+        val remark = cleanProfileField(obj.optCleanString("group_remark"))
+        return GroupProfile(
+            roomId = -rawGid,
+            groupId = rawGid,
+            groupName = groupName,
+            remark = remark,
+            memberCount = obj.optInt("member_count", 0).coerceAtLeast(0),
+            maxMemberCount = obj.optInt("max_member_count", 0).coerceAtLeast(0),
+            activeMemberCount = obj.optInt("active_member_count", 0).coerceAtLeast(0),
+            ownerId = obj.optLong("owner_id", 0L).coerceAtLeast(0L),
+            grade = obj.optInt("grade", 0).coerceAtLeast(0),
+            createTime = normalizeEpochMillis(obj.optLong("create_time", 0L)),
+            shutupTimeWhole = normalizeEpochMillis(obj.optLong("shutup_time_whole", 0L)),
+            shutupTimeMe = normalizeEpochMillis(obj.optLong("shutup_time_me", 0L)),
         )
     }
 

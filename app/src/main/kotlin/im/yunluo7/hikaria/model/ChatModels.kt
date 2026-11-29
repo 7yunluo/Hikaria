@@ -118,6 +118,7 @@ data class Room(
     val isGroup: Boolean get() = roomId < 0
     val isPinned: Boolean get() = index > 0
     val avatarUrl: String get() = buildQqAvatarUrl(roomId)
+    val effectiveMention: MentionType get() = if (isGroup) mention else MentionType.NONE
     val effectiveNotifyMode: RoomNotifyMode get() = notifyMode.normalizeForRoom(isGroup)
     val isMuted: Boolean get() = effectiveNotifyMode.isMuted
     val isInGroupAssistant: Boolean get() = isGroup && effectiveNotifyMode.isInGroupAssistant
@@ -571,6 +572,36 @@ data class UserProfile(
         get() = buildQqAvatarUrl(userId, original = true)
 
     fun isMutedInGroup(nowMs: Long = System.currentTimeMillis()): Boolean = shutupTime > nowMs
+}
+
+@Immutable
+data class GroupProfile(
+    val roomId: Long,
+    val groupId: Long,
+    val groupName: String = "",
+    val remark: String = "",
+    val memberCount: Int = 0,
+    val maxMemberCount: Int = 0,
+    val activeMemberCount: Int = 0,
+    val ownerId: Long = 0L,
+    val grade: Int = 0,
+    val createTime: Long = 0L,
+    val shutupTimeWhole: Long = 0L,
+    val shutupTimeMe: Long = 0L,
+    val isLoading: Boolean = false,
+) {
+    val primaryName: String
+        get() = remark.ifBlank { groupName.ifBlank { groupId.toString() } }
+
+    val avatarUrl: String
+        get() = buildQqAvatarUrl(roomId, original = false)
+
+    val originalAvatarUrl: String
+        get() = buildQqAvatarUrl(roomId, original = true)
+
+    fun isWholeMuted(nowMs: Long = System.currentTimeMillis()): Boolean = shutupTimeWhole > nowMs
+
+    fun isSelfMuted(nowMs: Long = System.currentTimeMillis()): Boolean = shutupTimeMe > nowMs
 }
 
 enum class SenderBadgeKind {
