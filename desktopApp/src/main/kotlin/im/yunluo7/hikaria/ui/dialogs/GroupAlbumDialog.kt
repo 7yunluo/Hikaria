@@ -45,11 +45,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheCategory
+import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.model.GroupAlbum
 import im.yunluo7.hikaria.model.GroupAlbumPhoto
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
@@ -60,6 +62,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -73,6 +76,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlin.math.abs
 
 @Composable
@@ -192,10 +196,26 @@ fun GroupAlbumDialog(
             store.emitLocalToast("正在下载原图…")
             val bytesRes = withContext(Dispatchers.IO) {
                 runCatching {
-                    val req = Request.Builder().url(url).get().build()
-                    downloadClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                        resp.body?.bytes() ?: error("空响应")
+                    fun executeRequest(targetUrl: String): Response {
+                        val reqBuilder = Request.Builder()
+                            .url(targetUrl)
+                            .header("User-Agent", MediaCacheManager.BROWSER_USER_AGENT)
+                            .header("Accept", "image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8")
+                            .get()
+                        QqImageUrlPolicy.resolveImageReferer(targetUrl)?.let { referer ->
+                            reqBuilder.header("Referer", referer)
+                        }
+                        return downloadClient.newCall(reqBuilder.build()).execute()
+                    }
+                    val resp = try {
+                        executeRequest(url)
+                    } catch (sslErr: SSLException) {
+                        val fallbackUrl = QqImageUrlPolicy.toHttpFallbackOnSslError(url) ?: throw sslErr
+                        executeRequest(fallbackUrl)
+                    }
+                    resp.use { r ->
+                        if (!r.isSuccessful) error("HTTP ${r.code}")
+                        r.body?.bytes() ?: error("空响应")
                     }
                 }
             }
@@ -328,8 +348,9 @@ fun GroupAlbumDialog(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (album.coverUrl.isNotBlank()) {
+                                        val coverHash = album.coverUrl.hashCode().toUInt().toString(16)
                                         CachedMediaImage(
-                                            cacheKey = "album_cover_${roomId}_${album.id}",
+                                            cacheKey = "album_cover_${roomId}_${album.id}_$coverHash",
                                             roomId = roomId,
                                             messageId = album.id,
                                             category = MediaCacheCategory.PHOTOS,
@@ -492,15 +513,28 @@ fun GroupAlbumDialog(
                                             }
                                         },
                                 ) {
-                                    CachedMediaImage(
-                                        cacheKey = "album_photo_${roomId}_${activeAlbum.id}_${photo.id}",
-                                        roomId = roomId,
-                                        messageId = photo.id,
-                                        category = MediaCacheCategory.PHOTOS,
-                                        url = photo.previewUrl.ifBlank { photo.originalUrl },
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
+                                    val photoUrl = photo.previewUrl.ifBlank { photo.originalUrl }
+                                    if (photoUrl.isNotBlank()) {
+                                        val photoHash = photoUrl.hashCode().toUInt().toString(16)
+                                        CachedMediaImage(
+                                            cacheKey = "album_photo_${roomId}_${activeAlbum.id}_${photo.id}_$photoHash",
+                                            roomId = roomId,
+                                            messageId = photo.id,
+                                            category = MediaCacheCategory.PHOTOS,
+                                            url = photoUrl,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = MiuixIcons.Image,
+                                            contentDescription = null,
+                                            tint = liuli.onGlassSecondary.copy(alpha = 0.5f),
+                                            modifier = Modifier
+                                                .align(Alignment.Center)
+                                                .size(28.dp),
+                                        )
+                                    }
                                     if (photo.isVideo) {
                                         Box(
                                             modifier = Modifier

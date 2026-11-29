@@ -18,6 +18,7 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.LocalCacheStore
 import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.protocol.Ed25519Auth
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.service.BridgeKeepAliveWorker
 import im.yunluo7.hikaria.service.BridgeNotificationManager
 import im.yunluo7.hikaria.ui.media.CachedMediaImageFetcher
@@ -75,14 +76,19 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val req = chain.request()
-                val next = if (req.header("User-Agent") == null) {
-                    req.newBuilder()
-                        .header("User-Agent", MediaCacheManager.BROWSER_USER_AGENT)
-                        .build()
-                } else {
-                    req
+                val reqBuilder = req.newBuilder()
+                var modified = false
+                if (req.header("User-Agent") == null) {
+                    reqBuilder.header("User-Agent", MediaCacheManager.BROWSER_USER_AGENT)
+                    modified = true
                 }
-                chain.proceed(next)
+                if (req.header("Referer") == null) {
+                    QqImageUrlPolicy.resolveImageReferer(req.url.toString())?.let { referer ->
+                        reqBuilder.header("Referer", referer)
+                        modified = true
+                    }
+                }
+                chain.proceed(if (modified) reqBuilder.build() else req)
             }
             .build()
         return ImageLoader.Builder(context)

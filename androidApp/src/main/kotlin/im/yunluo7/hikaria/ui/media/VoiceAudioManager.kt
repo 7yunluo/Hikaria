@@ -43,6 +43,7 @@ import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.DecodedPcm
 import im.yunluo7.hikaria.protocol.MAX_VOICE_RECORD_MS
 import im.yunluo7.hikaria.protocol.MIN_VOICE_RECORD_MS
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.protocol.RecordedVoicePayload
 import im.yunluo7.hikaria.protocol.VOICE_SAMPLE_RATE
 import im.yunluo7.hikaria.protocol.VoiceAnalysisResult
@@ -59,6 +60,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.Proxy
@@ -67,6 +69,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLException
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -1159,12 +1162,28 @@ suspend fun saveImageUrlToGallery(
             fileBytes to detected
         } else {
             require(url.isNotBlank()) { "图片地址为空" }
-            val client = if (BridgeHealthClient.isLocalAddress(url)) localImageClient else defaultImageClient
-            val request = Request.Builder().url(url).get().build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("下载图片失败 (HTTP ${response.code})")
-                val bodyBytes = response.body?.bytes() ?: error("图片内容为空")
-                val mime = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            fun executeRequest(targetUrl: String): Response {
+                val client = if (BridgeHealthClient.isLocalAddress(targetUrl)) localImageClient else defaultImageClient
+                val requestBuilder = Request.Builder()
+                    .url(targetUrl)
+                    .header("User-Agent", MediaCacheManager.BROWSER_USER_AGENT)
+                    .header("Accept", "image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8")
+                    .get()
+                QqImageUrlPolicy.resolveImageReferer(targetUrl)?.let { referer ->
+                    requestBuilder.header("Referer", referer)
+                }
+                return client.newCall(requestBuilder.build()).execute()
+            }
+            val response = try {
+                executeRequest(url)
+            } catch (sslErr: SSLException) {
+                val fallbackUrl = QqImageUrlPolicy.toHttpFallbackOnSslError(url) ?: throw sslErr
+                executeRequest(fallbackUrl)
+            }
+            response.use { resp ->
+                if (!resp.isSuccessful) error("下载图片失败 (HTTP ${resp.code})")
+                val bodyBytes = resp.body?.bytes() ?: error("图片内容为空")
+                val mime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
                 bodyBytes to mime
             }
         }

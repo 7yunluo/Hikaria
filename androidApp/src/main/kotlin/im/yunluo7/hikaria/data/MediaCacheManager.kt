@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -34,6 +35,7 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlin.math.abs
 
 internal class SingleFlightDownloadCoordinator(
@@ -729,25 +731,38 @@ class MediaCacheManager(
         listeners: CopyOnWriteArrayList<(Float) -> Unit>,
     ): Result<File> = runCatching {
         val catDir = File(mediaRootDir, category.dirName).apply { mkdirs() }
-        val client = if (BridgeHealthClient.isLocalAddress(url)) localHttpClient else defaultHttpClient
         val isImageCategory = category == MediaCacheCategory.PHOTOS ||
             category == MediaCacheCategory.STICKERS ||
             category == MediaCacheCategory.AVATARS
-        val requestBuilder = Request.Builder()
-            .url(url)
-            .header("User-Agent", BROWSER_USER_AGENT)
-            .get()
-        if (isImageCategory) {
-            requestBuilder.header("Accept", IMAGE_ACCEPT_HEADER)
-        }
-        val request = requestBuilder.build()
 
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("下载失败 (HTTP ${response.code})")
+        fun executeRequest(targetUrl: String): Response {
+            val client = if (BridgeHealthClient.isLocalAddress(targetUrl)) localHttpClient else defaultHttpClient
+            val requestBuilder = Request.Builder()
+                .url(targetUrl)
+                .header("User-Agent", BROWSER_USER_AGENT)
+                .get()
+            if (isImageCategory) {
+                requestBuilder.header("Accept", IMAGE_ACCEPT_HEADER)
+                QqImageUrlPolicy.resolveImageReferer(targetUrl)?.let { referer ->
+                    requestBuilder.header("Referer", referer)
+                }
             }
-            val body = response.body ?: throw IOException("响应内容为空")
-            val headerMime = response.header("Content-Type")
+            return client.newCall(requestBuilder.build()).execute()
+        }
+
+        val response = try {
+            executeRequest(url)
+        } catch (sslErr: SSLException) {
+            val fallbackUrl = QqImageUrlPolicy.toHttpFallbackOnSslError(url) ?: throw sslErr
+            executeRequest(fallbackUrl)
+        }
+
+        response.use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("下载失败 (HTTP ${resp.code})")
+            }
+            val body = resp.body ?: throw IOException("响应内容为空")
+            val headerMime = resp.header("Content-Type")
                 ?.substringBefore(';')
                 ?.trim()
                 ?.lowercase()
@@ -1221,7 +1236,7 @@ class MediaCacheManager(
         const val MAX_SOURCE_URL_LENGTH = 4096
         const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-        private const val IMAGE_ACCEPT_HEADER = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+        private const val IMAGE_ACCEPT_HEADER = "image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8"
 
         fun isInlineDataUri(url: String): Boolean = url.startsWith("data:", ignoreCase = true)
 

@@ -47,6 +47,41 @@ object QqImageUrlPolicy {
 
     fun toOriginalUrl(url: String): String = rewriteSpec(url, ORIGINAL_SPEC)
 
+    fun resolveImageReferer(url: String): String? {
+        val clean = url.trim()
+        if (clean.isEmpty()) return null
+        val uri = runCatching { URI(clean) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.lowercase(Locale.US) ?: return null
+        val path = uri.rawPath.orEmpty().lowercase(Locale.US)
+        val isQzoneCdn = host == "group.store.qq.com" ||
+            host == "photo.store.qq.com" ||
+            host.endsWith(".photo.store.qq.com") ||
+            host == "photo.qzone.qq.com" ||
+            host.endsWith(".photo.qzone.qq.com") ||
+            (host.endsWith(".qpic.cn") &&
+                (path.startsWith("/psc") || path.startsWith("/psb") || path.startsWith("/mrms")))
+        return if (isQzoneCdn) "https://h5.qzone.qq.com/" else null
+    }
+
+    fun toHttpFallbackOnSslError(url: String): String? {
+        val clean = url.trim()
+        if (!clean.startsWith("https://", ignoreCase = true)) return null
+        val uri = runCatching { URI(clean) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase(Locale.US) ?: return null
+        val isQqPhotoHost = host == "photo.store.qq.com" ||
+            host.endsWith(".photo.store.qq.com") ||
+            host == "group.store.qq.com" ||
+            host == "photo.qzone.qq.com" ||
+            host.endsWith(".photo.qzone.qq.com") ||
+            host == "qpic.cn" ||
+            host.endsWith(".qpic.cn") ||
+            host == "gtimg.cn" ||
+            host.endsWith(".gtimg.cn")
+        return if (isQqPhotoHost) "http://" + clean.substring(8) else null
+    }
+
     private fun rewriteSpec(url: String, targetSpec: String): String {
         val clean = url.trim()
         if (clean.isEmpty()) return url

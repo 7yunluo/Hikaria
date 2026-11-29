@@ -6,6 +6,47 @@ DESKTOP_DIR="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 REPO_ROOT="$(cd -- "${DESKTOP_DIR}/.." && pwd)"
 
 cd "${REPO_ROOT}"
+
+java_major_version() {
+  local java_bin="$1"
+  local ver
+  ver="$("${java_bin}" -version 2>&1 | awk -F'"' '/version/ {print $2; exit}')"
+  echo "${ver%%.*}"
+}
+
+ensure_jdk_25() {
+  local current_java=""
+  if [[ -n "${JAVA_HOME:-}" && -x "${JAVA_HOME}/bin/java" ]]; then
+    current_java="${JAVA_HOME}/bin/java"
+  elif command -v java >/dev/null 2>&1; then
+    current_java="$(command -v java)"
+  fi
+
+  if [[ -n "${current_java}" ]]; then
+    local major
+    major="$(java_major_version "${current_java}")"
+    if [[ "${major}" =~ ^[0-9]+$ ]] && (( major >= 25 )); then
+      return 0
+    fi
+  fi
+
+  local candidate major
+  for candidate in /usr/lib/jvm/zulu-25 /usr/lib/jvm/java-25-* /usr/lib/jvm/*25*; do
+    [[ -x "${candidate}/bin/java" ]] || continue
+    major="$(java_major_version "${candidate}/bin/java")"
+    if [[ "${major}" =~ ^[0-9]+$ ]] && (( major >= 25 )); then
+      export JAVA_HOME="${candidate}"
+      export PATH="${JAVA_HOME}/bin:${PATH}"
+      echo "Using JDK ${major} from ${JAVA_HOME}"
+      return 0
+    fi
+  done
+
+  echo "Error: JDK 25+ is required for Hikaria builds, but no suitable JDK was found in JAVA_HOME, PATH, or /usr/lib/jvm." >&2
+  exit 1
+}
+
+ensure_jdk_25
 ./gradlew :desktopApp:createDistributable -Phikaria.desktopOnly=true --no-daemon
 
 APP_IMAGE_DIR="${DESKTOP_DIR}/build/compose/binaries/main/app/Hikaria"

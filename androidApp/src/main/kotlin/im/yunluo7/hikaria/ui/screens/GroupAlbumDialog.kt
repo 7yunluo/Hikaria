@@ -303,9 +303,10 @@ fun GroupAlbumDialog(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (album.coverUrl.isNotBlank()) {
+                                        val coverHash = album.coverUrl.hashCode().toUInt().toString(16)
                                         AsyncImage(
                                             model = CachedMediaImage(
-                                                cacheKey = "album_cover_${roomId}_${album.id}",
+                                                cacheKey = "album_cover_${roomId}_${album.id}_$coverHash",
                                                 roomId = roomId,
                                                 messageId = album.id,
                                                 category = MediaCacheCategory.PHOTOS,
@@ -433,18 +434,29 @@ fun GroupAlbumDialog(
                                         onLongClick = { actionPhoto = idx to photo },
                                     ),
                             ) {
-                                AsyncImage(
-                                    model = CachedMediaImage(
-                                        cacheKey = "album_photo_${roomId}_${activeAlbum.id}_${photo.id}",
-                                        roomId = roomId,
-                                        messageId = photo.id,
-                                        category = MediaCacheCategory.PHOTOS,
-                                        url = photo.previewUrl.ifBlank { photo.originalUrl },
-                                    ),
-                                    contentDescription = photo.name.ifBlank { "群相册照片" },
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                                val photoUrl = photo.previewUrl.ifBlank { photo.originalUrl }
+                                if (photoUrl.isNotBlank()) {
+                                    val photoHash = photoUrl.hashCode().toUInt().toString(16)
+                                    AsyncImage(
+                                        model = CachedMediaImage(
+                                            cacheKey = "album_photo_${roomId}_${activeAlbum.id}_${photo.id}_$photoHash",
+                                            roomId = roomId,
+                                            messageId = photo.id,
+                                            category = MediaCacheCategory.PHOTOS,
+                                            url = photoUrl,
+                                        ),
+                                        contentDescription = photo.name.ifBlank { "群相册照片" },
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Text(
+                                        text = "暂无图片",
+                                        fontSize = 11.sp,
+                                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                        modifier = Modifier.align(Alignment.Center),
+                                    )
+                                }
                                 if (photo.isVideo) {
                                     Box(
                                         modifier = Modifier

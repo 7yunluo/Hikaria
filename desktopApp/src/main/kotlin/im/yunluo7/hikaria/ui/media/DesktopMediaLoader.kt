@@ -140,14 +140,19 @@ object DesktopImageLoaderHolder {
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val req = chain.request()
-                val next = if (req.header("User-Agent") == null) {
-                    req.newBuilder()
-                        .header("User-Agent", MediaCacheManager.BROWSER_USER_AGENT)
-                        .build()
-                } else {
-                    req
+                val reqBuilder = req.newBuilder()
+                var modified = false
+                if (req.header("User-Agent") == null) {
+                    reqBuilder.header("User-Agent", MediaCacheManager.BROWSER_USER_AGENT)
+                    modified = true
                 }
-                chain.proceed(next)
+                if (req.header("Referer") == null) {
+                    QqImageUrlPolicy.resolveImageReferer(req.url.toString())?.let { referer ->
+                        reqBuilder.header("Referer", referer)
+                        modified = true
+                    }
+                }
+                chain.proceed(if (modified) reqBuilder.build() else req)
             }
             .build()
     }
