@@ -1,0 +1,464 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria
+
+import im.yunluo7.hikaria.ui.chat.computeDesktopExpandedReactionBounds
+import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.protocol.GroupRoleRank
+import im.yunluo7.hikaria.ui.chat.DesktopAvatarMenuAction
+import im.yunluo7.hikaria.ui.chat.canMentionMessageSender
+import im.yunluo7.hikaria.ui.chat.computeDesktopMenuPlacement
+import im.yunluo7.hikaria.ui.chat.resolveDesktopAvatarMenuActions
+import im.yunluo7.hikaria.ui.chat.resolveMentionTargetFromMessage
+import im.yunluo7.hikaria.ui.chat.shouldDismissMenuOnBackdropPress
+import im.yunluo7.hikaria.ui.components.buildGroupMuteMenuItems
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DesktopTelegramMessageMenuTest {
+
+    @Test
+    fun reactionAppearsAboveBubbleAndMenuAppearsAtCursor() {
+        val placement = computeDesktopMenuPlacement(
+            overlayWidth = 1000,
+            overlayHeight = 800,
+            bubbleLeft = 100,
+            bubbleTop = 260,
+            bubbleRight = 360,
+            cursorX = 240,
+            cursorY = 340,
+            reactionW = 280,
+            reactionH = 44,
+            menuW = 204,
+            menuH = 260,
+            isSelf = false,
+            sidePadPx = 10,
+            marginPx = 8,
+            gapPx = 8,
+        )
+
+        // Reaction bar is above the bubble, left-aligned for incoming messages
+        assertEquals(100, placement.reactionX)
+        assertEquals(260 - 8 - 44, placement.reactionY)
+        assertTrue(placement.reactionAbove)
+
+        // Menu opens directly at pointer coordinates
+        assertEquals(240, placement.menuX)
+        assertEquals(340, placement.menuY)
+        assertFalse(placement.menuAbove)
+    }
+
+    @Test
+    fun flipsMenuLeftAndUpNearEdgesAndAlignsSelfReactionToBubbleRight() {
+        val placement = computeDesktopMenuPlacement(
+            overlayWidth = 1000,
+            overlayHeight = 800,
+            bubbleLeft = 650,
+            bubbleTop = 480,
+            bubbleRight = 920,
+            cursorX = 910,
+            cursorY = 740,
+            reactionW = 280,
+            reactionH = 44,
+            menuW = 204,
+            menuH = 260,
+            isSelf = true,
+            sidePadPx = 10,
+            marginPx = 8,
+            gapPx = 8,
+        )
+
+        assertEquals(920 - 280, placement.reactionX)
+        assertEquals(480 - 8 - 44, placement.reactionY)
+        assertEquals(910 - 204, placement.menuX)
+        assertEquals(740 - 260, placement.menuY)
+        assertTrue(placement.menuAbove)
+    }
+
+    @Test
+    fun preventsOverlapWhenCursorIsClickedAboveTopOfShortBubble() {
+        val placement = computeDesktopMenuPlacement(
+            overlayWidth = 1000,
+            overlayHeight = 800,
+            bubbleLeft = 120,
+            bubbleTop = 100,
+            bubbleRight = 400,
+            cursorX = 200,
+            cursorY = 70,
+            reactionW = 280,
+            reactionH = 44,
+            menuW = 204,
+            menuH = 220,
+            isSelf = false,
+            sidePadPx = 10,
+            marginPx = 8,
+            gapPx = 8,
+        )
+
+        val reactionBottom = placement.reactionY + 44
+        assertTrue("Expected menuY (${placement.menuY}) below reactionBottom ($reactionBottom)", placement.menuY >= reactionBottom + 8)
+    }
+
+    @Test
+    fun deletedMessageWithZeroSizedReactionPlacesMenuDirectlyAtCursor() {
+        val placement = computeDesktopMenuPlacement(
+            overlayWidth = 1000,
+            overlayHeight = 800,
+            bubbleLeft = 120,
+            bubbleTop = 200,
+            bubbleRight = 320,
+            cursorX = 260,
+            cursorY = 230,
+            reactionW = 0,
+            reactionH = 0,
+            menuW = 204,
+            menuH = 110,
+            isSelf = false,
+            sidePadPx = 10,
+            marginPx = 8,
+            gapPx = 8,
+        )
+
+        assertEquals(260, placement.menuX)
+        assertEquals(230, placement.menuY)
+    }
+
+    @Test
+    fun backdropPressDismissesOnlyWhenAnchorPresentAndPressUnconsumed() {
+        assertTrue(shouldDismissMenuOnBackdropPress(hasAnchor = true, hasUnconsumedChange = true))
+        assertFalse(shouldDismissMenuOnBackdropPress(hasAnchor = true, hasUnconsumedChange = false))
+        assertFalse(shouldDismissMenuOnBackdropPress(hasAnchor = false, hasUnconsumedChange = true))
+        assertFalse(shouldDismissMenuOnBackdropPress(hasAnchor = false, hasUnconsumedChange = false))
+    }
+
+    @Test
+    fun expandedReactionPanelAlignsToBubbleSideAndClampsInsideSafeBounds() {
+        val selfBounds = computeDesktopExpandedReactionBounds(
+            overlayWidth = 1000,
+            overlayHeight = 800,
+            anchorReactionX = 640,
+            anchorReactionY = 580,
+            anchorReactionW = 280,
+            anchorReactionH = 44,
+            expandedW = 340,
+            expandedH = 316,
+            isSelf = true,
+            sidePadPx = 10,
+            marginPx = 8,
+        )
+        // Right edge aligns with anchorReactionX + anchorReactionW = 920 -> x = 580
+        assertEquals(580, selfBounds.x)
+        // Would overflow bottom (580 + 316 > 792), so flips upward to end at anchor bottom (624 - 316 = 308)
+        assertEquals(308, selfBounds.y)
+        assertEquals(340, selfBounds.width)
+        assertEquals(316, selfBounds.height)
+
+        val narrowBounds = computeDesktopExpandedReactionBounds(
+            overlayWidth = 300,
+            overlayHeight = 220,
+            anchorReactionX = 2,
+            anchorReactionY = 2,
+            anchorReactionW = 260,
+            anchorReactionH = 44,
+            expandedW = 340,
+            expandedH = 316,
+            isSelf = false,
+            sidePadPx = 10,
+            marginPx = 8,
+        )
+        assertEquals(10, narrowBounds.x)
+        assertEquals(8, narrowBounds.y)
+        assertEquals(280, narrowBounds.width)
+        assertEquals(204, narrowBounds.height)
+    }
+
+    @Test
+    fun canMentionMessageSenderOnlyAllowsNonSelfNonSystemNonAnonymousGroupMessages() {
+        val baseMsg = Message(
+            id = "m1",
+            roomId = -10001L,
+            senderId = 123456L,
+            username = "Alice",
+            content = "hello",
+            timestamp = "12:00",
+            time = 1000L,
+        )
+
+        assertTrue(canMentionMessageSender(isGroup = true, message = baseMsg))
+        assertTrue(canMentionMessageSender(isGroup = true, message = baseMsg.copy(deleted = true)))
+        assertFalse(canMentionMessageSender(isGroup = false, message = baseMsg))
+        assertFalse(canMentionMessageSender(isGroup = true, message = baseMsg.copy(isSelf = true)))
+        assertFalse(canMentionMessageSender(isGroup = true, message = baseMsg.copy(system = true)))
+        assertFalse(canMentionMessageSender(isGroup = true, message = baseMsg.copy(senderId = 0L)))
+        assertFalse(canMentionMessageSender(isGroup = true, message = baseMsg.copy(senderId = -1L)))
+        assertFalse(canMentionMessageSender(isGroup = true, message = baseMsg.copy(title = "匿名")))
+        assertFalse(canMentionMessageSender(isGroup = true, message = baseMsg.copy(title = " 匿名 ")))
+    }
+
+    @Test
+    fun resolveMentionTargetFromMessagePrefersGroupCardThenUsernameThenSenderId() {
+        val msg = Message(
+            id = "m2",
+            roomId = -10001L,
+            senderId = 987654L,
+            username = "  RawNick  ",
+            content = "hi",
+            timestamp = "12:01",
+            time = 1001L,
+        )
+        val groupMember = GroupMember(
+            userId = 987654L,
+            nickname = "RawNick",
+            card = "GroupCardName",
+        )
+
+        val fromMemberMap = resolveMentionTargetFromMessage(msg, mapOf(987654L to groupMember))
+        assertEquals(987654L, fromMemberMap.userId)
+        assertEquals("GroupCardName", fromMemberMap.displayName)
+
+        val fallbackUsername = resolveMentionTargetFromMessage(msg, emptyMap())
+        assertEquals(987654L, fallbackUsername.userId)
+        assertEquals("RawNick", fallbackUsername.displayName)
+
+        val fallbackSenderId = resolveMentionTargetFromMessage(msg.copy(username = "   "), emptyMap())
+        assertEquals(987654L, fallbackSenderId.userId)
+        assertEquals("987654", fallbackSenderId.displayName)
+    }
+
+    @Test
+    fun avatarMenuActionsForRegularMemberExcludeManagementItems() {
+        val actions = resolveDesktopAvatarMenuActions(
+            isGroup = true,
+            isSelf = false,
+            isAnonymous = false,
+            selectionMode = false,
+            avatarId = 20002L,
+            selfUin = 10001L,
+            selfRole = GroupRoleRank.MEMBER,
+            targetRole = GroupRoleRank.MEMBER,
+            isTargetMuted = false,
+        )
+
+        assertEquals(
+            listOf(
+                DesktopAvatarMenuAction.VIEW_PROFILE,
+                DesktopAvatarMenuAction.MENTION,
+                DesktopAvatarMenuAction.PRIVATE_CHAT,
+                DesktopAvatarMenuAction.POKE,
+                DesktopAvatarMenuAction.FILTER_BY_SENDER,
+                DesktopAvatarMenuAction.COPY_UIN,
+            ),
+            actions,
+        )
+    }
+
+    @Test
+    fun avatarMenuActionsRespectAdminHierarchyAndMuteState() {
+        val unmutedMemberActions = resolveDesktopAvatarMenuActions(
+            isGroup = true,
+            isSelf = false,
+            isAnonymous = false,
+            selectionMode = false,
+            avatarId = 20002L,
+            selfUin = 10001L,
+            selfRole = GroupRoleRank.ADMIN,
+            targetRole = GroupRoleRank.MEMBER,
+            isTargetMuted = false,
+        )
+        assertEquals(
+            listOf(
+                DesktopAvatarMenuAction.VIEW_PROFILE,
+                DesktopAvatarMenuAction.MENTION,
+                DesktopAvatarMenuAction.PRIVATE_CHAT,
+                DesktopAvatarMenuAction.POKE,
+                DesktopAvatarMenuAction.FILTER_BY_SENDER,
+                DesktopAvatarMenuAction.COPY_UIN,
+                DesktopAvatarMenuAction.MANAGE_MEMBER,
+                DesktopAvatarMenuAction.MUTE_SUBMENU,
+                DesktopAvatarMenuAction.KICK,
+            ),
+            unmutedMemberActions,
+        )
+
+        val mutedMemberActions = resolveDesktopAvatarMenuActions(
+            isGroup = true,
+            isSelf = false,
+            isAnonymous = false,
+            selectionMode = false,
+            avatarId = 20002L,
+            selfUin = 10001L,
+            selfRole = GroupRoleRank.ADMIN,
+            targetRole = GroupRoleRank.MEMBER,
+            isTargetMuted = true,
+        )
+        assertTrue(DesktopAvatarMenuAction.MUTE_SUBMENU in mutedMemberActions)
+        assertTrue(DesktopAvatarMenuAction.UNMUTE in mutedMemberActions)
+        assertTrue(DesktopAvatarMenuAction.MANAGE_MEMBER in mutedMemberActions)
+        assertTrue(DesktopAvatarMenuAction.KICK in mutedMemberActions)
+
+        val adminOnAdminActions = resolveDesktopAvatarMenuActions(
+            isGroup = true,
+            isSelf = false,
+            isAnonymous = false,
+            selectionMode = false,
+            avatarId = 30003L,
+            selfUin = 10001L,
+            selfRole = GroupRoleRank.ADMIN,
+            targetRole = GroupRoleRank.ADMIN,
+            isTargetMuted = false,
+        )
+        assertFalse(DesktopAvatarMenuAction.MANAGE_MEMBER in adminOnAdminActions)
+        assertFalse(DesktopAvatarMenuAction.MUTE_SUBMENU in adminOnAdminActions)
+        assertFalse(DesktopAvatarMenuAction.KICK in adminOnAdminActions)
+
+        val adminOnOwnerActions = resolveDesktopAvatarMenuActions(
+            isGroup = true,
+            isSelf = false,
+            isAnonymous = false,
+            selectionMode = false,
+            avatarId = 40004L,
+            selfUin = 10001L,
+            selfRole = GroupRoleRank.ADMIN,
+            targetRole = GroupRoleRank.OWNER,
+            isTargetMuted = false,
+        )
+        assertFalse(DesktopAvatarMenuAction.MANAGE_MEMBER in adminOnOwnerActions)
+    }
+
+    @Test
+    fun avatarMenuActionsSupportOwnerTargetAndSelfAvatarInGroup() {
+        val ownerOnAdmin = resolveDesktopAvatarMenuActions(
+            isGroup = true,
+            isSelf = false,
+            isAnonymous = false,
+            selectionMode = false,
+            avatarId = 20002L,
+            selfUin = 10001L,
+            selfRole = GroupRoleRank.OWNER,
+            targetRole = GroupRoleRank.ADMIN,
+            isTargetMuted = false,
+        )
+        assertTrue(DesktopAvatarMenuAction.MANAGE_MEMBER in ownerOnAdmin)
+        assertTrue(DesktopAvatarMenuAction.MUTE_SUBMENU in ownerOnAdmin)
+        assertTrue(DesktopAvatarMenuAction.KICK in ownerOnAdmin)
+
+        val ownerOnSelf = resolveDesktopAvatarMenuActions(
+            isGroup = true,
+            isSelf = true,
+            isAnonymous = false,
+            selectionMode = false,
+            avatarId = 10001L,
+            selfUin = 10001L,
+            selfRole = GroupRoleRank.OWNER,
+            targetRole = GroupRoleRank.OWNER,
+            isTargetMuted = false,
+        )
+        assertEquals(
+            listOf(
+                DesktopAvatarMenuAction.VIEW_PROFILE,
+                DesktopAvatarMenuAction.POKE,
+                DesktopAvatarMenuAction.FILTER_BY_SENDER,
+                DesktopAvatarMenuAction.COPY_UIN,
+                DesktopAvatarMenuAction.MANAGE_MEMBER,
+            ),
+            ownerOnSelf,
+        )
+    }
+
+    @Test
+    fun avatarMenuActionsForPrivateChatAndBlockedStates() {
+        val privateActions = resolveDesktopAvatarMenuActions(
+            isGroup = false,
+            isSelf = false,
+            isAnonymous = false,
+            selectionMode = false,
+            avatarId = 20002L,
+            selfUin = 10001L,
+            selfRole = GroupRoleRank.MEMBER,
+            targetRole = GroupRoleRank.MEMBER,
+            isTargetMuted = false,
+        )
+        assertEquals(
+            listOf(
+                DesktopAvatarMenuAction.VIEW_PROFILE,
+                DesktopAvatarMenuAction.POKE,
+                DesktopAvatarMenuAction.COPY_UIN,
+            ),
+            privateActions,
+        )
+
+        assertTrue(
+            resolveDesktopAvatarMenuActions(
+                isGroup = true,
+                isSelf = false,
+                isAnonymous = true,
+                selectionMode = false,
+                avatarId = 20002L,
+                selfUin = 10001L,
+                selfRole = GroupRoleRank.OWNER,
+                targetRole = GroupRoleRank.MEMBER,
+                isTargetMuted = false,
+            ).isEmpty(),
+        )
+        assertTrue(
+            resolveDesktopAvatarMenuActions(
+                isGroup = true,
+                isSelf = false,
+                isAnonymous = false,
+                selectionMode = true,
+                avatarId = 20002L,
+                selfUin = 10001L,
+                selfRole = GroupRoleRank.OWNER,
+                targetRole = GroupRoleRank.MEMBER,
+                isTargetMuted = false,
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun buildGroupMuteMenuItemsExposesPresetsCustomDurationAndUnmute() {
+        val recorded = mutableListOf<String>()
+
+        val unmutedTopItems = buildGroupMuteMenuItems(
+            isMuted = false,
+            dividerBefore = true,
+            onMuteDuration = { sec -> recorded += "mute:$sec" },
+            onCustomMute = { recorded += "custom" },
+            onUnmute = { recorded += "unmute" },
+        )
+        assertEquals(listOf("禁言…"), unmutedTopItems.map { it.label })
+        assertTrue(unmutedTopItems.first().dividerBefore)
+
+        val children = unmutedTopItems.first().children
+        val expectedLabels = GroupManagementPolicy.MUTE_PRESETS.map { it.label } +
+            listOf("自定义禁言时长…", "解除禁言")
+        assertEquals(expectedLabels, children.map { it.label })
+
+        children[1].onClick()
+        children[children.size - 2].onClick()
+        children[children.size - 1].onClick()
+        assertEquals(
+            listOf(
+                "mute:${GroupManagementPolicy.MUTE_PRESETS[1].durationSec}",
+                "custom",
+                "unmute",
+            ),
+            recorded,
+        )
+
+        val mutedTopItems = buildGroupMuteMenuItems(
+            isMuted = true,
+            dividerBefore = false,
+            onMuteDuration = { sec -> recorded += "mute:$sec" },
+            onCustomMute = { recorded += "custom" },
+            onUnmute = { recorded += "unmute" },
+        )
+        assertEquals(listOf("禁言…", "解除禁言"), mutedTopItems.map { it.label })
+        assertEquals(expectedLabels, mutedTopItems.first().children.map { it.label })
+    }
+}

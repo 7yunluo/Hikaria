@@ -1,0 +1,14 @@
+.gradle/
+build/
+.kotlin/
+.idea/
+*.iml
+*.log
+*.keystore
+*.jks
+*.key
+.DS_Store
+local.properties
+packaging/arch/pkg/
+packaging/arch/src/
+*.pkg.tar.*

@@ -1,0 +1,53 @@
+# Maintainer: 7yunluo
+pkgname=hikaria-desktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Hikaria 琉光桌面客户端 (Compose Multiplatform + Miuix)'
+arch=('x86_64')
+license=('GPL-3.0-or-later')
+options=('!strip' '!debug')
+depends=(
+  'glibc'
+  'zlib'
+  'alsa-lib'
+  'fontconfig'
+  'freetype2'
+  'libx11'
+  'libxext'
+  'libxi'
+  'libxrender'
+  'libxtst'
+)
+optdepends=(
+  'libnotify: 桌面通知支持 (notify-send)'
+  'xdg-utils: 使用系统默认文件管理器与浏览器 (xdg-open)'
+  'python-gobject: 原生 XDG Desktop Portal 文件选择器'
+  'ffmpeg: 语音消息播放支持 (ffplay)'
+  'mpv: 语音消息播放支持'
+)
+source=('hikaria.desktop' 'hikaria.png')
+sha256sums=('SKIP' 'SKIP')
+
+package() {
+  local app_dir="${HIKARIA_APP_IMAGE_DIR:-${startdir}/../../build/compose/binaries/main/app/Hikaria}"
+  if [[ ! -d "${app_dir}" || ! -x "${app_dir}/bin/Hikaria" ]]; then
+    echo "Error: Hikaria app-image not found at ${app_dir}. Run ./gradlew createDistributable first." >&2
+    return 1
+  fi
+
+  install -dm755 "${pkgdir}/opt/hikaria-desktop"
+  cp -a "${app_dir}/." "${pkgdir}/opt/hikaria-desktop/"
+
+  install -dm755 "${pkgdir}/usr/bin"
+  cat > "${pkgdir}/usr/bin/hikaria" << 'EOF'
+#!/usr/bin/env bash
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+export MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-131072}"
+exec /opt/hikaria-desktop/bin/Hikaria "$@"
+EOF
+  chmod 755 "${pkgdir}/usr/bin/hikaria"
+
+  install -Dm644 "${srcdir}/hikaria.desktop" "${pkgdir}/usr/share/applications/hikaria.desktop"
+  install -Dm644 "${srcdir}/hikaria.png" "${pkgdir}/usr/share/pixmaps/hikaria.png"
+  install -Dm644 "${srcdir}/hikaria.png" "${pkgdir}/usr/share/icons/hicolor/192x192/apps/hikaria.png"
+}

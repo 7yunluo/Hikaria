@@ -1,0 +1,7384 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.data
+
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import im.yunluo7.hikaria.model.AtMention
+import im.yunluo7.hikaria.model.BridgeConfig
+import im.yunluo7.hikaria.model.BridgeLoginForm
+import im.yunluo7.hikaria.model.BridgeNotifyEvent
+import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.model.ChatGroup
+import im.yunluo7.hikaria.model.ConnectionState
+import im.yunluo7.hikaria.model.ContactItem
+import im.yunluo7.hikaria.model.DeviceVerifyChallenge
+import im.yunluo7.hikaria.model.FileUploadProgress
+import im.yunluo7.hikaria.model.GfsEntry
+import im.yunluo7.hikaria.model.GroupAlbumPage
+import im.yunluo7.hikaria.model.GroupAlbumPhoto
+import im.yunluo7.hikaria.model.GroupAlbumPhotoPage
+import im.yunluo7.hikaria.model.GroupAnnouncement
+import im.yunluo7.hikaria.model.GroupAnnouncementDraft
+import im.yunluo7.hikaria.model.GroupAnnouncementPage
+import im.yunluo7.hikaria.model.GroupEssencePage
+import im.yunluo7.hikaria.model.GroupHonorBoard
+import im.yunluo7.hikaria.model.GroupHonorCategory
+import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.IgnoredChat
+import im.yunluo7.hikaria.model.LastMessage
+import im.yunluo7.hikaria.model.MentionType
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.model.MessageReaction
+import im.yunluo7.hikaria.model.MessageSearchCursor
+import im.yunluo7.hikaria.model.OnlineAccountInfo
+import im.yunluo7.hikaria.model.QqOnlineStatus
+import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.RoomNotifyMode
+import im.yunluo7.hikaria.model.SelfProfile
+import im.yunluo7.hikaria.model.SendStatus
+import im.yunluo7.hikaria.model.SliderCaptchaChallenge
+import im.yunluo7.hikaria.model.SmsVerifyChallenge
+import im.yunluo7.hikaria.model.StickerItem
+import im.yunluo7.hikaria.model.SystemRequest
+import im.yunluo7.hikaria.model.UserProfile
+import im.yunluo7.hikaria.model.UserProfileTarget
+import im.yunluo7.hikaria.model.buildQqAvatarUrl
+import im.yunluo7.hikaria.platform.DesktopImageProcessor
+import im.yunluo7.hikaria.platform.DesktopNotificationPolicy
+import im.yunluo7.hikaria.platform.DesktopPaths
+import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.platform.DesktopVideoEngine
+import im.yunluo7.hikaria.platform.DesktopVideoPosterManager
+import im.yunluo7.hikaria.protocol.BridgeCallbacks
+import im.yunluo7.hikaria.protocol.BridgeClient
+import im.yunluo7.hikaria.protocol.BridgeJsonMapper
+import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
+import im.yunluo7.hikaria.protocol.CloudHistoryPolicy
+import im.yunluo7.hikaria.protocol.DecodedMediaMeta
+import im.yunluo7.hikaria.protocol.Ed25519Auth
+import im.yunluo7.hikaria.protocol.GfsClient
+import im.yunluo7.hikaria.protocol.GroupAlbumClient
+import im.yunluo7.hikaria.protocol.GroupAnnouncementApiException
+import im.yunluo7.hikaria.protocol.GroupAnnouncementClient
+import im.yunluo7.hikaria.protocol.GroupEssenceClient
+import im.yunluo7.hikaria.protocol.GroupHonorClient
+import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.protocol.GroupWebApiException
+import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
+import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import im.yunluo7.hikaria.protocol.OutgoingVideoAction
+import im.yunluo7.hikaria.protocol.QqReactionCatalog
+import im.yunluo7.hikaria.protocol.ReactionChoice
+import im.yunluo7.hikaria.protocol.VoiceAnalysisResult
+import im.yunluo7.hikaria.protocol.VoiceMetadataCache
+import im.yunluo7.hikaria.protocol.VoicePlaybackSpeed
+import im.yunluo7.hikaria.ui.components.AvatarRefreshState
+import im.yunluo7.hikaria.ui.theme.ColorSource
+import im.yunluo7.hikaria.ui.theme.LeftNavMode
+import im.yunluo7.hikaria.ui.theme.LiuliColorRoles
+import im.yunluo7.hikaria.ui.theme.LiuliGlassSettings
+import im.yunluo7.hikaria.ui.theme.SenderNameColorMode
+import im.yunluo7.hikaria.ui.theme.ThemeMode
+import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.net.Proxy
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import javax.swing.SwingUtilities
+
+enum class AppTab(val label: String, val title: String) {
+    ROOMS("消息", "消息"),
+    CONTACTS("联系人", "联系人"),
+    SETTINGS("设置", "Hikaria 设置"),
+}
+
+@Stable
+@OptIn(ExperimentalCoroutinesApi::class)
+class AppStore(
+    private val prefs: DesktopPreferences? = null,
+    private val healthClient: BridgeHealthClient = BridgeHealthClient(),
+    private val paths: DesktopPaths? = null,
+    private val injectedCacheStore: LocalCacheStore? = null,
+    private val injectedMediaCache: MediaCacheManager? = null,
+    initialPrefsState: AppPreferencesState? = null,
+    private val notificationHook: DesktopNotificationHook? = null,
+    private val mainDispatcher: ((() -> Unit) -> Unit)? = null,
+) {
+    var prefsState by mutableStateOf(initialPrefsState ?: prefs?.load() ?: AppPreferencesState())
+        private set
+
+    var rooms by mutableStateOf<List<Room>>(emptyList())
+        private set
+
+    var chatGroups by mutableStateOf<List<ChatGroup>>(emptyList())
+        private set
+
+    var messagesByRoom by mutableStateOf<Map<Long, List<Message>>>(emptyMap())
+        private set
+
+    var contacts by mutableStateOf<List<ContactItem>>(emptyList())
+        private set
+
+    var selectedTab by mutableStateOf(AppTab.ROOMS)
+        private set
+
+    var selectedRoomId by mutableStateOf<Long?>(null)
+        private set
+
+    var selectedFilter by mutableStateOf("全部")
+        private set
+
+    var roomQuery by mutableStateOf("")
+        private set
+
+    var contactQuery by mutableStateOf("")
+        private set
+
+    var replyingTo by mutableStateOf<Message?>(null)
+        private set
+
+    var replyFocusSeq by mutableLongStateOf(0L)
+        private set
+
+    var connectionState by mutableStateOf<ConnectionState>(ConnectionState.Idle)
+        private set
+
+    var sessionState by mutableStateOf<BridgeSessionState>(BridgeSessionState.Disconnected)
+        private set
+
+    var lastKnownAccount by mutableStateOf<OnlineAccountInfo?>(null)
+        private set
+
+    var isInitialCacheLoading by mutableStateOf(false)
+        private set
+
+    val selfAccount: OnlineAccountInfo?
+        get() = (sessionState as? BridgeSessionState.Connected)?.account
+            ?: lastKnownAccount
+
+    var showLoginDialog by mutableStateOf(false)
+        private set
+
+    var loadingHistoryRoomId by mutableStateOf<Long?>(null)
+        private set
+
+    var fetchingCloudHistoryRoomIds by mutableStateOf<Set<Long>>(emptySet())
+        private set
+
+    var hasMoreHistoryByRoom by mutableStateOf<Map<Long, Boolean>>(emptyMap())
+        private set
+
+    var messageWindowsByRoom by mutableStateOf<Map<Long, RoomMessageWindow>>(emptyMap())
+        private set
+
+    var groupMembersByRoom by mutableStateOf<Map<Long, List<GroupMember>>>(emptyMap())
+        private set
+
+    var fileUploadProgress by mutableStateOf<FileUploadProgress?>(null)
+        private set
+
+    data class PendingVideoProgress(
+        val stageLabel: String,
+        val progress: Float? = null,
+    )
+
+    var pendingVideoProgress by mutableStateOf<Map<String, PendingVideoProgress>>(emptyMap())
+        private set
+
+    var remoteSearchResults by mutableStateOf<List<Message>?>(null)
+        private set
+
+    var isSearchingRemote by mutableStateOf(false)
+        private set
+
+    var remoteSearchHasMore by mutableStateOf(false)
+        private set
+
+    var globalSearchResults by mutableStateOf<List<Message>>(emptyList())
+        private set
+
+    var isGlobalSearching by mutableStateOf(false)
+        private set
+
+    var globalSearchHasMore by mutableStateOf(false)
+        private set
+
+    var globalSearchQuery by mutableStateOf("")
+        private set
+
+    var pendingJumpTarget by mutableStateOf<Pair<Long, String>?>(null)
+        private set
+
+    var appForegroundState by mutableStateOf(false)
+        private set
+
+    var roamingStamps by mutableStateOf<List<StickerItem>>(emptyList())
+        private set
+
+    var isLoadingStamps by mutableStateOf(false)
+        private set
+
+    var stickerSearchResults by mutableStateOf<List<StickerItem>>(emptyList())
+        private set
+
+    var isSearchingStickers by mutableStateOf(false)
+        private set
+
+    var localStickerIndex by mutableStateOf(LocalStickerIndex())
+        private set
+
+    var isImportingStickers by mutableStateOf(false)
+        private set
+
+    var selfProfile by mutableStateOf<SelfProfile?>(null)
+        private set
+
+    var isLoadingSelfProfile by mutableStateOf(false)
+        private set
+
+    var isUpdatingSelfProfile by mutableStateOf(false)
+        private set
+
+    var isUpdatingSelfAvatar by mutableStateOf(false)
+        private set
+
+    var qqOfflineReason by mutableStateOf<String?>(null)
+        private set
+
+    var isReLoggingInQq by mutableStateOf(false)
+        private set
+
+    var draftByRoom by mutableStateOf<Map<Long, String>>(emptyMap())
+        private set
+
+    var systemRequests by mutableStateOf<List<SystemRequest>>(emptyList())
+        private set
+
+    var isLoadingSystemRequests by mutableStateOf(false)
+        private set
+
+    var handlingSystemRequestFlags by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    var currentOnlineStatus by mutableStateOf(QqOnlineStatus.ONLINE)
+        private set
+
+    var roomEntryUnreadByRoom by mutableStateOf<Map<Long, Pair<Int, String?>>>(emptyMap())
+        private set
+
+    var pendingShare by mutableStateOf<PendingSharePayload?>(null)
+        private set
+
+    var ignoredChats by mutableStateOf<List<IgnoredChat>>(emptyList())
+        private set
+
+    var isLoadingIgnoredChats by mutableStateOf(false)
+        private set
+
+    var isSyncingNotificationSettings by mutableStateOf(false)
+        private set
+
+    var cacheRevision by mutableStateOf(0)
+        private set
+
+    var fileDownloadProgress by mutableStateOf<Map<String, Float>>(emptyMap())
+        private set
+
+    var storageUsage by mutableStateOf<StorageUsageSummary?>(null)
+        private set
+
+    var isCalculatingStorage by mutableStateOf(false)
+        private set
+
+    var isNetworkAvailable by mutableStateOf(true)
+        private set
+
+    var pendingOpenSystemRequests by mutableStateOf(false)
+        private set
+    var notificationNavSeq by mutableIntStateOf(0)
+        private set
+
+    val isBridgeConnected: Boolean
+        get() = bridgeClient.isConnected
+
+    val currentBridgeBaseUrl: String
+        get() = bridgeClient.currentBaseUrl.ifBlank {
+            prefsState.bridgeConfig.serverUrl.trim().trimEnd('/')
+        }
+
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val toastEvents = _toastEvents.asSharedFlow()
+
+    private sealed interface PendingOutgoingPayload {
+        data class Text(
+            val content: String,
+            val mentions: List<AtMention>,
+        ) : PendingOutgoingPayload
+
+        data class Image(
+            val mimeType: String,
+            val caption: String,
+            val mentions: List<AtMention>,
+            val pendingCacheKey: String? = null,
+            val localFilePath: String? = null,
+            val bytes: ByteArray? = null,
+            val asSticker: Boolean = false,
+        ) : PendingOutgoingPayload
+
+        data class Sticker(val stickerUrl: String) : PendingOutgoingPayload
+
+        data class Voice(
+            val mimeType: String,
+            val durationMs: Long,
+            val waveform: List<Int>,
+            val pendingCacheKey: String? = null,
+            val localFilePath: String? = null,
+            val bytes: ByteArray? = null,
+        ) : PendingOutgoingPayload
+
+        data class Video(
+            val fileName: String,
+            val mimeType: String,
+            val localFilePath: String,
+            val stagedTempFile: String? = null,
+            val pendingVideoCacheKey: String? = null,
+            val posterCacheKey: String? = null,
+            val durationMs: Long = 0L,
+            val width: Int = 0,
+            val height: Int = 0,
+            val sendOriginal: Boolean = false,
+            val caption: String = "",
+            val mentions: List<AtMention> = emptyList(),
+        ) : PendingOutgoingPayload
+
+        data class Repeat(val sourceMessage: Message) : PendingOutgoingPayload
+    }
+
+    private data class PendingImageFileTask(
+        val pendingId: String,
+        val file: File,
+        val initialMime: String,
+        val caption: String,
+        val mentions: List<AtMention>,
+        val replyMsg: Message?,
+        val cleanupFile: File?,
+        val sendOriginal: Boolean = false,
+    )
+
+    private val roomLoadedAtMs = HashMap<Long, Long>()
+    private val avatarRefreshedAtMs = ConcurrentHashMap<Long, Long>()
+    private val groupMembersRefreshedAtMs = ConcurrentHashMap<Long, Long>()
+    private val avatarRefreshSemaphore = Semaphore(4)
+    private val groupMembersLoadingRooms = mutableSetOf<Long>()
+    private val groupMemberCounts = mutableMapOf<Long, Int>()
+    private val pendingOutgoingMeta = mutableMapOf<String, PendingOutgoingPayload>()
+    private val fallbackRenewTimestamp = mutableMapOf<String, Long>()
+    private val deferredIncomingByRoom = mutableMapOf<Long, MutableList<Message>>()
+    private val liveTailCacheByRoom = mutableMapOf<Long, List<Message>>()
+
+    private data class PendingCloudHistoryFetch(
+        val requestedLimit: Int,
+        val mode: CloudHistoryFetchMode,
+        val anchorMessageId: String,
+        val timeoutJob: Job,
+    )
+
+    private data class PendingNotifyRecord(
+        val event: BridgeNotifyEvent,
+        val fallbackJob: Job,
+    )
+
+    private val pendingCloudHistoryByRoom = mutableMapOf<Long, PendingCloudHistoryFetch>()
+    private val pendingNotifyByRoom = mutableMapOf<Long, ArrayDeque<PendingNotifyRecord>>()
+    private var manuallyDisconnected = false
+    private var remoteSearchSessionToken = 0L
+    private var globalSearchSessionToken = 0L
+    private val pendingSessionToken = UUID.randomUUID().toString().replace("-", "").take(12)
+    private var nextMessageSeq = 1000
+    private var qrPollJob: Job? = null
+    private var hasReceivedLiveSnapshot = false
+    private val ioScope: CoroutineScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+    private val kvWriteDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val stickerWriteDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val outgoingImageSendDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    internal fun nextPendingMessageId(): String = "pending-$pendingSessionToken-${nextMessageSeq++}"
+    private val sharedStickerHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+    private val localStickerHttpClient: OkHttpClient by lazy {
+        sharedStickerHttpClient.newBuilder()
+            .proxy(Proxy.NO_PROXY)
+            .build()
+    }
+    @Volatile
+    private var latestRoomsSnapshot: List<Room> = emptyList()
+    @Volatile
+    private var latestDraftsSnapshot: Map<Long, String> = emptyMap()
+    private var roomsPersistJob: Job? = null
+    private var draftsPersistJob: Job? = null
+    private val cacheStore: LocalCacheStore? by lazy {
+        injectedCacheStore ?: paths?.let { LocalCacheStore(it.cacheDbFile) }
+    }
+    val mediaCache: MediaCacheManager? by lazy {
+        val instance = injectedMediaCache ?: if (paths != null && cacheStore != null) {
+            MediaCacheManager(paths.cacheDir, cacheStore!!)
+        } else {
+            null
+        }
+        instance?.also(::attachMediaCacheCallbacks)
+    }
+    val localStickerLibrary: LocalStickerLibrary? by lazy {
+        paths?.let { LocalStickerLibrary(it.stickersDir) }
+    }
+
+    init {
+        injectedMediaCache?.let(::attachMediaCacheCallbacks)
+        val initPrefs = prefsState
+        val store = cacheStore
+        if (store != null && Ed25519Auth.isValidPrivateKeyHex(initPrefs.bridgeConfig.privateKey)) {
+            isInitialCacheLoading = true
+            ioScope.launch {
+                val snapshot = runCatching { store.loadSnapshot() }.getOrNull()
+                onMain {
+                    isInitialCacheLoading = false
+                    if (snapshot != null) {
+                        if (!hasReceivedLiveSnapshot) {
+                            if (snapshot.rooms.isNotEmpty()) {
+                                rooms = snapshot.rooms
+                            }
+                            if (snapshot.chatGroups.isNotEmpty()) {
+                                chatGroups = snapshot.chatGroups
+                            }
+                            if (snapshot.contacts.isNotEmpty()) {
+                                contacts = snapshot.contacts
+                            }
+                            if (snapshot.messagesByRoom.isNotEmpty()) {
+                                val merged = messagesByRoom.toMutableMap()
+                                snapshot.messagesByRoom.forEach { (rid, msgs) ->
+                                    if (!merged.containsKey(rid)) merged[rid] = msgs
+                                }
+                                messagesByRoom = merged
+                            }
+                        }
+                        if (snapshot.drafts.isNotEmpty() && draftByRoom.isEmpty()) {
+                            draftByRoom = snapshot.drafts
+                        }
+                        if (snapshot.roamingStamps.isNotEmpty() && roamingStamps.isEmpty()) {
+                            roamingStamps = snapshot.roamingStamps
+                        }
+                    }
+                }
+            }
+        }
+        val mediaMgr = mediaCache
+        if (mediaMgr != null) {
+            val now = System.currentTimeMillis()
+            if (now - initPrefs.lastCacheCleanupMs >= CACHE_CLEANUP_INTERVAL_MS) {
+                val keepPeriod = initPrefs.keepMediaPeriod
+                val maxCache = initPrefs.maxCacheSize
+                ioScope.launch {
+                    mediaMgr.enforcePolicy(keepPeriod, maxCache, now)
+                    prefs?.saveLastCacheCleanupMs(now)
+                    onMain {
+                        prefsState = prefsState.copy(lastCacheCleanupMs = now)
+                    }
+                }
+            }
+        }
+        val stickerLib = localStickerLibrary
+        if (stickerLib != null) {
+            ioScope.launch(stickerWriteDispatcher) {
+                val loaded = stickerLib.loadIndex()
+                onMain {
+                    localStickerIndex = loaded
+                }
+            }
+        }
+    }
+
+    private val bridgeClient: BridgeClient by lazy {
+        BridgeClient(
+            object : BridgeCallbacks {
+                override fun onConnecting() = onMain {
+                    sessionState = BridgeSessionState.Connecting
+                    syncForegroundService()
+                }
+
+                override fun onAuthenticating(protocolVersion: String) = onMain {
+                    sessionState = BridgeSessionState.Authenticating(protocolVersion)
+                }
+
+                override fun onNeedSetup(savedForm: BridgeLoginForm) = onMain {
+                    stopQrPolling()
+                    isInitialCacheLoading = false
+                    sessionState = BridgeSessionState.NeedSetup(savedForm = savedForm)
+                    showLoginDialog = true
+                }
+
+                override fun onQrCodeReceived(dataUri: String) = onMain {
+                    isReLoggingInQq = false
+                    val current = currentSetupStateOrDefault()
+                    sessionState = current.copy(
+                        qrCodeBase64 = dataUri,
+                        sliderChallenge = null,
+                        deviceVerifyChallenge = null,
+                        smsChallenge = null,
+                        errorMessage = null,
+                        isSubmitting = false,
+                    )
+                    showLoginDialog = true
+                    startQrPolling(current.savedForm)
+                }
+
+                override fun onSliderCaptcha(url: String) = onMain {
+                    stopQrPolling()
+                    isReLoggingInQq = false
+                    val current = currentSetupStateOrDefault()
+                    sessionState = current.copy(
+                        sliderChallenge = SliderCaptchaChallenge(url),
+                        errorMessage = null,
+                        isSubmitting = false,
+                    )
+                    showLoginDialog = true
+                }
+
+                override fun onDeviceVerify(url: String, deviceJson: String) = onMain {
+                    stopQrPolling()
+                    isReLoggingInQq = false
+                    val current = currentSetupStateOrDefault()
+                    sessionState = current.copy(
+                        deviceVerifyChallenge = DeviceVerifyChallenge(url, deviceJson),
+                        errorMessage = null,
+                        isSubmitting = false,
+                    )
+                    showLoginDialog = true
+                }
+
+                override fun onSmsVerifyRequired(phone: String, url: String) = onMain {
+                    stopQrPolling()
+                    isReLoggingInQq = false
+                    val current = currentSetupStateOrDefault()
+                    sessionState = current.copy(
+                        smsChallenge = SmsVerifyChallenge(phone = phone, url = url),
+                        errorMessage = null,
+                        isSubmitting = false,
+                    )
+                    showLoginDialog = true
+                }
+
+                override fun onLoginError(message: String) = onMain {
+                    stopQrPolling()
+                    isReLoggingInQq = false
+                    val current = currentSetupStateOrDefault()
+                    sessionState = current.copy(
+                        errorMessage = message,
+                        isSubmitting = false,
+                    )
+                    showLoginDialog = true
+                    emitToast(message)
+                }
+
+                override fun onOnlineData(
+                    account: OnlineAccountInfo,
+                    bridgeVersion: String,
+                    protocolVersion: String,
+                    searchCursor: Boolean,
+                    historyCursor: Boolean,
+                ) = onMain {
+                    cachedCookiesByDomain.clear()
+                    stopQrPolling()
+                    isReLoggingInQq = false
+                    if (account.online) {
+                        qqOfflineReason = null
+                    }
+                    hasReceivedLiveSnapshot = true
+                    isInitialCacheLoading = false
+                    showLoginDialog = false
+                    sessionState = BridgeSessionState.Connected(
+                        account = account,
+                        bridgeVersion = bridgeVersion,
+                        protocolVersion = protocolVersion,
+                        searchCursor = searchCursor,
+                        historyCursor = historyCursor,
+                    )
+                    lastKnownAccount = account
+                    connectionState = ConnectionState.Reachable(0L, "已登录 ${account.nick} (${account.uin})")
+                    syncForegroundService()
+                    if (account.uin > 0L) {
+                        scheduleAvatarRefresh(listOf(account.uin))
+                    }
+                    refreshContactsFromBridge()
+                    refreshSystemRequests()
+                }
+
+                override fun onSetAllRooms(rooms: List<Room>) = onMain {
+                    hasReceivedLiveSnapshot = true
+                    isInitialCacheLoading = false
+                    val existingById = this@AppStore.rooms.associateBy { it.roomId }
+                    val enriched = rooms.map { r -> enrichRoomMemberCount(r, existingById[r.roomId]) }
+                    this@AppStore.rooms = enriched
+                    persistRooms(enriched)
+                    val topIds = buildList {
+                        selfAccount?.uin?.takeIf { it > 0L }?.let(::add)
+                        addAll(enriched.sortedByDescending { it.utime }.take(25).map { it.roomId })
+                    }
+                    scheduleAvatarRefresh(topIds)
+                }
+
+                override fun onUpdateRoom(room: Room, markRead: Boolean) = onMain {
+                    applyRoomUpdate(room, markRead)
+                }
+
+                override fun onSetAllChatGroups(groups: List<ChatGroup>) = onMain {
+                    hasReceivedLiveSnapshot = true
+                    chatGroups = groups
+                    persistChatGroups(groups)
+                }
+
+                override fun onAddMessage(roomId: Long, message: Message) = onMain {
+                    val curWin = windowStateFor(roomId)
+                    val existing = messagesByRoom[roomId].orEmpty()
+                    val deferred = deferredIncomingByRoom[roomId].orEmpty()
+                    val cachedTail = liveTailCacheByRoom[roomId].orEmpty()
+                    val isNewInWindow = existing.none { it.id == message.id }
+                    val isNewInDeferred = deferred.none { it.id == message.id }
+                    val isNewInTail = cachedTail.none { it.id == message.id }
+                    val isNew = if (curWin.hasMoreNewer) (isNewInDeferred && isNewInTail) else isNewInWindow
+
+                    if (curWin.hasMoreNewer) {
+                        if (isNewInDeferred && isNewInTail) {
+                            deferredIncomingByRoom.getOrPut(roomId) { mutableListOf() }.add(message)
+                            if (liveTailCacheByRoom.containsKey(roomId)) {
+                                liveTailCacheByRoom[roomId] = reconcileIncomingMessage(roomId, cachedTail, message)
+                            }
+                            if (!message.isSelf && !message.system && !message.deleted) {
+                                updateWindow(roomId) { it.copy(deferredIncomingCount = it.deferredIncomingCount + 1) }
+                            }
+                        }
+                        persistRoomMessages(roomId, listOf(message))
+                    } else if (isNewInWindow) {
+                        val nextList = trimLiveRoomMessages(roomId, reconcileIncomingMessage(roomId, existing, message))
+                        messagesByRoom = messagesByRoom + (roomId to nextList)
+                        val persisted = nextList.firstOrNull { it.id == message.id } ?: message
+                        persistRoomMessages(roomId, listOf(persisted))
+                    }
+
+                    if (isNew) {
+                        val roomIdx = rooms.indexOfFirst { it.roomId == roomId }
+                        if (roomIdx >= 0) {
+                            val currentRoom = rooms[roomIdx]
+                            if (message.time >= currentRoom.utime) {
+                                val preview = MessageFormatter.toPlainPreviewText(message.content, message.code, isMarkdown = message.isMarkdown)
+                                    .ifBlank {
+                                        val first = message.files.firstOrNull()
+                                        when {
+                                            first?.isImage == true -> "[图片]"
+                                            first?.isAudio == true -> "[语音]"
+                                            first != null -> "[文件] ${first.name.orEmpty()}".trim()
+                                            else -> ""
+                                        }
+                                    }
+                                val nextRoom = currentRoom.copy(
+                                    utime = maxOf(currentRoom.utime, message.time),
+                                    lastMessage = currentRoom.lastMessage.copy(
+                                        content = preview,
+                                        timestamp = message.timestamp.take(5).ifBlank { currentRoom.lastMessage.timestamp },
+                                        username = if (message.system) "" else MessageFormatter.localizeLastMessageUsername(message.username),
+                                        userId = message.senderId.takeIf { it != 0L },
+                                    ),
+                                )
+                                val updatedRooms = rooms.toMutableList().apply { set(roomIdx, nextRoom) }
+                                rooms = updatedRooms
+                                persistRooms(updatedRooms)
+                            }
+                        }
+                        val pendingNotify = consumePendingNotify(roomId)
+                        val effectiveMention = pendingNotify?.mention?.takeIf { it != MentionType.NONE } ?: message.mention
+                        val roomObj = rooms.firstOrNull { it.roomId == roomId }
+                        val effectivePriority = pendingNotify?.priority ?: roomObj?.priority
+                        val effectiveNotifyMode = pendingNotify?.notifyMode ?: roomObj?.effectiveNotifyMode
+                        val viewingSameRoom = appForegroundState && selectedRoomId == roomId
+                        notificationHook?.onIncomingMessage(
+                            room = roomObj,
+                            message = message,
+                            prefs = prefsState,
+                            isForegroundViewingRoom = viewingSameRoom,
+                            messageMention = effectiveMention,
+                            effectivePriority = effectivePriority,
+                            effectiveNotifyMode = effectiveNotifyMode,
+                            isAppForeground = appForegroundState,
+                            selfName = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                        )
+                    }
+                    if (appForegroundState && roomId == selectedRoomId && !curWin.hasMoreNewer && message.id.isNotBlank()) {
+                        bridgeClient.reportRead(message.id)
+                    }
+                }
+
+                override fun onSetMessages(roomId: Long, messages: List<Message>) = onMain {
+                    applySetMessages(roomId, messages)
+                }
+
+                override fun onDeleteMessage(messageId: String) = onMain {
+                    val touchedMessages = mutableListOf<Pair<Long, Message>>()
+                    var anyMapChanged = false
+                    val nextMap = LinkedHashMap<Long, List<Message>>(messagesByRoom.size)
+                    for ((rid, list) in messagesByRoom) {
+                        var changed = false
+                        var updatedMsg: Message? = null
+                        val next = list.map { msg ->
+                            if (msg.id == messageId && (!msg.deleted || msg.reactions.isNotEmpty())) {
+                                changed = true
+                                msg.copy(
+                                    deleted = true,
+                                    reactions = emptyList(),
+                                ).also { updatedMsg = it }
+                            } else {
+                                msg
+                            }
+                        }
+                        if (changed && updatedMsg != null) {
+                            anyMapChanged = true
+                            nextMap[rid] = next
+                            touchedMessages.add(rid to updatedMsg!!)
+                        } else {
+                            nextMap[rid] = list
+                        }
+                    }
+                    if (anyMapChanged) {
+                        messagesByRoom = nextMap
+                    }
+                    applyDeletedToBufferedMessages(deferredIncomingByRoom, messageId)
+                    applyDeletedToCachedTail(liveTailCacheByRoom, messageId)
+                    touchedMessages.forEach { (rid, msg) -> persistRoomMessages(rid, listOf(msg)) }
+                    notificationHook?.onRecalledMessage(messageId)
+                }
+
+                override fun onRenewMessage(roomId: Long, messageId: String, partialObj: JSONObject) = onMain {
+                    val baseUrl = bridgeClient.currentBaseUrl
+                    var newlyRecalled = false
+                    val current = messagesByRoom[roomId]
+                    if (current != null) {
+                        var changed = false
+                        var updatedMsg: Message? = null
+                        val updated = current.map { msg ->
+                            if (msg.id != messageId) {
+                                msg
+                            } else {
+                                val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
+                                if (merged != msg) {
+                                    changed = true
+                                    updatedMsg = merged
+                                    if (!msg.deleted && merged.deleted) newlyRecalled = true
+                                }
+                                merged
+                            }
+                        }
+                        if (changed && updatedMsg != null) {
+                            messagesByRoom = messagesByRoom + (roomId to updated)
+                            persistRoomMessages(roomId, listOf(updatedMsg!!))
+                        }
+                    }
+                    deferredIncomingByRoom[roomId]?.let { buf ->
+                        for (i in buf.indices) {
+                            if (buf[i].id == messageId) {
+                                val merged = BridgeJsonMapper.mergeRenewMessage(buf[i], partialObj, baseUrl)
+                                if (!buf[i].deleted && merged.deleted) newlyRecalled = true
+                                buf[i] = merged
+                            }
+                        }
+                    }
+                    liveTailCacheByRoom[roomId]?.let { tail ->
+                        liveTailCacheByRoom[roomId] = tail.map { msg ->
+                            if (msg.id != messageId) {
+                                msg
+                            } else {
+                                val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
+                                if (!msg.deleted && merged.deleted) newlyRecalled = true
+                                merged
+                            }
+                        }
+                    }
+                    if (newlyRecalled) {
+                        notificationHook?.onRecalledMessage(messageId)
+                    }
+                }
+
+                override fun onRenewMessageUrl(messageId: String, url: String) = onMain {
+                    val normalizedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(url, bridgeClient.currentBaseUrl)
+                    val targetRooms = messagesByRoom.entries
+                        .filter { (_, list) -> list.any { it.id == messageId && it.files.isNotEmpty() } }
+                        .map { it.key }
+                    targetRooms.forEach { rid ->
+                        applyRenewedUrlToMessage(rid, messageId, normalizedUrl)
+                    }
+                }
+
+                override fun onSyncRead(roomId: Long) = onMain {
+                    notificationHook?.onCancelRoomNotification(roomId)
+                    val existing = rooms.firstOrNull { it.roomId == roomId } ?: return@onMain
+                    if (existing.unreadCount == 0 && existing.mention == MentionType.NONE && existing.atMessageId == null) {
+                        return@onMain
+                    }
+                    val nextRooms = rooms.map { room ->
+                        if (room.roomId == roomId) {
+                            room.copy(unreadCount = 0, mention = MentionType.NONE, atMessageId = null)
+                        } else {
+                            room
+                        }
+                    }
+                    rooms = nextRooms
+                    persistRooms(nextRooms)
+                }
+
+                override fun onOnlineStateChanged(online: Boolean, offlineReason: String?) = onMain {
+                    val cur = sessionState
+                    val wasOffline = cur is BridgeSessionState.Connected && !cur.account.online
+                    if (cur is BridgeSessionState.Connected) {
+                        sessionState = cur.copy(account = cur.account.copy(online = online))
+                    }
+                    isReLoggingInQq = false
+                    if (online) {
+                        qqOfflineReason = null
+                        if (wasOffline) {
+                            emitToast("QQ 已重新上线")
+                        }
+                    } else {
+                        val cleanReason = offlineReason?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+                        if (cleanReason != null) {
+                            qqOfflineReason = cleanReason
+                            emitToast(cleanReason)
+                        }
+                    }
+                    syncForegroundService()
+                }
+
+                override fun onServerNotice(text: String, isError: Boolean) = onMain {
+                    if (shouldShowServerNotice(text, isError, prefsState.showFetchMessageToast)) {
+                        emitToast(text)
+                    }
+                }
+
+                override fun onSystemRequestReceived(request: SystemRequest) = onMain {
+                    systemRequests = listOf(request) + systemRequests.filterNot { it.flag == request.flag }
+                    notificationHook?.onSystemRequest(request, prefsState)
+                }
+
+                override fun onNotifyEvent(event: BridgeNotifyEvent) = onMain {
+                    enqueuePendingNotify(event)
+                }
+
+                override fun onNotifyMessage(title: String, message: String) = onMain {
+                    val resolvedTitle = title.ifBlank { "Hikaria 琉光" }
+                    notificationHook?.onServerAlert(resolvedTitle, message, prefsState)
+                }
+
+                override fun onReconnecting(attempt: Int) = onMain {
+                    if (sessionState !is BridgeSessionState.Connected && sessionState !is BridgeSessionState.AuthFailed) {
+                        sessionState = BridgeSessionState.Connecting
+                        syncForegroundService()
+                    }
+                }
+
+                override fun onAuthFailed(reason: String) = onMain {
+                    sessionState = BridgeSessionState.AuthFailed(reason)
+                    syncForegroundService()
+                    emitToast(reason)
+                }
+
+                override fun onConnectionError(reason: String) = onMain {
+                    if (sessionState !is BridgeSessionState.AuthFailed) {
+                        sessionState = BridgeSessionState.Error(reason)
+                        syncForegroundService()
+                    }
+                }
+
+                override fun onDisconnected() = onMain {
+                    cachedCookiesByDomain.clear()
+                    clearAllCloudHistoryFetches()
+                    roomLoadedAtMs.clear()
+                    selfProfile = null
+                    qqOfflineReason = null
+                    isReLoggingInQq = false
+                    if (sessionState !is BridgeSessionState.AuthFailed) {
+                        sessionState = BridgeSessionState.Disconnected
+                    }
+                    syncForegroundService()
+                }
+            },
+        ).apply {
+            messageSanitizer = { msg -> mediaCache?.sanitizeMessage(msg) ?: msg }
+        }
+    }
+
+    fun connectIfConfigured() {
+        if (manuallyDisconnected ||
+            bridgeClient.isConnected ||
+            sessionState is BridgeSessionState.Connecting ||
+            sessionState is BridgeSessionState.Authenticating
+        ) {
+            return
+        }
+        val cfg = prefsState.bridgeConfig
+        if (cfg.serverUrl.isNotBlank() && Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)) {
+            connectBridge()
+        }
+    }
+
+    fun syncRoomsAndHistory() {
+        val cfg = prefsState.bridgeConfig
+        if (cfg.privateKey.isBlank()) {
+            emitToast("请先配置 Bridge 连接信息")
+            return
+        }
+        if (!bridgeClient.isConnected) {
+            connectBridge()
+            emitToast("正在重连 Bridge 并同步会话…")
+            return
+        }
+        bridgeClient.fetch7DaysHistory()
+        refreshContactsFromBridge()
+        selectedRoomId?.let { loadInitialMessages(it) }
+        val roomIdsToRefresh = (
+            listOfNotNull(selectedRoomId) +
+                rooms.sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
+                    .take(15)
+                    .map { it.roomId }
+            ).distinct()
+        if (roomIdsToRefresh.isNotEmpty()) {
+            ioScope.launch {
+                val refreshed = mutableMapOf<Long, Room>()
+                for (rid in roomIdsToRefresh) {
+                    val fresh = bridgeClient.fetchRoom(rid)
+                    if (fresh != null && fresh.roomId != 0L) {
+                        refreshed[fresh.roomId] = fresh
+                    }
+                }
+                if (refreshed.isNotEmpty()) {
+                    onMain {
+                        val updatedRooms = rooms.map { existing ->
+                            val fresh = refreshed[existing.roomId] ?: return@map existing
+                            enrichRoomMemberCount(fresh, existing)
+                        }
+                        rooms = updatedRooms
+                        persistRooms(updatedRooms)
+                    }
+                }
+            }
+        }
+        emitToast("正在同步近期会话与历史消息…")
+    }
+
+    fun connectBridge() {
+        val cfg = prefsState.bridgeConfig
+        if (cfg.privateKey.isBlank()) {
+            emitToast("请先在设置中配置 Ed25519 私钥")
+            return
+        }
+        manuallyDisconnected = false
+        bridgeClient.connect(cfg.serverUrl, cfg.privateKey)
+        syncForegroundService()
+    }
+
+    fun disconnectBridge() {
+        manuallyDisconnected = true
+        cachedCookiesByDomain.clear()
+        stopQrPolling()
+        clearAllPendingNotifies()
+        clearAllCloudHistoryFetches()
+        bridgeClient.disconnect()
+        sessionState = BridgeSessionState.Disconnected
+        lastKnownAccount = null
+        selfProfile = null
+        qqOfflineReason = null
+        isReLoggingInQq = false
+        showLoginDialog = false
+        syncForegroundService()
+    }
+
+    private fun currentSetupStateOrDefault(): BridgeSessionState.NeedSetup {
+        val existing = sessionState as? BridgeSessionState.NeedSetup
+        if (existing != null) return existing
+        val knownUin = (lastKnownAccount?.uin ?: 0L).takeIf { it > 0L }?.toString().orEmpty()
+        return BridgeSessionState.NeedSetup(savedForm = BridgeLoginForm(username = knownUin))
+    }
+
+    fun reLoginQq() {
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，请先连接 Bridge")
+            return
+        }
+        if (isReLoggingInQq) return
+        isReLoggingInQq = true
+        bridgeClient.reLogin()
+        emitToast("正在尝试重新登录 QQ…")
+        ioScope.launch {
+            delay(15_000L)
+            onMain {
+                if (isReLoggingInQq) {
+                    isReLoggingInQq = false
+                }
+            }
+        }
+    }
+
+    fun openLoginDialog() {
+        if (sessionState is BridgeSessionState.NeedSetup) {
+            showLoginDialog = true
+        }
+    }
+
+    fun dismissLoginDialog() {
+        stopQrPolling()
+        showLoginDialog = false
+    }
+
+    fun submitBridgeLogin(form: BridgeLoginForm) {
+        if (form.username.trim().isEmpty()) {
+            emitToast("请输入 QQ 号")
+            return
+        }
+        stopQrPolling()
+        val current = sessionState as? BridgeSessionState.NeedSetup ?: BridgeSessionState.NeedSetup()
+        sessionState = current.copy(
+            savedForm = form,
+            sliderChallenge = null,
+            deviceVerifyChallenge = null,
+            smsChallenge = null,
+            errorMessage = null,
+            isSubmitting = true,
+        )
+        bridgeClient.submitLogin(form)
+    }
+
+    fun confirmQrScanned() {
+        val current = sessionState as? BridgeSessionState.NeedSetup ?: return
+        bridgeClient.submitLogin(current.savedForm)
+    }
+
+    fun submitSliderTicket(ticket: String) {
+        val clean = ticket.trim()
+        if (clean.isEmpty()) {
+            emitToast("滑块凭据为空")
+            return
+        }
+        val current = sessionState as? BridgeSessionState.NeedSetup
+        if (current != null) {
+            sessionState = current.copy(sliderChallenge = null, isSubmitting = true, errorMessage = null)
+        }
+        bridgeClient.submitSliderTicket(clean)
+    }
+
+    fun cancelSliderChallenge() {
+        val current = sessionState as? BridgeSessionState.NeedSetup ?: return
+        sessionState = current.copy(sliderChallenge = null, isSubmitting = false)
+    }
+
+    fun completeDeviceVerify() {
+        val current = sessionState as? BridgeSessionState.NeedSetup ?: return
+        sessionState = current.copy(deviceVerifyChallenge = null, isSubmitting = true, errorMessage = null)
+        bridgeClient.submitVerifyReLogin()
+    }
+
+    fun sendSmsCode() {
+        bridgeClient.requestSmsCode()
+    }
+
+    fun submitSmsCode(code: String) {
+        if (code.trim().isEmpty()) {
+            emitToast("请输入验证码")
+            return
+        }
+        val current = sessionState as? BridgeSessionState.NeedSetup
+        if (current != null) {
+            sessionState = current.copy(isSubmitting = true, errorMessage = null)
+        }
+        bridgeClient.submitSmsCode(code)
+    }
+
+    fun completeNtOrUrlVerify() {
+        val current = sessionState as? BridgeSessionState.NeedSetup ?: return
+        sessionState = current.copy(smsChallenge = null, isSubmitting = true, errorMessage = null)
+        bridgeClient.reLogin()
+    }
+
+    fun randomDevice(rawUin: String) {
+        val uin = rawUin.trim().toLongOrNull()
+        if (uin == null || uin <= 0L) {
+            emitToast("请先输入有效的 QQ 号")
+            return
+        }
+        bridgeClient.randomDevice(uin)
+        emitToast("已尝试重新生成设备信息")
+    }
+
+    private fun startQrPolling(form: BridgeLoginForm) {
+        qrPollJob?.cancel()
+        qrPollJob = ioScope.launch {
+            while (isActive) {
+                delay(5_000L)
+                onMain {
+                    val cur = sessionState
+                    if (cur is BridgeSessionState.NeedSetup && !cur.qrCodeBase64.isNullOrBlank() && bridgeClient.isConnected) {
+                        bridgeClient.submitLogin(form.copy(password = ""))
+                    } else {
+                        stopQrPolling()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopQrPolling() {
+        qrPollJob?.cancel()
+        qrPollJob = null
+    }
+
+    fun selectTab(tab: AppTab) {
+        selectedTab = tab
+    }
+
+    fun openRoom(roomId: Long) {
+        selectedRoomId = roomId
+        replyingTo = null
+        clearRemoteSearch()
+        if (pendingJumpTarget?.first != roomId) {
+            pendingJumpTarget = null
+        }
+        val hasJumpForThisRoom = pendingJumpTarget?.first == roomId
+        if (!hasJumpForThisRoom && windowStateFor(roomId).hasMoreNewer) {
+            val restoredTail = liveTailCacheByRoom.remove(roomId).orEmpty()
+            val deferred = deferredIncomingByRoom.remove(roomId).orEmpty()
+            if (restoredTail.isNotEmpty() || deferred.isNotEmpty()) {
+                val merged = MessageWindowReducer.sortAndDedupe(restoredTail + deferred)
+                messagesByRoom = messagesByRoom + (roomId to merged)
+            }
+            updateWindow(roomId) {
+                it.copy(
+                    hasMoreNewer = false,
+                    deferredIncomingCount = 0,
+                    isLoadingOlder = false,
+                    isLoadingNewer = false,
+                    olderLoadError = null,
+                    newerLoadError = null,
+                    generation = it.generation + 1L,
+                )
+            }
+        }
+        val priorUnread = rooms.firstOrNull { it.roomId == roomId }?.unreadCount ?: 0
+        if (priorUnread > 0) {
+            roomEntryUnreadByRoom = roomEntryUnreadByRoom + (roomId to (priorUnread to null))
+            if (bridgeClient.isConnected) {
+                ioScope.launch {
+                    val targetId = bridgeClient.resolveUnreadTargetMessageId(roomId, priorUnread)
+                    if (!targetId.isNullOrBlank()) {
+                        onMain {
+                            val currentEntry = roomEntryUnreadByRoom[roomId]
+                            if (currentEntry != null) {
+                                roomEntryUnreadByRoom = roomEntryUnreadByRoom + (roomId to (currentEntry.first to targetId))
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            roomEntryUnreadByRoom = roomEntryUnreadByRoom - roomId
+        }
+        notificationHook?.onCancelRoomNotification(roomId)
+        markRoomRead(roomId)
+        val localStore = cacheStore
+        if (localStore != null && messagesByRoom[roomId].isNullOrEmpty() && !hasJumpForThisRoom) {
+            ioScope.launch {
+                val cached = localStore.loadRecentMessages(roomId, 60)
+                if (cached.isNotEmpty()) {
+                    onMain {
+                        if (windowStateFor(roomId).hasMoreNewer || windowStateFor(roomId).isJumping) return@onMain
+                        val existing = messagesByRoom[roomId].orEmpty()
+                        if (existing.isEmpty()) {
+                            messagesByRoom = messagesByRoom + (roomId to cached)
+                        } else {
+                            messagesByRoom = messagesByRoom + (roomId to MessageWindowReducer.sortAndDedupe(cached + existing))
+                        }
+                    }
+                }
+            }
+        }
+        if (sessionState is BridgeSessionState.Connected) {
+            val loadedAt = roomLoadedAtMs[roomId]
+            val hasCachedMessages = !messagesByRoom[roomId].isNullOrEmpty()
+            val canSkipInitialFetch = !hasJumpForThisRoom &&
+                loadedAt != null &&
+                System.currentTimeMillis() - loadedAt < ROOM_REFETCH_SKIP_MS &&
+                hasCachedMessages &&
+                !windowStateFor(roomId).hasMoreNewer &&
+                bridgeClient.isConnected
+            if (canSkipInitialFetch && appForegroundState) {
+                messagesByRoom[roomId]
+                    ?.lastOrNull { !it.id.startsWith("pending-") && it.id.isNotBlank() }
+                    ?.let { last -> bridgeClient.reportRead(last.id) }
+            }
+            val shouldFetchInitialNow = !canSkipInitialFetch && !hasJumpForThisRoom && !hasCachedMessages
+            if (shouldFetchInitialNow) {
+                loadInitialMessages(roomId)
+            }
+            ioScope.launch {
+                delay(300L)
+                onMain {
+                    if (selectedRoomId != roomId) return@onMain
+                    if (!canSkipInitialFetch && !hasJumpForThisRoom && !shouldFetchInitialNow) {
+                        loadInitialMessages(roomId)
+                    } else {
+                        loadGroupMetaAfterOpen(roomId)
+                    }
+                    refreshRoomProfilesOnOpen(roomId)
+                }
+            }
+        }
+    }
+
+    private fun loadGroupMetaAfterOpen(roomId: Long) {
+        if (roomId >= 0L || selectedRoomId != roomId) return
+        if (sessionState !is BridgeSessionState.Connected) return
+        loadGroupMembersIfNeeded(roomId)
+        val curRoom = rooms.firstOrNull { it.roomId == roomId }
+        if (curRoom != null && curRoom.memberCount <= 0) {
+            ioScope.launch {
+                val count = bridgeClient.fetchGroupMemberCount(-roomId)
+                if (count != null && count > 0) {
+                    onMain { applyGroupMemberCounts(mapOf(roomId to count)) }
+                }
+            }
+        }
+    }
+
+    fun openRoomFromNotification(roomId: Long) {
+        if (roomId == 0L) return
+        selectedTab = AppTab.ROOMS
+        notificationNavSeq += 1
+        openRoom(roomId)
+    }
+
+    fun openSystemRequestsFromNotification() {
+        closeRoom()
+        selectedTab = AppTab.CONTACTS
+        pendingOpenSystemRequests = true
+        notificationNavSeq += 1
+        refreshSystemRequests()
+    }
+
+    fun consumePendingOpenSystemRequests(): Boolean {
+        if (!pendingOpenSystemRequests) return false
+        pendingOpenSystemRequests = false
+        return true
+    }
+
+    fun setAppInForeground(foreground: Boolean) {
+        appForegroundState = foreground
+        if (foreground) {
+            selectedRoomId?.let { id ->
+                notificationHook?.onCancelRoomNotification(id)
+                markRoomRead(id)
+                if (!windowStateFor(id).hasMoreNewer && bridgeClient.isConnected) {
+                    messagesByRoom[id]?.lastOrNull { !it.id.startsWith("pending-") && it.id.isNotBlank() }?.let { last ->
+                        bridgeClient.reportRead(last.id)
+                    }
+                }
+            }
+            connectIfConfigured()
+            syncForegroundService()
+        }
+    }
+
+    fun closeRoom() {
+        selectedRoomId = null
+        replyingTo = null
+        clearRemoteSearch()
+    }
+
+    fun openRoomAndJumpToMessage(
+        roomId: Long,
+        messageId: String,
+        roomNameHint: String? = null,
+    ) {
+        if (roomId == 0L || messageId.isBlank()) return
+        if (rooms.none { it.roomId == roomId }) {
+            val resolvedName = roomNameHint?.takeIf { it.isNotBlank() }
+                ?: contacts.firstOrNull { it.id == roomId }?.name?.takeIf { it.isNotBlank() }
+                ?: if (roomId < 0L) "群聊 ${kotlin.math.abs(roomId)}" else "QQ $roomId"
+            val created = Room(
+                roomId = roomId,
+                roomName = resolvedName,
+                utime = System.currentTimeMillis(),
+            )
+            rooms = rooms + created
+        }
+        pendingJumpTarget = roomId to messageId
+        selectedTab = AppTab.ROOMS
+        openRoom(roomId)
+    }
+
+    fun consumePendingJumpTarget(roomId: Long): String? {
+        val target = pendingJumpTarget ?: return null
+        if (target.first != roomId) return null
+        pendingJumpTarget = null
+        return target.second
+    }
+
+    fun openContact(contact: ContactItem) {
+        if (rooms.none { it.roomId == contact.id }) {
+            val created = Room(
+                roomId = contact.id,
+                roomName = contact.name,
+                utime = System.currentTimeMillis(),
+                memberCount = contact.memberCount,
+                online = contact.online,
+                lastMessage = LastMessage(content = "开始新的会话", timestamp = "刚刚"),
+            )
+            rooms = listOf(created) + rooms
+            if (sessionState is BridgeSessionState.Connected) {
+                bridgeClient.addRoom(created)
+            }
+        }
+        selectedTab = AppTab.ROOMS
+        openRoom(contact.id)
+    }
+
+    fun openPrivateChat(userId: Long, fallbackName: String = "") {
+        if (userId <= 0L) return
+        if (rooms.none { it.roomId == userId }) {
+            val contact = contacts.firstOrNull { !it.isGroup && it.id == userId }
+            val resolvedName = contact?.name?.takeIf { it.isNotBlank() }
+                ?: fallbackName.trim().ifBlank { userId.toString() }
+            val created = Room(
+                roomId = userId,
+                roomName = resolvedName,
+                utime = System.currentTimeMillis(),
+                online = contact?.online,
+                lastMessage = LastMessage(content = "开始新的会话", timestamp = "刚刚"),
+            )
+            rooms = listOf(created) + rooms
+            persistRooms(rooms)
+            if (sessionState is BridgeSessionState.Connected) {
+                bridgeClient.addRoom(created)
+            }
+        }
+        selectedTab = AppTab.ROOMS
+        openRoom(userId)
+    }
+
+    fun selectFilter(filter: String) {
+        selectedFilter = filter
+    }
+
+    fun updateRoomQuery(query: String) {
+        roomQuery = query
+    }
+
+    fun updateContactQuery(query: String) {
+        contactQuery = query
+    }
+
+    fun startReply(message: Message?) {
+        replyingTo = message
+        if (message != null) {
+            replyFocusSeq += 1L
+        }
+    }
+
+    fun draftFor(roomId: Long): String = draftByRoom[roomId].orEmpty()
+
+    fun updateDraft(roomId: Long, text: String) {
+        val next = if (text.isEmpty()) {
+            draftByRoom - roomId
+        } else {
+            draftByRoom + (roomId to text)
+        }
+        draftByRoom = next
+        persistDrafts(next)
+    }
+
+    suspend fun resolveUnreadTargetMessageId(roomId: Long, unreadCount: Int): String? {
+        if (!bridgeClient.isConnected || unreadCount <= 0) return null
+        return bridgeClient.resolveUnreadTargetMessageId(roomId, unreadCount)
+    }
+
+    fun windowStateFor(roomId: Long): RoomMessageWindow =
+        messageWindowsByRoom[roomId] ?: RoomMessageWindow(hasMoreOlder = true)
+
+    private fun updateWindow(roomId: Long, transform: (RoomMessageWindow) -> RoomMessageWindow) {
+        val current = messageWindowsByRoom[roomId] ?: RoomMessageWindow(hasMoreOlder = true)
+        val next = transform(current)
+        messageWindowsByRoom = messageWindowsByRoom + (roomId to next)
+        hasMoreHistoryByRoom = hasMoreHistoryByRoom + (roomId to next.hasMoreOlder)
+        if (next.isLoadingOlder || next.isLoadingNewer || next.isInitialLoading) {
+            loadingHistoryRoomId = roomId
+        } else if (loadingHistoryRoomId == roomId) {
+            loadingHistoryRoomId = null
+        }
+    }
+
+    private fun applyDeletedToBufferedMessages(
+        buffers: MutableMap<Long, MutableList<Message>>,
+        messageId: String,
+    ) {
+        buffers.values.forEach { buf ->
+            for (i in buf.indices) {
+                val msg = buf[i]
+                if (msg.id == messageId) {
+                    buf[i] = msg.copy(
+                        deleted = true,
+                        reactions = emptyList(),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyDeletedToCachedTail(
+        cache: MutableMap<Long, List<Message>>,
+        messageId: String,
+    ) {
+        for ((rid, list) in cache.entries.toList()) {
+            var changed = false
+            val updated = list.map { msg ->
+                if (msg.id == messageId) {
+                    changed = true
+                    msg.copy(
+                        deleted = true,
+                        reactions = emptyList(),
+                    )
+                } else {
+                    msg
+                }
+            }
+            if (changed) cache[rid] = updated
+        }
+    }
+
+    private fun reattachToLiveTailForOutgoing(roomId: Long) {
+        val win = windowStateFor(roomId)
+        if (!win.hasMoreNewer) return
+        val cachedTail = liveTailCacheByRoom.remove(roomId).orEmpty()
+        val deferred = deferredIncomingByRoom.remove(roomId).orEmpty()
+        val restored = MessageWindowReducer.sortAndDedupe(cachedTail + deferred)
+        if (restored.isNotEmpty()) {
+            messagesByRoom = messagesByRoom + (roomId to restored)
+        }
+        updateWindow(roomId) {
+            it.copy(
+                hasMoreNewer = false,
+                deferredIncomingCount = 0,
+                isLoadingOlder = false,
+                isLoadingNewer = false,
+                olderLoadError = null,
+                newerLoadError = null,
+                generation = it.generation + 1L,
+            )
+        }
+        if (restored.isEmpty() && bridgeClient.isConnected) {
+            loadInitialMessages(roomId)
+        }
+    }
+
+    suspend fun loadMessagesAround(roomId: Long, messageId: String): Boolean {
+        val initialList = messagesByRoom[roomId].orEmpty()
+        if (initialList.any { it.id == messageId }) return true
+
+        val reqGenDeferred = CompletableDeferred<Long>()
+        onMain {
+            val nextGen = windowStateFor(roomId).generation + 1L
+            updateWindow(roomId) { it.copy(isJumping = true, generation = nextGen) }
+            reqGenDeferred.complete(nextGen)
+        }
+        val reqGen = reqGenDeferred.await()
+
+        val online = bridgeClient.isConnected
+        val aroundResult: Result<List<Message>> = if (online) {
+            bridgeClient.fetchMessagesAround(
+                roomId = roomId,
+                messageId = messageId,
+                before = MessageWindowReducer.JUMP_AROUND_BEFORE,
+                after = MessageWindowReducer.JUMP_AROUND_AFTER,
+            )
+        } else {
+            val localAround = withContext(Dispatchers.IO) {
+                cacheStore?.loadMessagesAround(
+                    roomId = roomId,
+                    messageId = messageId,
+                    before = MessageWindowReducer.JUMP_AROUND_BEFORE,
+                    after = MessageWindowReducer.JUMP_AROUND_AFTER,
+                ).orEmpty()
+            }
+            Result.success(localAround)
+        }
+
+        var found = false
+        aroundResult.onSuccess { around ->
+            val done = CompletableDeferred<Boolean>()
+            onMain {
+                val curWin = windowStateFor(roomId)
+                if (curWin.generation != reqGen) {
+                    if (curWin.isJumping) {
+                        updateWindow(roomId) { it.copy(isJumping = false) }
+                    }
+                    done.complete(false)
+                    return@onMain
+                }
+                val current = messagesByRoom[roomId].orEmpty()
+                if (!curWin.hasMoreNewer && current.isNotEmpty()) {
+                    liveTailCacheByRoom[roomId] = current
+                        .filterNot { it.id.startsWith("pending-") }
+                        .takeLast(40)
+                }
+                val knownLiveTailIds = buildSet {
+                    liveTailCacheByRoom[roomId].orEmpty().forEach { if (it.id.isNotBlank()) add(it.id) }
+                    if (!curWin.hasMoreNewer) {
+                        current.forEach { if (it.id.isNotBlank() && !it.id.startsWith("pending-")) add(it.id) }
+                    }
+                }
+                val res = MessageWindowReducer.applyAroundWindow(
+                    current = current,
+                    currentWindow = curWin,
+                    aroundPage = around,
+                    targetMessageId = messageId,
+                    beforeRequested = MessageWindowReducer.JUMP_AROUND_BEFORE,
+                    afterRequested = MessageWindowReducer.JUMP_AROUND_AFTER,
+                    knownLiveTailIds = knownLiveTailIds,
+                    isAuthoritativeRemote = online,
+                )
+                if (res.targetFound) {
+                    messagesByRoom = messagesByRoom + (roomId to res.messages)
+                    if (online && around.isNotEmpty()) {
+                        persistRoomMessages(roomId, around)
+                    }
+                    if (!res.hasMoreNewer) {
+                        deferredIncomingByRoom.remove(roomId)
+                        liveTailCacheByRoom.remove(roomId)
+                    }
+                    updateWindow(roomId) {
+                        it.copy(
+                            isJumping = false,
+                            isLoadingOlder = false,
+                            isLoadingNewer = false,
+                            olderLoadError = null,
+                            newerLoadError = null,
+                            hasMoreOlder = res.hasMoreOlder,
+                            hasMoreNewer = res.hasMoreNewer,
+                            generation = it.generation + 1L,
+                            deferredIncomingCount = if (res.hasMoreNewer) it.deferredIncomingCount else 0,
+                        )
+                    }
+                } else {
+                    updateWindow(roomId) { it.copy(isJumping = false) }
+                }
+                done.complete(res.targetFound)
+            }
+            found = done.await()
+        }.onFailure { err ->
+            onMain {
+                val curWin = windowStateFor(roomId)
+                if (curWin.generation == reqGen) {
+                    updateWindow(roomId) { it.copy(isJumping = false) }
+                    emitToast(err.message ?: "定位云端消息失败")
+                } else if (curWin.isJumping) {
+                    updateWindow(roomId) { it.copy(isJumping = false) }
+                }
+            }
+        }
+        return found
+    }
+
+    suspend fun returnToLatest(roomId: Long): Boolean {
+        if (!windowStateFor(roomId).hasMoreNewer) return true
+        val reqGenDeferred = CompletableDeferred<Long>()
+        onMain {
+            val nextGen = windowStateFor(roomId).generation + 1L
+            val cachedTail = liveTailCacheByRoom[roomId].orEmpty()
+            val deferred = deferredIncomingByRoom[roomId].orEmpty()
+            if (cachedTail.isNotEmpty() || deferred.isNotEmpty()) {
+                val instant = MessageWindowReducer.sortAndDedupe(cachedTail + deferred)
+                messagesByRoom = messagesByRoom + (roomId to instant)
+            }
+            updateWindow(roomId) {
+                it.copy(
+                    isJumping = true,
+                    isLoadingOlder = false,
+                    isLoadingNewer = false,
+                    olderLoadError = null,
+                    newerLoadError = null,
+                    generation = nextGen,
+                )
+            }
+            reqGenDeferred.complete(nextGen)
+        }
+        val reqGen = reqGenDeferred.await()
+
+        if (bridgeClient.isConnected) {
+            val res = bridgeClient.fetchMessages(roomId)
+            val done = CompletableDeferred<Boolean>()
+            onMain {
+                if (windowStateFor(roomId).generation != reqGen) {
+                    done.complete(false)
+                    return@onMain
+                }
+                res.onSuccess { fetched ->
+                    val deferred = deferredIncomingByRoom.remove(roomId).orEmpty()
+                    val cachedTail = liveTailCacheByRoom.remove(roomId).orEmpty()
+                    val merged = if (fetched.isNotEmpty()) {
+                        val base = mergeFetchedInitialMessages(roomId, cachedTail, fetched)
+                        MessageWindowReducer.sortAndDedupe(base + deferred)
+                    } else {
+                        MessageWindowReducer.sortAndDedupe(cachedTail + deferred)
+                    }
+                    if (merged.isNotEmpty()) {
+                        messagesByRoom = messagesByRoom + (roomId to merged)
+                    }
+                    if (fetched.isNotEmpty()) {
+                        persistRoomMessages(roomId, fetched)
+                    }
+                    updateWindow(roomId) {
+                        it.copy(
+                            isJumping = false,
+                            hasMoreNewer = false,
+                            hasMoreOlder = fetched.size >= MessageWindowReducer.BRIDGE_PAGE_SIZE,
+                            deferredIncomingCount = 0,
+                        )
+                    }
+                    if (appForegroundState) {
+                        fetched.lastOrNull()?.let { last ->
+                            if (last.id.isNotBlank()) bridgeClient.reportRead(last.id)
+                        }
+                    }
+                    done.complete(true)
+                }.onFailure { err ->
+                    val deferred = deferredIncomingByRoom.remove(roomId).orEmpty()
+                    val cachedTail = liveTailCacheByRoom.remove(roomId).orEmpty()
+                    val fallback = MessageWindowReducer.sortAndDedupe(cachedTail + deferred)
+                    if (fallback.isNotEmpty()) {
+                        messagesByRoom = messagesByRoom + (roomId to fallback)
+                    }
+                    updateWindow(roomId) {
+                        it.copy(
+                            isJumping = false,
+                            hasMoreNewer = false,
+                            deferredIncomingCount = 0,
+                        )
+                    }
+                    emitToast(err.message ?: "返回最新消息失败")
+                    done.complete(true)
+                }
+            }
+            return done.await()
+        }
+
+        val cachedTailEmpty = liveTailCacheByRoom[roomId].isNullOrEmpty()
+        val localRecent = if (cachedTailEmpty) {
+            withContext(Dispatchers.IO) { cacheStore?.loadRecentMessages(roomId, 60).orEmpty() }
+        } else {
+            emptyList()
+        }
+        val done = CompletableDeferred<Boolean>()
+        onMain {
+            if (windowStateFor(roomId).generation != reqGen) {
+                done.complete(false)
+                return@onMain
+            }
+            val deferred = deferredIncomingByRoom.remove(roomId).orEmpty()
+            val cachedTail = liveTailCacheByRoom.remove(roomId).orEmpty()
+            val merged = MessageWindowReducer.sortAndDedupe(
+                (if (cachedTail.isNotEmpty()) cachedTail else localRecent) + deferred,
+            )
+            if (merged.isNotEmpty()) {
+                messagesByRoom = messagesByRoom + (roomId to merged)
+            }
+            updateWindow(roomId) {
+                it.copy(
+                    isJumping = false,
+                    hasMoreNewer = false,
+                    hasMoreOlder = true,
+                    deferredIncomingCount = 0,
+                )
+            }
+            done.complete(true)
+        }
+        return done.await()
+    }
+
+    fun filteredRooms(): List<Room> {
+        val q = roomQuery.trim().lowercase()
+        val group = chatGroups.firstOrNull { it.name == selectedFilter }
+        val hideAssistantInFlatList = q.isEmpty() && (selectedFilter == "全部" || selectedFilter == "未读")
+        return rooms
+            .filter { room ->
+                if (hideAssistantInFlatList && room.isInGroupAssistant && !room.isPinned) {
+                    return@filter false
+                }
+                val matchesFilter = when {
+                    selectedFilter == "全部" -> true
+                    selectedFilter == "未读" -> room.unreadCount > 0 || room.mention != MentionType.NONE
+                    selectedFilter == "群聊" -> room.isGroup
+                    selectedFilter == "私聊" -> !room.isGroup
+                    group != null -> (group.includeAllPersonal && !room.isGroup) || room.roomId in group.rooms
+                    else -> true
+                }
+                val matchesQuery = q.isEmpty() ||
+                    room.roomName.lowercase().contains(q) ||
+                    room.lastMessage.content.lowercase().contains(q) ||
+                    room.lastMessage.username.lowercase().contains(q)
+                matchesFilter && matchesQuery
+            }
+            .sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
+    }
+
+    fun groupAssistantRooms(): List<Room> = rooms
+        .filter { it.isInGroupAssistant }
+        .sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
+
+    fun messagesFor(roomId: Long): List<Message> = messagesByRoom[roomId].orEmpty()
+
+    fun totalUnreadCount(): Int = rooms.filterNot { it.isBlockedGroup }.sumOf { it.unreadCount }
+
+    fun loadInitialMessages(roomId: Long) {
+        val curWin = windowStateFor(roomId)
+        if (curWin.isInitialLoading) return
+        val reqGen = curWin.generation
+        val activeRoomId = selectedRoomId
+        updateWindow(roomId) { it.copy(isInitialLoading = true, olderLoadError = null) }
+        ioScope.launch {
+            var result = bridgeClient.fetchMessages(roomId)
+            if (result.isFailure && bridgeClient.isConnected && activeRoomId == roomId) {
+                result = bridgeClient.fetchMessages(roomId)
+            }
+            onMain {
+                val latestWin = windowStateFor(roomId)
+                if (latestWin.generation != reqGen) {
+                    if (latestWin.isInitialLoading) {
+                        updateWindow(roomId) { it.copy(isInitialLoading = false) }
+                    }
+                    loadGroupMetaAfterOpen(roomId)
+                    return@onMain
+                }
+                result.onSuccess { fetched ->
+                    roomLoadedAtMs[roomId] = System.currentTimeMillis()
+                    val existing = messagesByRoom[roomId].orEmpty()
+                    val merged = mergeFetchedInitialMessages(roomId, existing, fetched)
+                    deferredIncomingByRoom.remove(roomId)
+                    liveTailCacheByRoom.remove(roomId)
+                    messagesByRoom = messagesByRoom + (roomId to merged)
+                    persistRoomMessages(roomId, fetched)
+                    val prevHasMoreOlder = latestWin.hasMoreOlder
+                    updateWindow(roomId) {
+                        it.copy(
+                            isInitialLoading = false,
+                            hasMoreOlder = fetched.size >= MessageWindowReducer.BRIDGE_PAGE_SIZE ||
+                                (merged.size > fetched.size && prevHasMoreOlder),
+                            hasMoreNewer = false,
+                            deferredIncomingCount = 0,
+                            olderLoadError = null,
+                            newerLoadError = null,
+                        )
+                    }
+                    if (appForegroundState) {
+                        fetched.lastOrNull()?.let { last ->
+                            if (last.id.isNotBlank()) bridgeClient.reportRead(last.id)
+                        }
+                    }
+                }.onFailure { err ->
+                    updateWindow(roomId) { it.copy(isInitialLoading = false) }
+                    if (selectedRoomId == roomId) {
+                        emitToast(err.message ?: "拉取消息失败")
+                    }
+                }
+                loadGroupMetaAfterOpen(roomId)
+            }
+        }
+    }
+
+    fun loadOlderMessages(
+        roomId: Long,
+        viewportNewestChronoIndex: Int? = null,
+        forceRetry: Boolean = false,
+    ) {
+        val win = windowStateFor(roomId)
+        if (win.isLoadingOlder || win.isJumping || !win.hasMoreOlder) return
+        if (!forceRetry && win.olderLoadError != null) return
+        val current = messagesByRoom[roomId].orEmpty()
+        val earliest = current.firstOrNull { !it.id.startsWith("pending-") }
+            ?: current.firstOrNull()
+            ?: return
+        val reqGen = win.generation
+        updateWindow(roomId) { it.copy(isLoadingOlder = true, olderLoadError = null) }
+        ioScope.launch {
+            val online = bridgeClient.isConnected
+            val result: Result<List<Message>> = if (online) {
+                bridgeClient.fetchMessages(roomId, beforeTime = earliest.time, beforeId = earliest.id)
+            } else {
+                val existingIds = current.mapTo(HashSet()) { it.id }
+                val localOlder = cacheStore?.loadMessagesBefore(
+                    roomId = roomId,
+                    beforeTime = earliest.time,
+                    excludeIds = existingIds,
+                    limit = MessageWindowReducer.LOCAL_PAGE_SIZE,
+                    beforeId = earliest.id,
+                ).orEmpty()
+                Result.success(localOlder)
+            }
+            onMain {
+                val latestWin = windowStateFor(roomId)
+                if (latestWin.generation != reqGen) return@onMain
+                result.onSuccess { older ->
+                    val latestCurrent = messagesByRoom[roomId].orEmpty()
+                    val mergeRes = MessageWindowReducer.mergeOlderPage(
+                        current = latestCurrent,
+                        olderPage = older,
+                        viewportNewestChronoIndex = viewportNewestChronoIndex,
+                    )
+                    if (mergeRes.trimmedNewerCount > 0 &&
+                        liveTailCacheByRoom[roomId].isNullOrEmpty() &&
+                        !latestWin.hasMoreNewer
+                    ) {
+                        liveTailCacheByRoom[roomId] = latestCurrent
+                            .filterNot { it.id.startsWith("pending-") }
+                            .takeLast(40)
+                    }
+                    messagesByRoom = messagesByRoom + (roomId to mergeRes.messages)
+                    if (online && older.isNotEmpty()) {
+                        persistRoomMessages(roomId, older)
+                    }
+                    val expectedSize = if (online) {
+                        MessageWindowReducer.BRIDGE_PAGE_SIZE
+                    } else {
+                        MessageWindowReducer.LOCAL_PAGE_SIZE
+                    }
+                    val stillHasOlder = mergeRes.addedCount > 0 && older.size >= expectedSize
+                    updateWindow(roomId) {
+                        it.copy(
+                            isLoadingOlder = false,
+                            hasMoreOlder = stillHasOlder,
+                            hasMoreNewer = it.hasMoreNewer || mergeRes.trimmedNewerCount > 0,
+                            olderLoadError = null,
+                        )
+                    }
+                }.onFailure { err ->
+                    val msg = err.message ?: "加载更早消息失败"
+                    updateWindow(roomId) {
+                        it.copy(isLoadingOlder = false, olderLoadError = msg)
+                    }
+                    if (forceRetry) {
+                        emitToast(msg)
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadNewerMessages(
+        roomId: Long,
+        viewportOldestChronoIndex: Int? = null,
+        forceRetry: Boolean = false,
+    ) {
+        val win = windowStateFor(roomId)
+        if (win.isLoadingNewer || win.isJumping || !win.hasMoreNewer) return
+        if (!forceRetry && win.newerLoadError != null) return
+        val current = messagesByRoom[roomId].orEmpty()
+        val latest = current.lastOrNull { !it.id.startsWith("pending-") }
+            ?: current.lastOrNull()
+            ?: return
+        val reqGen = win.generation
+        updateWindow(roomId) { it.copy(isLoadingNewer = true, newerLoadError = null) }
+        ioScope.launch {
+            val online = bridgeClient.isConnected
+            val result: Result<List<Message>> = if (online) {
+                bridgeClient.fetchMessages(roomId, afterTime = latest.time, afterId = latest.id)
+            } else {
+                val existingIds = current.mapTo(HashSet()) { it.id }
+                val localNewer = cacheStore?.loadMessagesAfter(
+                    roomId = roomId,
+                    afterTime = latest.time,
+                    afterId = latest.id,
+                    excludeIds = existingIds,
+                    limit = MessageWindowReducer.LOCAL_PAGE_SIZE,
+                ).orEmpty()
+                Result.success(localNewer)
+            }
+            onMain {
+                val latestWin = windowStateFor(roomId)
+                if (latestWin.generation != reqGen) return@onMain
+                result.onSuccess { newer ->
+                    val expectedSize = if (online) {
+                        MessageWindowReducer.BRIDGE_PAGE_SIZE
+                    } else {
+                        MessageWindowReducer.LOCAL_PAGE_SIZE
+                    }
+                    val isEndOfNewer = newer.size < expectedSize
+                    val deferred = deferredIncomingByRoom[roomId].orEmpty().toList()
+                    val liveTail = liveTailCacheByRoom[roomId].orEmpty()
+                    val mergeRes = MessageWindowReducer.mergeNewerPage(
+                        current = messagesByRoom[roomId].orEmpty(),
+                        newerPage = newer,
+                        deferredIncoming = deferred,
+                        liveTailSnapshot = liveTail,
+                        isEndOfNewer = isEndOfNewer,
+                        viewportOldestChronoIndex = viewportOldestChronoIndex,
+                    )
+                    messagesByRoom = messagesByRoom + (roomId to mergeRes.messages)
+                    if (online && newer.isNotEmpty()) {
+                        persistRoomMessages(roomId, newer)
+                    }
+                    val reachedTail = mergeRes.reachedLiveTail || mergeRes.addedCount == 0
+                    if (reachedTail) {
+                        deferredIncomingByRoom.remove(roomId)
+                        liveTailCacheByRoom.remove(roomId)
+                    }
+                    updateWindow(roomId) {
+                        it.copy(
+                            isLoadingNewer = false,
+                            hasMoreNewer = !reachedTail,
+                            deferredIncomingCount = if (reachedTail) 0 else it.deferredIncomingCount,
+                            hasMoreOlder = it.hasMoreOlder || mergeRes.trimmedOlderCount > 0,
+                            newerLoadError = null,
+                        )
+                    }
+                }.onFailure { err ->
+                    val msg = err.message ?: "加载更新消息失败"
+                    updateWindow(roomId) {
+                        it.copy(isLoadingNewer = false, newerLoadError = msg)
+                    }
+                    if (forceRetry) {
+                        emitToast(msg)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun clearCloudHistoryFetch(roomId: Long) {
+        pendingCloudHistoryByRoom.remove(roomId)?.timeoutJob?.cancel()
+        if (roomId in fetchingCloudHistoryRoomIds) {
+            fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds - roomId
+        }
+    }
+
+    private fun clearAllCloudHistoryFetches() {
+        pendingCloudHistoryByRoom.values.forEach { it.timeoutJob.cancel() }
+        pendingCloudHistoryByRoom.clear()
+        if (fetchingCloudHistoryRoomIds.isNotEmpty()) {
+            fetchingCloudHistoryRoomIds = emptySet()
+        }
+    }
+
+    internal fun registerPendingCloudHistoryFetch(
+        roomId: Long,
+        requestedLimit: Int,
+        mode: CloudHistoryFetchMode,
+        anchorMessageId: String,
+    ) {
+        pendingCloudHistoryByRoom.remove(roomId)?.timeoutJob?.cancel()
+        val timeoutJob = ioScope.launch {
+            delay(60_000L)
+            onMain {
+                if (pendingCloudHistoryByRoom.containsKey(roomId)) {
+                    clearCloudHistoryFetch(roomId)
+                }
+            }
+        }
+        pendingCloudHistoryByRoom[roomId] = PendingCloudHistoryFetch(
+            requestedLimit = requestedLimit,
+            mode = mode,
+            anchorMessageId = anchorMessageId,
+            timeoutJob = timeoutJob,
+        )
+        fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds + roomId
+    }
+
+    internal fun applyRoomUpdate(room: Room, markRead: Boolean) {
+        hasReceivedLiveSnapshot = true
+        val idx = rooms.indexOfFirst { it.roomId == room.roomId }
+        var nextRoom = enrichRoomMemberCount(room, if (idx >= 0) rooms[idx] else null)
+        if (markRead &&
+            appForegroundState &&
+            nextRoom.roomId == selectedRoomId &&
+            (nextRoom.unreadCount > 0 || nextRoom.mention != MentionType.NONE)
+        ) {
+            bridgeClient.clearRoomUnread(nextRoom.roomId)
+            nextRoom = nextRoom.copy(unreadCount = 0, mention = MentionType.NONE, atMessageId = null)
+        }
+        val updatedRooms = if (idx == -1) {
+            listOf(nextRoom) + rooms
+        } else {
+            rooms.toMutableList().apply { set(idx, nextRoom) }
+        }
+        rooms = updatedRooms
+        persistRooms(updatedRooms)
+    }
+
+    internal fun seedStateForTest(
+        rooms: List<Room> = this.rooms,
+        chatGroups: List<ChatGroup> = this.chatGroups,
+        contacts: List<ContactItem> = this.contacts,
+        messagesByRoom: Map<Long, List<Message>> = this.messagesByRoom,
+        lastKnownAccount: OnlineAccountInfo? = this.lastKnownAccount,
+        groupMembersByRoom: Map<Long, List<GroupMember>> = this.groupMembersByRoom,
+        selfProfile: SelfProfile? = this.selfProfile,
+    ) {
+        this.rooms = rooms
+        this.chatGroups = chatGroups
+        this.contacts = contacts
+        this.messagesByRoom = messagesByRoom
+        this.lastKnownAccount = lastKnownAccount
+        this.groupMembersByRoom = groupMembersByRoom
+        this.selfProfile = selfProfile
+    }
+
+    internal fun applySetMessages(roomId: Long, messages: List<Message>) {
+        hasReceivedLiveSnapshot = true
+        val pendingFetch = pendingCloudHistoryByRoom.remove(roomId)
+        pendingFetch?.timeoutJob?.cancel()
+        if (roomId in fetchingCloudHistoryRoomIds) {
+            fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds - roomId
+        }
+        val normalized = MessageWindowReducer.sortAndDedupe(messages)
+        persistRoomMessages(roomId, normalized)
+        roomLoadedAtMs[roomId] = System.currentTimeMillis()
+        val curWin = windowStateFor(roomId)
+        if (pendingFetch != null && curWin.hasMoreNewer) {
+            liveTailCacheByRoom[roomId] = normalized.takeLast(40)
+            updateWindow(roomId) {
+                it.copy(hasMoreOlder = true, olderLoadError = null)
+            }
+            loadOlderMessages(roomId, forceRetry = true)
+        } else {
+            messagesByRoom[roomId].orEmpty()
+                .filter { it.id.startsWith("pending-") }
+                .forEach { pendingOutgoingMeta.remove(it.id) }
+            deferredIncomingByRoom.remove(roomId)
+            liveTailCacheByRoom.remove(roomId)
+            if (pendingFetch != null) {
+                val existingReal = messagesByRoom[roomId].orEmpty().filterNot { it.id.startsWith("pending-") }
+                val merged = if (existingReal.size > normalized.size) {
+                    MessageWindowReducer.sortAndDedupe(existingReal + normalized)
+                } else {
+                    normalized
+                }
+                messagesByRoom = messagesByRoom + (roomId to merged)
+                val hasMore = CloudHistoryPolicy.resolveBackfillHasMoreOlder(
+                    receivedCount = normalized.size,
+                    requestedLimit = pendingFetch.requestedLimit,
+                ) || (existingReal.size > normalized.size && curWin.hasMoreOlder)
+                updateWindow(roomId) {
+                    RoomMessageWindow(
+                        hasMoreOlder = hasMore,
+                        hasMoreNewer = false,
+                        generation = it.generation + 1L,
+                    )
+                }
+            } else {
+                messagesByRoom = messagesByRoom + (roomId to normalized)
+                updateWindow(roomId) {
+                    RoomMessageWindow(
+                        hasMoreOlder = normalized.size >= MessageWindowReducer.BRIDGE_PAGE_SIZE,
+                        hasMoreNewer = false,
+                        generation = it.generation + 1L,
+                    )
+                }
+            }
+        }
+    }
+
+    fun fetchRoomCloudHistory(
+        roomId: Long,
+        mode: CloudHistoryFetchMode = CloudHistoryFetchMode.LATEST,
+        anchorMessageId: String? = null,
+    ): Boolean {
+        if (!bridgeClient.isConnected) {
+            emitToast("请先连接 Bridge")
+            return false
+        }
+        if (roomId in fetchingCloudHistoryRoomIds) {
+            emitToast("该会话正在补拉云端历史，请稍候")
+            return false
+        }
+        val currentMessages = messagesByRoom[roomId].orEmpty()
+        val resolvedAnchor = when (mode) {
+            CloudHistoryFetchMode.LATEST -> CloudHistoryPolicy.buildLatestHistoryAnchor(roomId)
+            CloudHistoryFetchMode.OLDER_FROM_EARLIEST ->
+                CloudHistoryPolicy.selectOldestAnchorMessageId(currentMessages)
+                    ?: CloudHistoryPolicy.buildLatestHistoryAnchor(roomId)
+            CloudHistoryFetchMode.FROM_MESSAGE -> {
+                val validId = anchorMessageId?.takeIf { CloudHistoryPolicy.isValidCloudAnchorMessageId(it) }
+                if (validId == null) {
+                    emitToast("该消息不支持作为补拉起点")
+                    return false
+                }
+                validId
+            }
+        }
+        if (resolvedAnchor.isBlank()) {
+            emitToast("无法确定补拉起点")
+            return false
+        }
+        val loadedCount = CloudHistoryPolicy.computeBridgeLoadedCount(currentMessages)
+        val requestedLimit = loadedCount + CloudHistoryPolicy.BRIDGE_FETCH_EXTRA_COUNT
+        if (!bridgeClient.fetchHistory(resolvedAnchor, roomId, loadedCount)) {
+            emitToast("请先连接 Bridge")
+            return false
+        }
+        registerPendingCloudHistoryFetch(
+            roomId = roomId,
+            requestedLimit = requestedLimit,
+            mode = mode,
+            anchorMessageId = resolvedAnchor,
+        )
+        return true
+    }
+
+    fun sendMessage(
+        roomId: Long,
+        rawContent: String,
+        mentions: List<AtMention> = emptyList(),
+    ): Boolean {
+        val text = rawContent.trim()
+        if (text.isEmpty()) return false
+        val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
+        val activeMentions = if (prefsState.disableAtAll) {
+            mentions.filterNot { it.isAll }
+        } else {
+            mentions
+        }
+
+        reattachToLiveTailForOutgoing(roomId)
+        val now = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
+        val reply = replyMsg?.let { ReplyPreview.fromMessage(it) }
+        val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+        val pendingId = nextPendingMessageId()
+        val isConnectedNow = bridgeClient.isConnected
+        val sentOk = if (isConnectedNow) bridgeClient.sendTextMessage(roomId, text, replyMsg, activeMentions) else false
+        val optimisticContent = MessageFormatter.formatOutgoingWithMentions(text, activeMentions)
+        val pendingMsg = Message(
+            id = pendingId,
+            roomId = roomId,
+            senderId = selfAccount?.uin ?: 0L,
+            username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+            content = optimisticContent,
+            timestamp = timestamp,
+            time = now,
+            isSelf = true,
+            replyTo = reply,
+            sendStatus = if (sentOk) SendStatus.SENDING else SendStatus.FAILED,
+        )
+        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Text(text, activeMentions)
+        val current = messagesByRoom[roomId].orEmpty()
+        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+        replyingTo = null
+        updateDraft(roomId, "")
+        if (sentOk) {
+            schedulePendingTimeout(roomId, pendingId)
+        } else {
+            emitToast(if (isConnectedNow) "发送失败，可点击重试" else "Bridge 未连接，消息发送失败")
+        }
+        return true
+    }
+
+    internal fun reconcileIncomingMessage(
+        roomId: Long,
+        existing: List<Message>,
+        message: Message,
+    ): List<Message> {
+        var resolvedMessage = message
+        val baseList = if (message.isSelf) {
+            val idxToDrop = existing.indexOfFirst {
+                it.id.startsWith("pending-") &&
+                    it.sendStatus == SendStatus.SENDING &&
+                    matchesPendingMessage(it, message)
+            }
+            if (idxToDrop >= 0) {
+                val dropped = existing[idxToDrop]
+                val removedMeta = pendingOutgoingMeta.remove(dropped.id)
+                resolvedMessage = enrichIncomingFromPending(roomId, dropped, removedMeta, message)
+                aliasPendingImageCacheIfPresent(roomId, removedMeta, resolvedMessage)
+                existing.filterIndexed { i, _ -> i != idxToDrop }
+            } else {
+                existing
+            }
+        } else {
+            existing
+        }
+        if (baseList.isEmpty() || MessageWindowReducer.MESSAGE_ORDER.compare(resolvedMessage, baseList.last()) >= 0) {
+            return baseList + resolvedMessage
+        }
+        return MessageWindowReducer.sortAndDedupe(baseList + resolvedMessage)
+    }
+
+    private fun trimLiveRoomMessages(roomId: Long, list: List<Message>): List<Message> {
+        val isSelected = selectedRoomId == roomId
+        return if (!isSelected && list.size > BACKGROUND_ROOM_TRIM_THRESHOLD) {
+            list.takeLast(BACKGROUND_ROOM_KEEP_MESSAGES)
+        } else if (isSelected && list.size > ACTIVE_LIVE_TAIL_TRIM_THRESHOLD) {
+            list.takeLast(MessageWindowReducer.MAX_WINDOW_MESSAGES)
+        } else {
+            list
+        }
+    }
+
+    internal fun mergeFetchedInitialMessages(
+        roomId: Long,
+        existing: List<Message>,
+        fetched: List<Message>,
+    ): List<Message> {
+        val byId = LinkedHashMap<String, Message>()
+        val existingSettled = existing.filterNot { it.id.startsWith("pending-") }
+        val fetchedIds = fetched.mapTo(HashSet()) { it.id }
+        val keepExistingSettled = existingSettled.isNotEmpty() &&
+            (fetched.isEmpty() || existingSettled.any { it.id in fetchedIds })
+        if (keepExistingSettled) {
+            existingSettled.forEach { byId[it.id] = it }
+        }
+        fetched.forEach { byId[it.id] = it }
+        val pendingToKeep = existing.filter { m ->
+            if (!m.id.startsWith("pending-")) return@filter false
+            val matchedMsg = if (m.sendStatus == SendStatus.SENDING) {
+                fetched.firstOrNull { f -> f.isSelf && matchesPendingMessage(m, f) }
+            } else {
+                null
+            }
+            if (matchedMsg != null) {
+                val removedMeta = pendingOutgoingMeta.remove(m.id)
+                val enriched = enrichIncomingFromPending(roomId, m, removedMeta, matchedMsg)
+                byId[enriched.id] = enriched
+                aliasPendingImageCacheIfPresent(roomId, removedMeta, enriched)
+                false
+            } else {
+                true
+            }
+        }
+        return (byId.values + pendingToKeep).sortedWith(MessageWindowReducer.MESSAGE_ORDER)
+    }
+
+    private fun enrichIncomingFromPending(
+        roomId: Long,
+        pending: Message,
+        meta: PendingOutgoingPayload?,
+        incoming: Message,
+    ): Message {
+        if (incoming.files.isEmpty() || pending.files.isEmpty()) return incoming
+        val pendingWasSticker = meta is PendingOutgoingPayload.Sticker ||
+            pending.files.all { it.isImage && MessageVisualClassifier.isDeclaredSticker(it) }
+        val updatedFiles = incoming.files.mapIndexed { idx, realFile ->
+            if (realFile.isAudio) {
+                val pendingFile = pending.files.getOrNull(idx) ?: pending.files.firstOrNull { it.isAudio }
+                val voiceMeta = meta as? PendingOutgoingPayload.Voice
+                val pendingKey = voiceMeta?.pendingCacheKey
+                    ?: pendingFile?.let { MediaCacheKey.forMessageFile(roomId, pending.id, it) }
+                val cachedVoice = VoiceMetadataCache.get(pendingKey, pendingFile?.url)
+                val mergedDurationSec = realFile.durationSec
+                    ?: pendingFile?.durationSec
+                    ?: voiceMeta?.durationMs?.takeIf { it > 0L }?.let { ((it + 500L) / 1000L).toInt().coerceAtLeast(1) }
+                    ?: cachedVoice?.durationMs?.takeIf { it > 0L }?.let { ((it + 500L) / 1000L).toInt().coerceAtLeast(1) }
+                val mergedWaveform = realFile.waveform.ifEmpty {
+                    pendingFile?.waveform.orEmpty().ifEmpty {
+                        voiceMeta?.waveform.orEmpty().ifEmpty { cachedVoice?.waveform.orEmpty() }
+                    }
+                }
+                val enrichedVoice = realFile.copy(
+                    durationSec = mergedDurationSec,
+                    waveform = mergedWaveform,
+                )
+                val realKey = MediaCacheKey.forMessageFile(roomId, incoming.id, enrichedVoice)
+                VoiceMetadataCache.alias(pendingKey, pendingFile?.url, realKey, enrichedVoice.url)
+                val finalDurationMs = voiceMeta?.durationMs?.takeIf { it > 0L }
+                    ?: cachedVoice?.durationMs?.takeIf { it > 0L }
+                    ?: (mergedDurationSec?.toLong()?.times(1000L) ?: 0L)
+                if (finalDurationMs > 0L || mergedWaveform.isNotEmpty()) {
+                    VoiceMetadataCache.put(
+                        cacheKey = realKey,
+                        url = enrichedVoice.url,
+                        result = VoiceAnalysisResult(finalDurationMs, mergedWaveform),
+                    )
+                }
+                return@mapIndexed enrichedVoice
+            }
+            if (realFile.isVideo) {
+                val pendingFile = pending.files.getOrNull(idx) ?: pending.files.firstOrNull { it.isVideo }
+                val videoMeta = meta as? PendingOutgoingPayload.Video
+                val pendingKey = videoMeta?.pendingVideoCacheKey
+                    ?: pendingFile?.let { MediaCacheKey.forMessageFile(roomId, pending.id, it) }
+                val cachedMeta = MediaVisualMetaCache.get(pendingKey, pendingFile?.url)
+                val mergedWidth = realFile.width?.takeIf { it > 0 }
+                    ?: pendingFile?.width?.takeIf { it > 0 }
+                    ?: videoMeta?.width?.takeIf { it > 0 }
+                    ?: cachedMeta?.width
+                val mergedHeight = realFile.height?.takeIf { it > 0 }
+                    ?: pendingFile?.height?.takeIf { it > 0 }
+                    ?: videoMeta?.height?.takeIf { it > 0 }
+                    ?: cachedMeta?.height
+                val mergedDurationSec = realFile.durationSec?.takeIf { it > 0 }
+                    ?: pendingFile?.durationSec?.takeIf { it > 0 }
+                    ?: videoMeta?.durationMs?.takeIf { it > 0L }?.let { ((it + 500L) / 1000L).toInt().coerceAtLeast(1) }
+                    ?: cachedMeta?.durationMs?.takeIf { it > 0L }?.let { ((it + 500L) / 1000L).toInt().coerceAtLeast(1) }
+                val enrichedVideo = realFile.copy(
+                    width = mergedWidth,
+                    height = mergedHeight,
+                    durationSec = mergedDurationSec,
+                )
+                val realKey = MediaCacheKey.forMessageFile(roomId, incoming.id, enrichedVideo)
+                MediaVisualMetaCache.alias(pendingKey, pendingFile?.url, realKey, enrichedVideo.url)
+                val finalDurationMs = videoMeta?.durationMs?.takeIf { it > 0L }
+                    ?: cachedMeta?.durationMs?.takeIf { it > 0L }
+                    ?: (mergedDurationSec?.toLong()?.times(1000L) ?: 0L)
+                if (mergedWidth != null && mergedHeight != null) {
+                    MediaVisualMetaCache.put(
+                        cacheKey = realKey,
+                        url = enrichedVideo.url,
+                        meta = DecodedMediaMeta(
+                            width = mergedWidth,
+                            height = mergedHeight,
+                            isAnimated = false,
+                            isSticker = false,
+                            durationMs = finalDurationMs,
+                        ),
+                    )
+                }
+                return@mapIndexed enrichedVideo
+            }
+            if (!realFile.isImage) return@mapIndexed realFile
+            val pendingFile = pending.files.getOrNull(idx) ?: pending.files.firstOrNull { it.isImage }
+            val pendingKey = pendingFile?.let { MediaCacheKey.forMessageFile(roomId, pending.id, it) }
+            val imgMetaKey = (meta as? PendingOutgoingPayload.Image)?.pendingCacheKey ?: pendingKey
+            val cachedMeta = MediaVisualMetaCache.get(imgMetaKey, pendingFile?.url)
+            val mergedIsFace = realFile.isFace ||
+                (pendingFile?.isFace == true) ||
+                pendingWasSticker ||
+                (cachedMeta?.isSticker == true)
+            val mergedWidth = realFile.width?.takeIf { it > 0 }
+                ?: pendingFile?.width?.takeIf { it > 0 }
+                ?: cachedMeta?.width
+            val mergedHeight = realFile.height?.takeIf { it > 0 }
+                ?: pendingFile?.height?.takeIf { it > 0 }
+                ?: cachedMeta?.height
+            val enrichedFile = realFile.copy(
+                isFace = mergedIsFace,
+                width = mergedWidth,
+                height = mergedHeight,
+            )
+            val realKey = MediaCacheKey.forMessageFile(roomId, incoming.id, enrichedFile)
+            MediaVisualMetaCache.alias(imgMetaKey, pendingFile?.url, realKey, enrichedFile.url)
+            if (mergedWidth != null && mergedHeight != null && (cachedMeta != null || mergedIsFace)) {
+                MediaVisualMetaCache.put(
+                    cacheKey = realKey,
+                    url = enrichedFile.url,
+                    meta = DecodedMediaMeta(
+                        width = mergedWidth,
+                        height = mergedHeight,
+                        isAnimated = cachedMeta?.isAnimated ?: false,
+                        isSticker = mergedIsFace || (cachedMeta?.isSticker == true),
+                    ),
+                )
+            }
+            enrichedFile
+        }
+        return incoming.copy(files = updatedFiles)
+    }
+
+    private fun aliasPendingImageCacheIfPresent(
+        roomId: Long,
+        meta: PendingOutgoingPayload?,
+        incomingMessage: Message,
+    ) {
+        val mgr = mediaCache ?: return
+        if (meta is PendingOutgoingPayload.Voice) {
+            val fromKey = meta.pendingCacheKey ?: return
+            val realAudio = incomingMessage.files.firstOrNull { it.isAudio } ?: return
+            val toKey = MediaCacheKey.forMessageFile(roomId, incomingMessage.id, realAudio)
+            ioScope.launch {
+                mgr.aliasCachedEntry(
+                    fromKey = fromKey,
+                    toKey = toKey,
+                    roomId = roomId,
+                    messageId = incomingMessage.id,
+                    sourceUrl = realAudio.url,
+                )
+            }
+            return
+        }
+        if (meta is PendingOutgoingPayload.Video) {
+            meta.stagedTempFile?.let { tmpPath -> runCatching { File(tmpPath).delete() } }
+            val realVideo = incomingMessage.files.firstOrNull { it.isVideo } ?: return
+            val toKey = MediaCacheKey.forMessageFile(roomId, incomingMessage.id, realVideo)
+            ioScope.launch {
+                meta.pendingVideoCacheKey?.let { fromVideoKey ->
+                    mgr.aliasCachedEntry(
+                        fromKey = fromVideoKey,
+                        toKey = toKey,
+                        roomId = roomId,
+                        messageId = incomingMessage.id,
+                        sourceUrl = realVideo.url,
+                    )
+                }
+                meta.posterCacheKey?.let { fromPosterKey ->
+                    mgr.aliasCachedEntry(
+                        fromKey = fromPosterKey,
+                        toKey = MediaCacheKey.videoPosterKeyFor(toKey),
+                        roomId = roomId,
+                        messageId = incomingMessage.id,
+                        sourceUrl = "",
+                    )
+                }
+            }
+            return
+        }
+        val realImg = incomingMessage.files.firstOrNull { it.isImage } ?: return
+        val toKey = MediaCacheKey.forMessageFile(roomId, incomingMessage.id, realImg)
+        when (meta) {
+            is PendingOutgoingPayload.Image -> {
+                val fromKey = meta.pendingCacheKey ?: return
+                ioScope.launch {
+                    mgr.aliasCachedEntry(
+                        fromKey = fromKey,
+                        toKey = toKey,
+                        roomId = roomId,
+                        messageId = incomingMessage.id,
+                        sourceUrl = realImg.url,
+                    )
+                }
+            }
+            is PendingOutgoingPayload.Sticker -> {
+                ioScope.launch {
+                    val cachedSticker = mgr.getCachedFileByUrl(meta.stickerUrl, touchAccess = false)
+                    if (cachedSticker != null) {
+                        mgr.aliasCachedEntry(
+                            fromKey = MediaCacheKey.forUrl(meta.stickerUrl),
+                            toKey = toKey,
+                            roomId = roomId,
+                            messageId = incomingMessage.id,
+                            sourceUrl = realImg.url,
+                        )
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun matchesPendingMessage(pending: Message, incoming: Message): Boolean =
+        when (val meta = pendingOutgoingMeta[pending.id]) {
+            is PendingOutgoingPayload.Image -> {
+                if (!incoming.files.any { it.isImage }) {
+                    false
+                } else if (meta.caption.isBlank() && incoming.content.isBlank()) {
+                    true
+                } else {
+                    MessageFormatter.matchesPendingOutgoing(
+                        pendingContent = meta.caption,
+                        incomingContent = incoming.content,
+                        sentMentions = meta.mentions,
+                    )
+                }
+            }
+            is PendingOutgoingPayload.Sticker -> incoming.files.any { it.isImage }
+            is PendingOutgoingPayload.Voice -> incoming.files.any { it.isAudio }
+            is PendingOutgoingPayload.Video -> incoming.files.any {
+                it.isVideo || it.name.equals(meta.fileName, ignoreCase = true)
+            }
+            is PendingOutgoingPayload.Repeat -> matchesFallbackPending(pending, incoming)
+            is PendingOutgoingPayload.Text -> MessageFormatter.matchesPendingOutgoing(
+                pendingContent = meta.content,
+                incomingContent = incoming.content,
+                sentMentions = meta.mentions,
+            )
+            null -> matchesFallbackPending(pending, incoming)
+        }
+
+    private fun matchesFallbackPending(pending: Message, incoming: Message): Boolean {
+        if (pending.files.any { it.isImage }) {
+            if (!incoming.files.any { it.isImage }) return false
+            if (pending.content.isBlank() && incoming.content.isBlank()) return true
+            return MessageFormatter.matchesPendingOutgoing(pending.content, incoming.content, emptyList())
+        }
+        if (pending.files.any { it.isAudio }) {
+            return incoming.files.any { it.isAudio }
+        }
+        if (pending.files.any { it.isVideo }) {
+            val pendingName = pending.files.firstOrNull { it.isVideo }?.name
+            return incoming.files.any {
+                it.isVideo || (!pendingName.isNullOrBlank() && it.name.equals(pendingName, ignoreCase = true))
+            }
+        }
+        if (!pending.code.isNullOrBlank()) {
+            return !incoming.code.isNullOrBlank() || incoming.content.trim() == pending.content.trim()
+        }
+        return MessageFormatter.matchesPendingOutgoing(
+            pendingContent = pending.content,
+            incomingContent = incoming.content,
+            sentMentions = emptyList(),
+        )
+    }
+
+    fun retryPendingMessage(roomId: Long, pendingId: String) {
+        reattachToLiveTailForOutgoing(roomId)
+        val current = messagesByRoom[roomId].orEmpty()
+        val pendingMsg = current.firstOrNull { it.id == pendingId } ?: return
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法重试发送")
+            return
+        }
+        val replyMsg = pendingMsg.replyTo?.let { rp ->
+            current.firstOrNull { it.id == rp.messageId }
+                ?: Message(
+                    id = rp.messageId,
+                    roomId = roomId,
+                    senderId = rp.senderId ?: 0L,
+                    username = rp.username,
+                    content = rp.content,
+                    timestamp = "",
+                    time = 0L,
+                    files = rp.files,
+                    deleted = rp.deleted,
+                    code = rp.code,
+                )
+        }
+        when (val meta = pendingOutgoingMeta[pendingId]) {
+            is PendingOutgoingPayload.Image -> {
+                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
+                ioScope.launch {
+                    val bytes = meta.bytes ?: meta.localFilePath?.let { path ->
+                        runCatching { File(path).takeIf { it.exists() }?.readBytes() }.getOrNull()
+                    }
+                    if (bytes == null) {
+                        onMain {
+                            markPendingFailed(roomId, pendingId)
+                            emitToast("原图片缓存已失效，请重新选择发送")
+                        }
+                        return@launch
+                    }
+                    val res = bridgeClient.sendImageMessage(
+                        roomId = roomId,
+                        imageBytes = bytes,
+                        mimeType = meta.mimeType,
+                        caption = meta.caption,
+                        replyTo = replyMsg,
+                        atMentions = meta.mentions,
+                        sticker = meta.asSticker,
+                    )
+                    onMain {
+                        res.onSuccess {
+                            schedulePendingTimeout(roomId, pendingId, 35_000L)
+                        }.onFailure { err ->
+                            markPendingFailed(roomId, pendingId)
+                            emitToast(err.message ?: "图片重试发送失败")
+                        }
+                    }
+                }
+            }
+            is PendingOutgoingPayload.Sticker -> {
+                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
+                ioScope.launch {
+                    val sentOk = bridgeClient.sendStickerMessage(roomId, meta.stickerUrl, replyMsg)
+                    onMain {
+                        if (sentOk) {
+                            schedulePendingTimeout(roomId, pendingId)
+                        } else {
+                            markPendingFailed(roomId, pendingId)
+                            emitToast("表情重试发送失败")
+                        }
+                    }
+                }
+            }
+            is PendingOutgoingPayload.Voice -> {
+                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
+                ioScope.launch {
+                    val bytes = meta.bytes
+                        ?: meta.localFilePath?.let { path ->
+                            runCatching { File(path).takeIf { it.exists() }?.readBytes() }.getOrNull()
+                        }
+                        ?: meta.pendingCacheKey?.let { key ->
+                            mediaCache?.getCachedFile(key, touchAccess = false)
+                                ?.let { f -> runCatching { f.readBytes() }.getOrNull() }
+                        }
+                    if (bytes == null || bytes.isEmpty()) {
+                        onMain {
+                            markPendingFailed(roomId, pendingId)
+                            emitToast("语音缓存已失效，无法重试发送")
+                        }
+                        return@launch
+                    }
+                    val res = bridgeClient.sendAudioMessage(roomId, bytes, meta.mimeType, replyMsg)
+                    onMain {
+                        res.onSuccess {
+                            schedulePendingTimeout(roomId, pendingId, 35_000L)
+                        }.onFailure { err ->
+                            markPendingFailed(roomId, pendingId)
+                            emitToast(err.message ?: "语音重试发送失败")
+                        }
+                    }
+                }
+            }
+            is PendingOutgoingPayload.Video -> {
+                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
+                ioScope.launch {
+                    processAndUploadVideoTask(
+                        roomId = roomId,
+                        pendingId = pendingId,
+                        meta = meta,
+                    )
+                }
+            }
+            is PendingOutgoingPayload.Repeat -> {
+                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
+                ioScope.launch {
+                    val sentOk = bridgeClient.sendPlusOneMessage(roomId, meta.sourceMessage)
+                    onMain {
+                        if (sentOk) {
+                            schedulePendingTimeout(roomId, pendingId)
+                        } else {
+                            markPendingFailed(roomId, pendingId)
+                            emitToast("复读重试发送失败")
+                        }
+                    }
+                }
+            }
+            is PendingOutgoingPayload.Text, null -> {
+                val (text, mentions) = if (meta is PendingOutgoingPayload.Text) {
+                    meta.content to meta.mentions
+                } else {
+                    MessageFormatter.replaceFacesAndMentionsPlain(pendingMsg.content) to emptyList()
+                }
+                val sentOk = bridgeClient.sendTextMessage(roomId, text, replyMsg, mentions)
+                updatePendingStatus(roomId, pendingId, if (sentOk) SendStatus.SENDING else SendStatus.FAILED)
+                if (sentOk) {
+                    schedulePendingTimeout(roomId, pendingId)
+                } else {
+                    emitToast("重试发送失败")
+                }
+            }
+        }
+    }
+
+    fun deletePendingMessage(roomId: Long, pendingId: String) {
+        val removed = pendingOutgoingMeta.remove(pendingId)
+        if (removed is PendingOutgoingPayload.Video) {
+            removed.stagedTempFile?.let { path -> runCatching { File(path).delete() } }
+        }
+        pendingVideoProgress = pendingVideoProgress - pendingId
+        val current = messagesByRoom[roomId] ?: return
+        messagesByRoom = messagesByRoom + (roomId to current.filterNot { it.id == pendingId })
+    }
+
+    private fun updatePendingStatus(roomId: Long, pendingId: String, status: SendStatus) {
+        val current = messagesByRoom[roomId] ?: return
+        var changed = false
+        val updated = current.map { m ->
+            if (m.id == pendingId) {
+                changed = true
+                m.copy(sendStatus = status)
+            } else {
+                m
+            }
+        }
+        if (changed) {
+            messagesByRoom = messagesByRoom + (roomId to updated)
+        }
+    }
+
+    private fun markPendingFailed(roomId: Long, pendingId: String) {
+        updatePendingStatus(roomId, pendingId, SendStatus.FAILED)
+    }
+
+    private fun schedulePendingTimeout(roomId: Long, pendingId: String, timeoutMs: Long = 15_000L) {
+        ioScope.launch {
+            delay(timeoutMs)
+            onMain {
+                val list = messagesByRoom[roomId] ?: return@onMain
+                var changed = false
+                val updated = list.map { m ->
+                    if (m.id == pendingId && m.sendStatus == SendStatus.SENDING) {
+                        changed = true
+                        m.copy(sendStatus = SendStatus.FAILED)
+                    } else {
+                        m
+                    }
+                }
+                if (changed) {
+                    messagesByRoom = messagesByRoom + (roomId to updated)
+                }
+            }
+        }
+    }
+
+    fun forwardMessageToRoom(
+        message: Message,
+        targetRoomId: Long,
+        targetRoomName: String? = null,
+    ): Boolean {
+        val resolvedName = ensureTargetRoomExists(targetRoomId, targetRoomName)
+        val imageUrls = message.files.filter { it.isImage && it.url.isNotBlank() }.map { it.url to it.type }
+        val stripped = MessageFormatter.stripForwardMarkers(message.content).trim()
+        val content = stripped.ifBlank {
+            if (imageUrls.isEmpty()) MessageFormatter.toPlainPreviewText(message.content, message.code, isMarkdown = message.isMarkdown).trim() else ""
+        }
+        if (content.isEmpty() && imageUrls.isEmpty()) {
+            emitToast("该消息暂无可转发的内容")
+            return false
+        }
+
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法转发消息")
+            return false
+        }
+        val ok = bridgeClient.sendForwardCopy(targetRoomId, content, imageUrls)
+        emitToast(if (ok) "已转发至 $resolvedName" else "转发失败")
+        return ok
+    }
+
+    fun dismissRoomUnreadBanner(roomId: Long) {
+        if (roomEntryUnreadByRoom.containsKey(roomId)) {
+            roomEntryUnreadByRoom = roomEntryUnreadByRoom - roomId
+        }
+    }
+
+    fun markMessageUnreadFrom(roomId: Long, messageId: String) {
+        if (messageId.isBlank()) return
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法标为未读")
+            return
+        }
+        ioScope.launch {
+            val count = bridgeClient.markMessageUnread(roomId, messageId)
+            onMain {
+                if (count > 0) {
+                    val nextRooms = rooms.map { room ->
+                        if (room.roomId == roomId) {
+                            room.copy(unreadCount = count, mention = MentionType.NONE, atMessageId = null)
+                        } else {
+                            room
+                        }
+                    }
+                    rooms = nextRooms
+                    persistRooms(nextRooms)
+                    roomEntryUnreadByRoom = roomEntryUnreadByRoom + (roomId to (count to messageId))
+                    emitToast("已从该消息起标为未读 ($count)")
+                } else {
+                    emitToast("未找到对应未读位置")
+                }
+            }
+        }
+    }
+
+    fun forwardMessagesMerged(
+        messages: List<Message>,
+        originRoomId: Long,
+        targetRoomId: Long,
+        targetRoomName: String? = null,
+    ): Boolean {
+        val sorted = messages.filterNot { it.system || it.deleted }.sortedBy { it.time }
+        if (sorted.isEmpty()) {
+            emitToast("请选择要合并转发的消息")
+            return false
+        }
+        val resolvedName = ensureTargetRoomExists(targetRoomId, targetRoomName)
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法合并转发")
+            return false
+        }
+        val originGroupId = if (originRoomId < 0L) -originRoomId else null
+        val ok = bridgeClient.makeForward(
+            messages = sorted,
+            isTargetDm = targetRoomId > 0L,
+            originGroupId = originGroupId,
+            targetRoomId = targetRoomId,
+        )
+        emitToast(if (ok) "已合并转发至 $resolvedName" else "合并转发失败")
+        return ok
+    }
+
+    suspend fun fetchRoomImageMessages(roomId: Long, offset: Int = 0): Result<List<Message>> {
+        if (!bridgeClient.isConnected) {
+            val store = cacheStore
+            if (store != null) {
+                val local = withContext(Dispatchers.IO) {
+                    store.loadImageMessagesLocal(roomId, offset, 20)
+                }
+                return Result.success(local)
+            }
+        }
+        return bridgeClient.fetchImageMessages(roomId, offset)
+    }
+
+    suspend fun fetchRoomMessagesBySender(roomId: Long, senderId: Long, offset: Int = 0): Result<List<Message>> {
+        if (!bridgeClient.isConnected) {
+            val store = cacheStore
+            if (store != null) {
+                val local = withContext(Dispatchers.IO) {
+                    store.loadMessagesBySenderLocal(roomId, senderId, offset, 20)
+                }
+                return Result.success(local)
+            }
+        }
+        return bridgeClient.fetchMessagesBySender(roomId, senderId, offset)
+    }
+
+    fun updatePendingShare(payload: PendingSharePayload?) {
+        pendingShare = payload
+    }
+
+    fun dispatchPendingShareToRoom(
+        targetRoomId: Long,
+        targetRoomName: String? = null,
+    ) {
+        val payload = pendingShare ?: return
+        pendingShare = null
+        ensureTargetRoomExists(targetRoomId, targetRoomName)
+        selectedTab = AppTab.ROOMS
+        openRoom(targetRoomId)
+
+        val text = payload.text?.trim().orEmpty()
+        if (text.isNotEmpty() && payload.items.isEmpty()) {
+            sendMessage(targetRoomId, text)
+            return
+        }
+        if (payload.items.isEmpty()) return
+
+        if (!bridgeClient.isConnected) {
+            if (text.isNotEmpty()) sendMessage(targetRoomId, text)
+            emitToast("Bridge 未连接，无法发送分享的媒体或文件")
+            return
+        }
+
+        ioScope.launch {
+            var captionSent = false
+            for (item in payload.items) {
+                val readRes = runCatching {
+                    FileInputStream(item.file).use { stream ->
+                        readBoundedBytesOrThrow(
+                            stream,
+                            OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES,
+                            "${item.displayName} 超过 100 MB 限制，已跳过",
+                        )
+                    }
+                }
+                val tooLargeErr = readRes.exceptionOrNull() as? BoundedReadLimitException
+                if (tooLargeErr != null) {
+                    onMain { emitToast(tooLargeErr.message ?: "${item.displayName} 超过 100 MB 限制，已跳过") }
+                    continue
+                }
+                val bytes = readRes.getOrNull()
+                if (bytes == null) {
+                    onMain { emitToast("读取 ${item.displayName} 失败") }
+                    continue
+                }
+                if (item.mimeType.startsWith("image/")) {
+                    val caption = if (!captionSent && text.isNotEmpty()) {
+                        captionSent = true
+                        text
+                    } else {
+                        ""
+                    }
+                    bridgeClient.sendImageMessage(targetRoomId, bytes, item.mimeType, caption, null, emptyList())
+                        .onFailure { err -> onMain { emitToast(err.message ?: "分享图片发送失败") } }
+                } else {
+                    if (bytes.size.toLong() > 100L * 1024L * 1024L) {
+                        onMain { emitToast("${item.displayName} 超过 100 MB 限制，已跳过") }
+                        continue
+                    }
+                    onMain {
+                        fileUploadProgress = FileUploadProgress(roomId = targetRoomId, fileName = item.displayName, progress = 0f)
+                    }
+                    val res = bridgeClient.sendChunkedFileMessage(
+                        roomId = targetRoomId,
+                        fileName = item.displayName,
+                        fileBytes = bytes,
+                        mimeType = item.mimeType.ifBlank { "application/octet-stream" },
+                    ) { ratio ->
+                        onMain {
+                            fileUploadProgress = FileUploadProgress(roomId = targetRoomId, fileName = item.displayName, progress = ratio.coerceIn(0f, 1f))
+                        }
+                    }
+                    onMain {
+                        fileUploadProgress = null
+                        res.onFailure { err -> emitToast(err.message ?: "分享文件上传失败") }
+                    }
+                }
+            }
+            if (!captionSent && text.isNotEmpty()) {
+                onMain { sendMessage(targetRoomId, text) }
+            }
+            onMain { emitToast("已发送分享内容") }
+        }
+    }
+
+    private fun ensureTargetRoomExists(targetRoomId: Long, fallbackName: String?): String {
+        val existing = rooms.firstOrNull { it.roomId == targetRoomId }
+        if (existing != null) return existing.roomName
+        val contact = contacts.firstOrNull { it.id == targetRoomId }
+        val name = fallbackName?.takeIf { it.isNotBlank() }
+            ?: contact?.name?.takeIf { it.isNotBlank() }
+            ?: targetRoomId.toString()
+        val created = Room(
+            roomId = targetRoomId,
+            roomName = name,
+            utime = System.currentTimeMillis(),
+            memberCount = contact?.memberCount ?: 0,
+            online = contact?.online,
+            lastMessage = LastMessage(content = "开始新的会话", timestamp = "刚刚"),
+        )
+        rooms = listOf(created) + rooms
+        persistRooms(rooms)
+        if (bridgeClient.isConnected) {
+            bridgeClient.addRoom(created)
+        }
+        return name
+    }
+
+    fun sendImageFiles(
+        roomId: Long,
+        files: List<File>,
+        caption: String = "",
+        mentions: List<AtMention> = emptyList(),
+        cleanupFiles: List<File?> = emptyList(),
+        sendOriginal: Boolean = false,
+    ) {
+        if (files.isEmpty()) {
+            cleanupFiles.forEach { it?.delete() }
+            return
+        }
+        if (!bridgeClient.isConnected) {
+            cleanupFiles.forEach { it?.delete() }
+            emitToast("Bridge 未连接，无法发送图片")
+            return
+        }
+
+        val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
+        val trimmedCaption = caption.trim()
+        val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
+        val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+        val now = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
+        replyingTo = null
+        if (trimmedCaption.isNotEmpty()) {
+            updateDraft(roomId, "")
+        }
+
+        ioScope.launch {
+            val probedList = files.map { file ->
+                val initialMime = DesktopPlatform.guessMimeType(file).ifBlank { "image/jpeg" }
+                val bounds = DesktopImageProcessor.probeBounds(file)
+                val fileUrl = file.toURI().toString()
+                if (bounds != null) {
+                    MediaVisualMetaCache.put(
+                        cacheKey = null,
+                        url = fileUrl,
+                        meta = DecodedMediaMeta(
+                            width = bounds.first,
+                            height = bounds.second,
+                            isAnimated = initialMime.equals("image/gif", ignoreCase = true),
+                            isSticker = false,
+                        ),
+                    )
+                }
+                Triple(file, initialMime, bounds)
+            }
+
+            val tasks = mutableListOf<PendingImageFileTask>()
+            onMain {
+                val optimisticMessages = mutableListOf<Message>()
+                probedList.forEachIndexed { idx, (file, initialMime, bounds) ->
+                    val pendingId = nextPendingMessageId()
+                    val itemCaption = if (idx == 0) trimmedCaption else ""
+                    val itemMentions = if (itemCaption.isNotEmpty()) activeMentions else emptyList()
+                    val itemReply = if (idx == 0) replyMsg else null
+                    val optimisticBody = if (itemCaption.isNotEmpty()) {
+                        MessageFormatter.formatOutgoingWithMentions(itemCaption, itemMentions)
+                    } else {
+                        ""
+                    }
+                    val replyPreview = itemReply?.let { ReplyPreview.fromMessage(it) }
+                    val fileUrl = file.toURI().toString()
+                    val pendingMsg = Message(
+                        id = pendingId,
+                        roomId = roomId,
+                        senderId = selfAccount?.uin ?: 0L,
+                        username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                        content = optimisticBody,
+                        timestamp = timestamp,
+                        time = now + idx,
+                        isSelf = true,
+                        files = listOf(
+                            MessageFile(
+                                type = initialMime,
+                                url = fileUrl,
+                                width = bounds?.first,
+                                height = bounds?.second,
+                            ),
+                        ),
+                        replyTo = replyPreview,
+                        sendStatus = SendStatus.SENDING,
+                    )
+                    pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Image(
+                        mimeType = initialMime,
+                        caption = itemCaption,
+                        mentions = itemMentions,
+                    )
+                    optimisticMessages.add(pendingMsg)
+                    tasks.add(
+                        PendingImageFileTask(
+                            pendingId = pendingId,
+                            file = file,
+                            initialMime = initialMime,
+                            caption = itemCaption,
+                            mentions = itemMentions,
+                            replyMsg = itemReply,
+                            cleanupFile = cleanupFiles.getOrNull(idx),
+                            sendOriginal = sendOriginal,
+                        ),
+                    )
+                }
+                reattachToLiveTailForOutgoing(roomId)
+                val current = messagesByRoom[roomId].orEmpty()
+                messagesByRoom = messagesByRoom + (roomId to (current + optimisticMessages))
+
+                ioScope.launch(outgoingImageSendDispatcher) {
+                    for (task in tasks) {
+                        val rawBytes = try {
+                            runCatching { task.file.readBytes() }.getOrNull()
+                        } finally {
+                            task.cleanupFile?.delete()
+                        }
+                        if (rawBytes == null || rawBytes.isEmpty()) {
+                            onMain {
+                                markPendingFailed(roomId, task.pendingId)
+                                emitToast("无法读取图片内容")
+                            }
+                            continue
+                        }
+                        val overOriginalLimit = task.sendOriginal && rawBytes.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
+                        if (overOriginalLimit) {
+                            onMain { emitToast("原图超过 28 MB，已自动压缩发送") }
+                        }
+                        val prepared = DesktopImageProcessor.prepare(
+                            rawBytes = rawBytes,
+                            mimeType = task.initialMime,
+                            sendOriginal = task.sendOriginal && !overOriginalLimit,
+                        )
+                        val pendingCacheKey = "pending_img:${task.pendingId}"
+                        val cachedFile = mediaCache?.putBytes(
+                            cacheKey = pendingCacheKey,
+                            roomId = roomId,
+                            messageId = task.pendingId,
+                            category = MediaCacheCategory.PHOTOS,
+                            bytes = prepared.bytes,
+                            suggestedName = null,
+                            mimeType = prepared.mimeType,
+                        )
+                        val cachedUrl = cachedFile?.let { "file://${it.absolutePath}" }
+                        val taskFileUrl = task.file.toURI().toString()
+                        if (prepared.width != null && prepared.height != null) {
+                            val meta = DecodedMediaMeta(
+                                width = prepared.width,
+                                height = prepared.height,
+                                isAnimated = prepared.mimeType.equals("image/gif", ignoreCase = true),
+                                isSticker = false,
+                            )
+                            MediaVisualMetaCache.put(pendingCacheKey, cachedUrl, meta)
+                            MediaVisualMetaCache.put(null, taskFileUrl, meta)
+                        }
+                        onMain {
+                            val stillPending = pendingOutgoingMeta.containsKey(task.pendingId)
+                            if (stillPending) {
+                                pendingOutgoingMeta[task.pendingId] = PendingOutgoingPayload.Image(
+                                    mimeType = prepared.mimeType,
+                                    caption = task.caption,
+                                    mentions = task.mentions,
+                                    pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
+                                    localFilePath = cachedFile?.absolutePath,
+                                    bytes = if (cachedFile == null) prepared.bytes else null,
+                                )
+                                val roomMsgs = messagesByRoom[roomId]
+                                if (roomMsgs != null) {
+                                    messagesByRoom = messagesByRoom + (
+                                        roomId to roomMsgs.map { m ->
+                                            if (m.id == task.pendingId) {
+                                                m.copy(
+                                                    files = listOf(
+                                                        MessageFile(
+                                                            type = prepared.mimeType,
+                                                            url = cachedUrl ?: taskFileUrl,
+                                                            width = prepared.width ?: m.files.firstOrNull()?.width,
+                                                            height = prepared.height ?: m.files.firstOrNull()?.height,
+                                                        ),
+                                                    ),
+                                                )
+                                            } else {
+                                                m
+                                            }
+                                        }
+                                        )
+                                }
+                            }
+                        }
+                        val result = bridgeClient.sendImageMessage(
+                            roomId = roomId,
+                            imageBytes = prepared.bytes,
+                            mimeType = prepared.mimeType,
+                            caption = task.caption,
+                            replyTo = task.replyMsg,
+                            atMentions = task.mentions,
+                        )
+                        onMain {
+                            result.onSuccess {
+                                schedulePendingTimeout(roomId, task.pendingId, 35_000L)
+                            }.onFailure { err ->
+                                markPendingFailed(roomId, task.pendingId)
+                                emitToast(err.message ?: "图片发送失败")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun sendImage(
+        roomId: Long,
+        imageBytes: ByteArray,
+        mimeType: String,
+        caption: String = "",
+        mentions: List<AtMention> = emptyList(),
+        asSticker: Boolean = false,
+    ) {
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法发送图片")
+            return
+        }
+        val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
+        val trimmedCaption = caption.trim()
+        val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
+        val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+        val pendingId = nextPendingMessageId()
+        val now = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
+        val optimisticBody = if (trimmedCaption.isNotEmpty()) {
+            MessageFormatter.formatOutgoingWithMentions(trimmedCaption, activeMentions)
+        } else {
+            ""
+        }
+        val replyPreview = replyMsg?.let { ReplyPreview.fromMessage(it) }
+        val pendingMsg = Message(
+            id = pendingId,
+            roomId = roomId,
+            senderId = selfAccount?.uin ?: 0L,
+            username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+            content = optimisticBody,
+            timestamp = timestamp,
+            time = now,
+            isSelf = true,
+            files = listOf(
+                MessageFile(
+                    type = mimeType.ifBlank { if (asSticker) "image/png" else "image/jpeg" },
+                    isFace = asSticker,
+                ),
+            ),
+            replyTo = replyPreview,
+            sendStatus = SendStatus.SENDING,
+        )
+        reattachToLiveTailForOutgoing(roomId)
+        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Image(
+            mimeType = mimeType,
+            caption = trimmedCaption,
+            mentions = activeMentions,
+            bytes = imageBytes,
+            asSticker = asSticker,
+        )
+        val current = messagesByRoom[roomId].orEmpty()
+        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+        replyingTo = null
+        if (trimmedCaption.isNotEmpty()) {
+            updateDraft(roomId, "")
+        }
+
+        ioScope.launch(outgoingImageSendDispatcher) {
+            val outBytes: ByteArray
+            val outMime: String
+            val outW: Int?
+            val outH: Int?
+            if (asSticker) {
+                val probedBounds = DesktopImageProcessor.probeBoundsFromBytes(imageBytes)
+                outBytes = imageBytes
+                outMime = mimeType.ifBlank { "image/png" }
+                outW = probedBounds?.first
+                outH = probedBounds?.second
+            } else {
+                val prepared = DesktopImageProcessor.prepare(imageBytes, mimeType)
+                outBytes = prepared.bytes
+                outMime = prepared.mimeType
+                outW = prepared.width
+                outH = prepared.height
+            }
+            val pendingCacheKey = "pending_img:$pendingId"
+            val cachedFile = mediaCache?.putBytes(
+                cacheKey = pendingCacheKey,
+                roomId = roomId,
+                messageId = pendingId,
+                category = MediaCacheCategory.PHOTOS,
+                bytes = outBytes,
+                suggestedName = null,
+                mimeType = outMime,
+            )
+            onMain {
+                if (pendingOutgoingMeta.containsKey(pendingId)) {
+                    pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Image(
+                        mimeType = outMime,
+                        caption = trimmedCaption,
+                        mentions = activeMentions,
+                        pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
+                        localFilePath = cachedFile?.absolutePath,
+                        bytes = if (cachedFile == null) outBytes else null,
+                        asSticker = asSticker,
+                    )
+                    val roomMsgs = messagesByRoom[roomId]
+                    if (roomMsgs != null) {
+                        messagesByRoom = messagesByRoom + (
+                            roomId to roomMsgs.map { m ->
+                                if (m.id == pendingId) {
+                                    m.copy(
+                                        files = listOf(
+                                            MessageFile(
+                                                type = outMime,
+                                                url = cachedFile?.let { "file://${it.absolutePath}" }.orEmpty(),
+                                                width = outW,
+                                                height = outH,
+                                                isFace = asSticker,
+                                            ),
+                                        ),
+                                    )
+                                } else {
+                                    m
+                                }
+                            }
+                            )
+                    }
+                }
+            }
+            val result = bridgeClient.sendImageMessage(
+                roomId = roomId,
+                imageBytes = outBytes,
+                mimeType = outMime,
+                caption = trimmedCaption,
+                replyTo = replyMsg,
+                atMentions = activeMentions,
+                sticker = asSticker,
+            )
+            onMain {
+                result.onSuccess {
+                    schedulePendingTimeout(roomId, pendingId, 35_000L)
+                }.onFailure { err ->
+                    markPendingFailed(roomId, pendingId)
+                    emitToast(err.message ?: if (asSticker) "表情发送失败" else "图片发送失败")
+                }
+            }
+        }
+    }
+
+    fun sendVoice(
+        roomId: Long,
+        audioBytes: ByteArray,
+        mimeType: String = "audio/wav",
+        durationMs: Long = 0L,
+        waveform: List<Int> = emptyList(),
+    ) {
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法发送语音")
+            return
+        }
+        if (audioBytes.isEmpty()) return
+        val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
+        val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+        val pendingId = nextPendingMessageId()
+        val now = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
+        val durationSec = if (durationMs > 0L) ((durationMs + 500L) / 1000L).toInt().coerceAtLeast(1) else null
+        val pendingCacheKey = "pending_voice:$pendingId"
+        val replyPreview = replyMsg?.let { ReplyPreview.fromMessage(it) }
+        val pendingMsg = Message(
+            id = pendingId,
+            roomId = roomId,
+            senderId = selfAccount?.uin ?: 0L,
+            username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+            content = "",
+            timestamp = timestamp,
+            time = now,
+            isSelf = true,
+            files = listOf(
+                MessageFile(
+                    type = mimeType.ifBlank { "audio/wav" },
+                    durationSec = durationSec,
+                    waveform = waveform,
+                ),
+            ),
+            replyTo = replyPreview,
+            sendStatus = SendStatus.SENDING,
+        )
+        reattachToLiveTailForOutgoing(roomId)
+        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Voice(
+            mimeType = mimeType,
+            durationMs = durationMs,
+            waveform = waveform,
+            pendingCacheKey = pendingCacheKey,
+            bytes = audioBytes,
+        )
+        val current = messagesByRoom[roomId].orEmpty()
+        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+        replyingTo = null
+
+        ioScope.launch {
+            val cachedFile = mediaCache?.putBytes(
+                cacheKey = pendingCacheKey,
+                roomId = roomId,
+                messageId = pendingId,
+                category = MediaCacheCategory.VOICE,
+                bytes = audioBytes,
+                suggestedName = "voice_$pendingId.wav",
+                mimeType = mimeType,
+            )
+            val localUrl = cachedFile?.let { "file://${it.absolutePath}" }.orEmpty()
+            if (durationMs > 0L || waveform.isNotEmpty()) {
+                VoiceMetadataCache.put(
+                    cacheKey = pendingCacheKey,
+                    url = localUrl,
+                    result = VoiceAnalysisResult(durationMs, waveform),
+                )
+            }
+            onMain {
+                if (pendingOutgoingMeta.containsKey(pendingId)) {
+                    pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Voice(
+                        mimeType = mimeType,
+                        durationMs = durationMs,
+                        waveform = waveform,
+                        pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
+                        localFilePath = cachedFile?.absolutePath,
+                        bytes = if (cachedFile == null) audioBytes else null,
+                    )
+                    if (localUrl.isNotEmpty()) {
+                        val roomMsgs = messagesByRoom[roomId]
+                        if (roomMsgs != null) {
+                            messagesByRoom = messagesByRoom + (
+                                roomId to roomMsgs.map { m ->
+                                    if (m.id == pendingId) {
+                                        m.copy(
+                                            files = m.files.map { f ->
+                                                f.copy(url = localUrl)
+                                            },
+                                        )
+                                    } else {
+                                        m
+                                    }
+                                }
+                                )
+                        }
+                    }
+                }
+            }
+            val result = bridgeClient.sendAudioMessage(roomId, audioBytes, mimeType, replyMsg)
+            onMain {
+                result.onSuccess {
+                    schedulePendingTimeout(roomId, pendingId, 35_000L)
+                }.onFailure { err ->
+                    markPendingFailed(roomId, pendingId)
+                    emitToast(err.message ?: "语音发送失败")
+                }
+            }
+        }
+    }
+
+    fun sendFile(
+        roomId: Long,
+        fileName: String,
+        fileBytes: ByteArray,
+        mimeType: String = "application/octet-stream",
+    ) {
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法上传文件")
+            return
+        }
+        if (fileUploadProgress != null) {
+            emitToast("当前已有文件正在上传，请稍候")
+            return
+        }
+        reattachToLiveTailForOutgoing(roomId)
+        fileUploadProgress = FileUploadProgress(roomId = roomId, fileName = fileName, progress = 0f)
+        ioScope.launch {
+            val result = bridgeClient.sendChunkedFileMessage(roomId, fileName, fileBytes, mimeType) { ratio ->
+                onMain {
+                    fileUploadProgress = FileUploadProgress(roomId = roomId, fileName = fileName, progress = ratio.coerceIn(0f, 1f))
+                }
+            }
+            onMain {
+                fileUploadProgress = null
+                result.onSuccess {
+                    emitToast("已提交文件上传：$fileName")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "文件上传失败")
+                }
+            }
+        }
+    }
+
+    fun sendFiles(
+        roomId: Long,
+        files: List<Pair<File, String>>,
+    ) {
+        if (files.isEmpty()) return
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法上传文件")
+            return
+        }
+        if (fileUploadProgress != null) {
+            emitToast("当前已有文件正在上传，请稍候")
+            return
+        }
+        reattachToLiveTailForOutgoing(roomId)
+        fileUploadProgress = FileUploadProgress(roomId = roomId, fileName = files.first().first.name, progress = 0f)
+        ioScope.launch {
+            var submittedCount = 0
+            try {
+                for ((file, mimeType) in files) {
+                    val fileName = file.name.ifBlank { "file_${System.currentTimeMillis()}" }
+                    if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                        onMain { emitToast("无法读取文件：$fileName") }
+                        continue
+                    }
+                    onMain {
+                        fileUploadProgress = FileUploadProgress(roomId = roomId, fileName = fileName, progress = 0f)
+                    }
+                    val result = bridgeClient.sendChunkedFileMessage(
+                        roomId = roomId,
+                        fileName = fileName,
+                        file = file,
+                        mimeType = mimeType,
+                    ) { ratio ->
+                        onMain {
+                            fileUploadProgress = FileUploadProgress(
+                                roomId = roomId,
+                                fileName = fileName,
+                                progress = ratio.coerceIn(0f, 1f),
+                            )
+                        }
+                    }
+                    result.onSuccess {
+                        submittedCount += 1
+                    }.onFailure { err ->
+                        onMain { emitToast(err.message ?: "文件上传失败：$fileName") }
+                    }
+                }
+            } finally {
+                onMain {
+                    fileUploadProgress = null
+                }
+            }
+            if (submittedCount > 0) {
+                onMain {
+                    val toast = if (submittedCount == 1) {
+                        "已提交文件上传：${files.first().first.name}"
+                    } else {
+                        "已提交 $submittedCount 个文件上传"
+                    }
+                    emitToast(toast)
+                }
+            }
+        }
+    }
+
+    fun sendVideoFiles(
+        roomId: Long,
+        files: List<File>,
+        caption: String = "",
+        mentions: List<AtMention> = emptyList(),
+        sendOriginal: Boolean = false,
+    ) {
+        if (files.isEmpty()) return
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法发送视频")
+            return
+        }
+
+        val ffmpegAvailable = DesktopVideoEngine.isFfmpegAvailable()
+        val effectiveSendOriginal = sendOriginal || !ffmpegAvailable
+        val maxInputBytes = if (effectiveSendOriginal) {
+            OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES
+        } else {
+            OutgoingMediaPolicy.MAX_COMPRESS_INPUT_VIDEO_BYTES
+        }
+        val maxLimitLabel = if (effectiveSendOriginal) "100 MB" else "500 MB"
+
+        val validFiles = mutableListOf<File>()
+        for (file in files) {
+            val displayName = file.name.ifBlank { "video_${System.currentTimeMillis()}" }
+            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                emitToast("无法读取视频：$displayName")
+                continue
+            }
+            if (file.length() > maxInputBytes) {
+                emitToast("$displayName 超过 $maxLimitLabel 限制，已跳过")
+                continue
+            }
+            validFiles.add(file)
+        }
+        if (validFiles.isEmpty()) return
+
+        val trimmedCaption = caption.trim()
+        val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
+        if (trimmedCaption.isNotEmpty()) {
+            updateDraft(roomId, "")
+        }
+        replyingTo = null
+
+        val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+        val now = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
+        reattachToLiveTailForOutgoing(roomId)
+
+        ioScope.launch {
+            val preparedTasks = mutableListOf<Pair<String, PendingOutgoingPayload.Video>>()
+            val optimisticMessages = mutableListOf<Message>()
+
+            validFiles.forEachIndexed { idx, file ->
+                val rawName = file.name.ifBlank { "video_${System.currentTimeMillis()}" }
+                val rawMime = DesktopPlatform.guessMimeType(file)
+                val mimeType = OutgoingMediaPolicy.normalizeVideoMimeType(rawMime, rawName)
+                val effectiveName = OutgoingMediaPolicy.ensureVideoFileName(rawName, mimeType)
+
+                val info = DesktopVideoEngine.probeVideo(file.absolutePath)
+                val pendingId = nextPendingMessageId()
+                val pendingVideoKey = "pending_video:$pendingId"
+                val posterKey = MediaCacheKey.videoPosterKeyFor(pendingVideoKey)
+
+                val posterTmp = runCatching { File.createTempFile("hikaria_vp_", ".jpg") }.getOrNull()
+                if (posterTmp != null) {
+                    try {
+                        if (DesktopVideoEngine.extractPosterJpeg(file.absolutePath, posterTmp, maxEdge = 720)) {
+                            mediaCache?.putFile(
+                                cacheKey = posterKey,
+                                roomId = roomId,
+                                messageId = pendingId,
+                                category = MediaCacheCategory.VIDEOS,
+                                sourceFile = posterTmp,
+                                suggestedName = "${pendingId}_poster.jpg",
+                                mimeType = "image/jpeg",
+                            )
+                        }
+                    } finally {
+                        runCatching { posterTmp.delete() }
+                    }
+                }
+
+                val width = info?.width ?: 0
+                val height = info?.height ?: 0
+                val durationMs = info?.durationMs ?: 0L
+                val fileUrl = file.toURI().toString()
+                if (width > 0 && height > 0) {
+                    MediaVisualMetaCache.put(
+                        cacheKey = pendingVideoKey,
+                        url = fileUrl,
+                        meta = DecodedMediaMeta(
+                            width = width,
+                            height = height,
+                            isAnimated = false,
+                            isSticker = false,
+                            durationMs = durationMs,
+                        ),
+                    )
+                }
+
+                val itemCaption = if (idx == 0) trimmedCaption else ""
+                val itemMentions = if (itemCaption.isNotEmpty()) activeMentions else emptyList()
+                val durationSec = durationMs.takeIf { it > 0L }?.let { ((it + 500L) / 1000L).toInt().coerceAtLeast(1) }
+
+                val pendingMsg = Message(
+                    id = pendingId,
+                    roomId = roomId,
+                    senderId = selfAccount?.uin ?: 0L,
+                    username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                    content = "",
+                    timestamp = timestamp,
+                    time = now + idx,
+                    isSelf = true,
+                    files = listOf(
+                        MessageFile(
+                            type = mimeType,
+                            url = fileUrl,
+                            size = file.length(),
+                            name = effectiveName,
+                            durationSec = durationSec,
+                            width = width.takeIf { it > 0 },
+                            height = height.takeIf { it > 0 },
+                        ),
+                    ),
+                    sendStatus = SendStatus.SENDING,
+                )
+
+                val meta = PendingOutgoingPayload.Video(
+                    fileName = effectiveName,
+                    mimeType = mimeType,
+                    localFilePath = file.absolutePath,
+                    pendingVideoCacheKey = pendingVideoKey,
+                    posterCacheKey = posterKey,
+                    durationMs = durationMs,
+                    width = width,
+                    height = height,
+                    sendOriginal = effectiveSendOriginal,
+                    caption = itemCaption,
+                    mentions = itemMentions,
+                )
+                preparedTasks.add(pendingId to meta)
+                optimisticMessages.add(pendingMsg)
+            }
+
+            onMain {
+                preparedTasks.forEach { (pendingId, meta) ->
+                    pendingOutgoingMeta[pendingId] = meta
+                    pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("准备中…", null))
+                }
+                val current = messagesByRoom[roomId].orEmpty()
+                messagesByRoom = messagesByRoom + (roomId to (current + optimisticMessages))
+            }
+
+            for ((pendingId, meta) in preparedTasks) {
+                if (!pendingOutgoingMeta.containsKey(pendingId)) continue
+                processAndUploadVideoTask(
+                    roomId = roomId,
+                    pendingId = pendingId,
+                    meta = meta,
+                )
+            }
+        }
+    }
+
+    private suspend fun processAndUploadVideoTask(
+        roomId: Long,
+        pendingId: String,
+        meta: PendingOutgoingPayload.Video,
+    ) {
+        val sourceFile = File(meta.localFilePath)
+        if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
+            onMain {
+                pendingVideoProgress = pendingVideoProgress - pendingId
+                markPendingFailed(roomId, pendingId)
+                emitToast("原视频文件不存在：${meta.fileName}")
+            }
+            return
+        }
+
+        val action = if (DesktopVideoEngine.isFfmpegAvailable()) {
+            OutgoingMediaPolicy.decideVideoAction(
+                mimeType = meta.mimeType,
+                byteSize = sourceFile.length(),
+                width = meta.width.takeIf { it > 0 },
+                height = meta.height.takeIf { it > 0 },
+                sendOriginal = meta.sendOriginal,
+            )
+        } else {
+            OutgoingVideoAction.PASSTHROUGH
+        }
+
+        var uploadFile = sourceFile
+        var uploadMime = meta.mimeType
+        var uploadName = meta.fileName
+        var stagedFile: File? = null
+
+        if (action == OutgoingVideoAction.COMPRESS) {
+            val tmpDir = (paths?.cacheDir ?: File(System.getProperty("java.io.tmpdir"))).apply { mkdirs() }
+            val outFile = File(tmpDir, "compressed_${pendingId}_${System.currentTimeMillis()}.mp4")
+            onMain {
+                pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("压缩中…", 0f))
+            }
+            val compressRes = DesktopVideoEngine.compressVideo(
+                inputFile = sourceFile,
+                outputFile = outFile,
+                totalDurationMs = meta.durationMs,
+            ) { ratio ->
+                onMain {
+                    if (pendingOutgoingMeta.containsKey(pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress + (
+                            pendingId to PendingVideoProgress("压缩中…", ratio.coerceIn(0f, 1f))
+                            )
+                    }
+                }
+            }
+            val compressed = compressRes.getOrNull()
+            if (compressed != null && compressed.exists() && compressed.length() > 0L &&
+                (compressed.length() < sourceFile.length() || !meta.mimeType.equals("video/mp4", ignoreCase = true))
+            ) {
+                uploadFile = compressed
+                stagedFile = compressed
+                uploadMime = "video/mp4"
+                val baseName = meta.fileName.substringBeforeLast('.', meta.fileName).ifBlank { "video" }
+                uploadName = "$baseName.mp4"
+            } else {
+                runCatching { outFile.delete() }
+            }
+        }
+
+        if (uploadFile.length() > OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
+            runCatching { stagedFile?.delete() }
+            onMain {
+                pendingVideoProgress = pendingVideoProgress - pendingId
+                markPendingFailed(roomId, pendingId)
+                emitToast("$uploadName 体积仍超过 100 MB 限制，无法发送")
+            }
+            return
+        }
+
+        val pendingVideoKey = meta.pendingVideoCacheKey ?: "pending_video:$pendingId"
+        val cachedVideoFile = runCatching {
+            mediaCache?.putFile(
+                cacheKey = pendingVideoKey,
+                roomId = roomId,
+                messageId = pendingId,
+                category = MediaCacheCategory.VIDEOS,
+                sourceFile = uploadFile,
+                suggestedName = uploadName,
+                mimeType = uploadMime,
+            )
+        }.getOrNull()
+
+        val cachedOrUploadFile = cachedVideoFile?.takeIf { it.exists() && it.length() > 0L } ?: uploadFile
+        val updatedMeta = meta.copy(
+            fileName = uploadName,
+            mimeType = uploadMime,
+            stagedTempFile = stagedFile?.absolutePath,
+            pendingVideoCacheKey = pendingVideoKey,
+        )
+
+        onMain {
+            if (pendingOutgoingMeta.containsKey(pendingId)) {
+                pendingOutgoingMeta[pendingId] = updatedMeta
+                pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("上传中…", 0f))
+                val msgs = messagesByRoom[roomId]
+                if (msgs != null) {
+                    val localUri = cachedOrUploadFile.toURI().toString()
+                    messagesByRoom = messagesByRoom + (
+                        roomId to msgs.map { m ->
+                            if (m.id == pendingId) {
+                                val f = m.files.firstOrNull()
+                                m.copy(
+                                    files = listOf(
+                                        (f ?: MessageFile(type = uploadMime, url = localUri)).copy(
+                                            type = uploadMime,
+                                            url = localUri,
+                                            size = uploadFile.length(),
+                                            name = uploadName,
+                                        ),
+                                    ),
+                                )
+                            } else {
+                                m
+                            }
+                        }
+                        )
+                }
+            }
+        }
+
+        val uploadRes = bridgeClient.sendChunkedFileMessage(
+            roomId = roomId,
+            fileName = uploadName,
+            file = uploadFile,
+            mimeType = uploadMime,
+        ) { ratio ->
+            onMain {
+                if (pendingOutgoingMeta.containsKey(pendingId)) {
+                    pendingVideoProgress = pendingVideoProgress + (
+                        pendingId to PendingVideoProgress("上传中…", ratio.coerceIn(0f, 1f))
+                        )
+                }
+            }
+        }
+
+        if (cachedVideoFile != null && stagedFile != null) {
+            runCatching { stagedFile.delete() }
+        }
+
+        onMain {
+            pendingVideoProgress = pendingVideoProgress - pendingId
+            uploadRes.onSuccess {
+                if (meta.caption.isNotBlank()) {
+                    pendingOutgoingMeta[pendingId] = updatedMeta.copy(caption = "", mentions = emptyList())
+                    sendMessage(roomId, meta.caption, meta.mentions)
+                }
+                schedulePendingTimeout(roomId, pendingId, 45_000L)
+            }.onFailure { err ->
+                markPendingFailed(roomId, pendingId)
+                emitToast(err.message ?: "视频上传失败：$uploadName")
+            }
+        }
+    }
+
+    fun loadGroupMembersIfNeeded(
+        roomId: Long,
+        forceIfStale: Boolean = false,
+        force: Boolean = false,
+        silent: Boolean = false,
+    ) {
+        if (roomId >= 0L) return
+        if (!bridgeClient.isConnected) {
+            if (force && !silent) emitToast("Bridge 未连接，无法刷新群成员")
+            return
+        }
+        val lastLoaded = groupMembersRefreshedAtMs[roomId] ?: 0L
+        val isStale = forceIfStale && (System.currentTimeMillis() - lastLoaded >= GROUP_MEMBERS_REFRESH_COOLDOWN_MS)
+        if (!force && groupMembersByRoom.containsKey(roomId) && !isStale) return
+        if (!groupMembersLoadingRooms.add(roomId)) return
+        ioScope.launch {
+            val members = bridgeClient.fetchGroupMembers(-roomId)
+            onMain {
+                groupMembersLoadingRooms.remove(roomId)
+                if (members.isNotEmpty()) {
+                    groupMembersRefreshedAtMs[roomId] = System.currentTimeMillis()
+                    groupMembersByRoom = groupMembersByRoom + (roomId to members)
+                    applyGroupMemberCounts(mapOf(roomId to members.size))
+                }
+                if (force && !silent) {
+                    emitToast(if (members.isNotEmpty()) "已刷新群成员 (${members.size})" else "刷新群成员失败")
+                }
+            }
+        }
+    }
+
+    private fun attachMediaCacheCallbacks(cache: MediaCacheManager) {
+        cache.ntPicUrlRefresher = { fileId, appid ->
+            if (!bridgeClient.isConnected) {
+                null
+            } else {
+                bridgeClient.fetchNtPicUrl(fileId, appid).getOrNull()
+            }
+        }
+        cache.onMediaUrlRefreshed = { roomId, messageId, oldUrl, newUrl ->
+            if (roomId != 0L && messageId.isNotBlank() && newUrl.isNotBlank() && oldUrl != newUrl) {
+                onMain {
+                    val current = messagesByRoom[roomId] ?: return@onMain
+                    var changed = false
+                    var updatedMsg: Message? = null
+                    val next = current.map { item ->
+                        if (item.id != messageId) {
+                            item
+                        } else {
+                            var itemChanged = false
+                            val updatedFiles = if (item.files.any { it.url == oldUrl }) {
+                                itemChanged = true
+                                item.files.map { f -> if (f.url == oldUrl) f.copy(url = newUrl) else f }
+                            } else {
+                                item.files
+                            }
+                            val itemReply = item.replyTo
+                            val updatedReply = if (itemReply != null && itemReply.files.any { it.url == oldUrl }) {
+                                itemChanged = true
+                                itemReply.copy(
+                                    files = itemReply.files.map { f ->
+                                        if (f.url == oldUrl) f.copy(url = newUrl) else f
+                                    },
+                                )
+                            } else {
+                                itemReply
+                            }
+                            if (itemChanged) {
+                                changed = true
+                                item.copy(files = updatedFiles, replyTo = updatedReply).also { updatedMsg = it }
+                            } else {
+                                item
+                            }
+                        }
+                    }
+                    if (changed && updatedMsg != null) {
+                        messagesByRoom = messagesByRoom + (roomId to next)
+                        persistRoomMessages(roomId, listOf(updatedMsg!!))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyRenewedUrlToMessage(
+        roomId: Long,
+        messageId: String,
+        newUrl: String,
+        fileIndex: Int? = null,
+    ) {
+        if (newUrl.isBlank()) return
+        val current = messagesByRoom[roomId] ?: return
+        var changed = false
+        var updatedMsg: Message? = null
+        val next = current.map { msg ->
+            if (msg.id != messageId || msg.files.isEmpty()) {
+                msg
+            } else {
+                var msgChanged = false
+                val updatedFiles = msg.files.mapIndexed { idx, f ->
+                    if ((fileIndex == null || idx == fileIndex) && f.url != newUrl) {
+                        msgChanged = true
+                        f.copy(url = newUrl)
+                    } else {
+                        f
+                    }
+                }
+                if (msgChanged) {
+                    changed = true
+                    msg.copy(files = updatedFiles).also { updatedMsg = it }
+                } else {
+                    msg
+                }
+            }
+        }
+        if (changed && updatedMsg != null) {
+            messagesByRoom = messagesByRoom + (roomId to next)
+            cacheRevision += 1
+            persistRoomMessages(roomId, listOf(updatedMsg!!))
+        }
+    }
+
+    fun resolveFileDownloadUrl(
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+        onResolved: (String) -> Unit,
+    ) {
+        if (file.url.isNotBlank()) {
+            onResolved(file.url)
+            return
+        }
+        val fid = file.fid?.takeIf { it.isNotBlank() }
+        val canFallbackByMsgId = messageId.isNotBlank() && !messageId.startsWith("pending-")
+        if (bridgeClient.isConnected) {
+            ioScope.launch {
+                val primaryRes = when {
+                    roomId < 0L && fid != null -> bridgeClient.fetchGroupFileUrl(-roomId, fid)
+                    roomId > 0L && fid != null -> bridgeClient.fetchPrivateFileUrl(fid)
+                    else -> null
+                }
+                val primaryUrl = primaryRes?.getOrNull()
+                if (!primaryUrl.isNullOrBlank()) {
+                    onMain {
+                        val fileIdx = messagesByRoom[roomId]
+                            ?.firstOrNull { it.id == messageId }
+                            ?.files
+                            ?.indexOfFirst { it == file }
+                            ?.takeIf { it >= 0 }
+                        applyRenewedUrlToMessage(roomId, messageId, primaryUrl, fileIdx)
+                        onResolved(primaryUrl)
+                    }
+                    return@launch
+                }
+                if (canFallbackByMsgId) {
+                    val fallbackRes = bridgeClient.fetchMsgNewUrl(messageId)
+                    val fallbackUrl = fallbackRes.getOrNull()
+                    if (!fallbackUrl.isNullOrBlank()) {
+                        onMain {
+                            val fileIdx = messagesByRoom[roomId]
+                                ?.firstOrNull { it.id == messageId }
+                                ?.files
+                                ?.indexOfFirst { it == file }
+                                ?.takeIf { it >= 0 }
+                            applyRenewedUrlToMessage(roomId, messageId, fallbackUrl, fileIdx)
+                            onResolved(fallbackUrl)
+                        }
+                        return@launch
+                    }
+                    val errMsg = primaryRes?.exceptionOrNull()?.message
+                        ?: fallbackRes.exceptionOrNull()?.message
+                        ?: "获取文件链接失败"
+                    onMain { emitToast(errMsg) }
+                } else {
+                    val errMsg = primaryRes?.exceptionOrNull()?.message ?: "该文件暂无可下载链接"
+                    onMain { emitToast(errMsg) }
+                }
+            }
+            return
+        }
+        emitToast("该文件暂无可下载链接")
+    }
+
+    fun renewMessage(roomId: Long, message: Message) {
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法刷新消息")
+            return
+        }
+        bridgeClient.requestRenewMessage(roomId, message)
+
+        if (message.id.isBlank() || message.id.startsWith("pending-") || message.files.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val lastAt = fallbackRenewTimestamp[message.id] ?: 0L
+        if (now - lastAt < 10_000L) return
+        pruneFallbackRenewTimestamps(now)
+        fallbackRenewTimestamp[message.id] = now
+
+        ioScope.launch {
+            val defaultAppId = if (roomId > 0L) "1406" else "1407"
+            val ntFiles = message.files.mapIndexedNotNull { idx, f ->
+                BridgeJsonMapper.extractNtPicParams(f.url, defaultAppId = defaultAppId)?.let { params ->
+                    idx to params
+                }
+            }
+            if (ntFiles.isNotEmpty()) {
+                var anyNtUpdated = false
+                for ((idx, params) in ntFiles) {
+                    val ntUrl = bridgeClient.fetchNtPicUrl(params.fileId, params.appid).getOrNull()
+                    if (!ntUrl.isNullOrBlank()) {
+                        anyNtUpdated = true
+                        onMain {
+                            applyRenewedUrlToMessage(roomId, message.id, ntUrl, idx)
+                        }
+                    }
+                }
+                if (anyNtUpdated) return@launch
+            }
+            if (message.files.any { it.url.isBlank() || it.isImage || it.isAudio || it.isVideo || !it.fid.isNullOrBlank() }) {
+                val newUrl = bridgeClient.fetchMsgNewUrl(message.id).getOrNull()
+                if (!newUrl.isNullOrBlank()) {
+                    onMain {
+                        applyRenewedUrlToMessage(roomId, message.id, newUrl, fileIndex = 0)
+                    }
+                }
+            }
+        }
+    }
+
+    fun renewReplyImage(roomId: Long, messageId: String) {
+        if (!bridgeClient.isConnected) return
+        if (messageId.isBlank() || messageId.startsWith("pending-")) return
+        val throttleKey = "reply:$messageId"
+        val now = System.currentTimeMillis()
+        val lastAt = fallbackRenewTimestamp[throttleKey] ?: 0L
+        if (now - lastAt < 10_000L) return
+        pruneFallbackRenewTimestamps(now)
+        fallbackRenewTimestamp[throttleKey] = now
+
+        val msg = messagesByRoom[roomId]?.firstOrNull { it.id == messageId } ?: return
+        val reply = msg.replyTo ?: return
+        val imgIdx = reply.files.indexOfFirst { it.isImage }
+        if (imgIdx < 0) return
+
+        ioScope.launch {
+            val targetFile = reply.files[imgIdx]
+            val defaultAppId = if (roomId > 0L) "1406" else "1407"
+            val ntParams = BridgeJsonMapper.extractNtPicParams(targetFile.url, defaultAppId = defaultAppId)
+            val ntUrl = if (ntParams != null) {
+                bridgeClient.fetchNtPicUrl(ntParams.fileId, ntParams.appid).getOrNull()
+            } else {
+                null
+            }
+            val newUrl = ntUrl?.takeIf { it.isNotBlank() }
+                ?: if (reply.messageId.isNotBlank() && !reply.messageId.startsWith("pending-")) {
+                    bridgeClient.fetchMsgNewUrl(reply.messageId).getOrNull()
+                } else {
+                    null
+                }
+            if (newUrl.isNullOrBlank() || newUrl == targetFile.url) return@launch
+            onMain {
+                val current = messagesByRoom[roomId] ?: return@onMain
+                var changed = false
+                var updatedMsg: Message? = null
+                val next = current.map { item ->
+                    val itemReply = item.replyTo
+                    if (item.id != messageId || itemReply == null || imgIdx !in itemReply.files.indices) {
+                        item
+                    } else if (itemReply.files[imgIdx].url == newUrl) {
+                        item
+                    } else {
+                        changed = true
+                        val updatedReplyFiles = itemReply.files.toMutableList().apply {
+                            this[imgIdx] = this[imgIdx].copy(url = newUrl)
+                        }
+                        item.copy(replyTo = itemReply.copy(files = updatedReplyFiles)).also { updatedMsg = it }
+                    }
+                }
+                if (changed && updatedMsg != null) {
+                    messagesByRoom = messagesByRoom + (roomId to next)
+                    cacheRevision += 1
+                    persistRoomMessages(roomId, listOf(updatedMsg!!))
+                }
+            }
+        }
+    }
+
+    private fun pruneFallbackRenewTimestamps(nowMs: Long) {
+        if (fallbackRenewTimestamp.size <= 500) return
+        val cutoff = nowMs - 60_000L
+        fallbackRenewTimestamp.entries.removeIf { it.value < cutoff }
+    }
+
+    fun searchMessagesRemote(
+        roomId: Long,
+        keyword: String,
+        senderId: Long? = null,
+        startTime: Long? = null,
+        endTime: Long? = null,
+        loadMore: Boolean = false,
+        silentEmptyToast: Boolean = false,
+    ) {
+        val q = keyword.trim()
+        if (q.isEmpty() && senderId == null && startTime == null && endTime == null) {
+            clearRemoteSearch()
+            return
+        }
+        val current = if (loadMore) remoteSearchResults.orEmpty() else emptyList()
+        if (!loadMore) {
+            remoteSearchResults = null
+            remoteSearchHasMore = false
+        }
+        val sessionToken = ++remoteSearchSessionToken
+        if (!bridgeClient.isConnected) {
+            val store = cacheStore
+            if (store == null) {
+                remoteSearchResults = if (loadMore) current else emptyList()
+                remoteSearchHasMore = false
+                isSearchingRemote = false
+                return
+            }
+            isSearchingRemote = true
+            ioScope.launch {
+                val list = store.searchMessagesLocal(
+                    roomId = roomId,
+                    keyword = q,
+                    senderId = senderId,
+                    startTime = startTime,
+                    endTime = endTime,
+                    limit = 20,
+                    offset = current.size,
+                )
+                onMain {
+                    if (sessionToken != remoteSearchSessionToken) return@onMain
+                    isSearchingRemote = false
+                    val merged = mergeSearchPages(current, list)
+                    remoteSearchResults = merged
+                    remoteSearchHasMore = list.size >= 20
+                    if (!loadMore && !silentEmptyToast) {
+                        emitToast(
+                            if (merged.isEmpty()) "本地缓存未找到匹配消息"
+                            else "离线模式：已在本地缓存中找到 ${merged.size} 条结果",
+                        )
+                    }
+                }
+            }
+            return
+        }
+        val last = current.lastOrNull()
+        val cursor = if (loadMore && last != null && last.time != 0L) {
+            MessageSearchCursor(
+                time = last.time,
+                id = last.id,
+                roomId = if (last.roomId != 0L) last.roomId else roomId,
+                offset = current.size,
+            )
+        } else {
+            null
+        }
+        isSearchingRemote = true
+        ioScope.launch {
+            val res = bridgeClient.searchMessagesRemote(
+                roomId = roomId,
+                keyword = q,
+                cursor = cursor,
+                offset = if (loadMore) current.size else 0,
+                senderId = senderId,
+                startTime = startTime,
+                endTime = endTime,
+            )
+            onMain {
+                if (sessionToken != remoteSearchSessionToken) return@onMain
+                isSearchingRemote = false
+                res.onSuccess { list ->
+                    val merged = mergeSearchPages(current, list)
+                    remoteSearchResults = merged
+                    remoteSearchHasMore = list.size >= 20
+                    if (!loadMore && !silentEmptyToast && merged.isEmpty()) emitToast("云端未找到匹配消息")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "云端搜索失败")
+                }
+            }
+        }
+    }
+
+    fun clearRemoteSearch() {
+        remoteSearchSessionToken++
+        remoteSearchResults = null
+        remoteSearchHasMore = false
+        isSearchingRemote = false
+    }
+
+    fun searchMessagesGlobal(
+        keyword: String,
+        roomId: Long = 0L,
+        senderId: Long? = null,
+        startTime: Long? = null,
+        endTime: Long? = null,
+        loadMore: Boolean = false,
+        silentEmptyToast: Boolean = false,
+    ) {
+        val q = keyword.trim()
+        if (q.isEmpty() && senderId == null && startTime == null && endTime == null) {
+            clearGlobalSearch()
+            return
+        }
+        globalSearchQuery = q
+        val current = if (loadMore) globalSearchResults else emptyList()
+        if (!loadMore) {
+            globalSearchResults = emptyList()
+            globalSearchHasMore = false
+        }
+        val sessionToken = ++globalSearchSessionToken
+
+        if (!bridgeClient.isConnected) {
+            val store = cacheStore
+            if (store == null) {
+                globalSearchResults = current
+                globalSearchHasMore = false
+                isGlobalSearching = false
+                return
+            }
+            isGlobalSearching = true
+            ioScope.launch {
+                val list = store.searchMessagesLocal(
+                    roomId = roomId,
+                    keyword = q,
+                    senderId = senderId,
+                    startTime = startTime,
+                    endTime = endTime,
+                    limit = 20,
+                    offset = current.size,
+                )
+                onMain {
+                    if (sessionToken != globalSearchSessionToken) return@onMain
+                    isGlobalSearching = false
+                    globalSearchResults = mergeSearchPages(current, list)
+                    globalSearchHasMore = list.size >= 20
+                    if (!loadMore && !silentEmptyToast && globalSearchResults.isEmpty()) {
+                        emitToast("本地缓存未找到匹配消息")
+                    }
+                }
+            }
+            return
+        }
+
+        val last = current.lastOrNull()
+        val cursorRoom = if (roomId != 0L) roomId else (last?.roomId ?: 0L)
+        val cursor = if (loadMore && last != null && last.time != 0L && cursorRoom != 0L) {
+            MessageSearchCursor(
+                time = last.time,
+                id = last.id,
+                roomId = cursorRoom,
+                offset = current.size,
+            )
+        } else {
+            null
+        }
+        isGlobalSearching = true
+        ioScope.launch {
+            val res = bridgeClient.searchMessagesRemote(
+                roomId = roomId,
+                keyword = q,
+                cursor = cursor,
+                offset = if (loadMore) current.size else 0,
+                senderId = senderId,
+                startTime = startTime,
+                endTime = endTime,
+            )
+            onMain {
+                if (sessionToken != globalSearchSessionToken) return@onMain
+                isGlobalSearching = false
+                res.onSuccess { list ->
+                    globalSearchResults = mergeSearchPages(current, list)
+                    globalSearchHasMore = list.size >= 20
+                    if (!loadMore && !silentEmptyToast && globalSearchResults.isEmpty()) {
+                        emitToast("云端未找到匹配消息")
+                    }
+                }.onFailure { err ->
+                    emitToast(err.message ?: "全局搜索失败")
+                }
+            }
+        }
+    }
+
+    fun clearGlobalSearch() {
+        globalSearchSessionToken++
+        globalSearchResults = emptyList()
+        globalSearchHasMore = false
+        globalSearchQuery = ""
+        isGlobalSearching = false
+    }
+
+    private fun mergeSearchPages(existing: List<Message>, incoming: List<Message>): List<Message> {
+        if (existing.isEmpty()) return incoming
+        if (incoming.isEmpty()) return existing
+        val seen = existing.mapTo(HashSet()) { it.roomId to it.id }
+        val appended = incoming.filter { (it.roomId to it.id) !in seen }
+        return existing + appended
+    }
+
+    private fun filterMessagesInMemory(
+        source: List<Message>,
+        keyword: String,
+        senderId: Long?,
+        startTime: Long?,
+        endTime: Long?,
+    ): List<Message> {
+        val lower = keyword.lowercase()
+        return source.filter { msg ->
+            val matchKw = lower.isEmpty() ||
+                msg.content.lowercase().contains(lower) ||
+                msg.username.lowercase().contains(lower)
+            val matchSender = senderId == null || msg.senderId == senderId
+            val matchStart = startTime == null || msg.time >= startTime
+            val matchEnd = endTime == null || msg.time <= endTime
+            matchKw && matchSender && matchStart && matchEnd
+        }.sortedByDescending { it.time }
+    }
+
+    fun toggleReaction(roomId: Long, messageId: String, emoji: String) {
+        val list = messagesByRoom[roomId] ?: return
+        val targetMsg = list.firstOrNull { it.id == messageId } ?: return
+        val existing = targetMsg.reactions.firstOrNull { it.emoji == emoji }
+        val (reactionId, reactionType) = existing?.let { it.id to it.type } ?: mapEmojiToQqReaction(emoji)
+        toggleReactionInternal(roomId, messageId, reactionId, reactionType, existing?.emoji ?: emoji)
+    }
+
+    fun toggleReaction(roomId: Long, messageId: String, choice: ReactionChoice) {
+        toggleReactionInternal(roomId, messageId, choice.id, choice.type, choice.displayText)
+    }
+
+    fun toggleReaction(roomId: Long, messageId: String, reaction: MessageReaction) {
+        toggleReactionInternal(roomId, messageId, reaction.id, reaction.type, reaction.emoji)
+    }
+
+    private fun toggleReactionInternal(
+        roomId: Long,
+        messageId: String,
+        reactionId: String,
+        reactionType: Int,
+        displayEmoji: String,
+    ) {
+        val list = messagesByRoom[roomId] ?: return
+        val targetMsg = list.firstOrNull { it.id == messageId } ?: return
+        val existing = targetMsg.reactions.firstOrNull { it.id == reactionId && it.type == reactionType }
+        val setFlag = existing?.isClicked != true
+
+        if (setFlag) {
+            recordRecentReaction(reactionId, reactionType)
+        }
+
+        if (bridgeClient.isConnected) {
+            ioScope.launch {
+                val res = bridgeClient.setMessageReaction(roomId, messageId, reactionId, reactionType, setFlag)
+                res.onFailure { err ->
+                    onMain { emitToast(err.message ?: "表情回应失败") }
+                }
+            }
+        }
+
+        val updated = list.map { msg ->
+            if (msg.id != messageId) return@map msg
+            val nextReactions = if (existing == null) {
+                msg.reactions + MessageReaction(
+                    id = reactionId,
+                    type = reactionType,
+                    emoji = displayEmoji,
+                    count = 1,
+                    isClicked = true,
+                )
+            } else if (existing.isClicked) {
+                if (existing.count <= 1) {
+                    msg.reactions.filterNot { it.id == reactionId && it.type == reactionType }
+                } else {
+                    msg.reactions.map {
+                        if (it.id == reactionId && it.type == reactionType) {
+                            it.copy(count = it.count - 1, isClicked = false)
+                        } else {
+                            it
+                        }
+                    }
+                }
+            } else {
+                msg.reactions.map {
+                    if (it.id == reactionId && it.type == reactionType) {
+                        it.copy(count = it.count + 1, isClicked = true)
+                    } else {
+                        it
+                    }
+                }
+            }
+            msg.copy(reactions = nextReactions)
+        }
+        messagesByRoom = messagesByRoom + (roomId to updated)
+    }
+
+    private fun recordRecentReaction(reactionId: String, reactionType: Int) {
+        val next = QqReactionCatalog.recordRecentKey(prefsState.recentReactionKeys, reactionId, reactionType)
+        if (next != prefsState.recentReactionKeys) {
+            updatePrefs { it.copy(recentReactionKeys = next) }
+        }
+    }
+
+    fun recallMessage(roomId: Long, messageId: String) {
+        if (bridgeClient.isConnected) {
+            bridgeClient.deleteMessage(roomId, messageId)
+        }
+        val list = messagesByRoom[roomId] ?: return
+        var changed = false
+        var updatedMsg: Message? = null
+        val updated = list.map { msg ->
+            if (msg.id == messageId && msg.isSelf && !msg.deleted) {
+                changed = true
+                msg.copy(
+                    deleted = true,
+                    recallInfo = msg.recallInfo ?: "你撤回了一条消息",
+                    reactions = emptyList(),
+                ).also { updatedMsg = it }
+            } else {
+                msg
+            }
+        }
+        if (changed && updatedMsg != null) {
+            messagesByRoom = messagesByRoom + (roomId to updated)
+            persistRoomMessages(roomId, listOf(updatedMsg!!))
+        }
+    }
+
+    fun repeatMessage(roomId: Long, message: Message): Boolean {
+        if (!BridgeJsonMapper.canRepeatMessage(message)) {
+            emitToast("该消息暂不支持复读")
+            return false
+        }
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法复读消息")
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
+        val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+        val pendingId = nextPendingMessageId()
+        val pendingMsg = Message(
+            id = pendingId,
+            roomId = roomId,
+            senderId = selfAccount?.uin ?: 0L,
+            username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+            content = message.content,
+            timestamp = timestamp,
+            time = now,
+            isSelf = true,
+            files = message.files,
+            replyTo = message.replyTo,
+            code = message.code,
+            sendStatus = SendStatus.SENDING,
+        )
+        reattachToLiveTailForOutgoing(roomId)
+        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Repeat(message)
+        val current = messagesByRoom[roomId].orEmpty()
+        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+
+        ioScope.launch {
+            val ok = bridgeClient.sendPlusOneMessage(roomId, message)
+            onMain {
+                if (ok) {
+                    schedulePendingTimeout(roomId, pendingId)
+                } else {
+                    markPendingFailed(roomId, pendingId)
+                    emitToast("复读发送失败")
+                }
+            }
+        }
+        return true
+    }
+
+    fun togglePinRoom(roomId: Long) {
+        val current = rooms.firstOrNull { it.roomId == roomId } ?: return
+        val nextPin = !current.isPinned
+        val nextRooms = rooms.map { room ->
+            if (room.roomId == roomId) room.copy(index = if (nextPin) 1 else 0) else room
+        }
+        rooms = nextRooms
+        persistRooms(nextRooms)
+        if (bridgeClient.isConnected) {
+            bridgeClient.pinRoom(roomId, nextPin)
+        }
+    }
+
+    fun markRoomRead(roomId: Long) {
+        val existing = rooms.firstOrNull { it.roomId == roomId } ?: return
+        if (existing.unreadCount <= 0 && existing.mention == MentionType.NONE) return
+        var changed = false
+        val nextRooms = rooms.map { room ->
+            if (room.roomId == roomId && (room.unreadCount > 0 || room.mention != MentionType.NONE)) {
+                changed = true
+                room.copy(unreadCount = 0, mention = MentionType.NONE, atMessageId = null)
+            } else {
+                room
+            }
+        }
+        if (changed) {
+            rooms = nextRooms
+            persistRooms(nextRooms)
+            if (bridgeClient.isConnected) {
+                bridgeClient.clearRoomUnread(roomId)
+            }
+        }
+    }
+
+    fun markAllRoomsRead() {
+        val affectedRoomIds = rooms
+            .filter { !it.isBlockedGroup && (it.unreadCount > 0 || it.mention != MentionType.NONE) }
+            .map { it.roomId }
+        if (affectedRoomIds.isEmpty()) return
+        val affectedSet = affectedRoomIds.toHashSet()
+        val nextRooms = rooms.map { room ->
+            if (room.roomId in affectedSet) {
+                room.copy(unreadCount = 0, mention = MentionType.NONE, atMessageId = null)
+            } else {
+                room
+            }
+        }
+        rooms = nextRooms
+        persistRooms(nextRooms)
+        if (bridgeClient.isConnected) {
+            affectedRoomIds.forEach { bridgeClient.clearRoomUnread(it) }
+        }
+    }
+
+    fun markNotifiedRoomsRead() {
+        val affectedRoomIds = rooms
+            .filter { DesktopNotificationPolicy.shouldIncludeRoomInTray(it, prefsState) }
+            .map { it.roomId }
+        if (affectedRoomIds.isEmpty()) return
+        val affectedSet = affectedRoomIds.toHashSet()
+        val nextRooms = rooms.map { room ->
+            if (room.roomId in affectedSet) {
+                room.copy(unreadCount = 0, mention = MentionType.NONE, atMessageId = null)
+            } else {
+                room
+            }
+        }
+        rooms = nextRooms
+        persistRooms(nextRooms)
+        affectedRoomIds.forEach { id ->
+            if (bridgeClient.isConnected) {
+                bridgeClient.clearRoomUnread(id)
+            }
+            notificationHook?.onCancelRoomNotification(id)
+        }
+    }
+
+    fun markRoomUnread(roomId: Long) {
+        var targetCount = 1
+        var changed = false
+        val nextRooms = rooms.map { room ->
+            if (room.roomId == roomId) {
+                targetCount = maxOf(room.unreadCount, 1)
+                if (room.unreadCount != targetCount) changed = true
+                room.copy(unreadCount = targetCount)
+            } else {
+                room
+            }
+        }
+        if (changed) {
+            rooms = nextRooms
+            persistRooms(nextRooms)
+        }
+        if (bridgeClient.isConnected) {
+            bridgeClient.markRoomUnread(roomId, targetCount)
+        }
+    }
+
+    fun setRoomPriority(roomId: Long, priority: Int) {
+        val clamped = priority.coerceIn(1, 5)
+        val nextRooms = rooms.map { room ->
+            if (room.roomId == roomId) room.copy(priority = clamped) else room
+        }
+        rooms = nextRooms
+        persistRooms(nextRooms)
+        if (bridgeClient.isConnected) {
+            bridgeClient.setRoomPriority(roomId, clamped)
+        }
+    }
+
+    fun setRoomNotifyMode(roomId: Long, mode: RoomNotifyMode) {
+        val normalized = mode.normalizeForRoom(roomId < 0L)
+        val mappedPriority = normalized.toLegacyPriority(roomId < 0L)
+        val nextRooms = rooms.map { room ->
+            if (room.roomId == roomId) {
+                room.copy(notifyMode = normalized, priority = mappedPriority)
+            } else {
+                room
+            }
+        }
+        rooms = nextRooms
+        persistRooms(nextRooms)
+        if (bridgeClient.isConnected) {
+            bridgeClient.setRoomNotifyMode(roomId, normalized)
+        }
+    }
+
+    fun syncNotificationSettings() {
+        if (!bridgeClient.isConnected || isSyncingNotificationSettings) return
+        isSyncingNotificationSettings = true
+        ioScope.launch {
+            val result = bridgeClient.syncNotificationSettings()
+            onMain {
+                isSyncingNotificationSettings = false
+                result.onSuccess { count ->
+                    emitToast(if (count > 0) "已从 QQ 同步 $count 个群的通知设置" else "QQ 群通知设置已是最新")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "同步 QQ 通知设置失败")
+                }
+            }
+        }
+    }
+
+    fun refreshSystemRequests(showErrorToast: Boolean = false) {
+        if (!bridgeClient.isConnected || isLoadingSystemRequests) return
+        isLoadingSystemRequests = true
+        ioScope.launch {
+            val result = bridgeClient.fetchSystemRequests()
+            onMain {
+                isLoadingSystemRequests = false
+                result.onSuccess { list ->
+                    systemRequests = list
+                }.onFailure { err ->
+                    if (showErrorToast) emitToast(err.message ?: "获取验证消息失败")
+                }
+            }
+        }
+    }
+
+    fun handleSystemRequest(request: SystemRequest, accept: Boolean) {
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法处理验证消息")
+            return
+        }
+        if (request.flag in handlingSystemRequestFlags) return
+        handlingSystemRequestFlags = handlingSystemRequestFlags + request.flag
+
+        ioScope.launch {
+            val ack = bridgeClient.handleSystemRequest(request.requestType, request.flag, accept)
+            if (ack != null && !ack.ok) {
+                onMain {
+                    handlingSystemRequestFlags = handlingSystemRequestFlags - request.flag
+                    val detail = ack.error?.takeIf { it.isNotBlank() }
+                    emitToast(if (detail != null) "审批失败：$detail" else "审批失败，请前往官方 QQ 处理")
+                }
+                return@launch
+            }
+
+            delay(if (ack?.ok == true) 600L else 1_200L)
+            val refreshRes = bridgeClient.fetchSystemRequests()
+            onMain {
+                handlingSystemRequestFlags = handlingSystemRequestFlags - request.flag
+                refreshRes.onSuccess { freshList ->
+                    systemRequests = freshList
+                    if (freshList.any { it.flag == request.flag }) {
+                        emitToast("审批未生效（可能触发 QQ 风控或已过滤，请前往官方 QQ 处理）")
+                    } else {
+                        emitToast(if (accept) "已同意申请" else "已拒绝申请")
+                    }
+                }.onFailure {
+                    if (ack?.ok == true) {
+                        systemRequests = systemRequests.filterNot { it.flag == request.flag }
+                        emitToast(if (accept) "已同意申请" else "已拒绝申请")
+                    } else {
+                        emitToast("已提交处理，请稍后点刷新确认结果")
+                    }
+                }
+            }
+        }
+    }
+
+    fun setOnlineStatus(status: QqOnlineStatus) {
+        currentOnlineStatus = status
+        if (bridgeClient.isConnected) {
+            bridgeClient.setOnlineStatus(status.code)
+        }
+        emitToast("已切换状态为「${status.label}」")
+    }
+
+    fun buildInitialUserProfile(target: UserProfileTarget): UserProfile {
+        val selfUin = selfAccount?.uin ?: 0L
+        val isSelf = selfUin > 0L && target.userId == selfUin
+        val contact = contacts.firstOrNull { !it.isGroup && it.id == target.userId }
+        val privateRoom = rooms.firstOrNull { !it.isGroup && it.roomId == target.userId }
+        val sourceGroupId = target.sourceGroupId?.takeIf { it < 0L }
+        val sourceGroupName = sourceGroupId?.let { gid ->
+            rooms.firstOrNull { it.roomId == gid }?.roomName
+                ?: contacts.firstOrNull { it.id == gid }?.name
+        }
+        val groupMember = sourceGroupId?.let { gid ->
+            groupMembersByRoom[gid]?.firstOrNull { it.userId == target.userId }
+        }
+        val contactNick = contact?.let { BridgeJsonMapper.extractNicknameFromContact(it) }.orEmpty()
+        val selfNick = if (isSelf) {
+            selfProfile?.nickname?.takeIf { it.isNotBlank() } ?: selfAccount?.nick.orEmpty()
+        } else {
+            ""
+        }
+        val cleanHint = target.nameHint.trim()
+        val nickname = groupMember?.nickname?.takeIf { it.isNotBlank() }
+            ?: selfNick.ifBlank {
+                contactNick.ifBlank {
+                    if (contact?.remark.isNullOrBlank()) cleanHint else ""
+                }
+            }
+        val remark = contact?.remark?.takeIf { it.isNotBlank() }
+            ?: privateRoom?.roomName?.takeIf {
+                it.isNotBlank() && it != nickname && it != target.userId.toString()
+            }
+            ?: ""
+        val signature = if (isSelf) selfProfile?.signature.orEmpty() else ""
+        val online = if (isSelf) selfAccount?.online else (privateRoom?.online ?: contact?.online)
+        return UserProfile(
+            userId = target.userId,
+            nickname = nickname,
+            remark = remark,
+            card = groupMember?.card.orEmpty(),
+            sex = groupMember?.sex.orEmpty(),
+            age = groupMember?.age ?: 0,
+            area = groupMember?.area.orEmpty(),
+            signature = signature,
+            level = groupMember?.level.orEmpty(),
+            role = groupMember?.role ?: target.roleHint,
+            title = groupMember?.title?.takeIf { it.isNotBlank() } ?: target.titleHint?.takeIf { it.isNotBlank() },
+            joinTime = groupMember?.joinTime ?: 0L,
+            lastSentTime = groupMember?.lastSentTime ?: 0L,
+            shutupTime = groupMember?.shutupTime ?: 0L,
+            online = online,
+            isFriend = contact != null,
+            isSelf = isSelf,
+            sourceGroupId = sourceGroupId,
+            sourceGroupName = sourceGroupName,
+            isLoading = bridgeClient.isConnected,
+        )
+    }
+
+    suspend fun loadUserProfileDetail(target: UserProfileTarget): UserProfile {
+        val initial = buildInitialUserProfile(target)
+        scheduleAvatarRefresh(listOf(target.userId))
+        if (!bridgeClient.isConnected || target.userId <= 0L) {
+            return initial.copy(isLoading = false)
+        }
+        val (userProfileDetail, friendDetail, memberDetail, selfDetail) = withContext(Dispatchers.IO) {
+            coroutineScope {
+                val userProfileDeferred = async {
+                    runCatching { bridgeClient.fetchUserProfile(target.userId) }.getOrNull()
+                }
+                val friendDeferred = async {
+                    runCatching { bridgeClient.fetchFriendProfile(target.userId) }.getOrNull()
+                }
+                val memberDeferred = async {
+                    val gid = target.sourceGroupId?.takeIf { it < 0L }
+                    if (gid != null) {
+                        runCatching {
+                            bridgeClient.fetchGroupMemberInfo(-gid, target.userId, noCache = true)
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                }
+                val selfDeferred = async {
+                    if (initial.isSelf) {
+                        runCatching { bridgeClient.fetchSelfProfile().getOrNull() }.getOrNull()
+                    } else {
+                        null
+                    }
+                }
+                listOf(
+                    userProfileDeferred.await(),
+                    friendDeferred.await(),
+                    memberDeferred.await(),
+                    selfDeferred.await(),
+                )
+            }
+        }
+        val typedUserProfile = userProfileDetail as? UserProfile
+        val typedFriend = friendDetail as? UserProfile
+        val typedMember = memberDetail as? GroupMember
+        val typedSelf = selfDetail as? SelfProfile
+        onMain {
+            val gid = target.sourceGroupId?.takeIf { it < 0L }
+            if (typedMember != null && gid != null) {
+                val existingList = groupMembersByRoom[gid].orEmpty()
+                val idx = existingList.indexOfFirst { it.userId == typedMember.userId }
+                val updatedList = if (idx >= 0) {
+                    existingList.toMutableList().apply { set(idx, typedMember) }
+                } else {
+                    existingList + typedMember
+                }
+                groupMembersByRoom = groupMembersByRoom + (gid to updatedList)
+            }
+            if (typedSelf != null) {
+                selfProfile = typedSelf
+                if (typedSelf.nickname.isNotBlank()) {
+                    updateSelfNicknameIfChanged(typedSelf.nickname)
+                }
+            }
+        }
+        val combinedFriendOrProfile = when {
+            typedUserProfile != null && typedFriend != null -> mergeUserProfile(
+                base = typedFriend,
+                friend = typedUserProfile,
+                member = null,
+                self = null,
+            ).copy(
+                isFriend = typedUserProfile.isFriend || typedFriend.isFriend,
+                online = typedFriend.online ?: typedUserProfile.online,
+            )
+            else -> typedUserProfile ?: typedFriend
+        }
+        return mergeUserProfile(initial, combinedFriendOrProfile, typedMember, typedSelf).copy(isLoading = false)
+    }
+
+    fun loadSelfProfile() {
+        val connected = sessionState as? BridgeSessionState.Connected ?: return
+        if (!bridgeClient.isConnected || isLoadingSelfProfile) return
+        isLoadingSelfProfile = true
+        ioScope.launch {
+            val res = bridgeClient.fetchSelfProfile()
+            onMain {
+                isLoadingSelfProfile = false
+                res.onSuccess { profile ->
+                    selfProfile = profile
+                    if (profile.nickname.isNotBlank()) {
+                        updateSelfNicknameIfChanged(profile.nickname)
+                    }
+                }.onFailure { err ->
+                    if (selfProfile == null) {
+                        selfProfile = SelfProfile(
+                            uin = connected.account.uin,
+                            nickname = connected.account.nick,
+                            signature = "",
+                        )
+                    }
+                    emitToast(err.message ?: "获取个人资料失败")
+                }
+            }
+        }
+    }
+
+    fun updateSelfProfile(
+        nickname: String,
+        signature: String,
+        onDone: (Boolean) -> Unit = {},
+    ) {
+        val connected = sessionState as? BridgeSessionState.Connected
+        if (connected == null || !bridgeClient.isConnected) {
+            emitToast("Bridge 未连接")
+            onDone(false)
+            return
+        }
+        val cleanNick = nickname.trim()
+        if (cleanNick.isEmpty()) {
+            emitToast("昵称不能为空")
+            onDone(false)
+            return
+        }
+        if (isUpdatingSelfProfile) return
+
+        val prevNick = (selfProfile?.nickname ?: connected.account.nick).trim()
+        val prevSig = selfProfile?.signature ?: ""
+        val nickChanged = cleanNick != prevNick
+        val sigChanged = signature != prevSig
+        if (!nickChanged && !sigChanged) {
+            onDone(true)
+            return
+        }
+
+        isUpdatingSelfProfile = true
+        ioScope.launch {
+            var nickOk = true
+            var sigOk = true
+            var errorMsg: String? = null
+
+            if (nickChanged) {
+                val r = bridgeClient.setSelfNickname(cleanNick)
+                r.onFailure { err ->
+                    nickOk = false
+                    errorMsg = err.message ?: "修改昵称失败"
+                }
+            }
+            if (sigChanged) {
+                val r = bridgeClient.setSelfSignature(signature)
+                r.onFailure { err ->
+                    sigOk = false
+                    if (errorMsg == null) errorMsg = err.message ?: "修改个性签名失败"
+                }
+            }
+
+            onMain {
+                isUpdatingSelfProfile = false
+                val nextNick = if (nickOk) cleanNick else prevNick
+                val nextSig = if (sigOk) signature else prevSig
+                selfProfile = SelfProfile(
+                    uin = connected.account.uin,
+                    nickname = nextNick,
+                    signature = nextSig,
+                )
+                if (nickOk && nickChanged) {
+                    updateSelfNicknameIfChanged(cleanNick)
+                }
+                val allOk = nickOk && sigOk
+                if (allOk) {
+                    emitToast("个人资料已更新")
+                } else {
+                    emitToast(errorMsg ?: "个人资料更新失败")
+                }
+                onDone(allOk)
+            }
+        }
+    }
+
+    fun updateSelfAvatarBytes(
+        bytes: ByteArray,
+        onDone: (Boolean) -> Unit = {},
+    ) {
+        val connected = sessionState as? BridgeSessionState.Connected
+        if (connected == null || !bridgeClient.isConnected) {
+            emitToast("Bridge 未连接")
+            onDone(false)
+            return
+        }
+        if (bytes.isEmpty()) {
+            emitToast("头像图片为空")
+            onDone(false)
+            return
+        }
+        if (isUpdatingSelfAvatar) return
+
+        val selfUin = connected.account.uin
+        isUpdatingSelfAvatar = true
+        ioScope.launch {
+            uploadAndApplySelfAvatar(selfUin, bytes, onDone)
+        }
+    }
+
+    fun updateSelfAvatar(
+        file: File,
+        onDone: (Boolean) -> Unit = {},
+    ) {
+        val connected = sessionState as? BridgeSessionState.Connected
+        if (connected == null || !bridgeClient.isConnected) {
+            emitToast("Bridge 未连接")
+            onDone(false)
+            return
+        }
+        if (isUpdatingSelfAvatar) return
+
+        val selfUin = connected.account.uin
+        isUpdatingSelfAvatar = true
+        ioScope.launch {
+            val prepared = DesktopImageProcessor.prepareAvatarImage(file)
+            val bytes = prepared.getOrElse { err ->
+                onMain {
+                    isUpdatingSelfAvatar = false
+                    emitToast(err.message ?: "读取头像图片失败")
+                    onDone(false)
+                }
+                return@launch
+            }
+            uploadAndApplySelfAvatar(selfUin, bytes, onDone)
+        }
+    }
+
+    private suspend fun uploadAndApplySelfAvatar(
+        selfUin: Long,
+        bytes: ByteArray,
+        onDone: (Boolean) -> Unit,
+    ) {
+        val res = bridgeClient.setSelfAvatar("avatar.jpg", bytes)
+        if (res.isSuccess) {
+            val avatarUrl = buildQqAvatarUrl(selfUin)
+            mediaCache?.saveAvatarBytes(selfUin, avatarUrl, bytes)
+            notificationHook?.onEvictAvatar(avatarUrl)
+            onMain {
+                isUpdatingSelfAvatar = false
+                AvatarRefreshState.bump(selfUin)
+                emitToast("头像已更新")
+                onDone(true)
+            }
+        } else {
+            val errMsg = res.exceptionOrNull()?.message ?: "设置头像失败"
+            onMain {
+                isUpdatingSelfAvatar = false
+                emitToast(errMsg)
+                onDone(false)
+            }
+        }
+    }
+
+    fun createChatGroup(
+        name: String,
+        includeAllPersonal: Boolean = false,
+        roomIds: List<Long> = emptyList(),
+    ): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) {
+            emitToast("分组名称不能为空")
+            return false
+        }
+        if (chatGroups.any { it.name == clean }) {
+            emitToast("已存在同名分组「$clean」")
+            return false
+        }
+        val group = ChatGroup(
+            name = clean,
+            index = chatGroups.size,
+            rooms = roomIds.distinct(),
+            includeAllPersonal = includeAllPersonal,
+        )
+        val updated = chatGroups + group
+        chatGroups = updated
+        persistChatGroups(updated)
+        if (bridgeClient.isConnected) {
+            bridgeClient.addChatGroup(group)
+        }
+        emitToast("已创建分组「$clean」")
+        return true
+    }
+
+    fun updateChatGroup(
+        originalName: String,
+        newName: String,
+        includeAllPersonal: Boolean,
+        roomIds: List<Long>,
+    ): Boolean {
+        val clean = newName.trim()
+        if (clean.isEmpty()) {
+            emitToast("分组名称不能为空")
+            return false
+        }
+        val target = chatGroups.firstOrNull { it.name == originalName } ?: return false
+        if (clean != originalName && chatGroups.any { it.name == clean }) {
+            emitToast("已存在同名分组「$clean」")
+            return false
+        }
+        val updatedGroup = target.copy(
+            name = clean,
+            rooms = roomIds.distinct(),
+            includeAllPersonal = includeAllPersonal,
+        )
+        val updatedList = chatGroups.map { if (it.name == originalName) updatedGroup else it }
+        chatGroups = updatedList
+        if (selectedFilter == originalName) {
+            selectedFilter = clean
+        }
+        persistChatGroups(updatedList)
+        if (bridgeClient.isConnected) {
+            bridgeClient.updateChatGroup(originalName, updatedGroup)
+        }
+        return true
+    }
+
+    fun toggleRoomInChatGroup(groupName: String, roomId: Long) {
+        val group = chatGroups.firstOrNull { it.name == groupName } ?: return
+        val nextRooms = if (roomId in group.rooms) {
+            group.rooms.filterNot { it == roomId }
+        } else {
+            group.rooms + roomId
+        }
+        updateChatGroup(
+            originalName = group.name,
+            newName = group.name,
+            includeAllPersonal = group.includeAllPersonal,
+            roomIds = nextRooms,
+        )
+    }
+
+    fun deleteChatGroup(name: String) {
+        val updatedList = chatGroups.filterNot { it.name == name }
+        chatGroups = updatedList
+        if (selectedFilter == name) {
+            selectedFilter = "全部"
+        }
+        persistChatGroups(updatedList)
+        if (bridgeClient.isConnected) {
+            bridgeClient.removeChatGroup(name)
+        }
+        emitToast("已删除分组「$name」")
+    }
+
+    fun setThemeMode(mode: ThemeMode) = updatePrefs { it.copy(themeMode = mode) }
+    fun setColorSource(source: ColorSource) = updatePrefs { it.copy(colorSource = source) }
+    fun setSeedColor(seed: Int) = updatePrefs { it.copy(seedColor = seed, colorSource = ColorSource.CUSTOM) }
+    fun setLiquidGlassEnabled(enabled: Boolean) = updatePrefs { it.copy(liquidGlassEnabled = enabled) }
+    fun setDisableAtAll(disabled: Boolean) = updatePrefs { it.copy(disableAtAll = disabled) }
+    fun setRemoveGroupEmotes(enabled: Boolean) = updatePrefs { it.copy(removeGroupEmotes = enabled) }
+    fun setShowSelfAvatarInChat(enabled: Boolean) = updatePrefs { it.copy(showSelfAvatarInChat = enabled) }
+    fun setAntiRecallEnabled(enabled: Boolean) = updatePrefs { it.copy(antiRecallEnabled = enabled) }
+    fun setChatFontSizeSp(sizeSp: Float) = updatePrefs {
+        it.copy(chatFontSizeSp = sizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP))
+    }
+
+    fun setUiScale(scale: Float) = updatePrefs {
+        it.copy(
+            uiScale = scale.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE),
+            followSystemUiScale = false,
+        )
+    }
+
+    fun setFollowSystemUiScale(enabled: Boolean) = updatePrefs {
+        it.copy(followSystemUiScale = enabled)
+    }
+
+    fun setEnterToSend(enabled: Boolean) = updatePrefs { it.copy(enterToSend = enabled) }
+    fun setLoadOriginalImagesByDefault(enabled: Boolean) = updatePrefs {
+        it.copy(loadOriginalImagesByDefault = enabled)
+    }
+
+    fun setVideoPlaybackMode(mode: VideoPlaybackMode) = updatePrefs {
+        it.copy(videoPlaybackMode = mode)
+    }
+
+    fun setVoicePlaybackSpeed(speed: Float) {
+        val normalized = VoicePlaybackSpeed.fromRate(speed).rate
+        updatePrefs { it.copy(voicePlaybackSpeed = normalized) }
+    }
+
+    fun isVoicePlayed(messageId: String): Boolean {
+        if (messageId.isBlank()) return true
+        return messageId in prefsState.playedVoiceIds
+    }
+
+    fun markVoicePlayed(messageId: String) {
+        if (messageId.isBlank() || messageId in prefsState.playedVoiceIds) return
+        updatePrefs { current ->
+            val updated = LinkedHashSet(current.playedVoiceIds)
+            updated.add(messageId)
+            val trimmed = if (updated.size > 2000) {
+                updated.toList().takeLast(2000).toSet()
+            } else {
+                updated
+            }
+            current.copy(playedVoiceIds = trimmed)
+        }
+    }
+
+    suspend fun ensureVoiceFileCached(
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+    ): File? {
+        val resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(
+            rawUrl = file.url,
+            serverBaseUrl = currentBridgeBaseUrl,
+            mimeType = file.type,
+        )
+        if (resolvedUrl.equals("decoding", ignoreCase = true)) return null
+        if (resolvedUrl.startsWith("file://", ignoreCase = true)) {
+            val localFile = File(resolvedUrl.removePrefix("file://"))
+            if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
+                return localFile
+            }
+        }
+        val mediaMgr = mediaCache ?: return null
+        val resolvedFile = if (resolvedUrl != file.url) file.copy(url = resolvedUrl) else file
+        val primaryKey = MediaCacheKey.forMessageFile(roomId, messageId, resolvedFile)
+        mediaMgr.getCachedFile(primaryKey, touchAccess = true)?.let { return it }
+        if (resolvedFile !== file) {
+            val legacyKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+            mediaMgr.getCachedFile(legacyKey, touchAccess = true)?.let { return it }
+        }
+        if (resolvedUrl.isBlank()) return null
+        val downloaded = mediaMgr.downloadAndCache(
+            cacheKey = primaryKey,
+            roomId = roomId,
+            messageId = messageId,
+            category = MediaCacheCategory.VOICE,
+            url = resolvedUrl,
+            suggestedName = file.name,
+            mimeType = file.type,
+        )
+        val resultFile = downloaded.getOrNull()
+        if (resultFile != null) {
+            onMain { cacheRevision += 1 }
+        }
+        return resultFile
+    }
+
+    suspend fun resolveVideoPlaybackUrl(
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+    ): String? {
+        val initial = BridgeJsonMapper.resolveBridgeAssetUrl(
+            rawUrl = file.url,
+            serverBaseUrl = currentBridgeBaseUrl,
+            mimeType = file.type,
+        )
+        if (initial.startsWith("http://", ignoreCase = true) ||
+            initial.startsWith("https://", ignoreCase = true) ||
+            initial.startsWith("file://", ignoreCase = true)
+        ) {
+            return initial
+        }
+        if (!bridgeClient.isConnected) return null
+        val fid = file.fid?.takeIf { it.isNotBlank() }
+        val resolved = when {
+            roomId < 0L && fid != null -> bridgeClient.fetchGroupFileUrl(-roomId, fid).getOrNull()
+            roomId > 0L && fid != null -> bridgeClient.fetchPrivateFileUrl(fid).getOrNull()
+            else -> null
+        } ?: if (messageId.isNotBlank() && !messageId.startsWith("pending-")) {
+            bridgeClient.fetchMsgNewUrl(messageId).getOrNull()
+        } else {
+            null
+        }
+        val clean = resolved?.takeIf { it.isNotBlank() } ?: return null
+        onMain {
+            val fileIdx = messagesByRoom[roomId]
+                ?.firstOrNull { it.id == messageId }
+                ?.files
+                ?.indexOfFirst { it == file }
+                ?.takeIf { it >= 0 }
+            applyRenewedUrlToMessage(roomId, messageId, clean, fileIdx)
+        }
+        return clean
+    }
+
+    suspend fun resolveAndCacheVideoFile(
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+        localFileOverride: File? = null,
+        onProgress: (Float) -> Unit = {},
+    ): Result<File> {
+        localFileOverride?.takeIf { it.exists() && it.isFile && it.length() > 0L }?.let {
+            return Result.success(it)
+        }
+        val resolvedInitial = BridgeJsonMapper.resolveBridgeAssetUrl(
+            rawUrl = file.url,
+            serverBaseUrl = currentBridgeBaseUrl,
+            mimeType = file.type,
+        )
+        if (resolvedInitial.startsWith("file://", ignoreCase = true)) {
+            val path = DesktopPlatform.fileUriToPath(resolvedInitial) ?: resolvedInitial.removePrefix("file://")
+            val localFile = File(path)
+            if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
+                return Result.success(localFile)
+            }
+        }
+        val mediaMgr = mediaCache ?: return Result.failure(IllegalStateException("媒体缓存未初始化"))
+        val primaryKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+        mediaMgr.getCachedOriginalFile(primaryKey, resolvedInitial, touchAccess = true)
+            ?.takeIf { it.exists() && it.length() > 0L }
+            ?.let { return Result.success(it) }
+
+        val downloadUrl = resolveVideoPlaybackUrl(roomId, messageId, file)
+            ?: return Result.failure(IllegalStateException("暂无可用的视频链接"))
+        if (downloadUrl.startsWith("file://", ignoreCase = true)) {
+            val path = DesktopPlatform.fileUriToPath(downloadUrl) ?: downloadUrl.removePrefix("file://")
+            val localFile = File(path)
+            if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
+                return Result.success(localFile)
+            }
+        }
+        val effectiveFile = if (downloadUrl != file.url) file.copy(url = downloadUrl) else file
+        val effectiveKey = MediaCacheKey.forMessageFile(roomId, messageId, effectiveFile)
+        val res = mediaMgr.downloadAndCache(
+            cacheKey = effectiveKey,
+            roomId = roomId,
+            messageId = messageId,
+            category = MediaCacheCategory.VIDEOS,
+            url = downloadUrl,
+            suggestedName = file.name,
+            mimeType = file.type.ifBlank { "video/mp4" },
+            onProgress = onProgress,
+        )
+        if (res.isSuccess) {
+            onMain { cacheRevision += 1 }
+        }
+        return res
+    }
+    fun setTitleBarMode(mode: WindowTitleBarMode) = updatePrefs { it.copy(titleBarMode = mode) }
+    fun setLeftNavMode(mode: LeftNavMode) = updatePrefs { it.copy(leftNavMode = mode) }
+    fun setSenderNameColorMode(mode: SenderNameColorMode) = updatePrefs { it.copy(senderNameColorMode = mode) }
+    fun setColorRoles(roles: LiuliColorRoles) = updatePrefs { it.copy(colorRoles = roles) }
+    fun setGlassSettings(settings: LiuliGlassSettings) = updatePrefs { it.copy(glassSettings = settings.normalized()) }
+    fun setRoomsPaneWidthDp(widthDp: Float) = updatePrefs {
+        it.copy(roomsPaneWidthDp = widthDp.coerceIn(MIN_ROOMS_PANE_WIDTH_DP, MAX_ROOMS_PANE_WIDTH_DP))
+    }
+
+    fun setRightSidePanelWidthDp(widthDp: Float) = updatePrefs {
+        it.copy(rightSidePanelWidthDp = widthDp.coerceIn(MIN_RIGHT_PANEL_WIDTH_DP, MAX_RIGHT_PANEL_WIDTH_DP))
+    }
+
+    fun setRightSidePanelExpanded(expanded: Boolean) = updatePrefs { it.copy(rightSidePanelExpanded = expanded) }
+    fun toggleRightSidePanel() = updatePrefs { it.copy(rightSidePanelExpanded = !it.rightSidePanelExpanded) }
+    fun setCloseToTray(enabled: Boolean) = updatePrefs { it.copy(closeToTray = enabled) }
+    fun setMarkdownEnabled(enabled: Boolean) = updatePrefs { it.copy(markdownEnabled = enabled) }
+    fun setWindowSizeDp(widthDp: Float, heightDp: Float) = updatePrefs {
+        it.copy(
+            windowWidthDp = widthDp.coerceIn(720f, 3840f),
+            windowHeightDp = heightDp.coerceIn(520f, 2160f),
+        )
+    }
+
+    fun importWallpaperFromFile(sourceFile: File, roomId: Long? = null): Boolean {
+        val dir = paths?.wallpapersDir ?: return false
+        val tag = if (roomId != null) "room_$roomId" else "global"
+        val importedPath = ChatWallpaperStorage.importFromFile(dir, sourceFile, tag) ?: return false
+        val current = if (roomId != null) prefsState.effectiveWallpaperFor(roomId) else prefsState.globalChatWallpaper
+        val next = current.copy(
+            type = ChatWallpaperType.IMAGE,
+            presetId = null,
+            imagePath = importedPath,
+        )
+        if (roomId != null) {
+            setRoomChatWallpaper(roomId, next)
+        } else {
+            setGlobalChatWallpaper(next)
+        }
+        return true
+    }
+
+    fun setGlobalChatWallpaper(wallpaper: ChatWallpaper, clearRoomOverrides: Boolean = false) {
+        updatePrefs { current ->
+            current.copy(
+                globalChatWallpaper = wallpaper,
+                roomChatWallpapers = if (clearRoomOverrides) emptyMap() else current.roomChatWallpapers,
+            )
+        }
+        pruneUnusedWallpapers()
+    }
+
+    fun setRoomChatWallpaper(roomId: Long, wallpaper: ChatWallpaper?) {
+        updatePrefs { current ->
+            val updated = current.roomChatWallpapers.toMutableMap()
+            if (wallpaper == null) {
+                updated.remove(roomId)
+            } else {
+                updated[roomId] = wallpaper
+            }
+            current.copy(roomChatWallpapers = updated)
+        }
+        pruneUnusedWallpapers()
+    }
+
+    private fun pruneUnusedWallpapers() {
+        val dir = paths?.wallpapersDir ?: return
+        val snapshot = prefsState
+        val activePaths = buildSet {
+            snapshot.globalChatWallpaper.imagePath?.takeIf { it.isNotBlank() }?.let(::add)
+            snapshot.roomChatWallpapers.values.forEach { wp ->
+                wp.imagePath?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+        }
+        ioScope.launch {
+            ChatWallpaperStorage.pruneUnused(dir, activePaths)
+        }
+    }
+    fun setBackgroundKeepAlive(enabled: Boolean) {
+        updatePrefs { it.copy(backgroundKeepAlive = enabled) }
+        syncForegroundService()
+    }
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        updatePrefs { it.copy(notificationsEnabled = enabled) }
+        if (!enabled) {
+            clearAllPendingNotifies()
+        }
+    }
+
+    fun setNotifyWhenAppForegroundOtherRoom(enabled: Boolean) =
+        updatePrefs { it.copy(notifyWhenAppForegroundOtherRoom = enabled) }
+
+    fun setNotifySystemRequests(enabled: Boolean) =
+        updatePrefs { it.copy(notifySystemRequests = enabled) }
+
+    fun setShowFetchMessageToast(enabled: Boolean) =
+        updatePrefs { it.copy(showFetchMessageToast = enabled) }
+
+    fun setAutoStartOnBoot(enabled: Boolean) =
+        updatePrefs { it.copy(autoStartOnBoot = enabled) }
+
+    fun markNotificationPermissionPrompted() =
+        updatePrefs { it.copy(hasPromptedNotificationPermission = true) }
+
+    fun onNotificationPermissionChanged(granted: Boolean) {
+        syncForegroundService()
+        if (!granted) {
+            emitToast("未授予通知权限，后台消息提醒与状态栏保活通知可能无法显示")
+        }
+    }
+
+    fun shouldMaintainBackgroundConnection(): Boolean =
+        prefsState.backgroundKeepAlive &&
+            !manuallyDisconnected &&
+            prefsState.bridgeConfig.serverUrl.isNotBlank() &&
+            Ed25519Auth.isValidPrivateKeyHex(prefsState.bridgeConfig.privateKey) &&
+            sessionState !is BridgeSessionState.AuthFailed
+
+    fun onNetworkStateChanged(available: Boolean) = onMain {
+        val changed = isNetworkAvailable != available
+        isNetworkAvailable = available
+        if (available && shouldMaintainBackgroundConnection() && !bridgeClient.isConnected) {
+            ensureConnectedFromBackground()
+        }
+        if (changed) {
+            syncForegroundService()
+        }
+    }
+
+    fun ensureConnectedFromBackground() = onMain {
+        if (!shouldMaintainBackgroundConnection() || bridgeClient.isConnected) return@onMain
+        if (sessionState is BridgeSessionState.Connecting || sessionState is BridgeSessionState.Authenticating) {
+            return@onMain
+        }
+        if (bridgeClient.hasActiveSocket) {
+            sessionState = BridgeSessionState.Connecting
+            bridgeClient.reconnectIfDisconnected()
+            syncForegroundService()
+        } else {
+            connectBridge()
+        }
+    }
+
+    fun reconnectBridgeFromBackground() = onMain {
+        manuallyDisconnected = false
+        val cfg = prefsState.bridgeConfig
+        if (cfg.serverUrl.isBlank() || !Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)) return@onMain
+        connectBridge()
+    }
+
+    fun sendMessageFromNotification(roomId: Long, rawContent: String): Boolean {
+        val text = rawContent.trim()
+        if (text.isEmpty() || !bridgeClient.isConnected) return false
+        reattachToLiveTailForOutgoing(roomId)
+        val sentOk = bridgeClient.sendTextMessage(roomId, text, replyTo = null, atMentions = emptyList())
+        if (!sentOk) return false
+        val now = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
+        val self = (sessionState as? BridgeSessionState.Connected)?.account
+        val pendingId = nextPendingMessageId()
+        val pendingMsg = Message(
+            id = pendingId,
+            roomId = roomId,
+            senderId = self?.uin ?: 0L,
+            username = self?.nick?.ifBlank { "我" } ?: "我",
+            content = text,
+            timestamp = timestamp,
+            time = now,
+            isSelf = true,
+            sendStatus = SendStatus.SENDING,
+        )
+        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Text(text, emptyList())
+        val current = messagesByRoom[roomId].orEmpty()
+        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+        schedulePendingTimeout(roomId, pendingId)
+        return true
+    }
+
+    fun loadRoamingStamps(forceRefresh: Boolean = false) {
+        if (!bridgeClient.isConnected || isLoadingStamps) return
+        if (!forceRefresh && roamingStamps.isNotEmpty()) return
+        isLoadingStamps = true
+        ioScope.launch {
+            val res = bridgeClient.fetchRoamingStamps(forceRefresh)
+            onMain {
+                isLoadingStamps = false
+                res.onSuccess {
+                    roamingStamps = it
+                    persistRoamingStamps(it)
+                }.onFailure { err -> emitToast(err.message ?: "获取收藏表情失败") }
+            }
+        }
+    }
+
+    fun searchStickers(keyword: String) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) {
+            stickerSearchResults = emptyList()
+            emitToast("请输入搜索关键词")
+            return
+        }
+        if (!bridgeClient.isConnected) {
+            stickerSearchResults = emptyList()
+            emitToast("Bridge 未连接，无法搜索网络表情")
+            return
+        }
+        isSearchingStickers = true
+        ioScope.launch {
+            val res = bridgeClient.searchEmoticons(clean)
+            onMain {
+                isSearchingStickers = false
+                res.onSuccess { (items, _) ->
+                    stickerSearchResults = items
+                    if (items.isEmpty()) emitToast("未搜索到相关表情")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "搜索表情失败")
+                }
+            }
+        }
+    }
+
+    fun sendSticker(roomId: Long, stickerUrl: String, thumbnailUrl: String = stickerUrl): Boolean {
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法发送表情")
+            return false
+        }
+        val cleanThumb = thumbnailUrl.ifBlank { stickerUrl }
+        val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
+        val now = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
+        val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+        val pendingId = nextPendingMessageId()
+        val replyPreview = replyMsg?.let { ReplyPreview.fromMessage(it) }
+        val cachedMeta = MediaVisualMetaCache.get(null, stickerUrl)
+        val pendingMsg = Message(
+            id = pendingId,
+            roomId = roomId,
+            senderId = selfAccount?.uin ?: 0L,
+            username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+            content = "",
+            timestamp = timestamp,
+            time = now,
+            isSelf = true,
+            files = listOf(
+                MessageFile(
+                    type = "image/png",
+                    url = stickerUrl,
+                    width = cachedMeta?.width,
+                    height = cachedMeta?.height,
+                    isFace = true,
+                ),
+            ),
+            replyTo = replyPreview,
+            sendStatus = SendStatus.SENDING,
+        )
+        reattachToLiveTailForOutgoing(roomId)
+        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Sticker(stickerUrl)
+        val current = messagesByRoom[roomId].orEmpty()
+        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+        replyingTo = null
+
+        ioScope.launch {
+            val sentOk = bridgeClient.sendStickerMessage(roomId, stickerUrl, replyMsg)
+            onMain {
+                if (sentOk) {
+                    schedulePendingTimeout(roomId, pendingId)
+                } else {
+                    markPendingFailed(roomId, pendingId)
+                    emitToast("表情发送失败")
+                }
+            }
+        }
+        recordRecentRemoteSticker(stickerUrl, cleanThumb)
+        return true
+    }
+
+    fun resolveLocalStickerFile(packId: String, fileName: String): File? =
+        localStickerLibrary?.stickerFile(packId, fileName)
+
+    fun recordRecentQqFace(faceId: Int) {
+        localStickerIndex = localStickerIndex.copy(
+            recentFaceIds = recordRecentFaceId(localStickerIndex.recentFaceIds, faceId),
+        )
+        val lib = localStickerLibrary ?: return
+        ioScope.launch(stickerWriteDispatcher) {
+            val updated = lib.recordRecentFace(faceId)
+            onMain { localStickerIndex = updated }
+        }
+    }
+
+    fun recordRecentRemoteSticker(url: String, thumbnailUrl: String = url) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty()) return
+        val cleanThumb = thumbnailUrl.trim().ifBlank { cleanUrl }
+        val optimistic = RecentStickerEntry.Remote(
+            url = cleanUrl,
+            thumbnailUrl = cleanThumb,
+            usedAt = System.currentTimeMillis(),
+        )
+        localStickerIndex = localStickerIndex.copy(
+            recentStickers = recordRecentStickerEntry(localStickerIndex.recentStickers, optimistic),
+        )
+        val lib = localStickerLibrary ?: return
+        ioScope.launch(stickerWriteDispatcher) {
+            val updated = lib.recordRecentRemoteSticker(cleanUrl, cleanThumb)
+            onMain { localStickerIndex = updated }
+        }
+    }
+
+    fun recordRecentLocalSticker(packId: String, entry: LocalStickerEntry) {
+        val optimistic = RecentStickerEntry.Local(
+            packId = packId,
+            stickerId = entry.id,
+            fileName = entry.fileName,
+            mimeType = entry.mimeType,
+            usedAt = System.currentTimeMillis(),
+        )
+        localStickerIndex = localStickerIndex.copy(
+            recentStickers = recordRecentStickerEntry(localStickerIndex.recentStickers, optimistic),
+        )
+        val lib = localStickerLibrary ?: return
+        ioScope.launch(stickerWriteDispatcher) {
+            val updated = lib.recordRecentLocalSticker(packId, entry)
+            onMain { localStickerIndex = updated }
+        }
+    }
+
+    fun removeRecentSticker(key: String) {
+        val lib = localStickerLibrary ?: return
+        localStickerIndex = localStickerIndex.copy(
+            recentStickers = localStickerIndex.recentStickers.filterNot { it.key == key },
+        )
+        ioScope.launch(stickerWriteDispatcher) {
+            val updated = lib.removeRecentSticker(key)
+            onMain { localStickerIndex = updated }
+        }
+    }
+
+    fun clearRecentStickers() {
+        val lib = localStickerLibrary ?: return
+        localStickerIndex = localStickerIndex.copy(recentStickers = emptyList())
+        ioScope.launch(stickerWriteDispatcher) {
+            val updated = lib.clearRecentStickers()
+            onMain {
+                localStickerIndex = updated
+                emitToast("已清空最近使用")
+            }
+        }
+    }
+
+    fun updateLastEmojiPanelTab(tabKey: String) {
+        val clean = tabKey.trim().ifBlank { EMOJI_PANEL_TAB_QQ_FACE }
+        if (localStickerIndex.lastPanelTabKey == clean) return
+        localStickerIndex = localStickerIndex.copy(lastPanelTabKey = clean)
+        val lib = localStickerLibrary ?: return
+        ioScope.launch(stickerWriteDispatcher) {
+            lib.updateLastPanelTab(clean)
+        }
+    }
+
+    fun importLocalStickerFiles(
+        files: List<File>,
+        targetPackId: String? = null,
+        newPackName: String? = null,
+        onComplete: ((String) -> Unit)? = null,
+    ) {
+        val lib = localStickerLibrary ?: return
+        if (files.isEmpty() || isImportingStickers) return
+        isImportingStickers = true
+        ioScope.launch(stickerWriteDispatcher) {
+            val res = runCatching {
+                lib.importImagesFromFiles(
+                    files = files,
+                    targetPackId = targetPackId,
+                    newPackName = newPackName,
+                )
+            }
+            onMain {
+                isImportingStickers = false
+                res.onSuccess { imported ->
+                    localStickerIndex = imported.index
+                    val msg = if (imported.importedCount > 0) {
+                        "已导入 ${imported.importedCount} 张表情到「${imported.pack.name}」"
+                    } else {
+                        "未找到可导入的图片文件"
+                    }
+                    emitToast(msg)
+                    onComplete?.invoke(msg)
+                }.onFailure { err ->
+                    val msg = err.message ?: "导入图片失败"
+                    emitToast(msg)
+                    onComplete?.invoke(msg)
+                }
+            }
+        }
+    }
+
+    fun importLocalStickerZip(
+        zipFile: File,
+        targetPackId: String? = null,
+        newPackName: String? = null,
+        onComplete: ((String) -> Unit)? = null,
+    ) {
+        val lib = localStickerLibrary ?: return
+        if (isImportingStickers) return
+        isImportingStickers = true
+        ioScope.launch(stickerWriteDispatcher) {
+            val res = runCatching {
+                lib.importFromZipFile(
+                    zipFile = zipFile,
+                    targetPackId = targetPackId,
+                    newPackName = newPackName,
+                )
+            }
+            onMain {
+                isImportingStickers = false
+                res.onSuccess { imported ->
+                    localStickerIndex = imported.index
+                    val msg = if (imported.importedCount > 0) {
+                        "已从 ZIP 导入 ${imported.importedCount} 张表情到「${imported.pack.name}」"
+                    } else {
+                        "ZIP 包内未发现可用表情图片"
+                    }
+                    emitToast(msg)
+                    onComplete?.invoke(msg)
+                }.onFailure { err ->
+                    val msg = err.message ?: "导入 ZIP 表情包失败"
+                    emitToast(msg)
+                    onComplete?.invoke(msg)
+                }
+            }
+        }
+    }
+
+    fun importLocalStickerDirectory(
+        dir: File,
+        targetPackId: String? = null,
+        newPackName: String? = null,
+        onComplete: ((String) -> Unit)? = null,
+    ) {
+        val lib = localStickerLibrary ?: return
+        if (isImportingStickers) return
+        isImportingStickers = true
+        ioScope.launch(stickerWriteDispatcher) {
+            val res = runCatching {
+                lib.importFromDirectory(
+                    dir = dir,
+                    targetPackId = targetPackId,
+                    newPackName = newPackName,
+                )
+            }
+            onMain {
+                isImportingStickers = false
+                res.onSuccess { imported ->
+                    localStickerIndex = imported.index
+                    val msg = if (imported.importedCount > 0) {
+                        "已从文件夹导入 ${imported.importedCount} 张表情到「${imported.pack.name}」"
+                    } else {
+                        "文件夹内未发现可用的表情图片"
+                    }
+                    emitToast(msg)
+                    onComplete?.invoke(msg)
+                }.onFailure { err ->
+                    val msg = err.message ?: "导入文件夹失败"
+                    emitToast(msg)
+                    onComplete?.invoke(msg)
+                }
+            }
+        }
+    }
+
+    fun renameLocalStickerPack(packId: String, newName: String) {
+        val lib = localStickerLibrary ?: return
+        ioScope.launch(stickerWriteDispatcher) {
+            val updated = lib.renamePack(packId, newName)
+            onMain {
+                localStickerIndex = updated
+                emitToast("已重命名表情包")
+            }
+        }
+    }
+
+    fun moveLocalStickerPack(packId: String, delta: Int) {
+        val lib = localStickerLibrary ?: return
+        ioScope.launch(stickerWriteDispatcher) {
+            val updated = lib.movePack(packId, delta)
+            onMain { localStickerIndex = updated }
+        }
+    }
+
+    fun deleteLocalStickerPack(packId: String) {
+        val lib = localStickerLibrary ?: return
+        ioScope.launch(stickerWriteDispatcher) {
+            val updated = lib.deletePack(packId)
+            onMain {
+                localStickerIndex = updated
+                emitToast("已删除本地表情包")
+            }
+        }
+    }
+
+    fun deleteLocalSticker(packId: String, stickerId: String) {
+        val lib = localStickerLibrary ?: return
+        ioScope.launch(stickerWriteDispatcher) {
+            val updated = lib.deleteSticker(packId, stickerId)
+            onMain {
+                localStickerIndex = updated
+                emitToast("已移出表情")
+            }
+        }
+    }
+
+    fun saveImageToLocalStickers(
+        bytes: ByteArray,
+        fileNameHint: String? = null,
+        mimeType: String? = null,
+        targetPackId: String? = null,
+        newPackName: String? = null,
+        prepend: Boolean = false,
+    ) {
+        val lib = localStickerLibrary ?: return
+        ioScope.launch(stickerWriteDispatcher) {
+            val res = runCatching {
+                lib.saveBytesToPack(
+                    bytes = bytes,
+                    fileNameHint = fileNameHint,
+                    mimeType = mimeType,
+                    targetPackId = targetPackId,
+                    newPackName = newPackName,
+                    prepend = prepend,
+                )
+            }
+            onMain {
+                res.onSuccess { (updatedIndex, entry) ->
+                    localStickerIndex = updatedIndex
+                    val savedPack = updatedIndex.packs.firstOrNull { pack ->
+                        pack.stickers.any { it.id == entry.id }
+                    }
+                    emitToast(
+                        if (savedPack != null) "已保存到「${savedPack.name}」" else "已保存到本地表情库",
+                    )
+                }.onFailure { err ->
+                    emitToast(err.message ?: "保存表情失败")
+                }
+            }
+        }
+    }
+
+    fun saveRemoteImageToLocalStickers(
+        url: String,
+        fileNameHint: String? = null,
+        cachedFile: File? = null,
+        targetPackId: String? = null,
+        newPackName: String? = null,
+        prepend: Boolean = false,
+    ) {
+        val lib = localStickerLibrary ?: return
+        ioScope.launch(stickerWriteDispatcher) {
+            val res = runCatching {
+                val (bytes, mime) = if (cachedFile != null && cachedFile.exists() && cachedFile.length() > 0L) {
+                    if (cachedFile.length() > 15L * 1024L * 1024L) {
+                        error("表情文件超过 15 MB 限制")
+                    }
+                    cachedFile.readBytes() to guessStickerMimeType(cachedFile.name)
+                } else {
+                    require(url.isNotBlank()) { "表情链接为空" }
+                    val client = if (BridgeHealthClient.isLocalAddress(url)) {
+                        localStickerHttpClient
+                    } else {
+                        sharedStickerHttpClient
+                    }
+                    val request = Request.Builder().url(url).get().build()
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) error("下载表情失败 (HTTP ${response.code})")
+                        val body = response.body ?: error("表情内容为空")
+                        val bodyBytes = body.byteStream().use { stream ->
+                            readBoundedBytesOrThrow(stream, 15L * 1024L * 1024L, "表情文件超过 15 MB 限制")
+                        }
+                        val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()
+                        bodyBytes to contentType
+                    }
+                }
+                lib.saveBytesToPack(
+                    bytes = bytes,
+                    fileNameHint = fileNameHint,
+                    mimeType = mime,
+                    targetPackId = targetPackId,
+                    newPackName = newPackName,
+                    prepend = prepend,
+                )
+            }
+            onMain {
+                res.onSuccess { (updatedIndex, entry) ->
+                    localStickerIndex = updatedIndex
+                    val savedPack = updatedIndex.packs.firstOrNull { pack ->
+                        pack.stickers.any { it.id == entry.id }
+                    }
+                    emitToast(
+                        if (savedPack != null) "已保存到「${savedPack.name}」" else "已保存到本地表情库",
+                    )
+                }.onFailure { err ->
+                    emitToast(err.message ?: "保存到本地表情库失败")
+                }
+            }
+        }
+    }
+
+    fun sendLocalSticker(roomId: Long, packId: String, entry: LocalStickerEntry): Boolean {
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法发送表情")
+            return false
+        }
+        val file = localStickerLibrary?.stickerFile(packId, entry.fileName)
+        if (file == null || !file.exists()) {
+            emitToast("本地表情文件不存在")
+            return false
+        }
+        ioScope.launch {
+            val bytes = runCatching { file.readBytes() }.getOrNull()
+            onMain {
+                if (bytes == null || bytes.isEmpty()) {
+                    emitToast("无法读取本地表情文件")
+                } else {
+                    sendImage(roomId = roomId, imageBytes = bytes, mimeType = entry.mimeType, asSticker = true)
+                }
+            }
+        }
+        recordRecentLocalSticker(packId, entry)
+        return true
+    }
+
+    suspend fun fetchForwardMessages(resId: String, fileName: String = "MultiMsg"): Result<List<Message>> {
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接"))
+        }
+        return bridgeClient.fetchForwardMessages(resId, fileName)
+    }
+
+    fun syncForegroundService() = Unit
+
+    private fun enqueuePendingNotify(event: BridgeNotifyEvent) {
+        val job = ioScope.launch {
+            delay(800L)
+            onMain {
+                val queue = pendingNotifyByRoom[event.roomId] ?: return@onMain
+                val idx = queue.indexOfFirst { it.event == event }
+                if (idx >= 0) {
+                    queue.removeAt(idx)
+                    if (queue.isEmpty()) pendingNotifyByRoom.remove(event.roomId)
+                    val viewingSameRoom = appForegroundState && selectedRoomId == event.roomId
+                    notificationHook?.onBridgeNotifyEvent(
+                        event = event,
+                        room = rooms.firstOrNull { it.roomId == event.roomId },
+                        prefs = prefsState,
+                        isForegroundViewingRoom = viewingSameRoom,
+                        isAppForeground = appForegroundState,
+                        selfName = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                    )
+                }
+            }
+        }
+        pendingNotifyByRoom.getOrPut(event.roomId) { ArrayDeque() }.addLast(PendingNotifyRecord(event, job))
+    }
+
+    private fun consumePendingNotify(roomId: Long): BridgeNotifyEvent? {
+        val queue = pendingNotifyByRoom[roomId] ?: return null
+        val record = queue.removeFirstOrNull()
+        if (queue.isEmpty()) pendingNotifyByRoom.remove(roomId)
+        record?.fallbackJob?.cancel()
+        return record?.event
+    }
+
+    private fun clearAllPendingNotifies() {
+        pendingNotifyByRoom.values.forEach { queue ->
+            queue.forEach { it.fallbackJob.cancel() }
+        }
+        pendingNotifyByRoom.clear()
+    }
+
+    fun updateBridgeConfig(serverUrl: String, privateKey: String, autoConnect: Boolean = true) {
+        val cleanUrl = serverUrl.trim().ifEmpty { BridgeConfig.DEFAULT_BRIDGE_URL }
+        val cleanKey = privateKey.trim()
+        updatePrefs {
+            it.copy(
+                bridgeConfig = BridgeConfig(
+                    serverUrl = cleanUrl,
+                    privateKey = cleanKey,
+                ),
+            )
+        }
+        connectionState = ConnectionState.Idle
+        if (!Ed25519Auth.isValidPrivateKeyHex(cleanKey)) {
+            disconnectBridge()
+        } else if (autoConnect) {
+            connectBridge()
+        }
+    }
+
+    suspend fun testBridgeConnection() {
+        connectionState = ConnectionState.Testing
+        val result = healthClient.ping(prefsState.bridgeConfig.serverUrl)
+        connectionState = if (result.ok) {
+            ConnectionState.Reachable(result.latencyMs, result.message)
+        } else {
+            ConnectionState.Unreachable(result.message)
+        }
+    }
+
+    private fun refreshRoomProfilesOnOpen(roomId: Long) {
+        if (!bridgeClient.isConnected) return
+        val selfUin = selfAccount?.uin ?: 0L
+        val avatarIds = buildList {
+            if (selfUin > 0L) add(selfUin)
+            add(roomId)
+            if (roomId < 0L) {
+                messagesByRoom[roomId]
+                    .orEmpty()
+                    .asReversed()
+                    .asSequence()
+                    .map { it.senderId }
+                    .filter { it > 0L }
+                    .distinct()
+                    .take(15)
+                    .forEach(::add)
+            }
+        }
+        scheduleAvatarRefresh(avatarIds)
+
+        if (roomId < 0L) {
+            loadGroupMembersIfNeeded(roomId, forceIfStale = true)
+            ioScope.launch {
+                val freshGroup = bridgeClient.fetchGroupInfo(-roomId) ?: return@launch
+                onMain {
+                    applySingleContactUpdate(freshGroup)
+                }
+            }
+        } else if (roomId > 0L) {
+            ioScope.launch {
+                val freshFriend = bridgeClient.fetchFriendInfo(roomId) ?: return@launch
+                onMain {
+                    applySingleContactUpdate(freshFriend)
+                }
+            }
+        }
+    }
+
+    private fun scheduleAvatarRefresh(entityIds: Collection<Long>, force: Boolean = false) {
+        val cache = mediaCache ?: return
+        val now = System.currentTimeMillis()
+        val targets = entityIds
+            .asSequence()
+            .filter { it != 0L }
+            .distinct()
+            .filter { id ->
+                if (force) return@filter true
+                val last = avatarRefreshedAtMs[id] ?: 0L
+                now - last >= AVATAR_REFRESH_COOLDOWN_MS
+            }
+            .toList()
+        if (targets.isEmpty()) return
+        for (id in targets) {
+            avatarRefreshedAtMs[id] = now
+            ioScope.launch {
+                avatarRefreshSemaphore.withPermit {
+                    val url = buildQqAvatarUrl(id)
+                    val changed = cache.refreshAvatar(id, url)
+                    if (changed) {
+                        notificationHook?.onEvictAvatar(url)
+                        onMain {
+                            AvatarRefreshState.bump(id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun applyContactNamesToRooms(friends: List<ContactItem>, groups: List<ContactItem>) {
+        val byId = HashMap<Long, ContactItem>(friends.size + groups.size)
+        for (f in friends) byId[f.id] = f
+        for (g in groups) byId[g.id] = g
+        if (byId.isEmpty()) return
+
+        var changed = false
+        val nextRooms = rooms.map { room ->
+            val contact = byId[room.roomId] ?: return@map room
+            val freshName = contact.name.trim()
+            var updated = room
+            if (freshName.isNotBlank() && freshName != room.roomName) {
+                updated = updated.copy(roomName = freshName)
+                changed = true
+            }
+            if (room.isGroup && contact.memberCount > 0 && contact.memberCount != updated.memberCount) {
+                groupMemberCounts[room.roomId] = contact.memberCount
+                updated = updated.copy(memberCount = contact.memberCount)
+                changed = true
+            }
+            updated
+        }
+        if (changed) {
+            rooms = nextRooms
+            persistRooms(nextRooms)
+        }
+    }
+
+    private fun applySingleContactUpdate(contact: ContactItem) {
+        val freshName = contact.name.trim()
+        if (freshName.isNotBlank()) {
+            var roomChanged = false
+            val nextRooms = rooms.map { room ->
+                if (room.roomId == contact.id) {
+                    var updated = room
+                    if (freshName != room.roomName) {
+                        updated = updated.copy(roomName = freshName)
+                        roomChanged = true
+                    }
+                    if (room.isGroup && contact.memberCount > 0 && contact.memberCount != updated.memberCount) {
+                        groupMemberCounts[room.roomId] = contact.memberCount
+                        updated = updated.copy(memberCount = contact.memberCount)
+                        roomChanged = true
+                    }
+                    updated
+                } else {
+                    room
+                }
+            }
+            if (roomChanged) {
+                rooms = nextRooms
+                persistRooms(nextRooms)
+            }
+        }
+
+        val existingIdx = contacts.indexOfFirst { it.id == contact.id }
+        if (existingIdx >= 0 && contacts[existingIdx] != contact) {
+            val nextContacts = contacts.toMutableList().apply { set(existingIdx, contact) }
+            contacts = nextContacts
+            persistContacts(nextContacts)
+        }
+    }
+
+    private fun updateSelfNicknameIfChanged(newNick: String) {
+        val clean = newNick.trim()
+        if (clean.isBlank()) return
+        val connected = sessionState as? BridgeSessionState.Connected ?: return
+        if (connected.account.nick == clean) return
+        val updatedAccount = connected.account.copy(nick = clean)
+        sessionState = connected.copy(account = updatedAccount)
+        lastKnownAccount = updatedAccount
+    }
+
+    fun refreshContacts() {
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法刷新通讯录")
+            return
+        }
+        refreshContactsFromBridge()
+        emitToast("已请求刷新通讯录")
+    }
+
+    private fun refreshContactsFromBridge() {
+        val selfUin = selfAccount?.uin ?: 0L
+        ioScope.launch {
+            val friends = bridgeClient.fetchFriends()
+            val groups = bridgeClient.fetchGroups()
+            val selfContact = if (selfUin > 0L) {
+                friends.firstOrNull { it.id == selfUin } ?: bridgeClient.fetchFriendInfo(selfUin)
+            } else {
+                null
+            }
+            onMain {
+                if (friends.isNotEmpty() || groups.isNotEmpty()) {
+                    val combined = friends + groups
+                    contacts = combined
+                    persistContacts(combined)
+                    applyContactNamesToRooms(friends, groups)
+                }
+                if (selfContact != null) {
+                    updateSelfNicknameIfChanged(selfContact.name)
+                }
+                val refreshIds = buildList {
+                    if (selfUin > 0L) add(selfUin)
+                    addAll(rooms.sortedByDescending { it.utime }.take(25).map { it.roomId })
+                }
+                scheduleAvatarRefresh(refreshIds)
+            }
+        }
+    }
+
+    private fun enrichRoomMemberCount(room: Room, existing: Room? = null): Room {
+        if (!room.isGroup) return room
+        val count = maxOf(room.memberCount, groupMemberCounts[room.roomId] ?: 0, existing?.memberCount ?: 0)
+        if (count > 0) {
+            groupMemberCounts[room.roomId] = count
+        }
+        return if (count != room.memberCount) room.copy(memberCount = count) else room
+    }
+
+    private fun applyGroupMemberCounts(counts: Map<Long, Int>) {
+        counts.forEach { (rid, c) ->
+            if (c > (groupMemberCounts[rid] ?: 0)) {
+                groupMemberCounts[rid] = c
+            }
+        }
+        var changed = false
+        val nextRooms = rooms.map { room ->
+            val target = groupMemberCounts[room.roomId]
+            if (room.isGroup && target != null && target > room.memberCount) {
+                changed = true
+                room.copy(memberCount = target)
+            } else {
+                room
+            }
+        }
+        if (changed) {
+            rooms = nextRooms
+            persistRooms(nextRooms)
+        }
+    }
+
+    fun clearLocalCache() {
+        clearLocalDatabase()
+    }
+
+    fun clearLocalDatabase() {
+        val store = cacheStore ?: return
+        val roomSnapshot = rooms
+        ioScope.launch {
+            store.clearChatDatabase()
+            val updated = mediaCache?.computeStorageUsage(roomSnapshot)
+            onMain {
+                if (updated != null) storageUsage = updated
+                emitToast("已清理本地消息数据库")
+            }
+        }
+    }
+
+    fun setKeepMediaPeriod(period: KeepMediaPeriod) {
+        updatePrefs { it.copy(keepMediaPeriod = period) }
+        val mediaMgr = mediaCache ?: return
+        val maxSize = prefsState.maxCacheSize
+        val roomSnapshot = rooms
+        ioScope.launch {
+            mediaMgr.enforcePolicy(period, maxSize)
+            val updated = mediaMgr.computeStorageUsage(roomSnapshot)
+            onMain {
+                cacheRevision += 1
+                storageUsage = updated
+            }
+        }
+    }
+
+    fun setMaxCacheSize(limit: CacheSizeLimit) {
+        updatePrefs { it.copy(maxCacheSize = limit) }
+        val mediaMgr = mediaCache ?: return
+        val keepPeriod = prefsState.keepMediaPeriod
+        val roomSnapshot = rooms
+        ioScope.launch {
+            mediaMgr.enforcePolicy(keepPeriod, limit)
+            val updated = mediaMgr.computeStorageUsage(roomSnapshot)
+            onMain {
+                cacheRevision += 1
+                storageUsage = updated
+            }
+        }
+    }
+
+    fun refreshStorageUsage() {
+        val mediaMgr = mediaCache ?: return
+        if (isCalculatingStorage) return
+        isCalculatingStorage = true
+        val roomSnapshot = rooms
+        ioScope.launch {
+            val summary = mediaMgr.computeStorageUsage(roomSnapshot)
+            onMain {
+                storageUsage = summary
+                isCalculatingStorage = false
+            }
+        }
+    }
+
+    fun clearMediaCacheByCategories(categories: Set<MediaCacheCategory>) {
+        if (categories.isEmpty()) return
+        val mediaMgr = mediaCache ?: return
+        val roomSnapshot = rooms
+        ioScope.launch {
+            mediaMgr.clearCategories(categories)
+            val summary = mediaMgr.computeStorageUsage(roomSnapshot)
+            onMain {
+                cacheRevision += 1
+                storageUsage = summary
+                emitToast("已清理所选缓存")
+            }
+        }
+    }
+
+    fun clearRoomMediaCache(roomId: Long, categories: Set<MediaCacheCategory>? = null) {
+        val mediaMgr = mediaCache ?: return
+        val roomSnapshot = rooms
+        ioScope.launch {
+            mediaMgr.clearRoomCache(roomId, categories)
+            val summary = mediaMgr.computeStorageUsage(roomSnapshot)
+            onMain {
+                cacheRevision += 1
+                storageUsage = summary
+                emitToast("已清理该会话缓存")
+            }
+        }
+    }
+
+    fun downloadAndOpenFile(
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+        onReady: (File, String) -> Unit,
+    ) {
+        val mediaMgr = mediaCache
+        if (mediaMgr == null) {
+            emitToast("缓存管理器不可用")
+            return
+        }
+        val cacheKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+        ioScope.launch {
+            val cached = mediaMgr.getCachedFile(cacheKey, touchAccess = true)
+            if (cached != null) {
+                onMain { onReady(cached, file.type) }
+                return@launch
+            }
+            onMain {
+                resolveFileDownloadUrl(roomId, messageId, file) { resolvedUrl ->
+                    if (fileDownloadProgress.containsKey(cacheKey)) {
+                        emitToast("正在下载该文件，请稍候…")
+                        return@resolveFileDownloadUrl
+                    }
+                    fileDownloadProgress = fileDownloadProgress + (cacheKey to 0f)
+                    ioScope.launch {
+                        val res = mediaMgr.downloadAndCache(
+                            cacheKey = cacheKey,
+                            roomId = roomId,
+                            messageId = messageId,
+                            category = MediaCacheKey.categoryForFile(file),
+                            url = resolvedUrl,
+                            suggestedName = file.name,
+                            mimeType = file.type,
+                            onProgress = { ratio ->
+                                onMain {
+                                    if (fileDownloadProgress.containsKey(cacheKey)) {
+                                        fileDownloadProgress = fileDownloadProgress + (cacheKey to ratio)
+                                    }
+                                }
+                            },
+                        )
+                        onMain {
+                            fileDownloadProgress = fileDownloadProgress - cacheKey
+                            res.onSuccess { downloaded ->
+                                cacheRevision += 1
+                                onReady(downloaded, file.type)
+                            }.onFailure { err ->
+                                emitToast(err.message ?: "下载文件失败")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun sendPoke(roomId: Long, userId: Long) {
+        if (roomId == 0L || userId <= 0L) return
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法拍一拍")
+            return
+        }
+        val selfUin = (sessionState as? BridgeSessionState.Connected)?.account?.uin ?: 0L
+        val isSelfTarget = selfUin > 0L && userId == selfUin
+        if (roomId < 0L) {
+            bridgeClient.sendGroupPoke(-roomId, userId)
+        } else {
+            bridgeClient.sendGroupPoke(roomId, if (isSelfTarget) selfUin else roomId)
+        }
+        emitToast(if (isSelfTarget) "已拍一拍自己" else "已拍一拍对方")
+    }
+
+    fun sendGroupPoke(roomId: Long, userId: Long) = sendPoke(roomId, userId)
+
+    fun sendGroupSign(roomId: Long) {
+        if (roomId >= 0L) return
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法群打卡")
+            return
+        }
+        bridgeClient.sendGroupSign(-roomId)
+        emitToast("已提交群打卡")
+    }
+
+    fun setGroupNick(roomId: Long, nick: String) {
+        val clean = nick.trim()
+        if (roomId >= 0L || clean.isEmpty()) return
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法修改群昵称")
+            return
+        }
+        bridgeClient.setGroupNick(-roomId, clean)
+        emitToast("已更新群昵称")
+    }
+
+    private val groupAnnouncementClient = GroupAnnouncementClient()
+    private val groupEssenceClient = GroupEssenceClient()
+    private val groupAlbumClient = GroupAlbumClient()
+    private val groupHonorClient = GroupHonorClient()
+
+    private val cachedCookiesByDomain = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    suspend fun fetchCookiesForDomain(
+        domain: String,
+        forceRefresh: Boolean = false,
+    ): Result<String> {
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法获取登录凭证"))
+        }
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            val cached = cachedCookiesByDomain[domain]
+            if (cached != null && now - cached.second < 300_000L && cached.first.isNotBlank()) {
+                return Result.success(cached.first)
+            }
+        } else {
+            cachedCookiesByDomain.remove(domain)
+        }
+        val fresh = bridgeClient.fetchCookies(domain).getOrElse {
+            return Result.failure(it)
+        }
+        cachedCookiesByDomain[domain] = fresh to now
+        return Result.success(fresh)
+    }
+
+    private suspend fun <T> withDomainCookies(
+        domain: String,
+        action: suspend (cookies: String, bkn: Long) -> Result<T>,
+    ): Result<T> {
+        val cookies = fetchCookiesForDomain(domain, forceRefresh = false).getOrElse {
+            return Result.failure(it)
+        }
+        val bkn = GroupAnnouncementClient.computeBknFromCookies(cookies, selfAccount?.bkn ?: 0L)
+        val firstResult = action(cookies, bkn)
+        val err = firstResult.exceptionOrNull()
+        val shouldRetry = (err is GroupAnnouncementApiException && (err.ec == 1 || err.ec == 4)) ||
+            (err is GroupWebApiException && err.isAuthError)
+        if (shouldRetry) {
+            val refreshed = fetchCookiesForDomain(domain, forceRefresh = true).getOrElse {
+                return firstResult
+            }
+            val refreshedBkn = GroupAnnouncementClient.computeBknFromCookies(refreshed, selfAccount?.bkn ?: 0L)
+            return action(refreshed, refreshedBkn)
+        }
+        return firstResult
+    }
+
+    private suspend fun <T> withQunCookies(
+        action: suspend (cookies: String, bkn: Long) -> Result<T>,
+    ): Result<T> = withDomainCookies("qun.qq.com", action)
+
+    suspend fun fetchGroupAnnouncements(
+        roomId: Long,
+        startIndex: Int = -1,
+        pageSize: Int = 20,
+    ): Result<GroupAnnouncementPage> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持查看群聊公告"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        val res = withQunCookies { cookies, bkn ->
+            groupAnnouncementClient.listAnnouncements(
+                groupId = groupId,
+                cookies = cookies,
+                bkn = bkn,
+                startIndex = startIndex,
+                pageSize = pageSize,
+            )
+        }
+        return res.map { page ->
+            val members = groupMembersByRoom[roomId].orEmpty()
+            val memberById = members.associateBy { it.userId }
+            val selfUin = selfAccount?.uin ?: 0L
+            val selfRole = members.firstOrNull { it.userId == selfUin }?.role?.lowercase().orEmpty()
+            val memberIsAdmin = selfRole == "owner" || selfRole == "admin"
+            val enriched = page.items.map { item ->
+                val resolvedName = item.senderName.ifBlank {
+                    memberById[item.senderUin]?.displayName.orEmpty()
+                }.ifBlank {
+                    if (item.senderUin != 0L) item.senderUin.toString() else ""
+                }
+                if (resolvedName != item.senderName) item.copy(senderName = resolvedName) else item
+            }
+            page.copy(
+                items = enriched,
+                canEdit = page.canEdit || (page.role <= 0 && memberIsAdmin),
+            )
+        }
+    }
+
+    suspend fun saveGroupAnnouncement(
+        roomId: Long,
+        draft: GroupAnnouncementDraft,
+        original: GroupAnnouncement? = null,
+    ): Result<String?> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持在群聊中发布公告"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        return withQunCookies { cookies, bkn ->
+            groupAnnouncementClient.saveAnnouncement(
+                groupId = groupId,
+                cookies = cookies,
+                bkn = bkn,
+                draft = draft,
+                original = original,
+            )
+        }
+    }
+
+    suspend fun setGroupAnnouncementPinned(
+        roomId: Long,
+        fid: String,
+        pinned: Boolean,
+    ): Result<Unit> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持操作群聊公告"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        return withQunCookies { cookies, bkn ->
+            groupAnnouncementClient.setPinned(
+                groupId = groupId,
+                cookies = cookies,
+                bkn = bkn,
+                fid = fid,
+                pinned = pinned,
+            )
+        }
+    }
+
+    suspend fun deleteGroupAnnouncement(
+        roomId: Long,
+        fid: String,
+    ): Result<Unit> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持删除群聊公告"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        return withQunCookies { cookies, bkn ->
+            groupAnnouncementClient.deleteAnnouncement(
+                groupId = groupId,
+                cookies = cookies,
+                bkn = bkn,
+                fid = fid,
+            )
+        }
+    }
+
+    suspend fun confirmGroupAnnouncementRead(
+        roomId: Long,
+        fid: String,
+    ): Result<Unit> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持确认群聊公告"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        return withQunCookies { cookies, bkn ->
+            groupAnnouncementClient.confirmRead(
+                groupId = groupId,
+                cookies = cookies,
+                bkn = bkn,
+                fid = fid,
+            )
+        }
+    }
+
+    suspend fun fetchGroupEssenceMessages(
+        roomId: Long,
+        pageStart: Int = 0,
+        pageLimit: Int = 20,
+    ): Result<GroupEssencePage> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持查看群精华消息"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        val webRes = withQunCookies { cookies, bkn ->
+            groupEssenceClient.listEssenceMessages(
+                groupId = groupId,
+                cookies = cookies,
+                bkn = bkn,
+                pageStart = pageStart,
+                pageLimit = pageLimit,
+            )
+        }
+        val baseResult = if (webRes.isSuccess) {
+            webRes
+        } else {
+            val bridgeRes = bridgeClient.fetchGroupEssenceMessages(groupId, pageStart, pageLimit)
+            if (bridgeRes.isSuccess) {
+                val (arr, isEnd) = bridgeRes.getOrThrow()
+                Result.success(
+                    GroupEssenceClient.parseBridgeEssenceResponse(
+                        messages = arr,
+                        isEnd = isEnd,
+                        pageIndex = pageStart,
+                        pageSize = pageLimit,
+                    ),
+                )
+            } else {
+                webRes
+            }
+        }
+        return baseResult.map { page ->
+            val members = groupMembersByRoom[roomId].orEmpty()
+            val memberById = members.associateBy { it.userId }
+            val selfUin = selfAccount?.uin ?: 0L
+            val selfRole = members.firstOrNull { it.userId == selfUin }?.role?.lowercase().orEmpty()
+            val isAdmin = selfRole == "owner" || selfRole == "admin"
+            val enriched = page.items.map { item ->
+                val resolvedSender = item.senderNick.ifBlank {
+                    memberById[item.senderUin]?.displayName.orEmpty()
+                }.ifBlank {
+                    if (item.senderUin > 0L) item.senderUin.toString() else ""
+                }
+                val resolvedOp = item.addDigestNick.ifBlank {
+                    memberById[item.addDigestUin]?.displayName.orEmpty()
+                }.ifBlank {
+                    if (item.addDigestUin > 0L) item.addDigestUin.toString() else ""
+                }
+                item.copy(
+                    senderNick = resolvedSender,
+                    addDigestNick = resolvedOp,
+                    canRemove = item.canRemove || isAdmin,
+                )
+            }
+            page.copy(
+                items = enriched,
+                canManage = page.canManage || isAdmin,
+            )
+        }
+    }
+
+    suspend fun setGroupEssence(
+        roomId: Long,
+        messageId: String,
+        isSet: Boolean,
+        msgSeq: Long? = null,
+        msgRandom: Long? = null,
+    ): Result<Unit> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持操作群精华消息"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        val bridgeRes = bridgeClient.setGroupEssence(
+            groupId = groupId,
+            messageId = messageId,
+            isSet = isSet,
+            msgSeq = msgSeq,
+            msgRandom = msgRandom,
+        )
+        val finalRes = if (bridgeRes.isFailure && !isSet && msgSeq != null && msgSeq > 0L) {
+            withQunCookies { cookies, bkn ->
+                groupEssenceClient.cancelDigest(
+                    groupId = groupId,
+                    cookies = cookies,
+                    bkn = bkn,
+                    msgSeq = msgSeq,
+                    msgRandom = msgRandom ?: 0L,
+                )
+            }
+        } else {
+            bridgeRes
+        }
+        finalRes.onSuccess {
+            emitToast(if (isSet) "已设为精华消息" else "已移出精华消息")
+        }.onFailure { err ->
+            emitToast(err.message ?: if (isSet) "设置精华消息失败" else "移出精华消息失败")
+        }
+        return finalRes
+    }
+
+    suspend fun fetchGroupAlbums(
+        roomId: Long,
+        start: Int = 0,
+        num: Int = 40,
+    ): Result<GroupAlbumPage> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持查看群相册"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        val selfUin = selfAccount?.uin ?: 0L
+        return withDomainCookies("qzone.qq.com") { cookies, _ ->
+            groupAlbumClient.listAlbums(
+                groupId = groupId,
+                cookies = cookies,
+                uin = selfUin,
+                start = start,
+                num = num,
+            )
+        }
+    }
+
+    suspend fun fetchGroupAlbumPhotos(
+        roomId: Long,
+        albumId: String,
+        start: Int = 0,
+        num: Int = 60,
+        attachInfo: String = "",
+    ): Result<GroupAlbumPhotoPage> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持查看群相册"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        val selfUin = selfAccount?.uin ?: 0L
+        return withDomainCookies("qzone.qq.com") { cookies, _ ->
+            groupAlbumClient.listPhotos(
+                groupId = groupId,
+                albumId = albumId,
+                cookies = cookies,
+                uin = selfUin,
+                start = start,
+                num = num,
+                attachInfo = attachInfo,
+            )
+        }
+    }
+
+    suspend fun createGroupAlbum(
+        roomId: Long,
+        name: String,
+        description: String = "",
+    ): Result<String?> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持在群聊中创建相册"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        val selfUin = selfAccount?.uin ?: 0L
+        return withDomainCookies("qzone.qq.com") { cookies, _ ->
+            groupAlbumClient.createAlbum(
+                groupId = groupId,
+                cookies = cookies,
+                uin = selfUin,
+                name = name,
+                description = description,
+            )
+        }
+    }
+
+    suspend fun deleteGroupAlbumPhoto(
+        roomId: Long,
+        albumId: String,
+        photo: GroupAlbumPhoto,
+    ): Result<Unit> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持删除群相册照片"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        val selfUin = selfAccount?.uin ?: 0L
+        return withDomainCookies("qzone.qq.com") { cookies, _ ->
+            groupAlbumClient.deletePhoto(
+                groupId = groupId,
+                albumId = albumId,
+                photo = photo,
+                cookies = cookies,
+                uin = selfUin,
+            )
+        }
+    }
+
+    suspend fun fetchGroupHonor(
+        roomId: Long,
+        category: GroupHonorCategory,
+    ): Result<GroupHonorBoard> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持查看群荣誉"))
+        }
+        val groupId = kotlin.math.abs(roomId)
+        val webRes = withQunCookies { cookies, _ ->
+            groupHonorClient.fetchHonorCategory(
+                groupId = groupId,
+                cookies = cookies,
+                category = category,
+            )
+        }
+        val baseResult = if (webRes.isSuccess) {
+            webRes
+        } else {
+            val bridgeRes = bridgeClient.fetchGroupHonorInfo(groupId, "all")
+            if (bridgeRes.isSuccess) {
+                Result.success(GroupHonorClient.parseOnebotHonorJson(bridgeRes.getOrThrow(), category))
+            } else {
+                webRes
+            }
+        }
+        return baseResult.map { board ->
+            val memberById = groupMembersByRoom[roomId].orEmpty().associateBy { it.userId }
+            fun enrich(m: im.yunluo7.hikaria.model.GroupHonorMember): im.yunluo7.hikaria.model.GroupHonorMember {
+                val cachedName = memberById[m.userId]?.displayName.orEmpty()
+                val resolvedName = if (m.nickname.isBlank() || m.nickname == m.userId.toString()) {
+                    cachedName.ifBlank { m.nickname }
+                } else {
+                    m.nickname
+                }
+                val resolvedAvatar = m.avatarUrl.ifBlank { buildQqAvatarUrl(m.userId) }
+                return m.copy(nickname = resolvedName, avatarUrl = resolvedAvatar)
+            }
+            board.copy(
+                currentTalkative = board.currentTalkative?.let(::enrich),
+                members = board.members.map(::enrich),
+            )
+        }
+    }
+
+    suspend fun openGfsClient(groupId: Long): Result<GfsClient> {
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法访问群文件"))
+        }
+        val token = bridgeClient.requestGfsToken(groupId).getOrElse {
+            return Result.failure(it)
+        }
+        val gfsClient = GfsClient()
+        val conn = gfsClient.connect(prefsState.bridgeConfig.serverUrl, token)
+        return if (conn.isSuccess) {
+            Result.success(gfsClient)
+        } else {
+            gfsClient.disconnect()
+            Result.failure(conn.exceptionOrNull() ?: IllegalStateException("连接群文件服务失败"))
+        }
+    }
+
+    suspend fun uploadGroupFile(
+        groupId: Long,
+        pid: String,
+        fileName: String,
+        fileBytes: ByteArray,
+        onProgress: (Float) -> Unit,
+    ): Result<Unit> {
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法上传群文件"))
+        }
+        return bridgeClient.uploadGroupFile(groupId, pid, fileName, fileBytes, onProgress)
+    }
+
+    fun downloadGfsFile(
+        roomId: Long,
+        entry: GfsEntry,
+        downloadUrl: String,
+        onProgress: (Float) -> Unit,
+        onComplete: (Result<File>) -> Unit,
+    ) {
+        val mediaMgr = mediaCache
+        if (mediaMgr == null) {
+            onComplete(Result.failure(IllegalStateException("缓存管理器不可用")))
+            return
+        }
+        val cacheKey = "gfs_${roomId}_${entry.fid}"
+        ioScope.launch {
+            val res = mediaMgr.downloadAndCache(
+                cacheKey = cacheKey,
+                roomId = roomId,
+                messageId = "gfs_${entry.fid}",
+                category = MediaCacheCategory.FILES,
+                url = downloadUrl,
+                suggestedName = entry.name,
+                mimeType = "application/octet-stream",
+                onProgress = { ratio -> onMain { onProgress(ratio) } },
+            )
+            onMain {
+                if (res.isSuccess) {
+                    cacheRevision += 1
+                }
+                onComplete(res)
+            }
+        }
+    }
+
+    fun removeRoom(roomId: Long) {
+        rooms = rooms.filterNot { it.roomId == roomId }
+        if (selectedRoomId == roomId) {
+            closeRoom()
+        }
+        persistRooms(rooms)
+        if (bridgeClient.isConnected) {
+            bridgeClient.removeChat(roomId)
+        }
+    }
+
+    fun setRoomRemark(roomId: Long, remark: String) {
+        val clean = remark.trim()
+        if (clean.isEmpty()) {
+            emitToast("备注名称不能为空")
+            return
+        }
+        val nextRooms = rooms.map { room ->
+            if (room.roomId == roomId) room.copy(roomName = clean) else room
+        }
+        rooms = nextRooms
+        persistRooms(nextRooms)
+        var contactsChanged = false
+        val nextContacts = contacts.map { contact ->
+            if (contact.id == roomId) {
+                contactsChanged = true
+                contact.copy(name = clean, remark = clean)
+            } else {
+                contact
+            }
+        }
+        if (contactsChanged) {
+            contacts = nextContacts
+            persistContacts(nextContacts)
+        }
+        if (bridgeClient.isConnected) {
+            if (roomId < 0L) {
+                bridgeClient.setGroupRemark(-roomId, clean)
+            } else {
+                bridgeClient.setFriendRemark(roomId, clean)
+            }
+        }
+        emitToast("已更新备注为「$clean」")
+    }
+
+    private fun updateCachedGroupMember(
+        roomId: Long,
+        userId: Long,
+        transform: (GroupMember) -> GroupMember,
+    ) {
+        val current = groupMembersByRoom[roomId] ?: return
+        var changed = false
+        val updated = current.map { m ->
+            if (m.userId == userId) {
+                changed = true
+                transform(m)
+            } else {
+                m
+            }
+        }
+        if (changed) {
+            groupMembersByRoom = groupMembersByRoom + (roomId to updated)
+        }
+    }
+
+    suspend fun setGroupMemberCard(roomId: Long, userId: Long, card: String): Result<Unit> {
+        if (roomId >= 0L || userId <= 0L) {
+            return Result.failure(IllegalArgumentException("无效的群或成员参数"))
+        }
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法修改群名片"))
+        }
+        val clean = card.trim()
+        val res = bridgeClient.setGroupCard(-roomId, userId, clean)
+        res.onSuccess {
+            onMain {
+                updateCachedGroupMember(roomId, userId) { it.copy(card = clean) }
+                emitToast(if (clean.isEmpty()) "已清空群名片" else "已更新群名片")
+                loadGroupMembersIfNeeded(roomId, force = true, silent = true)
+            }
+        }
+        return res
+    }
+
+    suspend fun muteGroupMember(roomId: Long, userId: Long, durationSec: Int): Result<Unit> {
+        if (roomId >= 0L || userId <= 0L) {
+            return Result.failure(IllegalArgumentException("无效的群或成员参数"))
+        }
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法执行禁言操作"))
+        }
+        val safeSec = durationSec.coerceIn(0, GroupManagementPolicy.MAX_MUTE_DURATION_SEC)
+        val res = bridgeClient.setGroupBanAsync(-roomId, userId, safeSec)
+        res.onSuccess {
+            val nextShutupMs = if (safeSec <= 0) 0L else System.currentTimeMillis() + safeSec * 1000L
+            onMain {
+                updateCachedGroupMember(roomId, userId) { it.copy(shutupTime = nextShutupMs) }
+                emitToast(
+                    if (safeSec <= 0) "已解除禁言"
+                    else "已禁言 ${GroupManagementPolicy.formatMuteDuration(safeSec)}",
+                )
+                loadGroupMembersIfNeeded(roomId, force = true, silent = true)
+            }
+        }
+        return res
+    }
+
+    suspend fun setGroupWholeMute(roomId: Long, enable: Boolean): Result<Unit> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持群聊全员禁言"))
+        }
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法操作全员禁言"))
+        }
+        val res = bridgeClient.setGroupBanAsync(-roomId, 0L, if (enable) 1 else 0)
+        res.onSuccess {
+            onMain {
+                emitToast(if (enable) "已开启全员禁言" else "已关闭全员禁言")
+            }
+        }
+        return res
+    }
+
+    suspend fun kickGroupMemberWithOption(
+        roomId: Long,
+        userId: Long,
+        rejectAddRequest: Boolean = false,
+    ): Result<Unit> {
+        if (roomId >= 0L || userId <= 0L) {
+            return Result.failure(IllegalArgumentException("无效的群或成员参数"))
+        }
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法移出成员"))
+        }
+        val res = bridgeClient.setGroupKickAsync(-roomId, userId, rejectAddRequest)
+        res.onSuccess {
+            onMain {
+                val currentMembers = groupMembersByRoom[roomId]
+                if (currentMembers != null) {
+                    val filtered = currentMembers.filterNot { it.userId == userId }
+                    groupMembersByRoom = groupMembersByRoom + (roomId to filtered)
+                    applyGroupMemberCounts(mapOf(roomId to filtered.size))
+                }
+                emitToast(if (rejectAddRequest) "已移出群聊并拒绝再次申请" else "已移出群聊")
+            }
+        }
+        return res
+    }
+
+    suspend fun setGroupMemberAdmin(roomId: Long, userId: Long, enable: Boolean): Result<Unit> {
+        if (roomId >= 0L || userId <= 0L) {
+            return Result.failure(IllegalArgumentException("无效的群或成员参数"))
+        }
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法设置管理员"))
+        }
+        val res = bridgeClient.setGroupAdmin(-roomId, userId, enable)
+        res.onSuccess {
+            onMain {
+                updateCachedGroupMember(roomId, userId) {
+                    it.copy(role = if (enable) "admin" else "member")
+                }
+                emitToast(if (enable) "已设为管理员" else "已取消管理员")
+                loadGroupMembersIfNeeded(roomId, force = true, silent = true)
+            }
+        }
+        return res
+    }
+
+    suspend fun setGroupMemberSpecialTitle(roomId: Long, userId: Long, title: String): Result<Unit> {
+        if (roomId >= 0L || userId <= 0L) {
+            return Result.failure(IllegalArgumentException("无效的群或成员参数"))
+        }
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法设置专属头衔"))
+        }
+        val clean = title.trim()
+        val res = bridgeClient.setGroupSpecialTitle(-roomId, userId, clean)
+        res.onSuccess {
+            onMain {
+                updateCachedGroupMember(roomId, userId) {
+                    it.copy(title = clean.ifBlank { null })
+                }
+                emitToast(if (clean.isEmpty()) "已清除专属头衔" else "已授予头衔「$clean」")
+                loadGroupMembersIfNeeded(roomId, force = true, silent = true)
+            }
+        }
+        return res
+    }
+
+    suspend fun setGroupName(roomId: Long, newName: String): Result<Unit> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持修改群聊名称"))
+        }
+        val clean = newName.trim()
+        if (clean.isEmpty()) {
+            return Result.failure(IllegalArgumentException("群名称不能为空"))
+        }
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法修改群名称"))
+        }
+        val res = bridgeClient.setGroupName(-roomId, clean)
+        res.onSuccess {
+            onMain {
+                val nextRooms = rooms.map { room ->
+                    if (room.roomId == roomId) room.copy(roomName = clean) else room
+                }
+                rooms = nextRooms
+                persistRooms(nextRooms)
+                var contactsChanged = false
+                val nextContacts = contacts.map { contact ->
+                    if (contact.id == roomId) {
+                        contactsChanged = true
+                        contact.copy(name = clean)
+                    } else {
+                        contact
+                    }
+                }
+                if (contactsChanged) {
+                    contacts = nextContacts
+                    persistContacts(nextContacts)
+                }
+                emitToast("已修改群名称为「$clean」")
+            }
+        }
+        return res
+    }
+
+    suspend fun leaveOrDismissGroup(roomId: Long, isDismiss: Boolean = false): Result<Unit> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持群聊操作"))
+        }
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法退出或解散群聊"))
+        }
+        val res = bridgeClient.setGroupLeaveAsync(-roomId, isDismiss)
+        res.onSuccess {
+            onMain {
+                val nextRooms = rooms.filterNot { it.roomId == roomId }
+                rooms = nextRooms
+                if (selectedRoomId == roomId) {
+                    closeRoom()
+                }
+                persistRooms(nextRooms)
+                emitToast(if (isDismiss) "已解散群聊" else "已退出群聊")
+            }
+        }
+        return res
+    }
+
+    fun banGroupMember(roomId: Long, userId: Long, durationSec: Int) {
+        if (roomId >= 0L || userId <= 0L) return
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法执行群管理操作")
+            return
+        }
+        ioScope.launch {
+            muteGroupMember(roomId, userId, durationSec).onFailure { err ->
+                onMain { emitToast(err.message ?: "禁言操作失败") }
+            }
+        }
+    }
+
+    fun kickGroupMember(roomId: Long, userId: Long) {
+        if (roomId >= 0L || userId <= 0L) return
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法移出成员")
+            return
+        }
+        ioScope.launch {
+            kickGroupMemberWithOption(roomId, userId, rejectAddRequest = false).onFailure { err ->
+                onMain { emitToast(err.message ?: "移出成员失败") }
+            }
+        }
+    }
+
+    fun leaveGroup(roomId: Long) {
+        if (roomId >= 0L) return
+        if (!bridgeClient.isConnected) {
+            val nextRooms = rooms.filterNot { it.roomId == roomId }
+            rooms = nextRooms
+            if (selectedRoomId == roomId) closeRoom()
+            persistRooms(nextRooms)
+            emitToast("已退出群聊")
+            return
+        }
+        ioScope.launch {
+            leaveOrDismissGroup(roomId, isDismiss = false).onFailure { err ->
+                onMain { emitToast(err.message ?: "退出群聊失败") }
+            }
+        }
+    }
+
+    fun ignoreRoom(roomId: Long) {
+        val targetName = rooms.firstOrNull { it.roomId == roomId }?.roomName ?: roomId.toString()
+        val nextRooms = rooms.filterNot { it.roomId == roomId }
+        rooms = nextRooms
+        if (selectedRoomId == roomId) {
+            closeRoom()
+        }
+        persistRooms(nextRooms)
+        if (ignoredChats.none { it.id == roomId }) {
+            ignoredChats = listOf(IgnoredChat(id = roomId, name = targetName)) + ignoredChats
+        }
+        if (bridgeClient.isConnected) {
+            bridgeClient.ignoreChat(roomId, targetName)
+        }
+        emitToast("已忽略会话「$targetName」")
+    }
+
+    fun refreshIgnoredChats(showErrorToast: Boolean = false) {
+        if (!bridgeClient.isConnected || isLoadingIgnoredChats) return
+        isLoadingIgnoredChats = true
+        ioScope.launch {
+            val res = bridgeClient.fetchIgnoredChats()
+            onMain {
+                isLoadingIgnoredChats = false
+                res.onSuccess { list ->
+                    ignoredChats = list
+                }.onFailure { err ->
+                    if (showErrorToast) emitToast(err.message ?: "获取忽略名单失败")
+                }
+            }
+        }
+    }
+
+    fun unignoreChat(roomId: Long) {
+        ignoredChats = ignoredChats.filterNot { it.id == roomId }
+        if (bridgeClient.isConnected) {
+            bridgeClient.removeIgnoredChat(roomId)
+        }
+        emitToast("已取消忽略该会话")
+    }
+
+    private fun persistRooms(snapshot: List<Room>) {
+        latestRoomsSnapshot = snapshot
+        val store = cacheStore ?: return
+        roomsPersistJob?.cancel()
+        roomsPersistJob = ioScope.launch(kvWriteDispatcher) {
+            delay(250L)
+            store.saveRooms(latestRoomsSnapshot)
+        }
+    }
+
+    private fun persistChatGroups(snapshot: List<ChatGroup>) {
+        val store = cacheStore ?: return
+        ioScope.launch(kvWriteDispatcher) { store.saveChatGroups(snapshot) }
+    }
+
+    private fun persistContacts(snapshot: List<ContactItem>) {
+        val store = cacheStore ?: return
+        ioScope.launch(kvWriteDispatcher) { store.saveContacts(snapshot) }
+    }
+
+    private fun persistRoomMessages(roomId: Long, snapshot: List<Message>) {
+        val store = cacheStore ?: return
+        ioScope.launch(kvWriteDispatcher) { store.saveRoomMessages(roomId, snapshot) }
+    }
+
+    private fun persistDrafts(snapshot: Map<Long, String>) {
+        latestDraftsSnapshot = snapshot
+        val store = cacheStore ?: return
+        draftsPersistJob?.cancel()
+        draftsPersistJob = ioScope.launch(kvWriteDispatcher) {
+            delay(350L)
+            store.saveDrafts(latestDraftsSnapshot)
+        }
+    }
+
+    private fun persistRoamingStamps(snapshot: List<StickerItem>) {
+        val store = cacheStore ?: return
+        ioScope.launch(kvWriteDispatcher) { store.saveRoamingStamps(snapshot) }
+    }
+
+    private fun mapEmojiToQqReaction(emoji: String): Pair<String, Int> = when (emoji) {
+        "👍" -> "76" to 1
+        "❤️" -> "66" to 1
+        "🎉" -> "175" to 1
+        "🔥" -> "181" to 1
+        "😂" -> "128514" to 2
+        else -> {
+            val cp = Character.codePointAt(emoji, 0)
+            cp.toString() to 2
+        }
+    }
+
+    private fun updatePrefs(transform: (AppPreferencesState) -> AppPreferencesState) {
+        val next = transform(prefsState)
+        prefsState = next
+        prefs?.save(next)
+    }
+
+    private fun onMain(block: () -> Unit) {
+        val dispatcher = mainDispatcher
+        if (dispatcher != null) {
+            dispatcher(block)
+        } else if (prefs == null || SwingUtilities.isEventDispatchThread()) {
+            block()
+        } else {
+            SwingUtilities.invokeLater(block)
+        }
+    }
+
+    fun close() {
+        stopQrPolling()
+        clearAllPendingNotifies()
+        clearAllCloudHistoryFetches()
+        bridgeClient.disconnect()
+        ioScope.cancel()
+        cacheStore?.close()
+    }
+
+    fun emitLocalToast(msg: String) = emitToast(msg)
+
+    private fun emitToast(msg: String) {
+        _toastEvents.tryEmit(msg)
+    }
+
+    private companion object {
+        const val CACHE_CLEANUP_INTERVAL_MS = 6L * 3600_000L
+        const val ROOM_REFETCH_SKIP_MS = 10L * 60_000L
+        const val AVATAR_REFRESH_COOLDOWN_MS = 5L * 60_000L
+        const val GROUP_MEMBERS_REFRESH_COOLDOWN_MS = 2L * 60_000L
+        const val BACKGROUND_ROOM_TRIM_THRESHOLD = 100
+        const val BACKGROUND_ROOM_KEEP_MESSAGES = 80
+        const val ACTIVE_LIVE_TAIL_TRIM_THRESHOLD = 400
+    }
+}
+
+internal fun mergeUserProfile(
+    base: UserProfile,
+    friend: UserProfile?,
+    member: GroupMember?,
+    self: SelfProfile?,
+): UserProfile = base.copy(
+    nickname = friend?.nickname?.takeIf { it.isNotBlank() }
+        ?: member?.nickname?.takeIf { it.isNotBlank() }
+        ?: self?.nickname?.takeIf { it.isNotBlank() }
+        ?: base.nickname,
+    remark = friend?.remark?.takeIf { it.isNotBlank() } ?: base.remark,
+    card = member?.card?.takeIf { it.isNotBlank() } ?: base.card,
+    sex = friend?.sex?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+        ?: member?.sex?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+        ?: base.sex,
+    age = friend?.age?.takeIf { it > 0 }
+        ?: member?.age?.takeIf { it > 0 }
+        ?: base.age,
+    birthday = friend?.birthday?.takeIf { it.isNotBlank() } ?: base.birthday,
+    area = friend?.area?.takeIf { it.isNotBlank() }
+        ?: member?.area?.takeIf { it.isNotBlank() }
+        ?: base.area,
+    signature = self?.signature?.takeIf { it.isNotBlank() }
+        ?: friend?.signature?.takeIf { it.isNotBlank() }
+        ?: base.signature,
+    level = member?.level?.takeIf { it.isNotBlank() } ?: base.level,
+    role = member?.role?.takeIf { it.isNotBlank() } ?: base.role,
+    title = member?.title?.takeIf { it.isNotBlank() } ?: base.title,
+    joinTime = member?.joinTime?.takeIf { it > 0L } ?: base.joinTime,
+    lastSentTime = member?.lastSentTime?.takeIf { it > 0L } ?: base.lastSentTime,
+    shutupTime = member?.shutupTime?.takeIf { it > 0L } ?: base.shutupTime,
+    online = friend?.online ?: base.online,
+    isFriend = base.isFriend || friend != null,
+)
+
+private val FETCH_MESSAGE_NOTICE_REGEX = Regex("""已拉取\s*\d+\s*条消息""")
+
+internal fun shouldShowServerNotice(
+    text: String,
+    isError: Boolean,
+    showFetchMessageToast: Boolean,
+): Boolean {
+    if (isError || showFetchMessageToast) return true
+    val trimmed = text.trim()
+    if (trimmed == "开始拉取消息") return false
+    return !FETCH_MESSAGE_NOTICE_REGEX.containsMatchIn(trimmed)
+}

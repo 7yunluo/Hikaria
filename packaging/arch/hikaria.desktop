@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Hikaria 琉光
+Comment=Hikaria 琉光桌面客户端
+Exec=/usr/bin/hikaria %u
+Icon=hikaria
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+StartupNotify=true
+StartupWMClass=im-yunluo7-hikaria-MainKt

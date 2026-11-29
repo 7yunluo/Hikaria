@@ -1,0 +1,1793 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.chat
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.MediaCacheCategory
+import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.data.deleteLastComposerToken
+import im.yunluo7.hikaria.data.formatStorageSize
+import im.yunluo7.hikaria.model.AtMention
+import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.platform.DesktopVideoEngine
+import im.yunluo7.hikaria.platform.DesktopVideoPosterManager
+import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
+import im.yunluo7.hikaria.platform.DesktopVoiceRecorder
+import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.RecallInfoFormatter
+import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
+import im.yunluo7.hikaria.protocol.VoiceRecordingMode
+import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
+import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.media.LocalMediaCache
+import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
+import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.jetbrains.skia.Image as SkiaImage
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Add
+import top.yukonga.miuix.kmp.icon.extended.Close
+import top.yukonga.miuix.kmp.icon.extended.File
+import top.yukonga.miuix.kmp.icon.extended.Send
+import java.io.File
+
+@Immutable
+data class PendingAttachmentItem(
+    val id: String,
+    val file: File,
+    val mimeType: String,
+    val isImage: Boolean,
+    val isVideo: Boolean,
+    val cleanupTempFile: File? = null,
+)
+
+internal fun tryPasteClipboardMediaToAttachments(
+    pendingAttachments: MutableList<PendingAttachmentItem>,
+): Boolean {
+    val clipFiles = DesktopPlatform.readClipboardFiles()
+    if (clipFiles.isNotEmpty()) {
+        clipFiles.forEach { f ->
+            val mime = DesktopPlatform.guessMimeType(f)
+            pendingAttachments.add(
+                PendingAttachmentItem(
+                    id = "${f.absolutePath}_${System.nanoTime()}",
+                    file = f,
+                    mimeType = mime,
+                    isImage = mime.startsWith("image/"),
+                    isVideo = mime.startsWith("video/"),
+                ),
+            )
+        }
+        return true
+    }
+
+    val payload = DesktopPlatform.readClipboardImage()
+    if (payload != null && payload.bytes.isNotEmpty()) {
+        val ext = payload.extension.ifBlank { "png" }
+        val tmp = runCatching {
+            File.createTempFile("hikaria_paste_", ".$ext").apply {
+                writeBytes(payload.bytes)
+            }
+        }.getOrNull()
+        if (tmp != null) {
+            pendingAttachments.add(
+                PendingAttachmentItem(
+                    id = "paste_${System.nanoTime()}",
+                    file = tmp,
+                    mimeType = payload.mimeType,
+                    isImage = true,
+                    isVideo = false,
+                    cleanupTempFile = tmp,
+                ),
+            )
+            return true
+        }
+    }
+    return false
+}
+
+internal sealed interface ReplySelectionResult {
+    data object NoOp : ReplySelectionResult
+    data object Clear : ReplySelectionResult
+    data class Select(val message: Message) : ReplySelectionResult
+    data class HighlightExisting(val messageId: String) : ReplySelectionResult
+}
+
+internal fun findLastEditableOwnMessage(messages: List<Message>): Message? {
+    val lastOwn = messages.lastOrNull {
+        it.isSelf && !it.system && !it.id.startsWith("pending-")
+    } ?: return null
+    val imageFiles = lastOwn.files.filter { it.isImage && it.url.isNotBlank() }
+    val hasNonImageFile = lastOwn.files.any { !it.isImage }
+    if (imageFiles.isEmpty() && hasNonImageFile) return null
+    val sanitized = RecallInfoFormatter.sanitizePreservedBody(lastOwn)
+    if (imageFiles.isEmpty() && sanitized.isBlank()) return null
+    return lastOwn
+}
+
+internal fun resolveReplySelectionTarget(
+    messages: List<Message>,
+    currentReplyId: String?,
+    direction: Int,
+): ReplySelectionResult {
+    if (direction > 0 && currentReplyId == null) return ReplySelectionResult.NoOp
+    val eligible = messages.filter { !it.system && !it.deleted }
+    if (eligible.isEmpty()) return ReplySelectionResult.NoOp
+    if (currentReplyId == null) {
+        return ReplySelectionResult.Select(eligible.last())
+    }
+    val currentIndex = eligible.indexOfFirst { it.id == currentReplyId }
+    if (currentIndex == -1) {
+        return if (direction < 0) {
+            ReplySelectionResult.HighlightExisting(currentReplyId)
+        } else {
+            ReplySelectionResult.NoOp
+        }
+    }
+    val nextIndex = currentIndex + direction
+    return when {
+        nextIndex in eligible.indices -> ReplySelectionResult.Select(eligible[nextIndex])
+        direction > 0 && currentIndex == eligible.lastIndex -> ReplySelectionResult.Clear
+        else -> ReplySelectionResult.NoOp
+    }
+}
+
+internal fun resolveReplyTargetMessage(
+    roomId: Long,
+    replyPreview: ReplyPreview,
+    roomMessages: List<Message>,
+): Message {
+    roomMessages.firstOrNull { it.id == replyPreview.messageId }?.let { return it }
+    return Message(
+        id = replyPreview.messageId,
+        roomId = roomId,
+        senderId = replyPreview.senderId ?: 0L,
+        username = replyPreview.username,
+        content = replyPreview.content,
+        timestamp = "",
+        time = 0L,
+        files = replyPreview.files,
+        code = replyPreview.code,
+        deleted = replyPreview.deleted,
+    )
+}
+
+internal fun shouldAutoFocusComposer(
+    isWindowVisible: Boolean,
+    isWindowFocused: Boolean,
+    hasSelectedRoom: Boolean,
+    hasModalOpen: Boolean,
+    showSessionSearch: Boolean,
+): Boolean = isWindowVisible &&
+    isWindowFocused &&
+    hasSelectedRoom &&
+    !hasModalOpen &&
+    !showSessionSearch
+
+internal fun resolveEffectiveWindowFocused(
+    platformWindowFocused: Boolean,
+    awtWindowFocused: Boolean,
+): Boolean = platformWindowFocused || awtWindowFocused
+
+internal fun applyComposerBackspace(
+    text: String,
+    selectionStart: Int,
+    selectionEnd: Int,
+): Pair<String, Int> {
+    val start = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+    val end = maxOf(selectionStart, selectionEnd).coerceIn(start, text.length)
+    if (end > start) {
+        return (text.substring(0, start) + text.substring(end)) to start
+    }
+    if (start == 0) {
+        return text to 0
+    }
+    val before = deleteLastComposerToken(text.substring(0, start))
+    return (before + text.substring(start)) to before.length
+}
+
+@Composable
+fun ChatComposer(
+    store: AppStore,
+    room: Room,
+    messages: List<Message> = emptyList(),
+    pendingAttachments: MutableList<PendingAttachmentItem>,
+    showStickerPanel: Boolean,
+    onToggleStickerPanel: () -> Unit,
+    externalInsertRequest: Pair<Long, String>? = null,
+    externalBackspaceRequest: Long = 0L,
+    externalReplaceDraftRequest: Pair<Long, String>? = null,
+    externalMentionRequest: Pair<Long, GroupMember>? = null,
+    onConsumeExternalMention: (Long) -> Unit = {},
+    externalReEditRequest: Pair<Long, Message>? = null,
+    externalFocusRequest: Long = 0L,
+    canAutoFocus: Boolean = true,
+    onJumpToReply: (String) -> Unit = {},
+    onHighlightReplyTarget: (String) -> Unit = onJumpToReply,
+    onPreviewVideo: (DesktopVideoViewerTarget) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val chatFontSizeSp = LocalChatFontSizeSp.current
+    val fontFamily = LocalLiuliFontFamily.current
+    val scope = rememberCoroutineScope()
+    val mediaCache = LocalMediaCache.current
+
+    var fieldValue by remember(room.roomId) {
+        val draft = store.draftFor(room.roomId)
+        mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
+    }
+    val selectedMentions = remember(room.roomId) { mutableStateListOf<AtMention>() }
+    var sendOriginalImages by remember { mutableStateOf(false) }
+    var sendOriginalVideos by remember { mutableStateOf(false) }
+    val ffmpegAvailable = remember { DesktopVideoEngine.isFfmpegAvailable() }
+    var showAttachPanel by remember(room.roomId) { mutableStateOf(false) }
+    var editAndResendTarget by remember(room.roomId) { mutableStateOf<Message?>(null) }
+    var isLoadingEditAttachments by remember(room.roomId) { mutableStateOf(false) }
+    var editLoadSeq by remember(room.roomId) { mutableIntStateOf(0) }
+    val voiceRecorder = remember(room.roomId) { DesktopVoiceRecorder() }
+    val recordingFocusRequester = remember(room.roomId) { FocusRequester() }
+    val inputFocusRequester = remember(room.roomId) { FocusRequester() }
+    var localFocusSeq by remember(room.roomId) { mutableIntStateOf(0) }
+    var handledLocalFocusSeq by remember(room.roomId) { mutableIntStateOf(0) }
+    var handledExternalFocusSeq by remember { mutableLongStateOf(0L) }
+    var handledBackspaceSeq by remember(room.roomId) { mutableLongStateOf(externalBackspaceRequest) }
+    var isInputFocused by remember(room.roomId) { mutableStateOf(false) }
+
+    fun requestComposerFocus() {
+        localFocusSeq += 1
+    }
+
+    LaunchedEffect(room.roomId, externalFocusRequest, localFocusSeq, voiceRecorder.mode, canAutoFocus) {
+        if (voiceRecorder.mode != VoiceRecordingMode.IDLE) return@LaunchedEffect
+        val hasLocalTrigger = localFocusSeq != handledLocalFocusSeq
+        val hasExternalTrigger = canAutoFocus && externalFocusRequest != handledExternalFocusSeq
+        if (!hasLocalTrigger && !hasExternalTrigger) return@LaunchedEffect
+        if (hasLocalTrigger) {
+            handledLocalFocusSeq = localFocusSeq
+        }
+        if (hasExternalTrigger) {
+            handledExternalFocusSeq = externalFocusRequest
+        }
+        withFrameNanos { }
+        if (voiceRecorder.mode != VoiceRecordingMode.IDLE) return@LaunchedEffect
+        if (!hasLocalTrigger && !canAutoFocus) return@LaunchedEffect
+        runCatching { inputFocusRequester.requestFocus() }
+        if (!isInputFocused) {
+            withFrameNanos { }
+            if (voiceRecorder.mode == VoiceRecordingMode.IDLE && (hasLocalTrigger || canAutoFocus)) {
+                runCatching { inputFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    LaunchedEffect(store.replyingTo, store.replyFocusSeq, room.roomId) {
+        if (store.replyingTo?.roomId == room.roomId) {
+            requestComposerFocus()
+        }
+    }
+
+    DisposableEffect(room.roomId) {
+        onDispose {
+            voiceRecorder.cancel()
+        }
+    }
+
+    LaunchedEffect(showStickerPanel) {
+        if (showStickerPanel) {
+            showAttachPanel = false
+        }
+    }
+
+    LaunchedEffect(voiceRecorder.mode) {
+        if (voiceRecorder.mode != VoiceRecordingMode.IDLE) {
+            showAttachPanel = false
+        }
+        if (voiceRecorder.mode == VoiceRecordingMode.LOCKED || voiceRecorder.mode == VoiceRecordingMode.PAUSED_PREVIEW) {
+            runCatching { recordingFocusRequester.requestFocus() }
+        }
+    }
+
+    fun sendVoiceRecording() {
+        if (DesktopVoicePlaybackController.isPreviewMode) {
+            DesktopVoicePlaybackController.stop()
+        }
+        voiceRecorder.finishForSend()
+            .onSuccess { payload ->
+                store.sendVoice(
+                    roomId = room.roomId,
+                    audioBytes = payload.wavBytes,
+                    mimeType = payload.mimeType,
+                    durationMs = payload.durationMs,
+                    waveform = payload.waveform,
+                )
+            }
+            .onFailure { err ->
+                store.emitLocalToast(err.message ?: "录音失败")
+            }
+    }
+
+    fun insertAtTrigger() {
+        showAttachPanel = false
+        val cur = fieldValue.text
+        val sel = fieldValue.selection
+        val start = sel.start.coerceIn(0, cur.length)
+        val end = sel.end.coerceIn(start, cur.length)
+        val next = cur.substring(0, start) + "@" + cur.substring(end)
+        fieldValue = TextFieldValue(next, TextRange(start + 1))
+        store.updateDraft(room.roomId, next)
+    }
+
+    fun pickImages() {
+        showAttachPanel = false
+        val picked = DesktopPlatform.pickOpenFiles(
+            title = "选择要发送的图片",
+            multiSelection = true,
+            extensions = listOf("png", "jpg", "jpeg", "gif", "webp", "bmp"),
+        )
+        picked.forEach { f ->
+            val mime = DesktopPlatform.guessMimeType(f)
+            pendingAttachments.add(
+                PendingAttachmentItem(
+                    id = "${f.absolutePath}_${System.nanoTime()}",
+                    file = f,
+                    mimeType = mime,
+                    isImage = true,
+                    isVideo = false,
+                ),
+            )
+        }
+    }
+
+    fun pickVideos() {
+        showAttachPanel = false
+        val picked = DesktopPlatform.pickOpenFiles(
+            title = "选择要发送的视频",
+            multiSelection = true,
+            extensions = listOf("mp4", "mov", "mkv", "webm", "avi", "m4v"),
+        )
+        picked.forEach { f ->
+            val mime = DesktopPlatform.guessMimeType(f)
+            pendingAttachments.add(
+                PendingAttachmentItem(
+                    id = "${f.absolutePath}_${System.nanoTime()}",
+                    file = f,
+                    mimeType = mime,
+                    isImage = false,
+                    isVideo = true,
+                ),
+            )
+        }
+    }
+
+    fun pasteClipboardMedia() {
+        showAttachPanel = false
+        if (tryPasteClipboardMediaToAttachments(pendingAttachments)) {
+            requestComposerFocus()
+        } else {
+            store.emitLocalToast("剪贴板中没有图片或文件")
+        }
+    }
+
+    fun clearPendingAttachmentsWithCleanup() {
+        pendingAttachments.forEach { it.cleanupTempFile?.delete() }
+        pendingAttachments.clear()
+    }
+
+    fun loadMessageIntoComposer(target: Message, asEditAndResend: Boolean) {
+        showAttachPanel = false
+        val loadSeq = ++editLoadSeq
+        val sanitized = RecallInfoFormatter.sanitizePreservedBody(target)
+        val (editableText, restoredMentions) = MessageFormatter.extractEditableTextAndMentions(sanitized)
+        fieldValue = TextFieldValue(editableText, TextRange(editableText.length))
+        selectedMentions.clear()
+        selectedMentions.addAll(restoredMentions)
+        store.updateDraft(room.roomId, editableText)
+        editAndResendTarget = if (asEditAndResend && !target.deleted) target else null
+
+        val targetReply = target.replyTo
+        if (targetReply != null) {
+            store.startReply(resolveReplyTargetMessage(room.roomId, targetReply, messages))
+        } else {
+            store.startReply(null)
+        }
+
+        clearPendingAttachmentsWithCleanup()
+        val imageFiles = target.files.filter { it.isImage && it.url.isNotBlank() }
+        if (imageFiles.isNotEmpty()) {
+            isLoadingEditAttachments = true
+            scope.launch {
+                try {
+                    val loaded = withContext(Dispatchers.IO) {
+                        imageFiles.mapNotNull { mf ->
+                            val resolvedFile = if (mf.url.startsWith("file://")) {
+                                val path = DesktopPlatform.fileUriToPath(mf.url) ?: mf.url.removePrefix("file://")
+                                File(path).takeIf { it.exists() && it.isFile }
+                            } else {
+                                val key = MediaCacheKey.forMessageFile(room.roomId, target.id, mf)
+                                mediaCache?.getCachedFile(key, touchAccess = true)
+                                    ?: mediaCache?.downloadAndCache(
+                                        cacheKey = key,
+                                        roomId = room.roomId,
+                                        messageId = target.id,
+                                        category = MediaCacheCategory.PHOTOS,
+                                        url = mf.url,
+                                        suggestedName = mf.name,
+                                        mimeType = mf.type,
+                                    )?.getOrNull()
+                            }
+                            resolvedFile?.takeIf { it.exists() && it.isFile }?.let { file ->
+                                val mime = mf.type.takeIf { it.startsWith("image/") }
+                                    ?: DesktopPlatform.guessMimeType(file).ifBlank { "image/jpeg" }
+                                PendingAttachmentItem(
+                                    id = "edit_${target.id}_${file.absolutePath}_${System.nanoTime()}",
+                                    file = file,
+                                    mimeType = mime,
+                                    isImage = true,
+                                    isVideo = false,
+                                    cleanupTempFile = null,
+                                )
+                            }
+                        }
+                    }
+                    if (editLoadSeq == loadSeq) {
+                        clearPendingAttachmentsWithCleanup()
+                        pendingAttachments.addAll(loaded)
+                        if (loaded.size < imageFiles.size) {
+                            store.emitLocalToast("部分原图片未能加载")
+                        }
+                        requestComposerFocus()
+                    }
+                } finally {
+                    if (editLoadSeq == loadSeq) {
+                        isLoadingEditAttachments = false
+                    }
+                }
+            }
+        } else {
+            isLoadingEditAttachments = false
+        }
+        requestComposerFocus()
+    }
+
+    fun cancelEditAndResend() {
+        editLoadSeq += 1
+        isLoadingEditAttachments = false
+        editAndResendTarget = null
+        fieldValue = TextFieldValue("", TextRange.Zero)
+        selectedMentions.clear()
+        store.updateDraft(room.roomId, "")
+        store.startReply(null)
+        clearPendingAttachmentsWithCleanup()
+        requestComposerFocus()
+    }
+
+    fun moveReplySelection(direction: Int) {
+        val currentReplyId = store.replyingTo?.takeIf { it.roomId == room.roomId }?.id
+        when (val result = resolveReplySelectionTarget(messages, currentReplyId, direction)) {
+            ReplySelectionResult.NoOp -> Unit
+            ReplySelectionResult.Clear -> store.startReply(null)
+            is ReplySelectionResult.Select -> {
+                store.startReply(result.message)
+                onHighlightReplyTarget(result.message.id)
+            }
+            is ReplySelectionResult.HighlightExisting -> onHighlightReplyTarget(result.messageId)
+        }
+        requestComposerFocus()
+    }
+
+    fun pickFiles() {
+        showAttachPanel = false
+        val picked = DesktopPlatform.pickOpenFiles(
+            title = "选择要发送的文件",
+            multiSelection = true,
+        )
+        picked.forEach { f ->
+            val mime = DesktopPlatform.guessMimeType(f)
+            pendingAttachments.add(
+                PendingAttachmentItem(
+                    id = "${f.absolutePath}_${System.nanoTime()}",
+                    file = f,
+                    mimeType = mime,
+                    isImage = mime.startsWith("image/"),
+                    isVideo = mime.startsWith("video/"),
+                ),
+            )
+        }
+    }
+
+    fun startVoiceRecording() {
+        showAttachPanel = false
+        if (showStickerPanel) {
+            onToggleStickerPanel()
+        }
+        if (!store.isBridgeConnected) {
+            store.emitLocalToast("Bridge 未连接，无法发送语音")
+            return
+        }
+        DesktopVoicePlaybackController.stop()
+        voiceRecorder.start(VoiceRecordingMode.LOCKED).onFailure { err ->
+            store.emitLocalToast(err.message ?: "无法开启录音")
+        }
+    }
+
+    // 同步外部插入表情文本
+    androidx.compose.runtime.LaunchedEffect(externalInsertRequest) {
+        val req = externalInsertRequest ?: return@LaunchedEffect
+        val insert = req.second
+        if (insert.isEmpty()) return@LaunchedEffect
+        val cur = fieldValue.text
+        val sel = fieldValue.selection
+        val start = sel.start.coerceIn(0, cur.length)
+        val end = sel.end.coerceIn(start, cur.length)
+        val next = cur.substring(0, start) + insert + cur.substring(end)
+        val nextCursor = start + insert.length
+        fieldValue = TextFieldValue(next, TextRange(nextCursor))
+        store.updateDraft(room.roomId, next)
+    }
+
+    // 同步外部点击表情面板退格
+    LaunchedEffect(externalBackspaceRequest, room.roomId) {
+        if (externalBackspaceRequest != handledBackspaceSeq) {
+            handledBackspaceSeq = externalBackspaceRequest
+            val (nextText, nextCursor) = applyComposerBackspace(
+                text = fieldValue.text,
+                selectionStart = fieldValue.selection.start,
+                selectionEnd = fieldValue.selection.end,
+            )
+            fieldValue = TextFieldValue(nextText, TextRange(nextCursor))
+            store.updateDraft(room.roomId, nextText)
+        }
+    }
+
+    // 同步外部整段替换为指令文本（mqqapi://aio/inlinecmd）
+    androidx.compose.runtime.LaunchedEffect(externalReplaceDraftRequest) {
+        val cmd = externalReplaceDraftRequest?.second ?: return@LaunchedEffect
+        fieldValue = TextFieldValue(cmd, TextRange(cmd.length))
+        selectedMentions.clear()
+        store.updateDraft(room.roomId, cmd)
+        requestComposerFocus()
+    }
+
+    // 同步外部点击成员 @TA
+    androidx.compose.runtime.LaunchedEffect(externalMentionRequest) {
+        val req = externalMentionRequest ?: return@LaunchedEffect
+        val member = req.second
+        val tag = "@${member.displayName}"
+        val mentionText = "$tag "
+        val cur = fieldValue.text
+        val next = if (cur.isEmpty() || cur.last().isWhitespace()) "$cur$mentionText" else "$cur $mentionText"
+        if (selectedMentions.none { it.userId == member.userId && !it.isAll && it.text == tag }) {
+            selectedMentions.add(AtMention(userId = member.userId, text = tag, isAll = false))
+        }
+        fieldValue = TextFieldValue(next, TextRange(next.length))
+        store.updateDraft(room.roomId, next)
+        requestComposerFocus()
+        onConsumeExternalMention(req.first)
+    }
+
+    // 同步点击“重新编辑”已撤回消息
+    androidx.compose.runtime.LaunchedEffect(externalReEditRequest) {
+        val target = externalReEditRequest?.second ?: return@LaunchedEffect
+        loadMessageIntoComposer(target, asEditAndResend = false)
+    }
+
+    // 检测当前光标前是否在输入 @ 提及
+    val atQuery = remember(fieldValue, room.isGroup) {
+        if (!room.isGroup) return@remember null
+        val cursor = fieldValue.selection.start.coerceIn(0, fieldValue.text.length)
+        val prefix = fieldValue.text.substring(0, cursor)
+        val atIdx = prefix.lastIndexOf('@')
+        if (atIdx < 0) return@remember null
+        val query = prefix.substring(atIdx + 1)
+        if (query.contains('\n') || query.contains(' ')) null else query
+    }
+
+    val groupMembers = store.groupMembersByRoom[room.roomId].orEmpty()
+    val filteredMembers = remember(atQuery, groupMembers) {
+        val q = atQuery?.trim().orEmpty()
+        if (atQuery == null) {
+            emptyList()
+        } else if (q.isEmpty()) {
+            groupMembers.take(12)
+        } else {
+            groupMembers.filter {
+                it.displayName.contains(q, ignoreCase = true) ||
+                    it.nickname.contains(q, ignoreCase = true) ||
+                    it.userId.toString().contains(q)
+            }.take(12)
+        }
+    }
+
+    fun insertMentionFromPicker(userId: Long?, displayText: String, isAll: Boolean) {
+        val cursor = fieldValue.selection.start.coerceIn(0, fieldValue.text.length)
+        val prefix = fieldValue.text.substring(0, cursor)
+        val atIdx = prefix.lastIndexOf('@')
+        if (atIdx < 0) return
+        val tag = if (isAll) "@全体成员" else "@$displayText"
+        val after = fieldValue.text.substring(cursor)
+        val nextText = fieldValue.text.substring(0, atIdx) + "$tag " + after
+        val nextCursor = atIdx + tag.length + 1
+        fieldValue = TextFieldValue(nextText, TextRange(nextCursor))
+        store.updateDraft(room.roomId, nextText)
+        if (selectedMentions.none { it.userId == userId && it.isAll == isAll && it.text == tag }) {
+            selectedMentions.add(AtMention(userId = userId, text = tag, isAll = isAll))
+        }
+    }
+
+    fun sendCurrentPayload() {
+        val text = fieldValue.text.trim()
+        val activeMentions = selectedMentions.filter { text.contains(it.text) }
+        val attachments = pendingAttachments.toList()
+        if (attachments.isEmpty() && text.isEmpty()) return
+
+        val resendTarget = editAndResendTarget
+        if (resendTarget != null) {
+            if (!store.isBridgeConnected) {
+                store.emitLocalToast("Bridge 未连接，无法编辑重发")
+                return
+            }
+            store.recallMessage(room.roomId, resendTarget.id)
+            editAndResendTarget = null
+        }
+        editLoadSeq += 1
+        isLoadingEditAttachments = false
+
+        if (attachments.isNotEmpty()) {
+            pendingAttachments.clear()
+            val images = attachments.filter { it.isImage }
+            val videos = attachments.filter { it.isVideo }
+            val others = attachments.filter { !it.isImage && !it.isVideo }
+            var captionRemaining = text
+
+            if (images.isNotEmpty()) {
+                store.sendImageFiles(
+                    roomId = room.roomId,
+                    files = images.map { it.file },
+                    caption = captionRemaining,
+                    mentions = activeMentions,
+                    cleanupFiles = images.map { it.cleanupTempFile },
+                    sendOriginal = sendOriginalImages,
+                )
+                captionRemaining = ""
+            }
+            if (videos.isNotEmpty()) {
+                store.sendVideoFiles(
+                    roomId = room.roomId,
+                    files = videos.map { it.file },
+                    caption = captionRemaining,
+                    mentions = activeMentions,
+                    sendOriginal = sendOriginalVideos || !ffmpegAvailable,
+                )
+                captionRemaining = ""
+            }
+            if (others.isNotEmpty()) {
+                store.sendFiles(room.roomId, others.map { it.file to it.mimeType })
+            }
+            if (captionRemaining.isNotEmpty()) {
+                store.sendMessage(room.roomId, captionRemaining, activeMentions)
+            }
+            fieldValue = TextFieldValue("", TextRange.Zero)
+            selectedMentions.clear()
+            store.updateDraft(room.roomId, "")
+            return
+        }
+
+        if (text.isNotEmpty()) {
+            if (store.sendMessage(room.roomId, fieldValue.text, activeMentions)) {
+                fieldValue = TextFieldValue("", TextRange.Zero)
+                selectedMentions.clear()
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // @ 提及自动补全浮层
+        if (atQuery != null && (filteredMembers.isNotEmpty() || (!store.prefsState.disableAtAll && "全体成员".contains(atQuery)))) {
+            GlassPanel(
+                elevated = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .width(260.dp)
+                    .heightIn(max = 220.dp),
+            ) {
+                LazyColumn(modifier = Modifier.padding(6.dp)) {
+                    if (!store.prefsState.disableAtAll && ("全体成员".contains(atQuery) || atQuery.isEmpty())) {
+                        item(key = "mention_all") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { insertMentionFromPicker(null, "全体成员", true) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "@全体成员",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = liuli.brand,
+                                )
+                            }
+                        }
+                    }
+                    items(filteredMembers, key = { it.userId }) { member ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { insertMentionFromPicker(member.userId, member.displayName, false) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChatAvatar(
+                                id = member.userId,
+                                name = member.displayName,
+                                isGroup = false,
+                                size = 24.dp,
+                            )
+                            Text(
+                                text = member.displayName,
+                                fontSize = 13.sp,
+                                color = liuli.onGlass,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val hasAboveOverlay = (editAndResendTarget != null) ||
+            (store.replyingTo?.roomId == room.roomId) ||
+            pendingAttachments.isNotEmpty() ||
+            (store.fileUploadProgress?.roomId == room.roomId)
+
+        if (hasAboveOverlay) {
+            GlassPanel(
+                shape = RoundedCornerShape(16.dp),
+                opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    editAndResendTarget?.let { target ->
+                        val previewText = remember(target.id, target.content, target.files, target.code) {
+                            MessageFormatter.toPlainPreviewText(
+                                RecallInfoFormatter.sanitizePreservedBody(target),
+                                target.code,
+                                isMarkdown = target.isMarkdown,
+                            ).ifBlank {
+                                if (target.files.any { it.isImage }) "[图片]" else target.content
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(liuli.brand.copy(alpha = 0.10f))
+                                .clickable { onJumpToReply(target.id) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "编辑重发",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = liuli.brand,
+                                )
+                                Text(
+                                    text = previewText,
+                                    fontSize = 12.sp,
+                                    color = liuli.onGlassSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = MiuixIcons.Close,
+                                contentDescription = "取消编辑重发",
+                                tint = liuli.onGlassSecondary,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { cancelEditAndResend() },
+                            )
+                        }
+                    }
+
+                    store.replyingTo?.takeIf { it.roomId == room.roomId }?.let { replyMsg ->
+                        val replyInfo = remember(replyMsg) {
+                            ReplyPreviewFormatter.resolve(im.yunluo7.hikaria.model.ReplyPreview.fromMessage(replyMsg))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(liuli.brand.copy(alpha = 0.10f))
+                                .clickable { onJumpToReply(replyMsg.id) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "回复 ${replyInfo.username}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = liuli.brand,
+                                )
+                                Text(
+                                    text = replyInfo.text,
+                                    fontSize = 12.sp,
+                                    color = liuli.onGlassSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = MiuixIcons.Close,
+                                contentDescription = "取消回复",
+                                tint = liuli.onGlassSecondary,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { store.startReply(null) },
+                            )
+                        }
+                    }
+
+                    if (pendingAttachments.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                pendingAttachments.forEach { item ->
+                                    key(item.id) {
+                                        PendingAttachmentChip(
+                                            item = item,
+                                            onPreviewVideo = {
+                                                onPreviewVideo(
+                                                    DesktopVideoViewerTarget(
+                                                        roomId = room.roomId,
+                                                        messageId = "",
+                                                        file = MessageFile(
+                                                            type = item.mimeType,
+                                                            url = item.file.toURI().toString(),
+                                                            size = item.file.length(),
+                                                            name = item.file.name,
+                                                        ),
+                                                        localFileOverride = item.file,
+                                                    ),
+                                                )
+                                            },
+                                            onRemove = {
+                                                pendingAttachments.remove(item)
+                                                item.cleanupTempFile?.delete()
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            if (pendingAttachments.any { it.isImage } || pendingAttachments.any { it.isVideo }) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    if (pendingAttachments.any { it.isImage }) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.clickable { sendOriginalImages = !sendOriginalImages },
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (sendOriginalImages) liuli.brand else Color.Transparent)
+                                                    .border(
+                                                        1.2.dp,
+                                                        if (sendOriginalImages) liuli.brand else liuli.onGlassSecondary,
+                                                        CircleShape,
+                                                    ),
+                                            )
+                                            Text(
+                                                text = "发送原图（≤28 MB）",
+                                                fontSize = 11.sp,
+                                                color = liuli.onGlassSecondary,
+                                            )
+                                        }
+                                    }
+                                    if (pendingAttachments.any { it.isVideo }) {
+                                        val effectiveOriginalVideo = sendOriginalVideos || !ffmpegAvailable
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.clickable(enabled = ffmpegAvailable) {
+                                                sendOriginalVideos = !sendOriginalVideos
+                                            },
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (effectiveOriginalVideo) liuli.brand else Color.Transparent)
+                                                    .border(
+                                                        1.2.dp,
+                                                        if (effectiveOriginalVideo) liuli.brand else liuli.onGlassSecondary,
+                                                        CircleShape,
+                                                    ),
+                                            )
+                                            Text(
+                                                text = if (!ffmpegAvailable) {
+                                                    "原视频发送（未检测到 ffmpeg，≤100 MB）"
+                                                } else if (sendOriginalVideos) {
+                                                    "发送原视频（≤100 MB）"
+                                                } else {
+                                                    "压缩发送视频（≤500 MB，勾选发原视频）"
+                                                },
+                                                fontSize = 11.sp,
+                                                color = liuli.onGlassSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    store.fileUploadProgress?.takeIf { it.roomId == room.roomId }?.let { up ->
+                        Text(
+                            text = "正在上传 ${up.fileName} (${(up.progress * 100).toInt()}%)",
+                            fontSize = 11.sp,
+                            color = liuli.brand,
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        // 对齐安卓版 Hikaria：左侧悬浮胶囊输入框 + 右侧独立圆形发送/语音按钮
+        val pillShape = RoundedCornerShape(24.dp)
+        val canSend = fieldValue.text.isNotBlank() || pendingAttachments.isNotEmpty()
+        val recMode = voiceRecorder.mode
+
+        AnimatedVisibility(visible = showAttachPanel && recMode == VoiceRecordingMode.IDLE) {
+            GlassPanel(
+                shape = RoundedCornerShape(16.dp),
+                opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (room.isGroup) {
+                        DesktopComposerActionChip("@ 成员", onClick = ::insertAtTrigger)
+                    }
+                    DesktopComposerActionChip("图片", onClick = ::pickImages)
+                    DesktopComposerActionChip("视频", onClick = ::pickVideos)
+                    DesktopComposerActionChip("粘贴图片", onClick = ::pasteClipboardMedia)
+                    DesktopComposerActionChip("文件", onClick = ::pickFiles)
+                    DesktopComposerActionChip("语音", onClick = ::startVoiceRecording)
+                }
+            }
+        }
+
+        val pulseAlpha = if (recMode == VoiceRecordingMode.HOLD_RECORDING || recMode == VoiceRecordingMode.LOCKED) {
+            val transition = rememberInfiniteTransition(label = "rec_dot")
+            val v by transition.animateFloat(
+                initialValue = 0.35f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(650),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "rec_dot_alpha",
+            )
+            v
+        } else {
+            1f
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (recMode != VoiceRecordingMode.IDLE) {
+                        Modifier
+                            .focusRequester(recordingFocusRequester)
+                            .focusable()
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (event.key) {
+                                    Key.Escape -> {
+                                        voiceRecorder.cancel()
+                                        true
+                                    }
+                                    Key.Enter, Key.NumPadEnter -> {
+                                        sendVoiceRecording()
+                                        true
+                                    }
+                                    Key.Spacebar -> {
+                                        if (recMode == VoiceRecordingMode.LOCKED) {
+                                            voiceRecorder.pause()
+                                            true
+                                        } else if (recMode == VoiceRecordingMode.PAUSED_PREVIEW) {
+                                            voiceRecorder.previewPcm?.let { DesktopVoicePlaybackController.togglePreview(it) }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    else -> false
+                                }
+                            }
+                    } else {
+                        Modifier
+                    },
+                ),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            when (recMode) {
+                VoiceRecordingMode.HOLD_RECORDING,
+                VoiceRecordingMode.LOCKED -> {
+                    GlassPanel(
+                        shape = pillShape,
+                        opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .alpha(pulseAlpha)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEF4444)),
+                            )
+                            Text(
+                                text = VoiceWaveformCodec.formatRecordingTimer(voiceRecorder.elapsedMs),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = liuli.onGlass,
+                            )
+                            VoiceRecordingLiveWaveform(
+                                amplitudes = voiceRecorder.liveAmplitudes,
+                                barColor = liuli.brand,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable { voiceRecorder.cancel() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                VoiceTrashIcon(tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(liuli.onGlass.copy(alpha = 0.08f))
+                                    .clickable { voiceRecorder.pause() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                VoicePauseBarsIcon(tint = liuli.onGlass, modifier = Modifier.size(13.dp))
+                            }
+                        }
+                    }
+                }
+
+                VoiceRecordingMode.PAUSED_PREVIEW -> {
+                    val pcm = voiceRecorder.previewPcm
+                    val isPreviewPlaying = DesktopVoicePlaybackController.isPreviewMode &&
+                        DesktopVoicePlaybackController.isPlaying
+                    val previewProgress = if (DesktopVoicePlaybackController.isPreviewMode) {
+                        DesktopVoicePlaybackController.progress
+                    } else {
+                        0f
+                    }
+                    val previewTimeMs = if (DesktopVoicePlaybackController.isPreviewMode &&
+                        (DesktopVoicePlaybackController.isPlaying || DesktopVoicePlaybackController.isPaused)
+                    ) {
+                        DesktopVoicePlaybackController.currentPositionMs
+                    } else {
+                        voiceRecorder.previewDurationMs
+                    }
+
+                    GlassPanel(
+                        shape = pillShape,
+                        opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable { voiceRecorder.cancel() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                VoiceTrashIcon(tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(17.dp))
+                                    .background(liuli.brand)
+                                    .padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White)
+                                        .clickable(enabled = pcm != null) {
+                                            pcm?.let { DesktopVoicePlaybackController.togglePreview(it) }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (isPreviewPlaying) {
+                                        VoicePauseBarsIcon(tint = liuli.brand, modifier = Modifier.size(11.dp))
+                                    } else {
+                                        VoicePlayTriangleIcon(
+                                            tint = liuli.brand,
+                                            modifier = Modifier.padding(start = 1.dp).size(11.dp),
+                                        )
+                                    }
+                                }
+                                TelegramWaveformSeekBar(
+                                    waveform = voiceRecorder.previewWaveform,
+                                    progress = previewProgress,
+                                    playedColor = Color.White,
+                                    unplayedColor = Color.White.copy(alpha = 0.42f),
+                                    enabled = pcm != null,
+                                    onSeek = { frac ->
+                                        pcm?.let { DesktopVoicePlaybackController.seekPreview(it, frac) }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = VoiceWaveformCodec.formatVoiceDuration(previewTimeMs),
+                                    fontSize = 11.5.sp,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(liuli.onGlass.copy(alpha = 0.08f))
+                                    .clickable {
+                                        voiceRecorder.resume().onFailure { err ->
+                                            store.emitLocalToast(err.message ?: "无法继续录音")
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                VoiceMicIcon(tint = liuli.brand, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
+                VoiceRecordingMode.IDLE -> {
+                    GlassPanel(
+                        shape = pillShape,
+                        opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp)
+                            .then(
+                                if (editAndResendTarget != null) {
+                                    Modifier.border(1.dp, liuli.brand.copy(alpha = 0.55f), pillShape)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            ComposerToggleButton(
+                                active = showStickerPanel,
+                                onClick = onToggleStickerPanel,
+                            ) {
+                                if (showStickerPanel) {
+                                    ComposerKeyboardIcon(
+                                        tint = liuli.brand,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                } else {
+                                    ComposerSmileyIcon(
+                                        tint = liuli.onGlass,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 38.dp, max = 148.dp)
+                                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (fieldValue.text.isEmpty()) {
+                                    Text(
+                                        text = "输入消息…",
+                                        fontSize = chatFontSizeSp.sp,
+                                        color = liuli.onGlassSecondary.copy(alpha = 0.60f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = 2.dp),
+                                    )
+                                }
+                                BasicTextField(
+                                    value = fieldValue,
+                                    onValueChange = { next ->
+                                        fieldValue = next
+                                        store.updateDraft(room.roomId, next.text)
+                                    },
+                                    textStyle = TextStyle(
+                                        color = liuli.onGlass,
+                                        fontSize = chatFontSizeSp.sp,
+                                        lineHeight = (chatFontSizeSp * 1.38f).sp,
+                                        fontFamily = fontFamily,
+                                    ),
+                                    cursorBrush = SolidColor(liuli.brand),
+                                    maxLines = 5,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(inputFocusRequester)
+                                        .onFocusChanged { isInputFocused = it.isFocused }
+                                        .onPreviewKeyEvent { event ->
+                                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+
+                                            // Ctrl+V / Cmd+V 优先处理剪贴板图片、视频或文件
+                                            if ((event.isCtrlPressed || event.isMetaPressed) &&
+                                                !event.isAltPressed &&
+                                                event.key == Key.V &&
+                                                tryPasteClipboardMediaToAttachments(pendingAttachments)
+                                            ) {
+                                                requestComposerFocus()
+                                                return@onPreviewKeyEvent true
+                                            }
+
+                                            if (event.key == Key.DirectionUp && !event.isAltPressed) {
+                                                if ((event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed) {
+                                                    // Ctrl + ↑ 选择上一条消息进行回复
+                                                    moveReplySelection(-1)
+                                                    return@onPreviewKeyEvent true
+                                                } else if (!event.isCtrlPressed &&
+                                                    !event.isMetaPressed &&
+                                                    !event.isShiftPressed &&
+                                                    fieldValue.text.isEmpty() &&
+                                                    pendingAttachments.isEmpty() &&
+                                                    !isLoadingEditAttachments
+                                                ) {
+                                                    // 空输入框按 ↑ 编辑重发自己上一条消息（对齐 Icalingua++）
+                                                    val target = findLastEditableOwnMessage(messages)
+                                                    if (target != null) {
+                                                        loadMessageIntoComposer(target, asEditAndResend = !target.deleted)
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                }
+                                            }
+
+                                            if (event.key == Key.DirectionDown &&
+                                                (event.isCtrlPressed || event.isMetaPressed) &&
+                                                !event.isAltPressed &&
+                                                !event.isShiftPressed
+                                            ) {
+                                                // Ctrl + ↓ 选择下一条消息进行回复
+                                                moveReplySelection(1)
+                                                return@onPreviewKeyEvent true
+                                            }
+
+                                            if (event.key == Key.Escape) {
+                                                when {
+                                                    showAttachPanel -> {
+                                                        showAttachPanel = false
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    editAndResendTarget != null -> {
+                                                        cancelEditAndResend()
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    store.replyingTo?.roomId == room.roomId -> {
+                                                        store.startReply(null)
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                }
+                                            }
+
+                                            if (event.key == Key.Enter || event.key == Key.NumPadEnter) {
+                                                val shouldSend = if (store.prefsState.enterToSend) {
+                                                    !event.isShiftPressed
+                                                } else {
+                                                    event.isCtrlPressed || event.isMetaPressed
+                                                }
+                                                if (shouldSend) {
+                                                    sendCurrentPayload()
+                                                    return@onPreviewKeyEvent true
+                                                } else if (store.prefsState.enterToSend && event.isShiftPressed) {
+                                                    val cur = fieldValue.text
+                                                    val sel = fieldValue.selection
+                                                    val s = sel.start.coerceIn(0, cur.length)
+                                                    val e = sel.end.coerceIn(s, cur.length)
+                                                    val next = cur.substring(0, s) + "\n" + cur.substring(e)
+                                                    fieldValue = TextFieldValue(next, TextRange(s + 1))
+                                                    store.updateDraft(room.roomId, next)
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                            }
+                                            false
+                                        },
+                                )
+                            }
+
+                            ComposerToggleButton(
+                                active = showAttachPanel,
+                                onClick = {
+                                    val opening = !showAttachPanel
+                                    showAttachPanel = opening
+                                    if (opening && showStickerPanel) {
+                                        onToggleStickerPanel()
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (showAttachPanel) MiuixIcons.Close else MiuixIcons.Add,
+                                    contentDescription = if (showAttachPanel) "收起更多" else "显示更多",
+                                    tint = if (showAttachPanel) liuli.brand else liuli.onGlass,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val isVoiceSend = recMode == VoiceRecordingMode.LOCKED ||
+                recMode == VoiceRecordingMode.PAUSED_PREVIEW ||
+                recMode == VoiceRecordingMode.HOLD_RECORDING
+            val sendEnabled = isVoiceSend || canSend
+            GlassPanel(
+                shape = CircleShape,
+                opacityOverride = if (sendEnabled) 0.94f else maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
+                modifier = Modifier.size(46.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(if (sendEnabled) liuli.brand else Color.Transparent)
+                        .clickable(
+                            enabled = sendEnabled,
+                            onClick = {
+                                if (isVoiceSend) sendVoiceRecording() else sendCurrentPayload()
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = MiuixIcons.Send,
+                        contentDescription = if (isVoiceSend) "发送语音" else "发送",
+                        tint = if (sendEnabled) liuli.onBrand else liuli.onGlassSecondary.copy(alpha = 0.70f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingAttachmentChip(
+    item: PendingAttachmentItem,
+    onPreviewVideo: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val mediaCache = LocalMediaCache.current
+    var thumb by remember(item.id) {
+        mutableStateOf(
+            if (item.isImage) {
+                runCatching {
+                    SkiaImage.makeFromEncoded(item.file.readBytes()).use { it.toComposeImageBitmap() }
+                }.getOrNull()
+            } else {
+                null
+            },
+        )
+    }
+    var videoDurationMs by remember(item.id) { mutableLongStateOf(0L) }
+
+    LaunchedEffect(item.id, item.isVideo) {
+        if (!item.isVideo) return@LaunchedEffect
+        val mf = MessageFile(
+            type = item.mimeType,
+            url = item.file.toURI().toString(),
+            size = item.file.length(),
+            name = item.file.name,
+        )
+        val poster = DesktopVideoPosterManager.loadOrExtractPoster(
+            mediaCache = mediaCache,
+            roomId = 0L,
+            messageId = "",
+            file = mf,
+            localFileOverride = item.file,
+        )
+        if (poster != null) {
+            thumb = poster.bitmap
+            videoDurationMs = poster.durationMs
+        } else {
+            val info = DesktopVideoEngine.probeVideo(item.file.absolutePath)
+            if (info != null) {
+                videoDurationMs = info.durationMs
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(liuli.onGlass.copy(alpha = 0.08f))
+            .then(if (item.isVideo) Modifier.clickable(onClick = onPreviewVideo) else Modifier)
+            .padding(6.dp),
+    ) {
+        if (thumb != null) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(7.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    bitmap = thumb!!,
+                    contentDescription = item.file.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (item.isVideo) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        VideoVectorPlayIcon(tint = Color.White, modifier = Modifier.size(10.dp))
+                    }
+                    if (videoDurationMs > 0L) {
+                        Text(
+                            text = OutgoingMediaPolicy.formatDurationClock(videoDurationMs),
+                            fontSize = 8.5.sp,
+                            color = Color.White,
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(2.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .padding(horizontal = 3.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(end = 14.dp),
+            ) {
+                if (item.isVideo) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(liuli.brand.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        VideoVectorPlayIcon(tint = liuli.brand, modifier = Modifier.size(10.dp))
+                    }
+                } else {
+                    Icon(
+                        imageVector = MiuixIcons.File,
+                        contentDescription = null,
+                        tint = liuli.brand,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Column {
+                    Text(
+                        text = item.file.name,
+                        fontSize = 11.sp,
+                        color = liuli.onGlass,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val metaText = if (item.isVideo && videoDurationMs > 0L) {
+                        "${OutgoingMediaPolicy.formatDurationClock(videoDurationMs)} · ${formatStorageSize(item.file.length())}"
+                    } else {
+                        formatStorageSize(item.file.length())
+                    }
+                    Text(
+                        text = metaText,
+                        fontSize = 10.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.65f))
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = MiuixIcons.Close,
+                contentDescription = "移除",
+                tint = Color.White,
+                modifier = Modifier.size(10.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComposerToggleButton(
+    active: Boolean,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(if (active) liuli.brand.copy(alpha = 0.14f) else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun DesktopComposerActionChip(
+    label: String,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(liuli.onGlass.copy(alpha = 0.08f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            color = liuli.onGlass,
+        )
+    }
+}
+
+@Composable
+internal fun ComposerSmileyIcon(
+    tint: Color,
+    modifier: Modifier = Modifier.size(21.dp),
+) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = size.minDimension * 0.085f
+        val r = size.minDimension * 0.38f
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        drawCircle(
+            color = tint,
+            radius = r,
+            center = Offset(cx, cy),
+            style = Stroke(width = strokeWidth),
+        )
+        val eyeRadius = size.minDimension * 0.07f
+        val eyeOffsetX = r * 0.36f
+        val eyeOffsetY = r * 0.22f
+        drawCircle(color = tint, radius = eyeRadius, center = Offset(cx - eyeOffsetX, cy - eyeOffsetY))
+        drawCircle(color = tint, radius = eyeRadius, center = Offset(cx + eyeOffsetX, cy - eyeOffsetY))
+        val smileWidth = r * 0.92f
+        val smileHeight = r * 0.72f
+        drawArc(
+            color = tint,
+            startAngle = 20f,
+            sweepAngle = 140f,
+            useCenter = false,
+            topLeft = Offset(cx - smileWidth / 2f, cy - smileHeight * 0.25f),
+            size = Size(smileWidth, smileHeight),
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+        )
+    }
+}
+
+@Composable
+private fun ComposerKeyboardIcon(
+    tint: Color,
+    modifier: Modifier = Modifier.size(21.dp),
+) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = size.minDimension * 0.085f
+        val left = size.width * 0.10f
+        val top = size.height * 0.22f
+        val width = size.width * 0.80f
+        val height = size.height * 0.56f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(left, top),
+            size = Size(width, height),
+            cornerRadius = CornerRadius(size.minDimension * 0.14f, size.minDimension * 0.14f),
+            style = Stroke(width = strokeWidth),
+        )
+        val keySize = size.minDimension * 0.09f
+        val row1Y = top + height * 0.28f
+        val row2Y = top + height * 0.52f
+        for (i in 0 until 4) {
+            val kx = left + width * (0.20f + i * 0.20f) - keySize / 2f
+            drawRect(color = tint, topLeft = Offset(kx, row1Y), size = Size(keySize, keySize))
+        }
+        for (i in 0 until 3) {
+            val kx = left + width * (0.28f + i * 0.22f) - keySize / 2f
+            drawRect(color = tint, topLeft = Offset(kx, row2Y), size = Size(keySize, keySize))
+        }
+        drawLine(
+            color = tint,
+            start = Offset(left + width * 0.28f, top + height * 0.78f),
+            end = Offset(left + width * 0.72f, top + height * 0.78f),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round,
+        )
+    }
+}

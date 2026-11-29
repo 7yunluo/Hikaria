@@ -1,0 +1,408 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.components
+
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.theme.LeftNavMode
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.AddFolder
+import top.yukonga.miuix.kmp.icon.extended.Contacts
+import top.yukonga.miuix.kmp.icon.extended.Search
+import top.yukonga.miuix.kmp.icon.extended.Settings
+
+@Composable
+fun LeftNavPinnedIsland(
+    store: AppStore,
+    onOpenSelfProfile: () -> Unit,
+    onOpenContacts: () -> Unit,
+    onOpenGlobalSearch: () -> Unit,
+    onOpenGroupManager: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onFilterSelected: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    GlassPanel(
+        modifier = modifier
+            .width(64.dp)
+            .fillMaxHeight(),
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        LeftNavColumnContent(
+            store = store,
+            onOpenSelfProfile = onOpenSelfProfile,
+            onOpenContacts = onOpenContacts,
+            onOpenGlobalSearch = onOpenGlobalSearch,
+            onOpenGroupManager = onOpenGroupManager,
+            onOpenSettings = onOpenSettings,
+            onFilterSelected = onFilterSelected,
+        )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun BoxScope.LeftNavAutoHideOverlay(
+    mode: LeftNavMode,
+    store: AppStore,
+    onOpenSelfProfile: () -> Unit,
+    onOpenContacts: () -> Unit,
+    onOpenGlobalSearch: () -> Unit,
+    onOpenGroupManager: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onFilterSelected: () -> Unit = {},
+) {
+    if (mode != LeftNavMode.AUTO_HIDE) return
+
+    var hoveringEdge by remember { mutableStateOf(false) }
+    var hoveringDrawer by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(hoveringEdge, hoveringDrawer) {
+        if (hoveringEdge || hoveringDrawer) {
+            expanded = true
+        } else {
+            delay(180L)
+            expanded = false
+        }
+    }
+
+    val drawerOffsetX by animateDpAsState(
+        targetValue = if (expanded) 8.dp else (-74).dp,
+        animationSpec = tween(durationMillis = 200),
+    )
+    val totalUnread = store.totalUnreadCount()
+    val liuli = LocalLiuliPalette.current
+
+    // 左缘极窄感应条 + 磨砂拉手
+    Box(
+        modifier = Modifier
+            .align(Alignment.CenterStart)
+            .zIndex(30f)
+            .width(18.dp)
+            .fillMaxHeight()
+            .onPointerEvent(PointerEventType.Enter) { hoveringEdge = true }
+            .onPointerEvent(PointerEventType.Exit) { hoveringEdge = false },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (!expanded) {
+            GlassPanel(
+                shape = RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp),
+                opacityOverride = 0.78f,
+                modifier = Modifier.size(width = 12.dp, height = 64.dp),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxHeight().fillMaxWidth(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (totalUnread > 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(liuli.brand),
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(width = 3.dp, height = 26.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(liuli.onGlass.copy(alpha = 0.55f)),
+                    )
+                }
+            }
+        }
+    }
+
+    // 滑出浮岛（展开时提高不透明度至 0.90f 防透字串字）
+    Box(
+        modifier = Modifier
+            .align(Alignment.CenterStart)
+            .zIndex(31f)
+            .offset(x = drawerOffsetX)
+            .padding(vertical = 8.dp)
+            .width(68.dp)
+            .fillMaxHeight()
+            .onPointerEvent(PointerEventType.Enter) { hoveringDrawer = true }
+            .onPointerEvent(PointerEventType.Exit) { hoveringDrawer = false },
+    ) {
+        GlassPanel(
+            shape = RoundedCornerShape(14.dp),
+            opacityOverride = 0.90f,
+            elevated = true,
+            modifier = Modifier.fillMaxHeight().fillMaxWidth(),
+        ) {
+            LeftNavColumnContent(
+                store = store,
+                onOpenSelfProfile = onOpenSelfProfile,
+                onOpenContacts = onOpenContacts,
+                onOpenGlobalSearch = onOpenGlobalSearch,
+                onOpenGroupManager = onOpenGroupManager,
+                onOpenSettings = onOpenSettings,
+                onFilterSelected = onFilterSelected,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LeftNavColumnContent(
+    store: AppStore,
+    onOpenSelfProfile: () -> Unit,
+    onOpenContacts: () -> Unit,
+    onOpenGlobalSearch: () -> Unit,
+    onOpenGroupManager: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onFilterSelected: () -> Unit = {},
+) {
+    val liuli = LocalLiuliPalette.current
+    val chatColors = LocalChatColors.current
+    val self = store.selfAccount
+    val isConnected = store.sessionState is BridgeSessionState.Connected
+    val totalUnread = store.totalUnreadCount()
+
+    Column(
+        modifier = Modifier
+            .fillMaxHeight()
+            .fillMaxWidth()
+            .padding(vertical = 10.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(contentAlignment = Alignment.BottomEnd) {
+            ChatAvatar(
+                id = self?.uin ?: 0L,
+                name = self?.nick ?: "Hikaria",
+                isGroup = false,
+                size = 40.dp,
+                onClick = onOpenSelfProfile,
+            )
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(if (isConnected) chatColors.onlineGreen else chatColors.offlineGray),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.75f)
+                .height(1.dp)
+                .background(liuli.hairline),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        val filterOptions = buildList {
+            val builtinFilterKeys = setOf("全部", "未读", "群聊", "私聊")
+            add("全部" to "全部")
+            add("未读" to if (totalUnread > 0) "未读 $totalUnread" else "未读")
+            add("群聊" to "群聊")
+            add("私聊" to "私聊")
+            store.chatGroups.forEach { group ->
+                if (group.name !in builtinFilterKeys) {
+                    add(group.name to group.name)
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            filterOptions.forEach { (filterKey, label) ->
+                val selected = store.selectedFilter == filterKey
+                FilterNavPill(
+                    label = label,
+                    shortBadge = filterKey.take(2),
+                    selected = selected,
+                    badgeCount = if (filterKey == "未读") totalUnread else 0,
+                    onClick = {
+                        store.selectFilter(filterKey)
+                        onFilterSelected()
+                    },
+                )
+            }
+
+            IconNavAction(
+                icon = MiuixIcons.AddFolder,
+                label = "管理分组",
+                onClick = onOpenGroupManager,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.75f)
+                .height(1.dp)
+                .background(liuli.hairline),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val reqCount = store.systemRequests.size
+            IconNavAction(
+                icon = MiuixIcons.Search,
+                label = "全局搜索",
+                onClick = onOpenGlobalSearch,
+            )
+            IconNavAction(
+                icon = MiuixIcons.Contacts,
+                label = "联系人",
+                badgeCount = reqCount,
+                onClick = onOpenContacts,
+            )
+            IconNavAction(
+                icon = MiuixIcons.Settings,
+                label = "设置",
+                onClick = onOpenSettings,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun FilterNavPill(
+    label: String,
+    shortBadge: String,
+    selected: Boolean,
+    badgeCount: Int = 0,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember { mutableStateOf(false) }
+    val bg = when {
+        selected -> liuli.selectedContainer
+        hovered -> liuli.brand.copy(alpha = 0.12f)
+        else -> Color.Transparent
+    }
+    val fg = if (selected) liuli.onSelectedContainer else liuli.onGlass
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(bg)
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = shortBadge,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
+            if (badgeCount > 0) {
+                Text(
+                    text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                    fontSize = 9.sp,
+                    color = if (selected) liuli.onSelectedContainer else liuli.brand,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun IconNavAction(
+    icon: ImageVector,
+    label: String,
+    badgeCount: Int = 0,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .size(42.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (hovered) liuli.brand.copy(alpha = 0.12f) else Color.Transparent)
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (hovered) liuli.brand else liuli.onGlassSecondary,
+            modifier = Modifier.size(20.dp),
+        )
+        if (badgeCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(liuli.brand),
+            )
+        }
+    }
+}

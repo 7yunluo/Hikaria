@@ -1,0 +1,3733 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.chat
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.MediaCacheCategory
+import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.data.VideoPlaybackMode
+import im.yunluo7.hikaria.model.ForwardCardInfo
+import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageButton
+import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.model.MessageReaction
+import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.model.RichCardInfo
+import im.yunluo7.hikaria.model.SendStatus
+import im.yunluo7.hikaria.model.SenderBadge
+import im.yunluo7.hikaria.model.SenderBadgeKind
+import im.yunluo7.hikaria.model.UserProfileTarget
+import im.yunluo7.hikaria.model.resolveSenderBadge
+import im.yunluo7.hikaria.platform.DesktopAudioDecoder
+import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.platform.DesktopVideoPosterManager
+import im.yunluo7.hikaria.platform.DesktopVideoPosterResult
+import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
+import im.yunluo7.hikaria.protocol.DecodedMediaMeta
+import im.yunluo7.hikaria.protocol.FormattedSegment
+import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.protocol.GroupRoleRank
+import im.yunluo7.hikaria.protocol.ImageVisualKind
+import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
+import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import im.yunluo7.hikaria.protocol.QqFaceCatalog
+import im.yunluo7.hikaria.protocol.RecallInfoFormatter
+import im.yunluo7.hikaria.protocol.ReplyDisplayInfo
+import im.yunluo7.hikaria.protocol.ReplyMediaKind
+import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
+import im.yunluo7.hikaria.protocol.StandaloneFaceContent
+import im.yunluo7.hikaria.protocol.VoiceMetadataCache
+import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
+import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
+import im.yunluo7.hikaria.ui.components.buildGroupMuteMenuItems
+import im.yunluo7.hikaria.ui.components.TELEGRAM_BUBBLE_TAIL_WIDTH_DP
+import im.yunluo7.hikaria.ui.components.TelegramBubbleShape
+import im.yunluo7.hikaria.ui.components.computeMessageGrouping
+import im.yunluo7.hikaria.ui.components.telegramPhotoShape
+import im.yunluo7.hikaria.ui.components.telegramSenderNameColor
+import im.yunluo7.hikaria.ui.media.BundledQqFace
+import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.DesktopSuperEmojiView
+import im.yunluo7.hikaria.ui.media.LocalMediaCache
+import im.yunluo7.hikaria.ui.media.TelegramMediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
+import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import im.yunluo7.hikaria.ui.theme.OtherBubbleChoice
+import im.yunluo7.hikaria.ui.theme.SelfBubbleChoice
+import im.yunluo7.hikaria.ui.theme.SenderNameColorMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.ContactsCircle
+import top.yukonga.miuix.kmp.icon.extended.Copy
+import top.yukonga.miuix.kmp.icon.extended.Favorites
+import top.yukonga.miuix.kmp.icon.extended.File
+import top.yukonga.miuix.kmp.icon.extended.Filter
+import top.yukonga.miuix.kmp.icon.extended.Image
+import top.yukonga.miuix.kmp.icon.extended.Info
+import top.yukonga.miuix.kmp.icon.extended.Messages
+import top.yukonga.miuix.kmp.icon.extended.Ok
+import top.yukonga.miuix.kmp.icon.extended.RemoveContact
+import top.yukonga.miuix.kmp.icon.extended.Reply
+import top.yukonga.miuix.kmp.icon.extended.Tune
+import top.yukonga.miuix.kmp.icon.extended.Unlock
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.net.URI
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+
+internal enum class MessageVisualMode {
+    FRAMELESS_STICKER,
+    FRAMELESS_PHOTO,
+    FRAMELESS_VIDEO,
+    MEDIA_WITH_CAPTION,
+    STANDARD_BUBBLE,
+}
+
+@Immutable
+internal data class BubbleSenderHeader(
+    val name: String,
+    val senderId: Long,
+    val badge: SenderBadge? = null,
+    val isMarkdown: Boolean = false,
+)
+
+internal data class InlineTimestampLayoutSpec(
+    val width: Int,
+    val height: Int,
+    val timeY: Int,
+    val isInline: Boolean,
+)
+
+private val HighlightStickerShape = RoundedCornerShape(14.dp)
+private val ReplyCardShape = RoundedCornerShape(12.dp)
+private val BubbleReplyShape = RoundedCornerShape(8.dp)
+private val ReplyThumbShape = RoundedCornerShape(6.dp)
+private val AttachmentCardShape = RoundedCornerShape(12.dp)
+private val StickerClipShape = RoundedCornerShape(6.dp)
+private val InlinePhotoClipShape = RoundedCornerShape(10.dp)
+private val CardThumbShape = RoundedCornerShape(10.dp)
+private val CardIconShape = RoundedCornerShape(4.dp)
+private val BotButtonShape = RoundedCornerShape(10.dp)
+private val FailedRetryShape = RoundedCornerShape(6.dp)
+
+internal fun shouldRenderAsRecalledBubble(message: Message, antiRecallEnabled: Boolean): Boolean =
+    message.deleted && !message.system && antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message)
+
+internal fun computeInlineTimestampLayout(
+    textWidth: Int,
+    textHeight: Int,
+    lineCount: Int,
+    lastLineWidth: Int,
+    lastLineTop: Int,
+    lastLineBottom: Int,
+    timeWidth: Int,
+    timeHeight: Int,
+    maxWidth: Int,
+    inlineGapPx: Int,
+    wrapGapPx: Int,
+    baselineOffsetPx: Int,
+): InlineTimestampLayoutSpec {
+    if (lineCount <= 0) {
+        val width = maxOf(textWidth, timeWidth).coerceAtMost(maxWidth)
+        val timeY = textHeight + wrapGapPx
+        return InlineTimestampLayoutSpec(
+            width = width,
+            height = timeY + timeHeight,
+            timeY = timeY,
+            isInline = false,
+        )
+    }
+    val clampedLastLineW = lastLineWidth.coerceIn(0, textWidth)
+    val inlineNeededWidth = clampedLastLineW + inlineGapPx + timeWidth
+    return if (inlineNeededWidth <= maxWidth) {
+        val width = maxOf(textWidth, inlineNeededWidth).coerceAtMost(maxWidth)
+        val rawTimeY = (lastLineBottom - timeHeight + baselineOffsetPx).coerceAtLeast(lastLineTop)
+        InlineTimestampLayoutSpec(
+            width = width,
+            height = maxOf(textHeight, rawTimeY + timeHeight),
+            timeY = rawTimeY,
+            isInline = true,
+        )
+    } else {
+        val width = maxOf(textWidth, timeWidth).coerceAtMost(maxWidth)
+        val timeY = textHeight + wrapGapPx
+        InlineTimestampLayoutSpec(
+            width = width,
+            height = timeY + timeHeight,
+            timeY = timeY,
+            isInline = false,
+        )
+    }
+}
+
+@Composable
+private fun BubbleContentWithInlineTimestamp(
+    hasAboveContent: Boolean,
+    aboveContent: @Composable () -> Unit = {},
+    textContent: @Composable (onTextLayout: (TextLayoutResult) -> Unit) -> Unit,
+    timestampContent: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val layoutRef = remember { arrayOfNulls<TextLayoutResult>(1) }
+    val density = LocalDensity.current
+    val inlineGapPx = with(density) { 8.dp.roundToPx() }
+    val wrapGapPx = with(density) { 2.dp.roundToPx() }
+    val baselineOffsetPx = with(density) { 1.dp.roundToPx() }
+
+    Layout(
+        content = {
+            if (hasAboveContent) {
+                Column { aboveContent() }
+            }
+            textContent { layoutRef[0] = it }
+            timestampContent()
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val abovePlaceable = if (hasAboveContent) measurables[0].measure(looseConstraints) else null
+        val textIndex = if (hasAboveContent) 1 else 0
+        val timeIndex = textIndex + 1
+
+        val textPlaceable = measurables[textIndex].measure(looseConstraints)
+        val timePlaceable = measurables[timeIndex].measure(looseConstraints)
+
+        val textLayout = layoutRef[0]
+        val lineCount = textLayout?.lineCount ?: 1
+        val lastLine = (lineCount - 1).coerceAtLeast(0)
+        val lastLineWidth = if (textLayout != null && lineCount > 0) {
+            ceil(textLayout.getLineRight(lastLine) - textLayout.getLineLeft(lastLine)).toInt()
+        } else {
+            textPlaceable.width
+        }
+        val lastLineTop = if (textLayout != null && lineCount > 0) {
+            textLayout.getLineTop(lastLine).roundToInt()
+        } else {
+            0
+        }
+        val lastLineBottom = if (textLayout != null && lineCount > 0) {
+            ceil(textLayout.getLineBottom(lastLine)).toInt()
+        } else {
+            textPlaceable.height
+        }
+
+        val spec = computeInlineTimestampLayout(
+            textWidth = textPlaceable.width,
+            textHeight = textPlaceable.height,
+            lineCount = lineCount,
+            lastLineWidth = lastLineWidth,
+            lastLineTop = lastLineTop,
+            lastLineBottom = lastLineBottom,
+            timeWidth = timePlaceable.width,
+            timeHeight = timePlaceable.height,
+            maxWidth = constraints.maxWidth,
+            inlineGapPx = inlineGapPx,
+            wrapGapPx = wrapGapPx,
+            baselineOffsetPx = baselineOffsetPx,
+        )
+
+        val aboveW = abovePlaceable?.width ?: 0
+        val aboveH = abovePlaceable?.height ?: 0
+        val finalWidth = maxOf(aboveW, spec.width, constraints.minWidth).coerceAtMost(constraints.maxWidth)
+        val finalHeight = (aboveH + spec.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+        val timeX = (finalWidth - timePlaceable.width).coerceAtLeast(0)
+
+        layout(finalWidth, finalHeight) {
+            abovePlaceable?.placeRelative(0, 0)
+            textPlaceable.placeRelative(0, aboveH)
+            timePlaceable.placeRelative(timeX, aboveH + spec.timeY)
+        }
+    }
+}
+
+private fun Modifier.dashedOutlineBorder(
+    width: Dp,
+    color: Color,
+    shape: Shape,
+    dashLength: Dp = 6.dp,
+    gapLength: Dp = 4.dp,
+): Modifier = this.drawWithCache {
+    val strokePx = width.toPx()
+    val dashPx = dashLength.toPx()
+    val gapPx = gapLength.toPx()
+    val insetSize = Size(
+        width = (size.width - strokePx).coerceAtLeast(0f),
+        height = (size.height - strokePx).coerceAtLeast(0f),
+    )
+    val outline = shape.createOutline(insetSize, layoutDirection, this)
+    val stroke = Stroke(
+        width = strokePx,
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashPx, gapPx), 0f),
+    )
+    onDrawWithContent {
+        drawContent()
+        translate(left = strokePx / 2f, top = strokePx / 2f) {
+            drawOutline(
+                outline = outline,
+                color = color,
+                style = stroke,
+            )
+        }
+    }
+}
+
+internal fun classifyMessageVisualMode(
+    message: Message,
+    hasCard: Boolean,
+    standaloneFace: StandaloneFaceContent?,
+    displayBody: String = MessageFormatter.stripForwardMarkers(RecallInfoFormatter.sanitizePreservedBody(message)),
+    isEffectiveStickerFn: (Int, MessageFile) -> Boolean = { _, f ->
+        MessageVisualClassifier.isEffectiveSticker(f, MediaCacheKey.forMessageFile(message.roomId, message.id, f))
+    },
+): MessageVisualMode {
+    if (message.deleted && !RecallInfoFormatter.hasPreservedContent(message)) {
+        return MessageVisualMode.STANDARD_BUBBLE
+    }
+    val hasSpecialBubbleContent = hasCard || message.buttonRows.isNotEmpty() || message.isMarkdown
+    val allImages = message.files.isNotEmpty() && message.files.all { it.isImage }
+    val allVideos = message.files.isNotEmpty() && message.files.all { it.isVideo }
+    val allEffectiveStickers = allImages && message.files.indices.all { idx ->
+        isEffectiveStickerFn(idx, message.files[idx])
+    }
+    return when {
+        (displayBody.isBlank() && !hasSpecialBubbleContent && allEffectiveStickers) ||
+            (standaloneFace != null && !hasSpecialBubbleContent) ->
+            MessageVisualMode.FRAMELESS_STICKER
+        displayBody.isBlank() && !hasSpecialBubbleContent && allImages ->
+            MessageVisualMode.FRAMELESS_PHOTO
+        allVideos && !hasSpecialBubbleContent &&
+            (displayBody.isBlank() || OutgoingMediaPolicy.isRedundantVideoFileNameContent(displayBody, message.files)) ->
+            MessageVisualMode.FRAMELESS_VIDEO
+        displayBody.isNotBlank() && !hasSpecialBubbleContent && allImages ->
+            MessageVisualMode.MEDIA_WITH_CAPTION
+        else -> MessageVisualMode.STANDARD_BUBBLE
+    }
+}
+
+/**
+ * Holds per-row Compose state for decoded image metadata so that `onMediaDecoded`
+ * compares against the metadata snapshot this row actually composed with rather than
+ * live `MediaVisualMetaCache` entries written concurrently or before `onDecoded`.
+ */
+internal class RowMediaVisualState(
+    private val roomId: Long,
+    private val messageId: String,
+    files: List<MessageFile>,
+) {
+    val detectedStickerFlags = mutableStateMapOf<Int, Boolean>()
+    val detectedAnimatedFlags = mutableStateMapOf<Int, Boolean>()
+    val detectedRatios = mutableStateMapOf<Int, Float>()
+
+    private val fileKeys: List<String> = files.map { MediaCacheKey.forMessageFile(roomId, messageId, it) }
+    private val initialCachedMetas: List<DecodedMediaMeta?> = files.mapIndexed { idx, file ->
+        MediaVisualMetaCache.get(fileKeys[idx], file.url)
+    }
+
+    fun isEffectiveSticker(index: Int, file: MessageFile): Boolean =
+        detectedStickerFlags[index]
+            ?: if (MessageVisualClassifier.isDeclaredSticker(file)) {
+                true
+            } else {
+                initialCachedMetas.getOrNull(index)?.isSticker ?: false
+            }
+
+    fun effectiveRatio(index: Int, file: MessageFile): Float? =
+        detectedRatios[index]
+            ?: if ((file.width ?: 0) > 0 && (file.height ?: 0) > 0) {
+                file.width!!.toFloat() / file.height!!.toFloat()
+            } else {
+                initialCachedMetas.getOrNull(index)?.let { m ->
+                    if (m.width > 0 && m.height > 0) m.width.toFloat() / m.height.toFloat() else null
+                }
+            }
+
+    fun effectiveAnimated(index: Int, file: MessageFile): Boolean =
+        detectedAnimatedFlags[index]
+            ?: initialCachedMetas.getOrNull(index)?.isAnimated
+            ?: false
+
+    fun onMediaDecoded(index: Int, file: MessageFile, width: Int, height: Int, animated: Boolean) {
+        val cacheKey = fileKeys.getOrNull(index) ?: MediaCacheKey.forMessageFile(roomId, messageId, file)
+        val existingMeta = MediaVisualMetaCache.get(cacheKey, file.url)
+        if (width > 0 && height > 0) {
+            val newRatio = width.toFloat() / height.toFloat()
+            val oldRatio = effectiveRatio(index, file)
+            if (oldRatio == null || abs(newRatio - oldRatio) > 0.01f) {
+                detectedRatios[index] = newRatio
+            }
+        }
+        if (animated != effectiveAnimated(index, file)) {
+            detectedAnimatedFlags[index] = animated
+        }
+        val kind = MessageVisualClassifier.classifyMessageFile(file, width, height, animated)
+        val isSticker = kind == ImageVisualKind.STICKER
+        if (isSticker != isEffectiveSticker(index, file)) {
+            detectedStickerFlags[index] = isSticker
+        }
+        if (width > 0 && height > 0 &&
+            (existingMeta == null ||
+                existingMeta.width != width ||
+                existingMeta.height != height ||
+                existingMeta.isAnimated != animated ||
+                existingMeta.isSticker != isSticker)
+        ) {
+            MediaVisualMetaCache.put(
+                cacheKey = cacheKey,
+                url = file.url,
+                meta = DecodedMediaMeta(
+                    width = width,
+                    height = height,
+                    isAnimated = animated,
+                    isSticker = isSticker,
+                ),
+            )
+        }
+    }
+}
+
+internal enum class DesktopAvatarMenuAction {
+    VIEW_PROFILE,
+    MENTION,
+    PRIVATE_CHAT,
+    POKE,
+    FILTER_BY_SENDER,
+    COPY_UIN,
+    MANAGE_MEMBER,
+    MUTE_SUBMENU,
+    UNMUTE,
+    KICK,
+}
+
+internal fun resolveDesktopAvatarMenuActions(
+    isGroup: Boolean,
+    isSelf: Boolean,
+    isAnonymous: Boolean,
+    selectionMode: Boolean,
+    avatarId: Long,
+    selfUin: Long,
+    selfRole: GroupRoleRank,
+    targetRole: GroupRoleRank,
+    isTargetMuted: Boolean,
+): List<DesktopAvatarMenuAction> {
+    if (selectionMode || isAnonymous || avatarId <= 0L) return emptyList()
+    val effectiveIsSelf = isSelf || (selfUin > 0L && avatarId == selfUin)
+    return buildList {
+        add(DesktopAvatarMenuAction.VIEW_PROFILE)
+        if (isGroup && !effectiveIsSelf) {
+            add(DesktopAvatarMenuAction.MENTION)
+            add(DesktopAvatarMenuAction.PRIVATE_CHAT)
+        }
+        add(DesktopAvatarMenuAction.POKE)
+        if (isGroup) {
+            add(DesktopAvatarMenuAction.FILTER_BY_SENDER)
+        }
+        add(DesktopAvatarMenuAction.COPY_UIN)
+        if (isGroup) {
+            if (GroupManagementPolicy.canManageAnyMemberAction(selfRole, selfUin, avatarId, targetRole)) {
+                add(DesktopAvatarMenuAction.MANAGE_MEMBER)
+            }
+            if (GroupManagementPolicy.canMuteMember(selfRole, selfUin, avatarId, targetRole)) {
+                add(DesktopAvatarMenuAction.MUTE_SUBMENU)
+                if (isTargetMuted) {
+                    add(DesktopAvatarMenuAction.UNMUTE)
+                }
+            }
+            if (GroupManagementPolicy.canKickMember(selfRole, selfUin, avatarId, targetRole)) {
+                add(DesktopAvatarMenuAction.KICK)
+            }
+        }
+    }
+}
+
+internal fun canDoubleClickReplyMessage(
+    selectionMode: Boolean,
+    message: Message,
+): Boolean = !selectionMode && !message.deleted && !message.system
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
+@Composable
+fun DesktopMessageRow(
+    store: AppStore,
+    message: Message,
+    prevMessage: Message?,
+    nextMessage: Message?,
+    isGroup: Boolean,
+    showDateHeader: Boolean,
+    nextShowsDateHeader: Boolean,
+    highlighted: Boolean,
+    selectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelect: () -> Unit,
+    onEnterSelection: () -> Unit,
+    onJumpToMessage: (String) -> Unit,
+    onOpenImageViewer: (urls: List<String>, initialIndex: Int) -> Unit,
+    onOpenForward: (ForwardCardInfo) -> Unit,
+    onOpenForwardTarget: (Message) -> Unit,
+    onOpenUserProfile: (UserProfileTarget) -> Unit,
+    onOpenContextMenu: (DesktopMessageMenuAnchor) -> Unit,
+    onDoubleClickReply: (Message) -> Unit = { store.startReply(it) },
+    onAutoRenewImage: (Message) -> Unit = {},
+    onAutoRenewReplyImage: (Message) -> Unit = {},
+    onViewCardSource: (Message) -> Unit = {},
+    onHandleActionUrl: (Message, String) -> Unit = { _, url -> DesktopPlatform.openUrlInBrowser(url) },
+    onReEditRecalled: (Message) -> Unit = {},
+    onPreviewMessageImage: ((Message, MessageFile, Boolean) -> Unit)? = null,
+    onOpenVideoViewer: (DesktopVideoViewerTarget) -> Unit = {},
+    originalReplyMessage: Message? = null,
+    senderMember: GroupMember? = null,
+    selfGroupRole: GroupRoleRank = GroupRoleRank.MEMBER,
+    onMentionMember: (GroupMember) -> Unit = {},
+    onFilterBySender: (Long, String) -> Unit = { _, _ -> },
+    onManageGroupMember: (Long, GroupMember) -> Unit = { _, _ -> },
+    onCustomMuteMember: (Long, GroupMember) -> Unit = { _, _ -> },
+) {
+    val liuli = LocalLiuliPalette.current
+    val chatColors = LocalChatColors.current
+    val selfUin = store.selfAccount?.uin ?: 0L
+    val selfNick = store.selfAccount?.nick.orEmpty()
+    val antiRecallEnabled = store.prefsState.antiRecallEnabled
+    val showAsRecalledBubble = shouldRenderAsRecalledBubble(message, antiRecallEnabled)
+    val canReEditRecalled = remember(
+        message.id,
+        message.deleted,
+        message.isSelf,
+        message.senderId,
+        message.content,
+        message.recallInfo,
+        selfUin,
+    ) {
+        message.deleted && RecallInfoFormatter.canReEditRecalledMessage(message, selfUin)
+    }
+
+    if (message.system || (message.deleted && !showAsRecalledBubble)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val sysText = if (message.deleted) {
+                RecallInfoFormatter.formatRecallNotice(message, selfUin)
+            } else {
+                MessageFormatter.toPlainPreviewText(message.content, message.code, message.isMarkdown)
+                    .ifBlank { message.content }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(liuli.acrylicBase.copy(alpha = if (liuli.hasWallpaper) 0.62f else 0.78f))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = sysText,
+                    fontSize = 12.sp,
+                    color = liuli.onGlassSecondary,
+                )
+                if (canReEditRecalled) {
+                    Text(
+                        text = "重新编辑",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.brand,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable { onReEditRecalled(message) }
+                            .padding(horizontal = 2.dp),
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val mediaVisualState = remember(message.roomId, message.id, message.files) {
+        RowMediaVisualState(message.roomId, message.id, message.files)
+    }
+
+    val sanitizedContent = remember(message.id, message.content, message.deleted, message.recallInfo) {
+        RecallInfoFormatter.sanitizePreservedBody(message)
+    }
+    val forwardCard = remember(message.id, sanitizedContent, message.code) {
+        MessageFormatter.parseForwardCard(sanitizedContent, message.code)
+    }
+    val richCard = remember(message.id, sanitizedContent, message.code, forwardCard) {
+        if (forwardCard == null) MessageFormatter.parseRichCard(sanitizedContent, message.code) else null
+    }
+    val displayBody = remember(sanitizedContent, forwardCard) {
+        if (forwardCard != null) MessageFormatter.stripForwardMarkers(sanitizedContent) else sanitizedContent
+    }
+    val resolvedReplyTo = remember(message.replyTo, originalReplyMessage) {
+        message.replyTo?.let { ReplyPreviewFormatter.enrich(it, originalReplyMessage) }
+    }
+    val standaloneFace = remember(displayBody, message.files.size, forwardCard, message.isMarkdown) {
+        if (!message.isMarkdown && message.files.isEmpty() && forwardCard == null) {
+            MessageFormatter.parseStandaloneFaceContent(displayBody)
+        } else {
+            null
+        }
+    }
+    val visualMode = classifyMessageVisualMode(
+        message = message,
+        hasCard = forwardCard != null || richCard != null,
+        standaloneFace = standaloneFace,
+        displayBody = displayBody,
+        isEffectiveStickerFn = mediaVisualState::isEffectiveSticker,
+    )
+
+    val isBubbleCheck: (Message) -> Boolean = remember(antiRecallEnabled) {
+        { m -> !m.system && (!m.deleted || shouldRenderAsRecalledBubble(m, antiRecallEnabled)) }
+    }
+    val grouping = remember(prevMessage, message, nextMessage, showDateHeader, nextShowsDateHeader, isBubbleCheck) {
+        computeMessageGrouping(
+            prev = prevMessage,
+            current = message,
+            next = nextMessage,
+            isBubble = isBubbleCheck,
+            showDateHeader = showDateHeader,
+            nextShowsDateHeader = nextShowsDateHeader,
+        )
+    }
+
+    val highlightAlphaBg by animateColorAsState(
+        targetValue = if (highlighted) liuli.brand.copy(alpha = 0.22f) else Color.Transparent,
+    )
+
+    val resolvedSenderName = remember(isGroup, senderMember, message.username, message.senderId) {
+        if (isGroup) {
+            senderMember?.displayName?.takeIf { it.isNotBlank() }
+                ?: message.username.ifBlank { message.senderId.toString() }
+        } else {
+            message.username.ifBlank { message.senderId.toString() }
+        }
+    }
+    val hideCustomTitle = store.prefsState.removeGroupEmotes
+    val senderBadge = remember(message.role, message.title, senderMember?.role, senderMember?.title, hideCustomTitle) {
+        resolveSenderBadge(
+            role = message.role ?: senderMember?.role,
+            title = message.title?.takeIf { it.isNotBlank() } ?: senderMember?.title,
+            hideCustomTitle = hideCustomTitle,
+        )
+    }
+
+    val allImageUrls = remember(message.files) {
+        message.files.filter { it.isImage && it.url.isNotBlank() }.map { it.url }
+    }
+    val imageUrlIndexMap = remember(message.files, allImageUrls) {
+        val map = HashMap<Int, Int>()
+        var urlCursor = 0
+        message.files.forEachIndexed { idx, file ->
+            if (file.isImage && file.url.isNotBlank()) {
+                map[idx] = urlCursor
+                urlCursor++
+            }
+        }
+        map
+    }
+
+    val topSpacing = if (grouping.isTopNear) 2.dp else 8.dp
+    val showSelfAvatarInChat = store.prefsState.showSelfAvatarInChat
+    val showLeftAvatarSlot = (isGroup || showSelfAvatarInChat) && !message.isSelf
+    val showLeftAvatar = showLeftAvatarSlot && !grouping.isBottomNear
+    val showRightAvatar = message.isSelf && showSelfAvatarInChat
+    val showRightAvatarImage = showRightAvatar && !grouping.isBottomNear
+    val showSenderHeader = isGroup && !message.isSelf && !grouping.isTopNear
+    val senderHeader = if (showSenderHeader) {
+        BubbleSenderHeader(
+            name = resolvedSenderName,
+            senderId = message.senderId,
+            badge = senderBadge,
+            isMarkdown = message.isMarkdown && store.prefsState.markdownEnabled,
+        )
+    } else {
+        null
+    }
+
+    var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var bubbleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var avatarCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val rowInteractionSource = remember { MutableInteractionSource() }
+    val canDoubleClickReply = canDoubleClickReplyMessage(selectionMode, message)
+    val currentMessage by rememberUpdatedState(message)
+    val currentOnDoubleClickReply by rememberUpdatedState(onDoubleClickReply)
+    val hasVisibleAvatar = (!message.isSelf && showLeftAvatar) || (showRightAvatar && showRightAvatarImage)
+    val canOpenAvatarMenu = !selectionMode && hasVisibleAvatar && message.title != "匿名"
+    val currentCanOpenAvatarMenu by rememberUpdatedState(canOpenAvatarMenu)
+
+    fun buildAvatarMenuItems(
+        avatarId: Long,
+        avatarName: String,
+        isSelfAvatar: Boolean,
+    ): List<LiuliContextMenuItem> {
+        val targetMember = senderMember ?: GroupMember(
+            userId = avatarId,
+            nickname = avatarName.trim().ifBlank { avatarId.toString() },
+            role = message.role ?: "member",
+            title = message.title,
+        )
+        val targetRole = GroupRoleRank.from(senderMember?.role ?: message.role)
+        val isTargetMuted = targetMember.isMuted()
+        val actions = resolveDesktopAvatarMenuActions(
+            isGroup = isGroup,
+            isSelf = isSelfAvatar,
+            isAnonymous = message.title == "匿名",
+            selectionMode = selectionMode,
+            avatarId = avatarId,
+            selfUin = selfUin,
+            selfRole = selfGroupRole,
+            targetRole = targetRole,
+            isTargetMuted = isTargetMuted,
+        )
+        val hasManageAction = DesktopAvatarMenuAction.MANAGE_MEMBER in actions
+        return actions.map { action ->
+            when (action) {
+                DesktopAvatarMenuAction.VIEW_PROFILE -> LiuliContextMenuItem(
+                    label = "查看资料",
+                    icon = MiuixIcons.ContactsCircle,
+                ) {
+                    onOpenUserProfile(
+                        UserProfileTarget(
+                            userId = avatarId,
+                            nameHint = avatarName,
+                            sourceGroupId = if (isGroup) message.roomId else null,
+                            roleHint = message.role ?: senderMember?.role,
+                            titleHint = message.title?.takeIf { it.isNotBlank() } ?: senderMember?.title,
+                        ),
+                    )
+                }
+                DesktopAvatarMenuAction.MENTION -> LiuliContextMenuItem(
+                    label = "@TA",
+                    icon = MiuixIcons.Reply,
+                ) {
+                    onMentionMember(targetMember)
+                }
+                DesktopAvatarMenuAction.PRIVATE_CHAT -> LiuliContextMenuItem(
+                    label = "发起私聊",
+                    icon = MiuixIcons.Messages,
+                ) {
+                    store.openPrivateChat(avatarId, avatarName)
+                }
+                DesktopAvatarMenuAction.POKE -> LiuliContextMenuItem(
+                    label = "拍一拍",
+                    icon = MiuixIcons.Favorites,
+                ) {
+                    store.sendPoke(message.roomId, avatarId)
+                }
+                DesktopAvatarMenuAction.FILTER_BY_SENDER -> LiuliContextMenuItem(
+                    label = if (isSelfAvatar) "只看我的发言" else "只看TA的发言",
+                    icon = MiuixIcons.Filter,
+                ) {
+                    onFilterBySender(avatarId, avatarName)
+                }
+                DesktopAvatarMenuAction.COPY_UIN -> LiuliContextMenuItem(
+                    label = "复制 QQ 号",
+                    icon = MiuixIcons.Copy,
+                ) {
+                    if (DesktopPlatform.copyTextToClipboard(avatarId.toString())) {
+                        store.emitLocalToast("已复制 QQ 号")
+                    }
+                }
+                DesktopAvatarMenuAction.MANAGE_MEMBER -> LiuliContextMenuItem(
+                    label = when {
+                        !isSelfAvatar -> "管理群成员…"
+                        selfGroupRole == GroupRoleRank.OWNER -> "修改我的群名片/头衔"
+                        else -> "修改我的群名片"
+                    },
+                    icon = MiuixIcons.Tune,
+                    dividerBefore = true,
+                ) {
+                    onManageGroupMember(message.roomId, targetMember)
+                }
+                DesktopAvatarMenuAction.MUTE_SUBMENU -> buildGroupMuteMenuItems(
+                    isMuted = false,
+                    dividerBefore = !hasManageAction,
+                    onMuteDuration = { sec -> store.banGroupMember(message.roomId, avatarId, sec) },
+                    onCustomMute = { onCustomMuteMember(message.roomId, targetMember) },
+                    onUnmute = { store.banGroupMember(message.roomId, avatarId, 0) },
+                ).first()
+                DesktopAvatarMenuAction.UNMUTE -> LiuliContextMenuItem(
+                    label = "解除禁言",
+                    icon = MiuixIcons.Unlock,
+                ) {
+                    store.banGroupMember(message.roomId, avatarId, 0)
+                }
+                DesktopAvatarMenuAction.KICK -> LiuliContextMenuItem(
+                    label = "移出群聊…",
+                    icon = MiuixIcons.RemoveContact,
+                    isDanger = true,
+                ) {
+                    onManageGroupMember(message.roomId, targetMember)
+                }
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { rowCoords = it }
+            .background(highlightAlphaBg, RoundedCornerShape(10.dp))
+            .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
+                if (event.buttons.isSecondaryPressed) {
+                    val change = event.changes.firstOrNull() ?: return@onPointerEvent
+                    if (change.isConsumed) return@onPointerEvent
+                    val pointerInRoot = rowCoords?.localToRoot(change.position) ?: change.position
+                    val hitAvatar = currentCanOpenAvatarMenu &&
+                        avatarCoords?.takeIf { it.isAttached }?.boundsInRoot()?.contains(pointerInRoot) == true
+                    if (hitAvatar) return@onPointerEvent
+                    change.consume()
+                    val boundsInRoot = bubbleCoords?.boundsInRoot()
+                        ?: rowCoords?.boundsInRoot()
+                        ?: androidx.compose.ui.geometry.Rect(
+                            pointerInRoot,
+                            Size.Zero,
+                        )
+                    onOpenContextMenu(
+                        DesktopMessageMenuAnchor(
+                            message = message,
+                            messageBoundsInRoot = boundsInRoot,
+                            pointerInRoot = pointerInRoot,
+                        ),
+                    )
+                }
+            }
+            .then(
+                when {
+                    selectionMode -> Modifier.clickable(
+                        interactionSource = rowInteractionSource,
+                        indication = null,
+                        onClick = onToggleSelect,
+                    )
+                    canDoubleClickReply -> Modifier.pointerInput(message.id, canDoubleClickReply) {
+                        detectTapGestures(
+                            onDoubleTap = { currentOnDoubleClickReply(currentMessage) },
+                        )
+                    }
+                    else -> Modifier
+                },
+            )
+            .padding(
+                top = topSpacing,
+                bottom = if (grouping.isBottomNear) 1.dp else 4.dp,
+                start = 10.dp,
+                end = 10.dp,
+            ),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = if (message.isSelf) Arrangement.End else Arrangement.Start,
+    ) {
+        if (selectionMode) {
+            SelectionCheckCircle(
+                selected = isSelected,
+                onClick = onToggleSelect,
+                modifier = Modifier.padding(end = 8.dp, bottom = 6.dp),
+            )
+        }
+
+        if (!message.isSelf && showLeftAvatarSlot) {
+            if (showLeftAvatar) {
+                val incomingAvatarId = message.senderId.takeIf { it > 0L } ?: message.roomId.takeIf { it > 0L } ?: 0L
+                ContextMenuArea(
+                    items = {
+                        buildAvatarMenuItems(
+                            avatarId = incomingAvatarId,
+                            avatarName = resolvedSenderName,
+                            isSelfAvatar = false,
+                        )
+                    },
+                ) {
+                    ChatAvatar(
+                        id = incomingAvatarId,
+                        name = resolvedSenderName,
+                        isGroup = false,
+                        size = 34.dp,
+                        onClick = {
+                            if (selectionMode) {
+                                onToggleSelect()
+                            } else if (incomingAvatarId > 0L && message.title != "匿名") {
+                                onOpenUserProfile(
+                                    UserProfileTarget(
+                                        userId = incomingAvatarId,
+                                        nameHint = resolvedSenderName,
+                                        sourceGroupId = if (isGroup) message.roomId else null,
+                                        roleHint = message.role ?: senderMember?.role,
+                                        titleHint = message.title?.takeIf { it.isNotBlank() } ?: senderMember?.title,
+                                    ),
+                                )
+                            }
+                        },
+                        onDoubleClick = if (selectionMode) {
+                            null
+                        } else {
+                            {
+                                if (incomingAvatarId > 0L) {
+                                    store.sendPoke(message.roomId, incomingAvatarId)
+                                }
+                            }
+                        },
+                        modifier = Modifier.onGloballyPositioned { avatarCoords = it },
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(34.dp))
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+
+        Column(
+            horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
+            modifier = Modifier.weight(1f, fill = false).widthIn(max = 298.dp),
+        ) {
+            val openImageByFileIndex: (Int) -> Unit = { fileIdx ->
+                if (selectionMode) {
+                    onToggleSelect()
+                } else {
+                    val tapped = message.files.getOrNull(fileIdx)
+                    if (onPreviewMessageImage != null && tapped != null && tapped.isImage && tapped.url.isNotBlank()) {
+                        onPreviewMessageImage(message, tapped, mediaVisualState.isEffectiveSticker(fileIdx, tapped))
+                    } else if (allImageUrls.isNotEmpty()) {
+                        val viewerIdx = (imageUrlIndexMap[fileIdx] ?: 0).coerceIn(0, allImageUrls.lastIndex)
+                        onOpenImageViewer(allImageUrls, viewerIdx)
+                    }
+                }
+            }
+            val openSenderProfile: () -> Unit = {
+                if (selectionMode) {
+                    onToggleSelect()
+                } else if (message.senderId > 0L && message.title != "匿名") {
+                    onOpenUserProfile(
+                        UserProfileTarget(
+                            userId = message.senderId,
+                            nameHint = resolvedSenderName,
+                            sourceGroupId = if (isGroup) message.roomId else null,
+                            roleHint = message.role ?: senderMember?.role,
+                            titleHint = message.title?.takeIf { it.isNotBlank() } ?: senderMember?.title,
+                        ),
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .onGloballyPositioned { bubbleCoords = it },
+            ) {
+                DesktopMessageVisualContent(
+                    store = store,
+                    message = message,
+                    visualMode = visualMode,
+                    grouping = grouping,
+                    senderHeader = senderHeader,
+                    forwardCard = forwardCard,
+                    richCard = richCard,
+                    displayBody = displayBody,
+                    resolvedReplyTo = resolvedReplyTo,
+                    standaloneFace = standaloneFace,
+                    isHighlighted = highlighted,
+                    isRecalled = showAsRecalledBubble,
+                    selectionMode = selectionMode,
+                    selfUin = selfUin,
+                    detectedAnimatedFlags = mediaVisualState.detectedAnimatedFlags,
+                    isEffectiveSticker = mediaVisualState::isEffectiveSticker,
+                    effectiveRatio = mediaVisualState::effectiveRatio,
+                    effectiveAnimated = mediaVisualState::effectiveAnimated,
+                    onMediaDecoded = mediaVisualState::onMediaDecoded,
+                    onToggleSelect = onToggleSelect,
+                    onJumpToMessage = onJumpToMessage,
+                    onOpenImageAtIndex = openImageByFileIndex,
+                    onOpenImageUrls = onOpenImageViewer,
+                    onOpenForward = onOpenForward,
+                    onViewCardSource = { onViewCardSource(message) },
+                    onHandleActionUrl = { url -> onHandleActionUrl(message, url) },
+                    onOpenUserProfile = onOpenUserProfile,
+                    onClickSenderHeader = openSenderProfile,
+                    onAutoRenewImage = { onAutoRenewImage(message) },
+                    onAutoRenewReplyImage = { onAutoRenewReplyImage(message) },
+                    onOpenVideoViewer = onOpenVideoViewer,
+                    onRetryPending = { store.retryPendingMessage(message.roomId, message.id) },
+                )
+            }
+
+            val belowBubbleStart = if (message.isSelf) 0.dp else TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp
+            val belowBubbleEnd = if (message.isSelf) TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
+
+            if (showAsRecalledBubble) {
+                val recallBadgeText = remember(message.id, message.recallInfo, message.senderId, selfUin) {
+                    RecallInfoFormatter.formatAntiRecallBadge(message, selfUin)
+                }
+                Row(
+                    modifier = Modifier.padding(start = belowBubbleStart, end = belowBubbleEnd, top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(chatColors.mentionAccent.copy(alpha = if (liuli.isDark) 0.16f else 0.11f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = recallBadgeText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = chatColors.mentionAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (canReEditRecalled) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(liuli.brand.copy(alpha = if (liuli.isDark) 0.18f else 0.12f))
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable { onReEditRecalled(message) }
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "重新编辑",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = liuli.brand,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (message.reactions.isNotEmpty()) {
+                ReactionBar(
+                    reactions = message.reactions,
+                    onToggle = { r ->
+                        if (selectionMode) onToggleSelect() else store.toggleReaction(message.roomId, message.id, r)
+                    },
+                    modifier = Modifier.padding(start = belowBubbleStart, end = belowBubbleEnd, top = 4.dp),
+                )
+            }
+        }
+
+        if (showRightAvatar) {
+            Spacer(modifier = Modifier.width(4.dp))
+            if (showRightAvatarImage) {
+                val rightUid = message.senderId.takeIf { it > 0L } ?: selfUin
+                val rightName = message.username
+                    .takeIf { it.isNotBlank() && it != "我" && it != "You" }
+                    ?: selfNick.takeIf { it.isNotBlank() }
+                    ?: message.username.ifBlank { "我" }
+                ContextMenuArea(
+                    items = {
+                        buildAvatarMenuItems(
+                            avatarId = rightUid,
+                            avatarName = rightName,
+                            isSelfAvatar = true,
+                        )
+                    },
+                ) {
+                    ChatAvatar(
+                        id = rightUid,
+                        name = rightName,
+                        isGroup = false,
+                        size = 34.dp,
+                        onClick = {
+                            if (selectionMode) {
+                                onToggleSelect()
+                            } else if (rightUid > 0L) {
+                                onOpenUserProfile(
+                                    UserProfileTarget(
+                                        userId = rightUid,
+                                        nameHint = rightName,
+                                        sourceGroupId = if (isGroup) message.roomId else null,
+                                        roleHint = message.role ?: senderMember?.role,
+                                        titleHint = message.title?.takeIf { it.isNotBlank() } ?: senderMember?.title,
+                                    ),
+                                )
+                            }
+                        },
+                        onDoubleClick = if (selectionMode) {
+                            null
+                        } else {
+                            {
+                                if (rightUid > 0L) {
+                                    store.sendPoke(message.roomId, rightUid)
+                                }
+                            }
+                        },
+                        modifier = Modifier.onGloballyPositioned { avatarCoords = it },
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(34.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionCheckCircle(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    Box(
+        modifier = modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(if (selected) liuli.brand else Color.Transparent)
+            .border(1.5.dp, if (selected) liuli.brand else liuli.onGlassSecondary, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) {
+            Icon(
+                imageVector = MiuixIcons.Ok,
+                contentDescription = "已选",
+                tint = liuli.onBrand,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DesktopMessageVisualContent(
+    store: AppStore,
+    message: Message,
+    visualMode: MessageVisualMode,
+    grouping: MessageBubbleGrouping,
+    senderHeader: BubbleSenderHeader?,
+    forwardCard: ForwardCardInfo?,
+    richCard: RichCardInfo?,
+    displayBody: String,
+    resolvedReplyTo: ReplyPreview?,
+    standaloneFace: StandaloneFaceContent?,
+    isHighlighted: Boolean,
+    isRecalled: Boolean,
+    selectionMode: Boolean,
+    selfUin: Long,
+    detectedAnimatedFlags: Map<Int, Boolean>,
+    isEffectiveSticker: (Int, MessageFile) -> Boolean,
+    effectiveRatio: (Int, MessageFile) -> Float?,
+    effectiveAnimated: (Int, MessageFile) -> Boolean,
+    onMediaDecoded: (Int, MessageFile, Int, Int, Boolean) -> Unit,
+    onToggleSelect: () -> Unit,
+    onJumpToMessage: (String) -> Unit,
+    onOpenImageAtIndex: (Int) -> Unit,
+    onOpenImageUrls: (List<String>, Int) -> Unit,
+    onOpenForward: (ForwardCardInfo) -> Unit,
+    onViewCardSource: () -> Unit,
+    onHandleActionUrl: (String) -> Unit,
+    onOpenUserProfile: (UserProfileTarget) -> Unit,
+    onClickSenderHeader: () -> Unit,
+    onAutoRenewImage: () -> Unit,
+    onAutoRenewReplyImage: () -> Unit,
+    onOpenVideoViewer: (DesktopVideoViewerTarget) -> Unit = {},
+    onRetryPending: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val chatColors = LocalChatColors.current
+    val bubbleShape = remember(message.isSelf, grouping) {
+        TelegramBubbleShape(
+            isSelf = message.isSelf,
+            isTopNear = grouping.isTopNear,
+            isBottomNear = grouping.isBottomNear,
+            hasTail = grouping.showTail,
+        )
+    }
+    val tailInsetStart = if (message.isSelf) 0.dp else TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp
+    val tailInsetEnd = if (message.isSelf) TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
+    val bubbleBg = if (message.isSelf) liuli.selfBubble else liuli.otherBubble
+    val effectiveBubbleBg = if (isRecalled) {
+        bubbleBg.copy(alpha = if (liuli.isDark) 0.78f else 0.86f)
+    } else {
+        bubbleBg
+    }
+    val bubbleFg = if (message.isSelf) liuli.onSelfBubble else liuli.onOtherBubble
+    val linkColor = if (message.isSelf) liuli.selfBubbleLink else liuli.otherBubbleLink
+    val recallBorderColor = chatColors.mentionAccent.copy(alpha = if (liuli.isDark) 0.78f else 0.72f)
+    val isSurfaceBubble = (!message.isSelf && store.prefsState.colorRoles.otherBubble == OtherBubbleChoice.SURFACE) ||
+        (message.isSelf && store.prefsState.colorRoles.selfBubble == SelfBubbleChoice.SURFACE) ||
+        store.prefsState.glassSettings.bubbleClear
+    val subtleHairlineColor = when {
+        isHighlighted || isRecalled -> null
+        isSurfaceBubble -> liuli.hairline
+        !liuli.isDark -> Color.Black.copy(alpha = 0.06f)
+        else -> null
+    }
+    val senderNameColorMode = store.prefsState.senderNameColorMode
+    val cacheRevision = store.cacheRevision
+    val bubbleSelectionColors = remember(message.isSelf, isSurfaceBubble, bubbleFg, liuli.brand) {
+        val accent = if (message.isSelf && !isSurfaceBubble) bubbleFg else liuli.brand
+        TextSelectionColors(
+            handleColor = accent,
+            backgroundColor = accent.copy(alpha = 0.30f),
+        )
+    }
+
+    when (visualMode) {
+        MessageVisualMode.FRAMELESS_STICKER -> {
+            Column(
+                modifier = Modifier.padding(start = tailInsetStart, end = tailInsetEnd),
+                horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
+            ) {
+                senderHeader?.let { header ->
+                    FramelessSenderHeader(
+                        header = header,
+                        senderNameColorMode = senderNameColorMode,
+                        onClickName = onClickSenderHeader,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                }
+                resolvedReplyTo?.let { reply ->
+                    StandaloneReplyCard(
+                        roomId = message.roomId,
+                        reply = reply,
+                        isSelf = message.isSelf,
+                        cacheRevision = cacheRevision,
+                        onAutoRenewReplyImage = onAutoRenewReplyImage,
+                        onClick = { if (selectionMode) onToggleSelect() else onJumpToMessage(reply.messageId) },
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier.then(
+                        when {
+                            isHighlighted -> Modifier
+                                .clip(HighlightStickerShape)
+                                .border(2.dp, liuli.brand, HighlightStickerShape)
+                                .padding(2.dp)
+                            isRecalled -> Modifier
+                                .dashedOutlineBorder(1.5.dp, recallBorderColor, HighlightStickerShape)
+                                .padding(4.dp)
+                            else -> Modifier
+                        },
+                    ),
+                ) {
+                    when (standaloneFace) {
+                        is StandaloneFaceContent.SuperEmoji -> {
+                            DesktopSuperEmojiView(
+                                faceId = standaloneFace.faceId,
+                                resultId = standaloneFace.resultId,
+                                label = standaloneFace.label,
+                                replayEnabled = !selectionMode,
+                                modifier = Modifier.size(132.dp),
+                            )
+                        }
+
+                        is StandaloneFaceContent.Faces -> {
+                            val faceSize = if (standaloneFace.faces.size == 1) 88.dp else 48.dp
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                standaloneFace.faces.forEach { face ->
+                                    if (face.id in QqFaceCatalog.availableAssetIds && loadBundledQqFaceBitmap(face.id) != null) {
+                                        BundledQqFace(
+                                            faceId = face.id,
+                                            contentDescription = face.label,
+                                            animated = true,
+                                            modifier = Modifier.size(faceSize),
+                                        )
+                                    } else {
+                                        Text(text = "[${face.label}]", fontSize = 18.sp, color = liuli.onGlass)
+                                    }
+                                }
+                            }
+                        }
+
+                        null -> {
+                            val maxStickerDim = if (message.files.size == 1) 148f else 112f
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                message.files.forEachIndexed { idx, file ->
+                                    DesktopChatStickerItem(
+                                        roomId = message.roomId,
+                                        messageId = message.id,
+                                        cacheRevision = cacheRevision,
+                                        file = file,
+                                        ratio = effectiveRatio(idx, file),
+                                        maxDimDp = maxStickerDim,
+                                        onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
+                                        onClick = { onOpenImageAtIndex(idx) },
+                                        onErrorRetry = onAutoRenewImage,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                TelegramTimestampPill(
+                    message = message,
+                    containerAlpha = 0.40f,
+                    onRetryPending = onRetryPending,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .padding(top = 3.dp),
+                )
+            }
+        }
+
+        MessageVisualMode.FRAMELESS_PHOTO -> {
+            Column(
+                modifier = Modifier.padding(start = tailInsetStart, end = tailInsetEnd),
+                horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
+            ) {
+                senderHeader?.let { header ->
+                    FramelessSenderHeader(
+                        header = header,
+                        senderNameColorMode = senderNameColorMode,
+                        onClickName = onClickSenderHeader,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                }
+                resolvedReplyTo?.let { reply ->
+                    StandaloneReplyCard(
+                        roomId = message.roomId,
+                        reply = reply,
+                        isSelf = message.isSelf,
+                        cacheRevision = cacheRevision,
+                        onAutoRenewReplyImage = onAutoRenewReplyImage,
+                        onClick = { if (selectionMode) onToggleSelect() else onJumpToMessage(reply.messageId) },
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+
+                val mediaShape = remember(message.isSelf, grouping) {
+                    telegramPhotoShape(
+                        isSelf = message.isSelf,
+                        isTopNear = grouping.isTopNear,
+                        isBottomNear = grouping.isBottomNear,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .then(
+                            if (!isHighlighted && isRecalled) {
+                                Modifier.dashedOutlineBorder(1.5.dp, recallBorderColor, mediaShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clip(mediaShape)
+                        .then(
+                            when {
+                                isHighlighted -> Modifier.border(2.dp, liuli.brand, mediaShape)
+                                !isRecalled -> Modifier.border(0.5.dp, liuli.hairline, mediaShape)
+                                else -> Modifier
+                            },
+                        ),
+                ) {
+                    if (message.files.size == 1) {
+                        val file = message.files[0]
+                        val ratio = effectiveRatio(0, file)
+                        val displaySize = remember(ratio) { MessageVisualClassifier.computePhotoDisplaySize(ratio) }
+                        DesktopChatPhotoTile(
+                            roomId = message.roomId,
+                            messageId = message.id,
+                            cacheRevision = cacheRevision,
+                            file = file,
+                            isLongImage = displaySize.isLongImage,
+                            isAnimated = effectiveAnimated(0, file),
+                            onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
+                            onClick = { onOpenImageAtIndex(0) },
+                            onErrorRetry = onAutoRenewImage,
+                            modifier = Modifier.size(displaySize.widthDp.dp, displaySize.heightDp.dp),
+                        )
+                    } else {
+                        TelegramPhotoAlbumGrid(
+                            roomId = message.roomId,
+                            messageId = message.id,
+                            files = message.files,
+                            cacheRevision = cacheRevision,
+                            animatedFlags = detectedAnimatedFlags,
+                            onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
+                            onClickFile = { idx, _ -> onOpenImageAtIndex(idx) },
+                            onErrorRetry = onAutoRenewImage,
+                        )
+                    }
+
+                    TelegramTimestampPill(
+                        message = message,
+                        containerAlpha = 0.50f,
+                        onRetryPending = onRetryPending,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 6.dp, bottom = 6.dp),
+                    )
+                }
+            }
+        }
+
+        MessageVisualMode.FRAMELESS_VIDEO -> {
+            Column(
+                modifier = Modifier.padding(start = tailInsetStart, end = tailInsetEnd),
+                horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
+            ) {
+                senderHeader?.let { header ->
+                    FramelessSenderHeader(
+                        header = header,
+                        senderNameColorMode = senderNameColorMode,
+                        onClickName = onClickSenderHeader,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                }
+                resolvedReplyTo?.let { reply ->
+                    StandaloneReplyCard(
+                        roomId = message.roomId,
+                        reply = reply,
+                        isSelf = message.isSelf,
+                        cacheRevision = cacheRevision,
+                        onAutoRenewReplyImage = onAutoRenewReplyImage,
+                        onClick = { if (selectionMode) onToggleSelect() else onJumpToMessage(reply.messageId) },
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+
+                val mediaShape = remember(message.isSelf, grouping) {
+                    telegramPhotoShape(
+                        isSelf = message.isSelf,
+                        isTopNear = grouping.isTopNear,
+                        isBottomNear = grouping.isBottomNear,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .then(
+                            if (!isHighlighted && isRecalled) {
+                                Modifier.dashedOutlineBorder(1.5.dp, recallBorderColor, mediaShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clip(mediaShape)
+                        .then(
+                            when {
+                                isHighlighted -> Modifier.border(2.dp, liuli.brand, mediaShape)
+                                !isRecalled -> Modifier.border(0.5.dp, liuli.hairline, mediaShape)
+                                else -> Modifier
+                            },
+                        ),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        message.files.forEach { file ->
+                            DesktopChatVideoTile(
+                                message = message,
+                                file = file,
+                                store = store,
+                                selectionMode = selectionMode,
+                                onToggleSelect = onToggleSelect,
+                                onOpenVideoViewer = onOpenVideoViewer,
+                            )
+                        }
+                    }
+
+                    TelegramTimestampPill(
+                        message = message,
+                        containerAlpha = 0.50f,
+                        onRetryPending = onRetryPending,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 6.dp, bottom = 6.dp),
+                    )
+                }
+            }
+        }
+
+        MessageVisualMode.MEDIA_WITH_CAPTION -> {
+            Box(
+                modifier = Modifier
+                    .then(
+                        if (isRecalled && !isHighlighted) {
+                            Modifier.dashedOutlineBorder(1.5.dp, recallBorderColor, bubbleShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clip(bubbleShape)
+                    .background(effectiveBubbleBg)
+                    .then(
+                        when {
+                            isHighlighted -> Modifier.border(1.5.dp, liuli.brand, bubbleShape)
+                            subtleHairlineColor != null -> Modifier.border(0.6.dp, subtleHairlineColor, bubbleShape)
+                            else -> Modifier
+                        },
+                    ),
+            ) {
+                Layout(
+                    modifier = Modifier.padding(start = tailInsetStart, end = tailInsetEnd),
+                    content = {
+                        Column {
+                            senderHeader?.let { header ->
+                                InlineBubbleSenderHeader(
+                                    header = header,
+                                    isDarkBubble = liuli.isDark,
+                                    senderNameColorMode = senderNameColorMode,
+                                    onClickName = onClickSenderHeader,
+                                    modifier = Modifier.padding(start = 11.dp, end = 11.dp, top = 7.dp, bottom = 5.dp),
+                                )
+                            }
+                            resolvedReplyTo?.let { reply ->
+                                Box(modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp)) {
+                                    BubbleReplyBlock(
+                                        roomId = message.roomId,
+                                        reply = reply,
+                                        bubbleFg = bubbleFg,
+                                        cacheRevision = cacheRevision,
+                                        onAutoRenewReplyImage = onAutoRenewReplyImage,
+                                        onClick = { if (selectionMode) onToggleSelect() else onJumpToMessage(reply.messageId) },
+                                    )
+                                }
+                            }
+
+                            val hasSticker = message.files.indices.any { idx -> isEffectiveSticker(idx, message.files[idx]) }
+                            if (hasSticker) {
+                                Column(
+                                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    message.files.forEachIndexed { idx, file ->
+                                        val isSticker = isEffectiveSticker(idx, file)
+                                        val ratio = effectiveRatio(idx, file)
+                                        if (isSticker) {
+                                            DesktopChatStickerItem(
+                                                roomId = message.roomId,
+                                                messageId = message.id,
+                                                cacheRevision = cacheRevision,
+                                                file = file,
+                                                ratio = ratio,
+                                                maxDimDp = 136f,
+                                                onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
+                                                onClick = { onOpenImageAtIndex(idx) },
+                                                onErrorRetry = onAutoRenewImage,
+                                            )
+                                        } else {
+                                            val displaySize = remember(ratio) {
+                                                MessageVisualClassifier.computePhotoDisplaySize(
+                                                    ratio,
+                                                    maxWidthDp = 240f,
+                                                    maxHeightDp = 260f,
+                                                )
+                                            }
+                                            DesktopChatPhotoTile(
+                                                roomId = message.roomId,
+                                                messageId = message.id,
+                                                cacheRevision = cacheRevision,
+                                                file = file,
+                                                isLongImage = displaySize.isLongImage,
+                                                isAnimated = effectiveAnimated(idx, file),
+                                                onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
+                                                onClick = { onOpenImageAtIndex(idx) },
+                                                onErrorRetry = onAutoRenewImage,
+                                                modifier = Modifier
+                                                    .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+                                                    .clip(InlinePhotoClipShape),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (message.files.size == 1) {
+                                val file = message.files[0]
+                                val ratio = effectiveRatio(0, file)
+                                val displaySize = remember(ratio) { MessageVisualClassifier.computePhotoDisplaySize(ratio) }
+                                DesktopChatPhotoTile(
+                                    roomId = message.roomId,
+                                    messageId = message.id,
+                                    cacheRevision = cacheRevision,
+                                    file = file,
+                                    isLongImage = displaySize.isLongImage,
+                                    isAnimated = effectiveAnimated(0, file),
+                                    onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
+                                    onClick = { onOpenImageAtIndex(0) },
+                                    onErrorRetry = onAutoRenewImage,
+                                    modifier = Modifier.size(displaySize.widthDp.dp, displaySize.heightDp.dp),
+                                )
+                            } else {
+                                TelegramPhotoAlbumGrid(
+                                    roomId = message.roomId,
+                                    messageId = message.id,
+                                    files = message.files,
+                                    cacheRevision = cacheRevision,
+                                    animatedFlags = detectedAnimatedFlags,
+                                    onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
+                                    onClickFile = { idx, _ -> onOpenImageAtIndex(idx) },
+                                    onErrorRetry = onAutoRenewImage,
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        ) {
+                            BubbleContentWithInlineTimestamp(
+                                hasAboveContent = false,
+                                textContent = { onTextLayout ->
+                                    DesktopRichMessageText(
+                                        displayBody = displayBody,
+                                        textColor = bubbleFg,
+                                        linkColor = linkColor,
+                                        selectionColors = bubbleSelectionColors,
+                                        selfUin = selfUin,
+                                        roomId = message.roomId,
+                                        selectionMode = selectionMode,
+                                        onToggleSelect = onToggleSelect,
+                                        onOpenLink = onHandleActionUrl,
+                                        onOpenUserProfile = onOpenUserProfile,
+                                        onTextLayout = onTextLayout,
+                                    )
+                                },
+                                timestampContent = {
+                                    BubbleTimestampRow(
+                                        message = message,
+                                        bubbleFg = bubbleFg,
+                                        onRetryPending = onRetryPending,
+                                    )
+                                },
+                            )
+                        }
+                    },
+                ) { measurables, constraints ->
+                    val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+                    val mediaPlaceable = measurables[0].measure(looseConstraints)
+                    val captionMinWidth = mediaPlaceable.width.coerceIn(0, constraints.maxWidth)
+                    val captionPlaceable = measurables[1].measure(
+                        constraints.copy(minWidth = captionMinWidth, minHeight = 0),
+                    )
+                    val totalWidth = maxOf(mediaPlaceable.width, captionPlaceable.width, constraints.minWidth)
+                        .coerceAtMost(constraints.maxWidth)
+                    val totalHeight = (mediaPlaceable.height + captionPlaceable.height)
+                        .coerceIn(constraints.minHeight, constraints.maxHeight)
+                    layout(totalWidth, totalHeight) {
+                        mediaPlaceable.placeRelative(0, 0)
+                        captionPlaceable.placeRelative(0, mediaPlaceable.height)
+                    }
+                }
+            }
+        }
+
+        MessageVisualMode.STANDARD_BUBBLE -> {
+            val isRedundantVideoCaption = message.files.any { it.isVideo } &&
+                OutgoingMediaPolicy.isRedundantVideoFileNameContent(displayBody, message.files)
+            val showTextBody = displayBody.isNotBlank() &&
+                !isRedundantVideoCaption &&
+                (richCard == null || !MessageFormatter.isRedundantCardContent(displayBody, richCard, message.code))
+            val indexedVisibleFiles = remember(message.files, richCard) {
+                val visible = MessageFormatter.filterRedundantCardFiles(message.files, richCard)
+                if (visible.size == message.files.size) {
+                    message.files.mapIndexed { idx, file -> idx to file }
+                } else {
+                    val visibleSet = visible.toSet()
+                    message.files.mapIndexedNotNull { idx, file ->
+                        if (file in visibleSet) idx to file else null
+                    }
+                }
+            }
+            val hasVisibleButtons = message.buttonRows.isNotEmpty() && !message.deleted
+            val useMarkdown = message.isMarkdown && store.prefsState.markdownEnabled
+            val useInlineTimestamp = showTextBody && !useMarkdown && !hasVisibleButtons
+            val isPureVoiceMessage = !showTextBody &&
+                indexedVisibleFiles.size == 1 &&
+                indexedVisibleFiles[0].second.isAudio &&
+                forwardCard == null &&
+                richCard == null &&
+                !hasVisibleButtons &&
+                !isRecalled
+            val hasAboveContent = senderHeader != null ||
+                resolvedReplyTo != null ||
+                indexedVisibleFiles.isNotEmpty() ||
+                forwardCard != null ||
+                richCard != null
+
+            val aboveContentBlock: @Composable () -> Unit = {
+                senderHeader?.let { header ->
+                    InlineBubbleSenderHeader(
+                        header = header,
+                        isDarkBubble = liuli.isDark,
+                        senderNameColorMode = senderNameColorMode,
+                        onClickName = onClickSenderHeader,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                }
+                resolvedReplyTo?.let { reply ->
+                    Box(modifier = Modifier.padding(bottom = 6.dp)) {
+                        BubbleReplyBlock(
+                            roomId = message.roomId,
+                            reply = reply,
+                            bubbleFg = bubbleFg,
+                            cacheRevision = cacheRevision,
+                            onAutoRenewReplyImage = onAutoRenewReplyImage,
+                            onClick = { if (selectionMode) onToggleSelect() else onJumpToMessage(reply.messageId) },
+                        )
+                    }
+                }
+
+                indexedVisibleFiles.forEachIndexed { visiblePos, (idx, file) ->
+                    val bottomGap = if (showTextBody || richCard != null || visiblePos < indexedVisibleFiles.lastIndex) 6.dp else 0.dp
+                    when {
+                        file.isImage -> {
+                            val isSticker = isEffectiveSticker(idx, file)
+                            val ratio = effectiveRatio(idx, file)
+                            if (isSticker) {
+                                DesktopChatStickerItem(
+                                    roomId = message.roomId,
+                                    messageId = message.id,
+                                    cacheRevision = cacheRevision,
+                                    file = file,
+                                    ratio = ratio,
+                                    maxDimDp = 136f,
+                                    onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
+                                    onClick = { onOpenImageAtIndex(idx) },
+                                    onErrorRetry = onAutoRenewImage,
+                                    modifier = Modifier.padding(bottom = bottomGap),
+                                )
+                            } else {
+                                val displaySize = remember(ratio) {
+                                    MessageVisualClassifier.computePhotoDisplaySize(
+                                        ratio,
+                                        maxWidthDp = 232f,
+                                        maxHeightDp = 280f,
+                                    )
+                                }
+                                DesktopChatPhotoTile(
+                                    roomId = message.roomId,
+                                    messageId = message.id,
+                                    cacheRevision = cacheRevision,
+                                    file = file,
+                                    isLongImage = displaySize.isLongImage,
+                                    isAnimated = effectiveAnimated(idx, file),
+                                    onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
+                                    onClick = { onOpenImageAtIndex(idx) },
+                                    onErrorRetry = onAutoRenewImage,
+                                    modifier = Modifier
+                                        .padding(bottom = bottomGap)
+                                        .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+                                        .clip(AttachmentCardShape),
+                                )
+                            }
+                        }
+
+                        file.isAudio -> {
+                            VoiceAudioBar(
+                                message = message,
+                                file = file,
+                                store = store,
+                                bubbleBg = effectiveBubbleBg,
+                                fgColor = bubbleFg,
+                                showInlineTimestamp = isPureVoiceMessage,
+                                onRetryPending = onRetryPending,
+                                modifier = Modifier.padding(bottom = bottomGap, top = 2.dp),
+                            )
+                        }
+
+                        file.isVideo -> {
+                            DesktopChatVideoTile(
+                                message = message,
+                                file = file,
+                                store = store,
+                                selectionMode = selectionMode,
+                                onToggleSelect = onToggleSelect,
+                                onOpenVideoViewer = onOpenVideoViewer,
+                                modifier = Modifier
+                                    .padding(bottom = bottomGap)
+                                    .clip(AttachmentCardShape),
+                            )
+                        }
+
+                        else -> {
+                            FileAttachmentCard(
+                                message = message,
+                                file = file,
+                                store = store,
+                                bubbleFg = bubbleFg,
+                                selectionMode = selectionMode,
+                                onToggleSelect = onToggleSelect,
+                                modifier = Modifier.padding(bottom = bottomGap),
+                            )
+                        }
+                    }
+                }
+
+                if (forwardCard != null) {
+                    ForwardMessageCard(
+                        card = forwardCard,
+                        fgColor = bubbleFg,
+                        accentColor = liuli.brand,
+                        onClick = { if (selectionMode) onToggleSelect() else onOpenForward(forwardCard) },
+                    )
+                } else if (richCard != null) {
+                    RichAppCard(
+                        card = richCard,
+                        fgColor = bubbleFg,
+                        accentColor = liuli.brand,
+                        cacheRevision = cacheRevision,
+                        onViewSource = { if (selectionMode) onToggleSelect() else onViewCardSource() },
+                        onClick = {
+                            if (selectionMode) {
+                                onToggleSelect()
+                            } else if (!richCard.jumpUrl.isNullOrBlank()) {
+                                onHandleActionUrl(richCard.jumpUrl)
+                            } else {
+                                onViewCardSource()
+                            }
+                        },
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .then(
+                        if (isRecalled && !isHighlighted) {
+                            Modifier.dashedOutlineBorder(1.5.dp, recallBorderColor, bubbleShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clip(bubbleShape)
+                    .background(effectiveBubbleBg)
+                    .then(
+                        when {
+                            isHighlighted -> Modifier.border(1.5.dp, liuli.brand, bubbleShape)
+                            subtleHairlineColor != null -> Modifier.border(0.6.dp, subtleHairlineColor, bubbleShape)
+                            else -> Modifier
+                        },
+                    )
+                    .padding(
+                        start = if (message.isSelf) 11.dp else 17.dp,
+                        end = if (message.isSelf) 17.dp else 11.dp,
+                        top = 7.dp,
+                        bottom = 7.dp,
+                    ),
+            ) {
+                if (useInlineTimestamp) {
+                    BubbleContentWithInlineTimestamp(
+                        hasAboveContent = hasAboveContent,
+                        aboveContent = aboveContentBlock,
+                        textContent = { onTextLayout ->
+                            DesktopRichMessageText(
+                                displayBody = displayBody,
+                                textColor = bubbleFg,
+                                linkColor = linkColor,
+                                selectionColors = bubbleSelectionColors,
+                                selfUin = selfUin,
+                                roomId = message.roomId,
+                                selectionMode = selectionMode,
+                                onToggleSelect = onToggleSelect,
+                                onOpenLink = onHandleActionUrl,
+                                onOpenUserProfile = onOpenUserProfile,
+                                onTextLayout = onTextLayout,
+                            )
+                        },
+                        timestampContent = {
+                            BubbleTimestampRow(
+                                message = message,
+                                bubbleFg = bubbleFg,
+                                onRetryPending = onRetryPending,
+                            )
+                        },
+                    )
+                } else {
+                    if (hasAboveContent) {
+                        aboveContentBlock()
+                    }
+
+                    if (showTextBody) {
+                        if (useMarkdown) {
+                            CompositionLocalProvider(LocalTextSelectionColors provides bubbleSelectionColors) {
+                                MarkdownMessageContent(
+                                    content = displayBody,
+                                    textColor = bubbleFg,
+                                    selectable = !selectionMode,
+                                    onLinkClick = { url -> if (selectionMode) onToggleSelect() else onHandleActionUrl(url) },
+                                    onImageClick = { url, _ ->
+                                        if (selectionMode) onToggleSelect() else onOpenImageUrls(listOf(url), 0)
+                                    },
+                                )
+                            }
+                        } else {
+                            DesktopRichMessageText(
+                                displayBody = displayBody,
+                                textColor = bubbleFg,
+                                linkColor = linkColor,
+                                selectionColors = bubbleSelectionColors,
+                                selfUin = selfUin,
+                                roomId = message.roomId,
+                                selectionMode = selectionMode,
+                                onToggleSelect = onToggleSelect,
+                                onOpenLink = onHandleActionUrl,
+                                onOpenUserProfile = onOpenUserProfile,
+                            )
+                        }
+                    }
+
+                    if (hasVisibleButtons) {
+                        BotButtonGrid(
+                            messageId = message.id,
+                            rows = message.buttonRows,
+                            fgColor = bubbleFg,
+                            accentColor = liuli.brand,
+                            selectionMode = selectionMode,
+                            onClickButton = { btn ->
+                                if (selectionMode) {
+                                    onToggleSelect()
+                                } else {
+                                    onHandleActionUrl(btn.url)
+                                }
+                            },
+                        )
+                    }
+
+                    if (!isPureVoiceMessage) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        BubbleTimestampRow(
+                            message = message,
+                            bubbleFg = bubbleFg,
+                            onRetryPending = onRetryPending,
+                            modifier = Modifier.align(Alignment.End),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopChatStickerItem(
+    roomId: Long,
+    messageId: String,
+    cacheRevision: Int,
+    file: MessageFile,
+    ratio: Float?,
+    maxDimDp: Float,
+    onDecoded: (width: Int, height: Int, isAnimated: Boolean) -> Unit,
+    onClick: () -> Unit,
+    onErrorRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cacheKey = remember(roomId, messageId, file.fid, file.order, file.url) {
+        MediaCacheKey.forMessageFile(roomId, messageId, file)
+    }
+    val displaySize = remember(ratio, maxDimDp) {
+        MessageVisualClassifier.computeStickerDisplaySize(ratio, maxDimDp = maxDimDp)
+    }
+    Box(
+        modifier = modifier
+            .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+            .clip(StickerClipShape)
+            .clickable(enabled = file.url.isNotBlank(), onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (file.url.isNotBlank()) {
+            CachedMediaImage(
+                cacheKey = cacheKey,
+                roomId = roomId,
+                messageId = messageId,
+                category = MediaCacheCategory.STICKERS,
+                url = file.url,
+                suggestedName = file.name,
+                mimeType = file.type,
+                contentScale = ContentScale.Fit,
+                animated = true,
+                refreshToken = cacheRevision.toLong(),
+                maxDimensionPx = 360,
+                spinnerSize = 30.dp,
+                onDecoded = onDecoded,
+                onError = onErrorRetry,
+                errorContent = { retry ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f))
+                            .clickable {
+                                retry()
+                                onErrorRetry()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MediaErrorPlaceholder(label = "刷新表情")
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                MediaErrorPlaceholder(label = "表情")
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopChatPhotoTile(
+    roomId: Long,
+    messageId: String,
+    cacheRevision: Int,
+    file: MessageFile,
+    isLongImage: Boolean,
+    isAnimated: Boolean,
+    contentScale: ContentScale = ContentScale.Fit,
+    spinnerSize: Dp = 42.dp,
+    onDecoded: (width: Int, height: Int, isAnimated: Boolean) -> Unit,
+    onClick: () -> Unit,
+    onErrorRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cacheKey = remember(roomId, messageId, file.fid, file.order, file.url) {
+        MediaCacheKey.forMessageFile(roomId, messageId, file)
+    }
+    Box(
+        modifier = modifier
+            .background(LocalLiuliPalette.current.acrylicBase.copy(alpha = 0.55f))
+            .clickable(enabled = file.url.isNotBlank(), onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (file.url.isNotBlank()) {
+            CachedMediaImage(
+                cacheKey = cacheKey,
+                roomId = roomId,
+                messageId = messageId,
+                category = MediaCacheCategory.PHOTOS,
+                url = file.url,
+                suggestedName = file.name,
+                mimeType = file.type,
+                contentScale = contentScale,
+                animated = true,
+                refreshToken = cacheRevision.toLong(),
+                maxDimensionPx = 960,
+                spinnerSize = spinnerSize,
+                onDecoded = onDecoded,
+                onError = onErrorRetry,
+                errorContent = { retry ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable {
+                                retry()
+                                onErrorRetry()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MediaErrorPlaceholder(label = "点击刷新图片")
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            val badgeText = when {
+                isLongImage && contentScale != ContentScale.Fit -> "长图"
+                isAnimated || file.type.equals("image/gif", ignoreCase = true) -> "GIF"
+                else -> null
+            }
+            if (badgeText != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.50f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = badgeText,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                    )
+                }
+            }
+        } else {
+            MediaErrorPlaceholder(label = file.name ?: "图片")
+        }
+    }
+}
+
+@Composable
+private fun TelegramPhotoAlbumGrid(
+    roomId: Long,
+    messageId: String,
+    files: List<MessageFile>,
+    cacheRevision: Int,
+    animatedFlags: Map<Int, Boolean>,
+    onDecoded: (index: Int, file: MessageFile, width: Int, height: Int, isAnimated: Boolean) -> Unit,
+    onClickFile: (index: Int, file: MessageFile) -> Unit,
+    onErrorRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.width(260.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (files.size == 2) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(160.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                files.forEachIndexed { idx, file ->
+                    DesktopChatPhotoTile(
+                        roomId = roomId,
+                        messageId = messageId,
+                        cacheRevision = cacheRevision,
+                        file = file,
+                        isLongImage = false,
+                        isAnimated = animatedFlags[idx] == true,
+                        contentScale = ContentScale.Crop,
+                        spinnerSize = 32.dp,
+                        onDecoded = { w, h, anim -> onDecoded(idx, file, w, h, anim) },
+                        onClick = { onClickFile(idx, file) },
+                        onErrorRetry = onErrorRetry,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                }
+            }
+        } else {
+            val hasFullTopRow = files.size % 2 == 1
+            var startIndex = 0
+            if (hasFullTopRow) {
+                val topFile = files[0]
+                DesktopChatPhotoTile(
+                    roomId = roomId,
+                    messageId = messageId,
+                    cacheRevision = cacheRevision,
+                    file = topFile,
+                    isLongImage = false,
+                    isAnimated = animatedFlags[0] == true,
+                    contentScale = ContentScale.Crop,
+                    spinnerSize = 36.dp,
+                    onDecoded = { w, h, anim -> onDecoded(0, topFile, w, h, anim) },
+                    onClick = { onClickFile(0, topFile) },
+                    onErrorRetry = onErrorRetry,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(148.dp),
+                )
+                startIndex = 1
+            }
+            var rowCursor = startIndex
+            while (rowCursor < files.size) {
+                val leftIdx = rowCursor
+                val rightIdx = rowCursor + 1
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(129.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val leftFile = files[leftIdx]
+                    DesktopChatPhotoTile(
+                        roomId = roomId,
+                        messageId = messageId,
+                        cacheRevision = cacheRevision,
+                        file = leftFile,
+                        isLongImage = false,
+                        isAnimated = animatedFlags[leftIdx] == true,
+                        contentScale = ContentScale.Crop,
+                        spinnerSize = 32.dp,
+                        onDecoded = { w, h, anim -> onDecoded(leftIdx, leftFile, w, h, anim) },
+                        onClick = { onClickFile(leftIdx, leftFile) },
+                        onErrorRetry = onErrorRetry,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                    if (rightIdx < files.size) {
+                        val rightFile = files[rightIdx]
+                        DesktopChatPhotoTile(
+                            roomId = roomId,
+                            messageId = messageId,
+                            cacheRevision = cacheRevision,
+                            file = rightFile,
+                            isLongImage = false,
+                            isAnimated = animatedFlags[rightIdx] == true,
+                            contentScale = ContentScale.Crop,
+                            spinnerSize = 32.dp,
+                            onDecoded = { w, h, anim -> onDecoded(rightIdx, rightFile, w, h, anim) },
+                            onClick = { onClickFile(rightIdx, rightFile) },
+                            onErrorRetry = onErrorRetry,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        )
+                    }
+                }
+                rowCursor += 2
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaErrorPlaceholder(label: String) {
+    val liuli = LocalLiuliPalette.current
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.padding(10.dp),
+    ) {
+        Icon(
+            imageVector = MiuixIcons.Image,
+            contentDescription = null,
+            tint = liuli.brand,
+            modifier = Modifier.size(28.dp),
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = liuli.onGlassSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DesktopRichMessageText(
+    displayBody: String,
+    textColor: Color,
+    linkColor: Color,
+    selectionColors: TextSelectionColors = LocalTextSelectionColors.current,
+    selfUin: Long,
+    roomId: Long,
+    selectionMode: Boolean,
+    onToggleSelect: () -> Unit,
+    onOpenLink: (String) -> Unit,
+    onOpenUserProfile: (UserProfileTarget) -> Unit,
+    onTextLayout: (TextLayoutResult) -> Unit = {},
+) {
+    val liuli = LocalLiuliPalette.current
+    val chatFontSizeSp = LocalChatFontSizeSp.current
+    val fontFamily = LocalLiuliFontFamily.current
+    val segments = remember(displayBody) { MessageFormatter.tokenizeRichText(displayBody) }
+    val currentOnMentionClick by rememberUpdatedState(onOpenUserProfile)
+    val (annotated, inlineContent) = remember(
+        segments,
+        textColor,
+        linkColor,
+        selfUin,
+        chatFontSizeSp,
+        selectionMode,
+        liuli.mentionAtMeBg,
+        liuli.mentionAtMeFg,
+        liuli.brand,
+    ) {
+        buildBubbleRichText(
+            segments = segments,
+            textColor = textColor,
+            linkColor = linkColor,
+            selfUin = selfUin,
+            mentionAtMeBg = liuli.mentionAtMeBg,
+            mentionAtMeFg = liuli.mentionAtMeFg,
+            brandColor = liuli.brand,
+            fontSizeSp = chatFontSizeSp,
+            onOpenLink = { url -> if (selectionMode) onToggleSelect() else onOpenLink(url) },
+            onClickMention = { uid, label ->
+                if (selectionMode) {
+                    onToggleSelect()
+                } else if (uid != null && uid > 0L) {
+                    currentOnMentionClick(
+                        UserProfileTarget(
+                            userId = uid,
+                            nameHint = label.removePrefix("@"),
+                            sourceGroupId = roomId.takeIf { it < 0L },
+                        ),
+                    )
+                }
+            },
+        )
+    }
+    val textStyle = TextStyle(
+        color = textColor,
+        fontSize = chatFontSizeSp.sp,
+        lineHeight = (chatFontSizeSp * 1.4f).sp,
+        fontFamily = fontFamily,
+    )
+    if (selectionMode) {
+        BasicText(
+            text = annotated,
+            inlineContent = inlineContent,
+            style = textStyle,
+            onTextLayout = onTextLayout,
+        )
+    } else {
+        CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+            SelectionContainer {
+                BasicText(
+                    text = annotated,
+                    inlineContent = inlineContent,
+                    style = textStyle,
+                    onTextLayout = onTextLayout,
+                )
+            }
+        }
+    }
+}
+
+private fun buildBubbleRichText(
+    segments: List<FormattedSegment>,
+    textColor: Color,
+    linkColor: Color,
+    selfUin: Long,
+    mentionAtMeBg: Color,
+    mentionAtMeFg: Color,
+    brandColor: Color,
+    fontSizeSp: Float,
+    onOpenLink: (String) -> Unit,
+    onClickMention: (Long?, String) -> Unit,
+): Pair<androidx.compose.ui.text.AnnotatedString, Map<String, InlineTextContent>> {
+    val inlineMap = HashMap<String, InlineTextContent>()
+    val faceSizeSp = (fontSizeSp * 1.4f).sp
+    val annotated = buildAnnotatedString {
+        segments.forEachIndexed { idx, seg ->
+            when (seg) {
+                is FormattedSegment.Plain -> append(seg.text)
+                is FormattedSegment.Mention -> {
+                    val isMe = seg.qq == 0L || (selfUin > 0L && seg.qq == selfUin)
+                    val style = if (isMe) {
+                        SpanStyle(
+                            color = mentionAtMeFg,
+                            background = mentionAtMeBg,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    } else {
+                        SpanStyle(
+                            color = brandColor,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    withLink(
+                        LinkAnnotation.Clickable(
+                            tag = "mention_$idx",
+                            styles = TextLinkStyles(style = style),
+                            linkInteractionListener = { onClickMention(seg.qq, seg.display) },
+                        ),
+                    ) {
+                        append(seg.display)
+                    }
+                }
+
+                is FormattedSegment.Link -> {
+                    withLink(
+                        LinkAnnotation.Clickable(
+                            tag = "url_$idx",
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = linkColor,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                            ),
+                            linkInteractionListener = { onOpenLink(seg.url) },
+                        ),
+                    ) {
+                        append(seg.url)
+                    }
+                }
+
+                is FormattedSegment.Face -> {
+                    if (seg.id in QqFaceCatalog.availableAssetIds && loadBundledQqFaceBitmap(seg.id) != null) {
+                        val key = "face_${seg.id}"
+                        if (!inlineMap.containsKey(key)) {
+                            inlineMap[key] = InlineTextContent(
+                                Placeholder(
+                                    width = faceSizeSp,
+                                    height = faceSizeSp,
+                                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
+                                ),
+                            ) {
+                                BundledQqFace(
+                                    faceId = seg.id,
+                                    contentDescription = seg.label,
+                                    animated = true,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                        appendInlineContent(key, "[${seg.label}]")
+                    } else {
+                        withStyle(SpanStyle(color = textColor.copy(alpha = 0.85f))) {
+                            append("[${seg.label}]")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return annotated to inlineMap
+}
+
+@Composable
+private fun InlineBubbleSenderHeader(
+    header: BubbleSenderHeader,
+    isDarkBubble: Boolean,
+    senderNameColorMode: SenderNameColorMode,
+    onClickName: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val nameColor = remember(header.senderId, isDarkBubble, senderNameColorMode, liuli.tertiary) {
+        when (senderNameColorMode) {
+            SenderNameColorMode.ANDROID_SEVEN_COLOR -> telegramSenderNameColor(header.senderId, isDarkBubble)
+            SenderNameColorMode.LIULI_TERTIARY -> liuli.tertiary
+        }
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier,
+    ) {
+        Text(
+            text = header.name,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = nameColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clickable(onClick = onClickName),
+        )
+        if (header.badge != null) {
+            Spacer(modifier = Modifier.width(5.dp))
+            SenderBadgePill(badge = header.badge, onDarkSurface = isDarkBubble)
+        }
+        if (header.isMarkdown) {
+            Spacer(modifier = Modifier.width(5.dp))
+            MarkdownBadgePill(
+                backgroundColor = if (isDarkBubble) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.07f),
+                textColor = if (isDarkBubble) Color.White.copy(alpha = 0.80f) else Color.Black.copy(alpha = 0.65f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FramelessSenderHeader(
+    header: BubbleSenderHeader,
+    senderNameColorMode: SenderNameColorMode,
+    onClickName: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val hasScrim = liuli.hasWallpaper
+    val senderNameColor = when (senderNameColorMode) {
+        SenderNameColorMode.ANDROID_SEVEN_COLOR -> if (hasScrim) Color.White.copy(alpha = 0.92f) else liuli.onGlassSecondary
+        SenderNameColorMode.LIULI_TERTIARY -> liuli.tertiary
+    }
+    val onDarkSurface = if (hasScrim) true else liuli.isDark
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.then(
+            if (hasScrim) {
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.36f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            } else {
+                Modifier
+            },
+        ),
+    ) {
+        if (header.badge != null) {
+            SenderBadgePill(badge = header.badge, onDarkSurface = onDarkSurface)
+            Spacer(modifier = Modifier.width(5.dp))
+        }
+        Text(
+            text = header.name,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = senderNameColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clickable(onClick = onClickName),
+        )
+        if (header.isMarkdown) {
+            Spacer(modifier = Modifier.width(5.dp))
+            MarkdownBadgePill(
+                backgroundColor = if (hasScrim) Color.White.copy(alpha = 0.16f) else liuli.onGlass.copy(alpha = 0.12f),
+                textColor = if (hasScrim) Color.White.copy(alpha = 0.90f) else liuli.onGlassSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SenderBadgePill(
+    badge: SenderBadge,
+    onDarkSurface: Boolean,
+) {
+    val liuli = LocalLiuliPalette.current
+    val (bgColor, fgColor) = when (badge.kind) {
+        SenderBadgeKind.OWNER -> if (onDarkSurface) {
+            Color(0xFFFFB74D).copy(alpha = 0.22f) to Color(0xFFFFCA7A)
+        } else {
+            Color(0xFFF5A623).copy(alpha = 0.18f) to Color(0xFFC67100)
+        }
+        SenderBadgeKind.ADMIN -> if (onDarkSurface) {
+            Color(0xFF4DD0C1).copy(alpha = 0.20f) to Color(0xFF70E0D3)
+        } else {
+            Color(0xFF1DB5A3).copy(alpha = 0.16f) to Color(0xFF0C8577)
+        }
+        SenderBadgeKind.TITLE -> if (onDarkSurface) {
+            Color(0xFFB78AFF).copy(alpha = 0.22f) to Color(0xFFD2B8FF)
+        } else {
+            Color(0xFF9C5BFF).copy(alpha = 0.15f) to Color(0xFF773AE0)
+        }
+        SenderBadgeKind.ANONYMOUS -> if (onDarkSurface == liuli.isDark) {
+            liuli.onGlassSecondary.copy(alpha = 0.14f) to liuli.onGlassSecondary
+        } else if (onDarkSurface) {
+            Color.White.copy(alpha = 0.16f) to Color.White.copy(alpha = 0.88f)
+        } else {
+            Color(0xFF1F242D).copy(alpha = 0.12f) to Color(0xFF1F242D).copy(alpha = 0.82f)
+        }
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(bgColor)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = badge.text,
+            fontSize = 10.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fgColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 104.dp),
+        )
+    }
+}
+
+@Composable
+private fun MarkdownBadgePill(
+    backgroundColor: Color,
+    textColor: Color,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(backgroundColor)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "Markdown",
+            fontSize = 10.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun StandaloneReplyCard(
+    roomId: Long,
+    reply: ReplyPreview,
+    isSelf: Boolean,
+    cacheRevision: Int,
+    onAutoRenewReplyImage: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val chatColors = LocalChatColors.current
+    val cardBg = if (isSelf) liuli.selfBubble.copy(alpha = 0.88f) else liuli.otherBubble.copy(alpha = 0.88f)
+    val fg = if (isSelf) liuli.onSelfBubble else liuli.onOtherBubble
+    val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+    Row(
+        modifier = modifier
+            .widthIn(min = 120.dp, max = 260.dp)
+            .clip(ReplyCardShape)
+            .background(cardBg)
+            .clickable(enabled = reply.messageId.isNotBlank(), onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(chatColors.replyBar),
+        )
+        if (displayInfo.hasThumbnail) {
+            Spacer(modifier = Modifier.width(8.dp))
+            DesktopReplyThumbnailBox(
+                roomId = roomId,
+                replyMessageId = reply.messageId,
+                displayInfo = displayInfo,
+                cacheRevision = cacheRevision,
+                tintColor = fg,
+                containerColor = fg.copy(alpha = 0.12f),
+                onAutoRenewReplyImage = onAutoRenewReplyImage,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = displayInfo.username,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = liuli.brand,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = displayInfo.text,
+                fontSize = 12.sp,
+                color = fg.copy(alpha = 0.82f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BubbleReplyBlock(
+    roomId: Long,
+    reply: ReplyPreview,
+    bubbleFg: Color,
+    cacheRevision: Int,
+    onAutoRenewReplyImage: () -> Unit,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val chatColors = LocalChatColors.current
+    val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+    Row(
+        modifier = Modifier
+            .clip(BubbleReplyShape)
+            .background(bubbleFg.copy(alpha = 0.08f))
+            .clickable(enabled = reply.messageId.isNotBlank(), onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(chatColors.replyBar),
+        )
+        if (displayInfo.hasThumbnail) {
+            Spacer(modifier = Modifier.width(8.dp))
+            DesktopReplyThumbnailBox(
+                roomId = roomId,
+                replyMessageId = reply.messageId,
+                displayInfo = displayInfo,
+                cacheRevision = cacheRevision,
+                tintColor = bubbleFg,
+                containerColor = bubbleFg.copy(alpha = 0.12f),
+                onAutoRenewReplyImage = onAutoRenewReplyImage,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = displayInfo.username,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = liuli.brand,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = displayInfo.text,
+                fontSize = 12.sp,
+                color = bubbleFg.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DesktopReplyThumbnailBox(
+    roomId: Long,
+    replyMessageId: String,
+    displayInfo: ReplyDisplayInfo,
+    cacheRevision: Int,
+    tintColor: Color,
+    containerColor: Color,
+    onAutoRenewReplyImage: () -> Unit = {},
+    size: Dp = 36.dp,
+) {
+    val liuli = LocalLiuliPalette.current
+    val primaryColor = liuli.brand
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(ReplyThumbShape)
+            .background(containerColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (displayInfo.mediaKind) {
+            ReplyMediaKind.IMAGE,
+            ReplyMediaKind.STICKER,
+            -> {
+                val file = displayInfo.thumbnailFile
+                if (file != null && file.url.isNotBlank()) {
+                    val cacheKey = remember(roomId, replyMessageId, file.fid, file.order, file.url) {
+                        MediaCacheKey.forMessageFile(roomId, replyMessageId, file)
+                    }
+                    CachedMediaImage(
+                        cacheKey = cacheKey,
+                        roomId = roomId,
+                        messageId = replyMessageId,
+                        category = MediaCacheKey.categoryForFile(file),
+                        url = file.url,
+                        suggestedName = file.name,
+                        mimeType = file.type,
+                        contentDescription = displayInfo.text,
+                        contentScale = if (displayInfo.isStickerThumbnail) ContentScale.Fit else ContentScale.Crop,
+                        animated = false,
+                        refreshToken = cacheRevision.toLong(),
+                        maxDimensionPx = 144,
+                        showLoadingSpinner = false,
+                        onError = onAutoRenewReplyImage,
+                        errorContent = { _ ->
+                            Icon(
+                                imageVector = MiuixIcons.Image,
+                                contentDescription = null,
+                                tint = tintColor.copy(alpha = 0.72f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = MiuixIcons.Image,
+                        contentDescription = null,
+                        tint = tintColor.copy(alpha = 0.72f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            ReplyMediaKind.FACE -> {
+                val faceId = remember(displayInfo.thumbnailUrl) {
+                    displayInfo.thumbnailUrl
+                        ?.substringAfterLast('/')
+                        ?.substringBefore('.')
+                        ?.toIntOrNull()
+                }
+                if (faceId != null && faceId in QqFaceCatalog.availableAssetIds && loadBundledQqFaceBitmap(faceId) != null) {
+                    BundledQqFace(
+                        faceId = faceId,
+                        contentDescription = displayInfo.text,
+                        animated = false,
+                        modifier = Modifier.fillMaxSize().padding(3.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = MiuixIcons.Image,
+                        contentDescription = null,
+                        tint = tintColor.copy(alpha = 0.72f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            ReplyMediaKind.CARD -> {
+                val thumbUrl = displayInfo.thumbnailUrl?.takeIf { it.isNotBlank() }
+                if (thumbUrl != null) {
+                    CachedMediaImage(
+                        cacheKey = MediaCacheKey.forUrl(thumbUrl),
+                        roomId = 0L,
+                        messageId = "",
+                        category = MediaCacheCategory.PHOTOS,
+                        url = thumbUrl,
+                        contentDescription = displayInfo.text,
+                        contentScale = ContentScale.Crop,
+                        animated = false,
+                        refreshToken = cacheRevision.toLong(),
+                        maxDimensionPx = 144,
+                        showLoadingSpinner = false,
+                        errorContent = { _ ->
+                            Icon(
+                                imageVector = MiuixIcons.Info,
+                                contentDescription = null,
+                                tint = primaryColor,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = MiuixIcons.Info,
+                        contentDescription = null,
+                        tint = primaryColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            ReplyMediaKind.VIDEO -> {
+                val mediaCache = LocalMediaCache.current
+                val videoFile = displayInfo.thumbnailFile
+                var poster by remember(roomId, replyMessageId, videoFile?.fid, videoFile?.url, cacheRevision) {
+                    mutableStateOf(
+                        videoFile?.let { vf ->
+                            DesktopVideoPosterManager.peekCachedPoster(mediaCache, roomId, replyMessageId, vf)
+                        },
+                    )
+                }
+                LaunchedEffect(roomId, replyMessageId, videoFile?.fid, videoFile?.url, cacheRevision) {
+                    if (videoFile == null || poster != null) return@LaunchedEffect
+                    poster = DesktopVideoPosterManager.loadOrExtractPoster(
+                        mediaCache = mediaCache,
+                        roomId = roomId,
+                        messageId = replyMessageId,
+                        file = videoFile,
+                    )
+                }
+                val posterBmp = poster?.bitmap
+                if (posterBmp != null) {
+                    Image(
+                        bitmap = posterBmp,
+                        contentDescription = displayInfo.text,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                val playTint = if (posterBmp != null) Color.White else tintColor.copy(alpha = 0.88f)
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(if (posterBmp != null) Color.Black.copy(alpha = 0.48f) else Color.Transparent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.size(14.dp)) {
+                        val left = this.size.width * 0.28f
+                        val right = this.size.width * 0.82f
+                        val top = this.size.height * 0.18f
+                        val bottom = this.size.height * 0.82f
+                        val path = Path().apply {
+                            moveTo(left, top)
+                            lineTo(right, this@Canvas.size.height * 0.5f)
+                            lineTo(left, bottom)
+                            close()
+                        }
+                        drawPath(path = path, color = playTint)
+                    }
+                }
+            }
+
+            ReplyMediaKind.AUDIO -> {
+                Canvas(modifier = Modifier.size(18.dp)) {
+                    val barWidth = this.size.width * 0.14f
+                    val gap = (this.size.width - barWidth * 4f) / 3f
+                    val heights = floatArrayOf(0.38f, 0.78f, 0.56f, 0.88f)
+                    val radius = CornerRadius(barWidth * 0.5f, barWidth * 0.5f)
+                    for (i in heights.indices) {
+                        val h = this.size.height * heights[i]
+                        val x = i * (barWidth + gap)
+                        val y = (this.size.height - h) * 0.5f
+                        drawRoundRect(
+                            color = primaryColor,
+                            topLeft = Offset(x, y),
+                            size = Size(barWidth, h),
+                            cornerRadius = radius,
+                        )
+                    }
+                }
+            }
+
+            ReplyMediaKind.FILE -> {
+                Icon(
+                    imageVector = MiuixIcons.File,
+                    contentDescription = null,
+                    tint = primaryColor,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            ReplyMediaKind.FORWARD -> {
+                Icon(
+                    imageVector = MiuixIcons.Messages,
+                    contentDescription = null,
+                    tint = primaryColor,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            ReplyMediaKind.NONE -> Unit
+        }
+    }
+}
+
+@Composable
+private fun TelegramTimestampPill(
+    message: Message,
+    containerAlpha: Float,
+    onRetryPending: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = containerAlpha))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (message.isSelf && message.sendStatus == SendStatus.SENDING) {
+            Text(
+                text = "发送中…",
+                fontSize = 10.sp,
+                color = Color.White.copy(alpha = 0.90f),
+            )
+        } else if (message.isSelf && message.sendStatus == SendStatus.FAILED) {
+            Text(
+                text = "! 重试",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFFFCDD2),
+                modifier = Modifier.clickable(onClick = onRetryPending),
+            )
+        }
+        Text(
+            text = message.timestamp,
+            fontSize = 10.sp,
+            color = Color.White.copy(alpha = 0.94f),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun BubbleTimestampRow(
+    message: Message,
+    bubbleFg: Color,
+    onRetryPending: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (message.isSelf && message.sendStatus == SendStatus.SENDING) {
+            Text(
+                text = "发送中…",
+                fontSize = 10.sp,
+                color = bubbleFg.copy(alpha = 0.65f),
+            )
+        } else if (message.isSelf && message.sendStatus == SendStatus.FAILED) {
+            Box(
+                modifier = Modifier
+                    .clip(FailedRetryShape)
+                    .background(Color(0xFFE53935).copy(alpha = 0.18f))
+                    .clickable(onClick = onRetryPending)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = "! 点击重试",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFFFFCDD2),
+                )
+            }
+        }
+        Text(
+            text = message.timestamp,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            color = bubbleFg.copy(alpha = 0.52f),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun VoiceAudioBar(
+    message: Message,
+    file: MessageFile,
+    store: AppStore,
+    bubbleBg: Color,
+    fgColor: Color,
+    showInlineTimestamp: Boolean,
+    onRetryPending: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val scope = rememberCoroutineScope()
+    val cacheKey = remember(message.roomId, message.id, file) {
+        MediaCacheKey.forMessageFile(message.roomId, message.id, file)
+    }
+    val metaRev = VoiceMetadataCache.revision
+    val cachedMeta = remember(cacheKey, file.url, metaRev) {
+        VoiceMetadataCache.get(cacheKey, file.url)
+    }
+
+    LaunchedEffect(cacheKey, file.url) {
+        val cleanUrl = file.url.trim()
+        if (cleanUrl.isBlank() || cleanUrl.equals("decoding", ignoreCase = true)) return@LaunchedEffect
+        val existing = VoiceMetadataCache.get(cacheKey, cleanUrl)
+        if (existing != null && existing.waveform.isNotEmpty() && existing.durationMs > 0L) {
+            return@LaunchedEffect
+        }
+        val sizeLimitOk = file.size == null || file.size <= 3L * 1024L * 1024L
+        if (!sizeLimitOk) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            val localFile = store.ensureVoiceFileCached(message.roomId, message.id, file)
+            if (localFile != null && localFile.exists()) {
+                DesktopAudioDecoder.analyzeFile(cacheKey, cleanUrl, localFile)
+            }
+        }
+    }
+
+    val isCurrent = !DesktopVoicePlaybackController.isPreviewMode &&
+        DesktopVoicePlaybackController.activeMessageId == message.id
+    val isPreparing = DesktopVoicePlaybackController.preparingMessageId == message.id
+    val isPlaying = isCurrent && DesktopVoicePlaybackController.isPlaying
+    val isPaused = isCurrent && DesktopVoicePlaybackController.isPaused
+
+    TelegramVoiceMessageContent(
+        message = message,
+        file = file,
+        waveform = cachedMeta?.waveform ?: file.waveform,
+        durationMs = cachedMeta?.durationMs ?: 0L,
+        isPreparing = isPreparing,
+        isPlaying = isPlaying,
+        isPaused = isPaused,
+        progress = if (isCurrent) DesktopVoicePlaybackController.progress else 0f,
+        currentPositionMs = if (isCurrent) DesktopVoicePlaybackController.currentPositionMs else 0L,
+        isPlayed = store.isVoicePlayed(message.id),
+        bubbleBg = bubbleBg,
+        fgColor = fgColor,
+        accentColor = liuli.brand,
+        downloadProgress = store.fileDownloadProgress[cacheKey],
+        showInlineTimestamp = showInlineTimestamp,
+        inlineTimestampContent = if (showInlineTimestamp) {
+            {
+                BubbleTimestampRow(
+                    message = message,
+                    bubbleFg = fgColor,
+                    onRetryPending = onRetryPending,
+                )
+            }
+        } else {
+            null
+        },
+        onTogglePlay = {
+            DesktopVoicePlaybackController.togglePlay(
+                roomId = message.roomId,
+                message = message,
+                file = file,
+                store = store,
+                scope = scope,
+            )
+        },
+        onSeek = { frac ->
+            DesktopVoicePlaybackController.seekTo(
+                roomId = message.roomId,
+                message = message,
+                file = file,
+                fraction = frac,
+                store = store,
+                scope = scope,
+            )
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun DesktopChatVideoTile(
+    message: Message,
+    file: MessageFile,
+    store: AppStore,
+    selectionMode: Boolean,
+    onToggleSelect: () -> Unit,
+    onOpenVideoViewer: (DesktopVideoViewerTarget) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scope = rememberCoroutineScope()
+    val mediaCache = LocalMediaCache.current
+    val cacheRevision = store.cacheRevision
+    val cacheKey = remember(message.roomId, message.id, file.fid, file.order, file.url) {
+        MediaCacheKey.forMessageFile(message.roomId, message.id, file)
+    }
+
+    var poster by remember(cacheKey, cacheRevision) {
+        mutableStateOf(DesktopVideoPosterManager.peekCachedPoster(mediaCache, message.roomId, message.id, file))
+    }
+
+    LaunchedEffect(cacheKey, cacheRevision) {
+        if (poster == null) {
+            poster = DesktopVideoPosterManager.loadOrExtractPoster(
+                mediaCache = mediaCache,
+                roomId = message.roomId,
+                messageId = message.id,
+                file = file,
+                resolveUrl = { store.resolveVideoPlaybackUrl(message.roomId, message.id, file) },
+            )
+        }
+    }
+
+    val cachedMeta = remember(cacheKey, file.url, poster) {
+        MediaVisualMetaCache.get(cacheKey, file.url)
+    }
+    val w = file.width?.takeIf { it > 0 } ?: poster?.width?.takeIf { it > 0 } ?: cachedMeta?.width
+    val h = file.height?.takeIf { it > 0 } ?: poster?.height?.takeIf { it > 0 } ?: cachedMeta?.height
+    val aspectRatio = if (w != null && h != null && h > 0) w.toFloat() / h.toFloat() else null
+    val displaySize = remember(aspectRatio) {
+        MessageVisualClassifier.computeVideoDisplaySize(aspectRatio)
+    }
+
+    val pendingProg = store.pendingVideoProgress[message.id]
+    val dlProgress = store.fileDownloadProgress[cacheKey]
+    var localResolving by remember(cacheKey) { mutableStateOf(false) }
+
+    val durationMs = poster?.durationMs?.takeIf { it > 0L }
+        ?: cachedMeta?.durationMs?.takeIf { it > 0L }
+        ?: ((file.durationSec ?: 0) * 1000L)
+    val badgeParts = buildList {
+        if (pendingProg != null) {
+            val pct = pendingProg.progress?.let { " ${(it * 100).roundToInt()}%" }.orEmpty()
+            add("${pendingProg.stageLabel}$pct")
+        } else if (dlProgress != null) {
+            add("下载中 ${(dlProgress * 100).roundToInt()}%")
+        } else if (localResolving) {
+            add("打开中…")
+        } else {
+            if (durationMs > 0L) add(OutgoingMediaPolicy.formatDurationClock(durationMs))
+            file.size?.takeIf { it > 0L }?.let { add(formatMediaBytes(it)) }
+            if (isEmpty()) add("视频")
+        }
+    }
+
+    val isBusy = pendingProg != null || dlProgress != null || localResolving
+    val busyProgress = pendingProg?.progress ?: dlProgress
+
+    Box(
+        modifier = modifier
+            .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF1A2230), Color(0xFF10151F)),
+                ),
+            )
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(enabled = selectionMode || pendingProg == null) {
+                if (selectionMode) {
+                    onToggleSelect()
+                } else if (store.prefsState.videoPlaybackMode == VideoPlaybackMode.EXTERNAL) {
+                    if (!localResolving) {
+                        localResolving = true
+                        scope.launch {
+                            try {
+                                store.resolveAndCacheVideoFile(message.roomId, message.id, file)
+                                    .onSuccess { localFile ->
+                                        if (!DesktopPlatform.openFileWithSystem(localFile)) {
+                                            DesktopPlatform.openDirectoryInFileManager(localFile)
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        store.emitLocalToast(err.message ?: "无法打开视频")
+                                    }
+                            } finally {
+                                localResolving = false
+                            }
+                        }
+                    }
+                } else {
+                    onOpenVideoViewer(DesktopVideoViewerTarget(message.roomId, message.id, file))
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val posterBmp = poster?.bitmap
+        if (posterBmp != null) {
+            Image(
+                bitmap = posterBmp,
+                contentDescription = file.name ?: "视频",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // Top-left duration/size/stage pill (matches Telegram style)
+        Text(
+            text = badgeParts.joinToString(" · "),
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(7.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.Black.copy(alpha = 0.56f))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+
+        // Centered play button or progress spinner
+        if (isBusy) {
+            TelegramMediaLoadingSpinner(
+                progress = busyProgress,
+                size = 46.dp,
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.54f))
+                    .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                VideoVectorPlayIcon(
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileAttachmentCard(
+    message: Message,
+    file: MessageFile,
+    store: AppStore,
+    bubbleFg: Color,
+    selectionMode: Boolean,
+    onToggleSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val cacheKey = remember(message.roomId, message.id, file.fid, file.order, file.url) {
+        MediaCacheKey.forMessageFile(message.roomId, message.id, file)
+    }
+    val dlProgress = store.fileDownloadProgress[cacheKey]
+    val cached = remember(cacheKey, file.url, store.cacheRevision, dlProgress == null) {
+        val mgr = store.mediaCache
+        mgr != null && (
+            mgr.getCachedFile(cacheKey, touchAccess = false) != null ||
+                (file.url.isNotBlank() && mgr.getCachedFileByUrl(file.url, touchAccess = false) != null)
+            )
+    }
+    val subText = when {
+        dlProgress != null -> "下载中 ${(dlProgress * 100).roundToInt()}%"
+        cached -> listOfNotNull(file.size?.takeIf { it > 0L }?.let(::formatMediaBytes), "已缓存").joinToString(" · ")
+        else -> listOfNotNull(file.size?.takeIf { it > 0L }?.let(::formatMediaBytes), "点击下载").joinToString(" · ")
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(AttachmentCardShape)
+            .background(bubbleFg.copy(alpha = 0.08f))
+            .clickable {
+                if (selectionMode) {
+                    onToggleSelect()
+                } else {
+                    store.downloadAndOpenFile(message.roomId, message.id, file) { localFile, _ ->
+                        if (!DesktopPlatform.openFileWithSystem(localFile)) {
+                            DesktopPlatform.openDirectoryInFileManager(localFile)
+                        }
+                    }
+                }
+            }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = MiuixIcons.File,
+            contentDescription = null,
+            tint = liuli.brand,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = file.name?.takeIf { it.isNotBlank() } ?: "未知文件",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = bubbleFg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subText,
+                fontSize = 11.sp,
+                color = bubbleFg.copy(alpha = 0.68f),
+            )
+        }
+    }
+}
+
+private fun formatMediaBytes(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+    else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+}
+
+@Composable
+private fun ForwardMessageCard(
+    card: ForwardCardInfo,
+    fgColor: Color,
+    accentColor: Color,
+    onClick: () -> Unit,
+) {
+    val previewLines = remember(card.previewLines) {
+        card.previewLines.map { MessageFormatter.toPlainPreviewText(it) }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 4.dp)
+            .clip(AttachmentCardShape)
+            .background(fgColor.copy(alpha = 0.08f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = card.title.ifBlank { "合并转发记录" },
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fgColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (previewLines.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            previewLines.forEach { plainLine ->
+                Text(
+                    text = plainLine,
+                    fontSize = 12.sp,
+                    color = fgColor.copy(alpha = 0.76f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(fgColor.copy(alpha = 0.16f)),
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = card.footer.ifBlank { "点击查看详情" },
+            fontSize = 11.sp,
+            color = accentColor,
+        )
+    }
+}
+
+@Composable
+private fun RichAppCard(
+    card: RichCardInfo,
+    fgColor: Color,
+    accentColor: Color,
+    cacheRevision: Int,
+    onViewSource: () -> Unit,
+    onClick: () -> Unit,
+) {
+    var thumbFailed by remember(card.previewUrl, cacheRevision) { mutableStateOf(false) }
+    var iconFailed by remember(card.iconUrl, cacheRevision) { mutableStateOf(false) }
+    val hostHint = remember(card.jumpUrl) {
+        card.jumpUrl?.let { raw ->
+            runCatching { URI(raw).host?.removePrefix("www.")?.takeIf { it.isNotBlank() } }.getOrNull()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(min = 210.dp)
+            .padding(bottom = 4.dp)
+            .clip(AttachmentCardShape)
+            .background(fgColor.copy(alpha = 0.08f))
+            .border(0.5.dp, fgColor.copy(alpha = 0.10f), AttachmentCardShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!card.iconUrl.isNullOrBlank() && !iconFailed) {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CardIconShape),
+                ) {
+                    CachedMediaImage(
+                        cacheKey = MediaCacheKey.forUrl(card.iconUrl),
+                        roomId = 0L,
+                        messageId = "",
+                        category = MediaCacheCategory.PHOTOS,
+                        url = card.iconUrl,
+                        contentScale = ContentScale.Crop,
+                        animated = false,
+                        refreshToken = cacheRevision.toLong(),
+                        maxDimensionPx = 64,
+                        showLoadingSpinner = false,
+                        onError = { iconFailed = true },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(
+                text = card.sourceTag ?: card.appLabel,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (!card.jumpUrl.isNullOrBlank()) "打开 ↗" else "详情",
+                fontSize = 11.sp,
+                color = fgColor.copy(alpha = 0.6f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable {
+                        if (!card.jumpUrl.isNullOrBlank()) onClick() else onViewSource()
+                    }
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(fgColor.copy(alpha = 0.08f)),
+        )
+        Spacer(modifier = Modifier.height(7.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = card.title.ifBlank { "分享卡片" },
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fgColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (card.desc.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = card.desc,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = fgColor.copy(alpha = 0.76f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!hostHint.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = hostHint,
+                        fontSize = 11.sp,
+                        color = fgColor.copy(alpha = 0.52f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (!card.previewUrl.isNullOrBlank() && !thumbFailed) {
+                Spacer(modifier = Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(CardThumbShape)
+                        .background(fgColor.copy(alpha = 0.08f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CachedMediaImage(
+                        cacheKey = MediaCacheKey.forUrl(card.previewUrl),
+                        roomId = 0L,
+                        messageId = "",
+                        category = MediaCacheCategory.PHOTOS,
+                        url = card.previewUrl,
+                        contentDescription = card.title,
+                        contentScale = ContentScale.Crop,
+                        animated = false,
+                        refreshToken = cacheRevision.toLong(),
+                        maxDimensionPx = 240,
+                        spinnerSize = 24.dp,
+                        onError = { thumbFailed = true },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotButtonGrid(
+    messageId: String,
+    rows: List<List<MessageButton>>,
+    fgColor: Color,
+    accentColor: Color,
+    selectionMode: Boolean,
+    onClickButton: (MessageButton) -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val visitedKeys = remember(messageId) { mutableStateMapOf<String, Boolean>() }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        rows.forEachIndexed { rIdx, row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                row.forEachIndexed { bIdx, button ->
+                    val key = "$rIdx:$bIdx"
+                    val isVisited = visitedKeys[key] == true
+                    val label = if (isVisited && !button.visitedLabel.isNullOrBlank()) {
+                        button.visitedLabel
+                    } else {
+                        button.label
+                    }
+                    val isExternal = MessageFormatter.isExternalHttpUrl(button.url)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(BotButtonShape)
+                            .background(accentColor.copy(alpha = 0.14f))
+                            .border(
+                                width = 0.75.dp,
+                                color = accentColor.copy(alpha = 0.34f),
+                                shape = BotButtonShape,
+                            )
+                            .clickable(enabled = button.url.isNotBlank()) {
+                                if (!selectionMode) {
+                                    visitedKeys[key] = true
+                                }
+                                onClickButton(button)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (isExternal) "$label ↗" else label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (fgColor == liuli.onBrand) fgColor else accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReactionBar(
+    reactions: List<MessageReaction>,
+    onToggle: (MessageReaction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        reactions.forEach { reaction ->
+            val bg = if (reaction.isClicked) {
+                liuli.brand.copy(alpha = 0.24f)
+            } else {
+                liuli.acrylicElevated.copy(alpha = 0.72f)
+            }
+            val border = if (reaction.isClicked) liuli.brand else liuli.hairline
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(bg)
+                    .border(1.dp, border, CircleShape)
+                    .clickable { onToggle(reaction) }
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val faceId = if (reaction.type == 1) reaction.id.trim().toIntOrNull() else null
+                if (faceId != null && faceId in QqFaceCatalog.availableAssetIds && loadBundledQqFaceBitmap(faceId) != null) {
+                    BundledQqFace(
+                        faceId = faceId,
+                        contentDescription = QqFaceCatalog.reactionContentDescription(
+                            reaction.id,
+                            reaction.type,
+                            reaction.emoji,
+                        ),
+                        animated = true,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = reaction.count.toString(),
+                        fontSize = 12.sp,
+                        color = if (reaction.isClicked) liuli.brand else liuli.onGlassSecondary,
+                    )
+                } else {
+                    Text(
+                        text = "${reaction.emoji} ${reaction.count}",
+                        fontSize = 12.sp,
+                        color = if (reaction.isClicked) liuli.brand else liuli.onGlassSecondary,
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.components
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.data.MediaCacheCategory
+import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.model.buildQqAvatarUrl
+import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.MaterialSchemes
+import im.yunluo7.hikaria.ui.theme.PaletteSeeds
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+
+private val avatarPaletteCache = ConcurrentHashMap<Int, Pair<Color, Color>>()
+
+private fun cachedAvatarPalette(id: Long, isDark: Boolean): Pair<Color, Color> {
+    val presetIdx = abs((id % PaletteSeeds.presets.size).toInt())
+    val cacheKey = (presetIdx shl 1) or (if (isDark) 1 else 0)
+    return avatarPaletteCache.getOrPut(cacheKey) {
+        val seed = PaletteSeeds.presets[presetIdx]
+        val scheme = MaterialSchemes.tonalSpot(seed, isDark)
+        Color(scheme.primaryContainer) to Color(scheme.onPrimaryContainer)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ChatAvatar(
+    id: Long,
+    name: String,
+    isGroup: Boolean,
+    size: Dp = 44.dp,
+    online: Boolean? = null,
+    avatarUrl: String? = buildQqAvatarUrl(id),
+    onClick: (() -> Unit)? = null,
+    onDoubleClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val chatColors = LocalChatColors.current
+    val (bgColor, fgColor) = cachedAvatarPalette(id, chatColors.isDark)
+    val initial = remember(name) { name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?" }
+    val avatarVersion = AvatarRefreshState.versionFor(id)
+    val cleanUrl = avatarUrl?.trim().orEmpty()
+    val cacheKey = remember(id, cleanUrl) {
+        if (cleanUrl.isNotEmpty()) MediaCacheKey.forAvatar(id, cleanUrl) else ""
+    }
+
+    val clickModifier = when {
+        onDoubleClick != null -> Modifier.combinedClickable(
+            onClick = { onClick?.invoke() },
+            onDoubleClick = onDoubleClick,
+        )
+        onClick != null -> Modifier.clickable(onClick = onClick)
+        else -> Modifier
+    }
+
+    Box(
+        modifier = modifier.size(size),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(bgColor)
+                .then(clickModifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = initial,
+                fontSize = (size.value * 0.42f).sp,
+                fontWeight = FontWeight.SemiBold,
+                color = fgColor,
+                maxLines = 1,
+            )
+            if (cleanUrl.isNotEmpty()) {
+                CachedMediaImage(
+                    cacheKey = cacheKey,
+                    roomId = 0L,
+                    messageId = "",
+                    category = MediaCacheCategory.AVATARS,
+                    url = cleanUrl,
+                    mimeType = "image/jpeg",
+                    contentDescription = name,
+                    contentScale = ContentScale.Crop,
+                    animated = false,
+                    refreshToken = avatarVersion,
+                    maxDimensionPx = 192,
+                    showLoadingSpinner = false,
+                    modifier = Modifier.fillMaxSize(),
+                    placeholder = {},
+                )
+            }
+        }
+        if (online != null && !isGroup) {
+            val dotColor = if (online) chatColors.onlineGreen else chatColors.offlineGray
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 1.dp, y = 1.dp)
+                    .size(11.dp)
+                    .clip(CircleShape)
+                    .background(MiuixTheme.colorScheme.background)
+                    .border(2.dp, MiuixTheme.colorScheme.background, CircleShape)
+                    .background(dotColor, CircleShape),
+            )
+        }
+    }
+}

@@ -1,0 +1,265 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria
+
+import im.yunluo7.hikaria.data.AppPreferencesState
+import im.yunluo7.hikaria.data.DesktopPreferences
+import im.yunluo7.hikaria.data.LocalCacheStore
+import im.yunluo7.hikaria.data.MediaCacheCategory
+import im.yunluo7.hikaria.data.MediaCacheEntry
+import im.yunluo7.hikaria.data.MediaCacheManager
+import im.yunluo7.hikaria.data.VideoPlaybackMode
+import im.yunluo7.hikaria.model.BridgeConfig
+import im.yunluo7.hikaria.model.LastMessage
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.platform.DesktopPaths
+import im.yunluo7.hikaria.ui.theme.ThemeMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class DesktopStorageTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun desktopPathsResolvesXdgAndSubdirectories() {
+        val paths = DesktopPaths.default(
+            osName = "Linux",
+            userHome = "/home/tester",
+            env = mapOf(
+                "XDG_CONFIG_HOME" to "/tmp/xdg-cfg",
+                "XDG_DATA_HOME" to "/tmp/xdg-data",
+                "XDG_CACHE_HOME" to "/tmp/xdg-cache",
+            ),
+        )
+        assertEquals(File("/tmp/xdg-cfg/hikaria-desktop/preferences.json"), paths.prefsFile)
+        assertEquals(File("/tmp/xdg-data/hikaria-desktop/hikaria_cache.db"), paths.cacheDbFile)
+        assertEquals(File("/tmp/xdg-cache/hikaria-desktop/media_cache"), paths.mediaCacheDir)
+        assertEquals(File("/tmp/xdg-data/hikaria-desktop/wallpapers"), paths.wallpapersDir)
+        assertEquals(File("/tmp/xdg-data/hikaria-desktop/local_stickers"), paths.stickersDir)
+    }
+
+    @Test
+    fun desktopPreferencesRoundTripsClampsAndFallsBackOnCorruptJson() {
+        val prefsFile = File(tempFolder.root, "cfg/preferences.json")
+        val prefs = DesktopPreferences(prefsFile)
+
+        // Missing file returns defaults
+        val initial = prefs.load()
+        assertEquals(1.0f, initial.uiScale, 0.001f)
+        assertTrue(initial.followSystemUiScale)
+        assertTrue(initial.enterToSend)
+        assertTrue(initial.closeToTray)
+        assertEquals(VideoPlaybackMode.INTERNAL, initial.videoPlaybackMode)
+
+        // Out-of-range values are clamped on save & load
+        prefs.save(
+            AppPreferencesState(
+                themeMode = ThemeMode.DARK,
+                bridgeConfig = BridgeConfig(
+                    serverUrl = "https://bridge.example.com",
+                    privateKey = "a".repeat(64),
+                ),
+                uiScale = 3.5f,
+                followSystemUiScale = false,
+                chatFontSizeSp = 40f,
+                enterToSend = false,
+                closeToTray = false,
+                videoPlaybackMode = VideoPlaybackMode.EXTERNAL,
+            ),
+        )
+        val loaded = prefs.load()
+        assertEquals(ThemeMode.DARK, loaded.themeMode)
+        assertEquals("https://bridge.example.com", loaded.bridgeConfig.serverUrl)
+        assertEquals("a".repeat(64), loaded.bridgeConfig.privateKey)
+        assertEquals(2.0f, loaded.uiScale, 0.001f)
+        assertFalse(loaded.followSystemUiScale)
+        assertEquals(22f, loaded.chatFontSizeSp, 0.001f)
+        assertEquals(false, loaded.enterToSend)
+        assertEquals(false, loaded.closeToTray)
+        assertEquals(VideoPlaybackMode.EXTERNAL, loaded.videoPlaybackMode)
+
+        // Legacy JSON without follow_system_ui_scale infers default vs custom scale
+        prefsFile.writeText("""{"ui_scale": 1.0}""")
+        val legacyDefault = prefs.load()
+        assertTrue(legacyDefault.followSystemUiScale)
+
+        prefsFile.writeText("""{"ui_scale": 1.75}""")
+        val legacyCustom = prefs.load()
+        assertFalse(legacyCustom.followSystemUiScale)
+        assertEquals(1.75f, legacyCustom.uiScale, 0.001f)
+
+        // Corrupt JSON falls back safely
+        prefsFile.writeText("{not-valid-json")
+        val recovered = prefs.load()
+        assertEquals(ThemeMode.SYSTEM, recovered.themeMode)
+        assertEquals(1.0f, recovered.uiScale, 0.001f)
+        assertTrue(recovered.followSystemUiScale)
+        assertEquals(VideoPlaybackMode.INTERNAL, recovered.videoPlaybackMode)
+    }
+
+    @Test
+    fun localCacheStorePersistsRoomsMessagesSearchAndMediaIndex() {
+        val dbFile = File(tempFolder.root, "data/hikaria_cache.db")
+        val store = LocalCacheStore(dbFile)
+        try {
+            val room = Room(
+                roomId = -10001L,
+                roomName = "测试交流群",
+                unreadCount = 2,
+                utime = 2000L,
+                lastMessage = LastMessage("hello", "12:00", "Alice", 101L),
+            )
+            store.saveRooms(listOf(room))
+
+            val msgs = (1..5).map { idx ->
+                Message(
+                    id = "m-$idx",
+                    roomId = -10001L,
+                    senderId = 100L + idx,
+                    username = "User$idx",
+                    content = if (idx == 3) "keyword 琉光测试" else "message $idx",
+                    timestamp = "12:0$idx",
+                    time = idx * 1000L,
+                )
+            }
+            store.upsertRoomMessages(-10001L, msgs)
+
+            val recent = store.loadRecentMessages(-10001L, limit = 3)
+            assertEquals(listOf("m-3", "m-4", "m-5"), recent.map { it.id })
+
+            val before = store.loadMessagesBefore(-10001L, beforeTime = 4000L, beforeId = "m-4", limit = 10)
+            assertEquals(listOf("m-1", "m-2", "m-3"), before.map { it.id })
+
+            val after = store.loadMessagesAfter(-10001L, afterTime = 2000L, afterId = "m-2", limit = 10)
+            assertEquals(listOf("m-3", "m-4", "m-5"), after.map { it.id })
+
+            val around = store.loadMessagesAround(-10001L, "m-3", before = 1, after = 1)
+            assertEquals(listOf("m-2", "m-3", "m-4"), around.map { it.id })
+
+            val found = store.searchMessagesLocal(-10001L, "琉光")
+            assertEquals(listOf("m-3"), found.map { it.id })
+
+            val media = MediaCacheEntry(
+                cacheKey = "k-1",
+                roomId = -10001L,
+                messageId = "m-1",
+                category = MediaCacheCategory.PHOTOS,
+                localPath = "photos/a.jpg",
+                fileName = "a.jpg",
+                mimeType = "image/jpeg",
+                sourceUrl = "https://example.com/a.jpg",
+                sizeBytes = 1024L,
+                createdAt = 1000L,
+                lastAccessedAt = 1000L,
+            )
+            store.upsertMediaEntry(media)
+            assertNotNull(store.getMediaEntry("k-1"))
+            assertEquals("k-1", store.getMediaEntryByUrl("https://example.com/a.jpg")?.cacheKey)
+
+            store.deleteMediaEntries(listOf("k-1"))
+            assertNull(store.getMediaEntry("k-1"))
+
+            val stats = store.databaseStats()
+            assertEquals(5, stats.messageCount)
+            assertEquals(1, stats.roomCount)
+            assertTrue(stats.dbBytes > 0L)
+
+            val snapshot = store.loadSnapshot()
+            assertEquals(1, snapshot.rooms.size)
+            assertEquals("测试交流群", snapshot.rooms.first().roomName)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun aliasCachedEntryMovesAllPendingKindsAndDistinctPendingKeysDoNotCollide() {
+        val dbFile = File(tempFolder.root, "data/hikaria_cache.db")
+        val cacheRoot = File(tempFolder.root, "cache")
+        val store = LocalCacheStore(dbFile)
+        try {
+            val manager = MediaCacheManager(cacheRoot, store)
+
+            val img1Bytes = byteArrayOf(1, 2, 3, 4)
+            val img2Bytes = byteArrayOf(5, 6, 7, 8, 9)
+            val pendingImgKey1 = "pending_img:pending-sessionA-1000"
+            val pendingImgKey2 = "pending_img:pending-sessionB-1000"
+            val file1 = manager.putBytes(
+                cacheKey = pendingImgKey1,
+                roomId = -10001L,
+                messageId = "pending-sessionA-1000",
+                category = MediaCacheCategory.PHOTOS,
+                bytes = img1Bytes,
+                suggestedName = null,
+                mimeType = "image/jpeg",
+            )
+            val realImgKey1 = "msg:-10001:srv-1:ord_0"
+            assertNotNull(file1)
+            assertTrue(manager.aliasCachedEntry(pendingImgKey1, realImgKey1, -10001L, "srv-1", "https://example.com/1.jpg"))
+            assertNull(manager.getCachedFile(pendingImgKey1, touchAccess = false))
+            assertEquals(file1!!.absolutePath, manager.getCachedFile(realImgKey1, touchAccess = false)?.absolutePath)
+
+            val file2 = manager.putBytes(
+                cacheKey = pendingImgKey2,
+                roomId = -10001L,
+                messageId = "pending-sessionB-1000",
+                category = MediaCacheCategory.PHOTOS,
+                bytes = img2Bytes,
+                suggestedName = null,
+                mimeType = "image/jpeg",
+            )
+            assertNotNull(file2)
+            assertNotEquals(file1.absolutePath, file2!!.absolutePath)
+            assertTrue(file1.readBytes().contentEquals(img1Bytes))
+            assertTrue(file2.readBytes().contentEquals(img2Bytes))
+
+            val pendingVoiceKey = "pending_voice:pending-sessionA-1001"
+            val realVoiceKey = "msg:-10001:srv-2:ord_0"
+            assertNotNull(
+                manager.putBytes(
+                    cacheKey = pendingVoiceKey,
+                    roomId = -10001L,
+                    messageId = "pending-sessionA-1001",
+                    category = MediaCacheCategory.VOICE,
+                    bytes = byteArrayOf(10, 11, 12),
+                    suggestedName = null,
+                    mimeType = "audio/wav",
+                ),
+            )
+            assertTrue(manager.aliasCachedEntry(pendingVoiceKey, realVoiceKey, -10001L, "srv-2", "https://example.com/v.amr"))
+            assertNull(manager.getCachedFile(pendingVoiceKey, touchAccess = false))
+            assertNotNull(manager.getCachedFile(realVoiceKey, touchAccess = false))
+
+            val pendingVideoKey = "pending_video:pending-sessionA-1002"
+            val realVideoKey = "msg:-10001:srv-3:ord_0"
+            assertNotNull(
+                manager.putBytes(
+                    cacheKey = pendingVideoKey,
+                    roomId = -10001L,
+                    messageId = "pending-sessionA-1002",
+                    category = MediaCacheCategory.VIDEOS,
+                    bytes = byteArrayOf(13, 14, 15),
+                    suggestedName = "clip.mp4",
+                    mimeType = "video/mp4",
+                ),
+            )
+            assertTrue(manager.aliasCachedEntry(pendingVideoKey, realVideoKey, -10001L, "srv-3", "https://example.com/v.mp4"))
+            assertNull(manager.getCachedFile(pendingVideoKey, touchAccess = false))
+            assertNotNull(manager.getCachedFile(realVideoKey, touchAccess = false))
+        } finally {
+            store.close()
+        }
+    }
+}
