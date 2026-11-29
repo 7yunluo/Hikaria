@@ -352,14 +352,45 @@ private fun decodeRecentStickers(recentStickersArray: JSONArray?): List<RecentSt
     }
 }
 
+internal fun resolveExternalMediaStickersDir(mediaDirs: Array<File?>?, fallbackDir: File): File {
+    val mediaRoot = mediaDirs?.firstOrNull { dir ->
+        dir != null && (dir.exists() || dir.mkdirs()) && dir.isDirectory && dir.canWrite()
+    } ?: return fallbackDir
+    val stickersDir = File(mediaRoot, "stickers")
+    if (!stickersDir.exists() && !stickersDir.mkdirs()) {
+        return fallbackDir
+    }
+    if (!stickersDir.isDirectory || !stickersDir.canWrite()) {
+        return fallbackDir
+    }
+    // 在媒体父目录放置 .nomedia 避免系统相册扫描，同时不污染下级 stickers/ 同步目录
+    runCatching {
+        val nomedia = File(mediaRoot, ".nomedia")
+        if (!nomedia.exists()) {
+            nomedia.createNewFile()
+        }
+    }
+    return stickersDir
+}
+
+@Suppress("DEPRECATION")
+internal fun resolveAndroidStickersDir(context: Context): File {
+    val appCtx = context.applicationContext
+    val fallbackDir = File(appCtx.filesDir, "local_stickers")
+    val mediaDirs = runCatching { appCtx.externalMediaDirs }.getOrNull()
+    return resolveExternalMediaStickersDir(mediaDirs, fallbackDir)
+}
+
 class LocalStickerLibrary(
     private val rootDir: File,
     private val stateFile: File,
+    private val legacyRootDir: File? = null,
 ) {
 
     constructor(context: Context) : this(
-        rootDir = File(context.applicationContext.filesDir, "local_stickers"),
+        rootDir = resolveAndroidStickersDir(context),
         stateFile = File(context.applicationContext.filesDir, "local_sticker_state.json"),
+        legacyRootDir = File(context.applicationContext.filesDir, "local_stickers"),
     )
 
     private val lock = Any()
@@ -1108,22 +1139,42 @@ class LocalStickerLibrary(
     }
 
     private fun migrateLegacyLayoutIfNeededLocked() {
-        val legacyIndexFile = File(rootDir, "index.json")
+        migrateLegacySourceDirLocked(rootDir)
+        val externalLegacy = legacyRootDir
+        if (externalLegacy != null && externalLegacy.exists() && externalLegacy.isDirectory) {
+            val isSameDir = runCatching {
+                externalLegacy.canonicalFile == rootDir.canonicalFile
+            }.getOrDefault(false)
+            if (!isSameDir) {
+                migrateLegacySourceDirLocked(externalLegacy)
+                mergeDirectoryStickersIntoRootLocked(externalLegacy)
+            }
+        }
+    }
+
+    private fun migrateLegacySourceDirLocked(sourceRoot: File) {
+        val legacyIndexFile = File(sourceRoot, "index.json")
         if (!legacyIndexFile.exists() || !legacyIndexFile.isFile) return
 
         val legacyRaw = runCatching { legacyIndexFile.readText(Charsets.UTF_8) }.getOrDefault("")
         val legacy = decodeLegacyIndex(legacyRaw)
-        val legacyPacksDir = File(rootDir, "packs")
+        val legacyPacksDir = File(sourceRoot, "packs")
         val idMapping = LinkedHashMap<String, String>()
         val migratedOrder = mutableListOf<String>()
 
         // 先将 packs/<oldId> 迁移到避开 "packs" 冲突的唯一目录名，避免旧包名本身叫 "packs" 时路径冲突
         if (legacyPacksDir.exists() && legacyPacksDir.isDirectory) {
+            rootDir.mkdirs()
+            val excludeNames = if (runCatching { sourceRoot.canonicalFile == rootDir.canonicalFile }.getOrDefault(false)) {
+                setOf("packs")
+            } else {
+                emptySet()
+            }
             for (pack in legacy.packs) {
                 val srcPackDir = File(legacyPacksDir, pack.id)
                 if (!srcPackDir.exists() || !srcPackDir.isDirectory) continue
                 val baseName = normalizePackName(pack.name)
-                val targetName = nextUniquePackDirName(baseName, excludeDirNames = setOf("packs"))
+                val targetName = nextUniquePackDirName(baseName, excludeDirNames = excludeNames)
                 val targetDir = File(rootDir, targetName).apply { mkdirs() }
                 idMapping[pack.id] = targetName
                 migratedOrder.add(targetName)
@@ -1182,7 +1233,37 @@ class LocalStickerLibrary(
         }
 
         legacyIndexFile.delete()
-        File(rootDir, "index.json.tmp").delete()
+        File(sourceRoot, "index.json.tmp").delete()
+    }
+
+    private fun mergeDirectoryStickersIntoRootLocked(sourceRoot: File) {
+        val children = sourceRoot.listFiles() ?: return
+        rootDir.mkdirs()
+        for (child in children) {
+            if (child.name.startsWith(".")) continue
+            if (child.isFile && isStickerImageFile(child)) {
+                val dst = File(rootDir, child.name)
+                if (!dst.exists()) {
+                    moveFileSafely(child, dst)
+                }
+            } else if (child.isDirectory) {
+                val targetSubDir = File(rootDir, child.name).apply { mkdirs() }
+                child.listFiles()?.forEach { subChild ->
+                    if (subChild.isFile && isStickerImageFile(subChild)) {
+                        val dst = File(targetSubDir, subChild.name)
+                        if (!dst.exists()) {
+                            moveFileSafely(subChild, dst)
+                        }
+                    }
+                }
+                if (child.listFiles().isNullOrEmpty()) {
+                    child.delete()
+                }
+            }
+        }
+        if (sourceRoot.listFiles().isNullOrEmpty()) {
+            sourceRoot.delete()
+        }
     }
 
     private fun readStateLocked(): LocalStickerState {

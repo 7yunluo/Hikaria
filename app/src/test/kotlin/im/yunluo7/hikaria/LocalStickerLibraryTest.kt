@@ -18,6 +18,7 @@ import im.yunluo7.hikaria.data.isSupportedStickerExtension
 import im.yunluo7.hikaria.data.normalizePackName
 import im.yunluo7.hikaria.data.recordRecentFaceId
 import im.yunluo7.hikaria.data.recordRecentStickerEntry
+import im.yunluo7.hikaria.data.resolveExternalMediaStickersDir
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -380,6 +381,62 @@ class LocalStickerLibraryTest {
             assertEquals(1, lib.loadIndex().recentStickers.size)
             lib.clearRecentStickers()
             assertTrue(lib.loadIndex().recentStickers.isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resolvesAndroidMediaStickersDirWithNomediaAndFallsBackWhenUnavailable() {
+        val tempDir = Files.createTempDirectory("android_media_dir_test_").toFile()
+        try {
+            val mediaRoot = File(tempDir, "Android/media/im.yunluo7.hikaria").apply { mkdirs() }
+            val fallback = File(tempDir, "files/local_stickers")
+
+            val resolved = resolveExternalMediaStickersDir(arrayOf(null, mediaRoot), fallback)
+            assertEquals(File(mediaRoot, "stickers"), resolved)
+            assertTrue(resolved.isDirectory)
+            // .nomedia 放在 Android/media/<pkg> 下，不污染 stickers 同步目录
+            assertTrue(File(mediaRoot, ".nomedia").exists())
+            assertFalse(File(resolved, ".nomedia").exists())
+
+            val nonExistentFileAsDir = File(tempDir, "blocked_file").apply { writeText("not a dir") }
+            val fallbackResolved = resolveExternalMediaStickersDir(arrayOf(null, nonExistentFileAsDir), fallback)
+            assertEquals(fallback, fallbackResolved)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun migratesLegacyInternalStickersToExternalMediaDirWithoutOverwritingExisting() {
+        val tempDir = Files.createTempDirectory("android_media_migrate_test_").toFile()
+        try {
+            val legacyRoot = File(tempDir, "files/local_stickers").apply { mkdirs() }
+            val newRoot = File(tempDir, "Android/media/im.yunluo7.hikaria/stickers").apply { mkdirs() }
+            val stateFile = File(tempDir, "files/local_sticker_state.json")
+
+            val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            val gif = "GIF89a123".toByteArray()
+
+            // 模拟内部存储中的纯目录与旧版目录数据
+            File(legacyRoot, "root_only.png").writeBytes(png)
+            val legacyCat = File(legacyRoot, "猫猫").apply { mkdirs() }
+            File(legacyCat, "move_me.png").writeBytes(png)
+            File(legacyCat, "conflict.png").writeBytes(png)
+
+            // 目标目录已通过 Syncthing 同步好一份同名文件，不能被旧目录覆盖
+            val targetCat = File(newRoot, "猫猫").apply { mkdirs() }
+            File(targetCat, "conflict.png").writeBytes(gif)
+
+            val lib = LocalStickerLibrary(rootDir = newRoot, stateFile = stateFile, legacyRootDir = legacyRoot)
+            val index = lib.loadIndex()
+            assertEquals(listOf("", "猫猫"), index.packs.map { it.id })
+            assertTrue(File(newRoot, "root_only.png").exists())
+            assertTrue(File(newRoot, "猫猫/move_me.png").exists())
+            assertTrue(File(newRoot, "猫猫/conflict.png").readBytes().contentEquals(gif))
+            assertFalse(File(legacyRoot, "root_only.png").exists())
+            assertFalse(File(legacyRoot, "猫猫/move_me.png").exists())
         } finally {
             tempDir.deleteRecursively()
         }
