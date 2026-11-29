@@ -8,15 +8,19 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.platform.asComposeFontFamily
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.ChatWallpaper
@@ -24,6 +28,8 @@ import im.yunluo7.hikaria.data.ChatWallpaperType
 import im.yunluo7.hikaria.data.DEFAULT_CHAT_FONT_SIZE_SP
 import im.yunluo7.hikaria.data.DEFAULT_UI_SCALE
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.platform.macos.MacOsThemeObserver
+import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuRepresentation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -59,6 +65,8 @@ enum class ColorSource(val id: String, val label: String) {
 
 val LocalLiquidGlass = compositionLocalOf { false }
 val LocalChatFontSizeSp = compositionLocalOf { DEFAULT_CHAT_FONT_SIZE_SP }
+val LocalShowMessageSeconds = compositionLocalOf { true }
+val LocalChatTextDisplayOptions = compositionLocalOf { ChatTextDisplayOptions() }
 val LocalWallpaperAnalysis = compositionLocalOf<WallpaperColorAnalysis?> { null }
 val LocalEffectiveSeedArgb = compositionLocalOf { LIULI_DEFAULT_SEED }
 val LocalLiuliFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.Default }
@@ -192,6 +200,8 @@ fun HikariaDesktopTheme(
     liquidGlassEnabled: Boolean = true,
     uiScale: Float = DEFAULT_UI_SCALE,
     chatFontSizeSp: Float = DEFAULT_CHAT_FONT_SIZE_SP,
+    showMessageSeconds: Boolean = true,
+    chatTextDisplayOptions: ChatTextDisplayOptions = ChatTextDisplayOptions(),
     wallpaper: ChatWallpaper = ChatWallpaper(),
     colorRoles: LiuliColorRoles = LiuliColorRoles(),
     glassSettings: LiuliGlassSettings = LiuliGlassSettings(),
@@ -209,6 +219,14 @@ fun HikariaDesktopTheme(
         }
     }
     val fallbackSystemDark = isSystemInDarkTheme()
+    val liveMacDarkFlow = remember {
+        if (DesktopPlatform.isMacOs()) MacOsThemeObserver.observeDarkThemeFlow() else null
+    }
+    val liveMacDark by if (liveMacDarkFlow != null && themeMode == ThemeMode.SYSTEM) {
+        liveMacDarkFlow.collectAsState(initial = null)
+    } else {
+        remember { androidx.compose.runtime.mutableStateOf<Boolean?>(null) }
+    }
     val detectedSystemDark = produceState<Boolean?>(
         initialValue = null,
         key1 = themeMode,
@@ -222,7 +240,7 @@ fun HikariaDesktopTheme(
     val dark = when (themeMode) {
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
-        ThemeMode.SYSTEM -> detectedSystemDark ?: fallbackSystemDark
+        ThemeMode.SYSTEM -> liveMacDark ?: detectedSystemDark ?: fallbackSystemDark
     }
 
     val wallpaperAnalysis = produceState<WallpaperColorAnalysis?>(
@@ -294,13 +312,7 @@ fun HikariaDesktopTheme(
     val chatColors = remember(scheme, liuliPalette) { chatColorsFromMaterial(scheme, liuliPalette) }
 
     val customFontFamily = remember(glassSettings.fontFamilyName) {
-        val clean = glassSettings.fontFamilyName.trim()
-        when {
-            clean.equals("Serif", ignoreCase = true) -> FontFamily.Serif
-            clean.equals("Monospace", ignoreCase = true) -> FontFamily.Monospace
-            clean.isNotEmpty() -> FontFamily.SansSerif
-            else -> FontFamily.Default
-        }
+        resolveCustomFontFamily(glassSettings.fontFamilyName)
     }
     val desktopTextStyles = remember(customFontFamily) {
         desktopMiuixTextStyles(customFontFamily)
@@ -317,6 +329,8 @@ fun HikariaDesktopTheme(
                 LocalLiquidGlass provides liquidGlass,
                 LocalChatColors provides chatColors,
                 LocalChatFontSizeSp provides chatFontSizeSp,
+                LocalShowMessageSeconds provides showMessageSeconds,
+                LocalChatTextDisplayOptions provides chatTextDisplayOptions,
                 LocalLiuliPalette provides liuliPalette,
                 LocalWallpaperAnalysis provides wallpaperAnalysis,
                 LocalEffectiveSeedArgb provides effectiveSeed,
@@ -327,6 +341,23 @@ fun HikariaDesktopTheme(
             }
         }
     }
+}
+
+@OptIn(ExperimentalTextApi::class)
+private fun resolveCustomFontFamily(fontFamilyName: String): FontFamily {
+    val clean = fontFamilyName.trim()
+    if (clean.isEmpty()) return FontFamily.Default
+    if (clean.equals("Serif", ignoreCase = true)) return FontFamily.Serif
+    if (clean.equals("Monospace", ignoreCase = true)) return FontFamily.Monospace
+    if (clean.equals("SansSerif", ignoreCase = true)) return FontFamily.SansSerif
+    val awtFont = runCatching {
+        java.awt.Font(clean, java.awt.Font.PLAIN, 14)
+    }.getOrNull()
+    if (awtFont != null && !awtFont.family.equals("Dialog", ignoreCase = true)) {
+        val composed = runCatching { awtFont.asComposeFontFamily() }.getOrNull()
+        if (composed != null) return composed
+    }
+    return FontFamily.SansSerif
 }
 
 private fun desktopMiuixTextStyles(fontFamily: FontFamily): TextStyles = defaultTextStyles(

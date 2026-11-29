@@ -11,6 +11,7 @@ import org.jetbrains.skia.Image
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.SamplingMode
+import im.yunluo7.hikaria.platform.DesktopPlatform
 import org.json.JSONObject
 import java.io.File
 import kotlin.math.roundToInt
@@ -24,9 +25,25 @@ enum class WindowTitleBarMode(val id: String, val label: String, val hint: Strin
     NATIVE("native", "系统原生标题栏", "使用操作系统原生标题栏与窗口边框"),
     ;
 
+    fun displayLabel(isMacOs: Boolean = DesktopPlatform.isMacOs()): String = when {
+        isMacOs && this == NATIVE -> "融合透明标题栏（macOS 默认）"
+        isMacOs && this == HOVER_CAPSULE -> "悬浮唤出（无边框）"
+        else -> label
+    }
+
+    fun displayHint(isMacOs: Boolean = DesktopPlatform.isMacOs()): String = when {
+        isMacOs && this == NATIVE -> "保留原生红绿灯、全屏与圆角阴影，琉光壁纸延伸至顶部整窗"
+        else -> hint
+    }
+
     companion object {
-        fun fromId(id: String?): WindowTitleBarMode =
-            entries.firstOrNull { it.id == id } ?: HOVER_CAPSULE
+        fun defaultForPlatform(isMacOs: Boolean = DesktopPlatform.isMacOs()): WindowTitleBarMode =
+            if (isMacOs) NATIVE else HOVER_CAPSULE
+
+        fun fromId(
+            id: String?,
+            defaultMode: WindowTitleBarMode = defaultForPlatform(),
+        ): WindowTitleBarMode = entries.firstOrNull { it.id == id } ?: defaultMode
     }
 }
 

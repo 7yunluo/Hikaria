@@ -496,4 +496,24 @@ class MessageFormatterTest {
             mentions,
         )
     }
+
+    @Test
+    fun formatMessageTimestampHandlesSecondsToggleAndEpochUnits() {
+        val zone = java.time.ZoneOffset.UTC
+        val epochSec = 1_700_000_045L // 2023-11-14T22:14:05Z
+        val epochMs = epochSec * 1000L
+
+        assertEquals("17:22:31", MessageFormatter.formatMessageTimestamp("17:22:31", 0L, showSeconds = true, zoneId = zone))
+        assertEquals("17:22", MessageFormatter.formatMessageTimestamp("17:22:31", 0L, showSeconds = false, zoneId = zone))
+
+        assertEquals("22:14:05", MessageFormatter.formatMessageTimestamp("22:14", epochMs, showSeconds = true, zoneId = zone))
+        assertEquals("22:14:05", MessageFormatter.formatMessageTimestamp("22:14", epochSec, showSeconds = true, zoneId = zone))
+        assertEquals("22:14", MessageFormatter.formatMessageTimestamp("22:14", epochMs, showSeconds = false, zoneId = zone))
+
+        assertEquals("22:14:05", MessageFormatter.formatMessageTimestamp("", epochMs, showSeconds = true, zoneId = zone))
+        assertEquals("22:14", MessageFormatter.formatMessageTimestamp("", epochMs, showSeconds = false, zoneId = zone))
+
+        assertEquals("17:22", MessageFormatter.formatMessageTimestamp("17:22", 0L, showSeconds = true, zoneId = zone))
+        assertEquals("刚刚", MessageFormatter.formatMessageTimestamp("刚刚", 0L, showSeconds = true, zoneId = zone))
+    }
 }

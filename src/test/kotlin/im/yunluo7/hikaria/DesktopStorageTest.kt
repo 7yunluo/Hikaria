@@ -12,6 +12,7 @@ import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.data.VideoPlaybackMode
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.LastMessage
+import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.platform.DesktopPaths
@@ -63,6 +64,11 @@ class DesktopStorageTest {
         assertTrue(initial.followSystemUiScale)
         assertTrue(initial.enterToSend)
         assertTrue(initial.closeToTray)
+        assertTrue(initial.showMessageSeconds)
+        assertEquals("", initial.composerPlaceholder)
+        assertEquals("输入消息…", initial.effectiveComposerPlaceholder)
+        assertFalse(initial.panguEnabled)
+        assertTrue(initial.blockedWords.isEmpty())
         assertEquals(VideoPlaybackMode.INTERNAL, initial.videoPlaybackMode)
 
         // Out-of-range values are clamped on save & load
@@ -80,6 +86,10 @@ class DesktopStorageTest {
                 closeToTray = false,
                 videoPlaybackMode = VideoPlaybackMode.EXTERNAL,
                 bridgeStickerSync = true,
+                showMessageSeconds = false,
+                composerPlaceholder = "说点什么…\n换行",
+                panguEnabled = true,
+                blockedWords = listOf(" 可惜 ", "可惜", "", "违禁词\n"),
             ),
         )
         val loaded = prefs.load()
@@ -93,6 +103,11 @@ class DesktopStorageTest {
         assertEquals(false, loaded.closeToTray)
         assertEquals(VideoPlaybackMode.EXTERNAL, loaded.videoPlaybackMode)
         assertTrue(loaded.bridgeStickerSync)
+        assertFalse(loaded.showMessageSeconds)
+        assertEquals("说点什么…换行", loaded.composerPlaceholder)
+        assertEquals("说点什么…换行", loaded.effectiveComposerPlaceholder)
+        assertTrue(loaded.panguEnabled)
+        assertEquals(listOf("可惜", "违禁词"), loaded.blockedWords)
 
         // Legacy JSON without follow_system_ui_scale infers default vs custom scale
         prefsFile.writeText("""{"ui_scale": 1.0}""")
@@ -262,6 +277,56 @@ class DesktopStorageTest {
             assertTrue(manager.aliasCachedEntry(pendingVideoKey, realVideoKey, -10001L, "srv-3", "https://example.com/v.mp4"))
             assertNull(manager.getCachedFile(pendingVideoKey, touchAccess = false))
             assertNotNull(manager.getCachedFile(realVideoKey, touchAccess = false))
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun localCacheStoreStripsPrivateChatMentionsOnReload() {
+        val dbFile = File(tempFolder.root, "data/private_mention_cache.db")
+        val store = LocalCacheStore(dbFile)
+        try {
+            val privateRoom = Room(
+                roomId = 10001L,
+                roomName = "好友A",
+                unreadCount = 1,
+                utime = 1000L,
+                mention = MentionType.ME,
+                atMessageId = "m-1",
+            )
+            val groupRoom = Room(
+                roomId = -20002L,
+                roomName = "群B",
+                unreadCount = 1,
+                utime = 2000L,
+                mention = MentionType.ME,
+                atMessageId = "m-2",
+            )
+            store.saveRooms(listOf(privateRoom, groupRoom))
+            val reloadedRooms = store.loadSnapshot().rooms.associateBy { it.roomId }
+            assertEquals(MentionType.NONE, reloadedRooms[10001L]?.mention)
+            assertNull(reloadedRooms[10001L]?.atMessageId)
+            assertEquals(MentionType.ME, reloadedRooms[-20002L]?.mention)
+            assertEquals("m-2", reloadedRooms[-20002L]?.atMessageId)
+
+            store.upsertRoomMessages(
+                10001L,
+                listOf(
+                    Message(
+                        id = "pm-1",
+                        roomId = 10001L,
+                        senderId = 10001L,
+                        username = "好友A",
+                        content = "引用回复",
+                        timestamp = "12:00",
+                        time = 1000L,
+                        mention = MentionType.ME,
+                    ),
+                ),
+            )
+            val reloadedMsgs = store.loadRecentMessages(10001L, limit = 10)
+            assertEquals(MentionType.NONE, reloadedMsgs.single().mention)
         } finally {
             store.close()
         }

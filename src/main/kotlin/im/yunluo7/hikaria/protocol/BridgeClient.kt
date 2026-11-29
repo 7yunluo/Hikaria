@@ -15,6 +15,7 @@ import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.GroupProfile
 import im.yunluo7.hikaria.model.IgnoredChat
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageSearchCursor
@@ -1456,6 +1457,24 @@ class BridgeClient(
         } ?: return null
         val parsed = BridgeJsonMapper.parseGroup(obj)
         return parsed.takeIf { it.id != 0L }
+    }
+
+    suspend fun fetchGroupProfile(groupId: Long): GroupProfile? {
+        val s = socket?.takeIf { it.connected() } ?: return null
+        val gid = kotlin.math.abs(groupId)
+        if (gid == 0L) return null
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getGroup",
+                    gid,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return null
+        return BridgeJsonMapper.parseGroupProfile(obj)
     }
 
     fun fetch7DaysHistory() {

@@ -6,6 +6,8 @@ package im.yunluo7.hikaria.data
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.NotificationMode
+import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.LIULI_DEFAULT_SEED
 import im.yunluo7.hikaria.ui.theme.LeftNavMode
@@ -33,6 +35,8 @@ const val MAX_ROOMS_PANE_WIDTH_DP = 440f
 const val DEFAULT_RIGHT_PANEL_WIDTH_DP = 252f
 const val MIN_RIGHT_PANEL_WIDTH_DP = 200f
 const val MAX_RIGHT_PANEL_WIDTH_DP = 360f
+const val DEFAULT_COMPOSER_PLACEHOLDER = "输入消息…"
+const val MAX_COMPOSER_PLACEHOLDER_LENGTH = 60
 
 enum class VideoPlaybackMode(val id: String, val label: String) {
     INTERNAL("internal", "内置视频查看器"),
@@ -76,7 +80,7 @@ data class AppPreferencesState(
     val windowHeightDp: Float = DEFAULT_WINDOW_HEIGHT_DP,
     val globalChatWallpaper: ChatWallpaper = ChatWallpaper(),
     val roomChatWallpapers: Map<Long, ChatWallpaper> = emptyMap(),
-    val titleBarMode: WindowTitleBarMode = WindowTitleBarMode.HOVER_CAPSULE,
+    val titleBarMode: WindowTitleBarMode = WindowTitleBarMode.defaultForPlatform(),
     val leftNavMode: LeftNavMode = LeftNavMode.AUTO_HIDE,
     val senderNameColorMode: SenderNameColorMode = SenderNameColorMode.ANDROID_SEVEN_COLOR,
     val colorRoles: LiuliColorRoles = LiuliColorRoles(),
@@ -90,9 +94,23 @@ data class AppPreferencesState(
     val playedVoiceIds: Set<String> = emptySet(),
     val loadOriginalImagesByDefault: Boolean = true,
     val videoPlaybackMode: VideoPlaybackMode = VideoPlaybackMode.INTERNAL,
+    val customFfmpegPath: String = "",
     val recentReactionKeys: List<String> = emptyList(),
     val bridgeStickerSync: Boolean = false,
+    val showMessageSeconds: Boolean = true,
+    val composerPlaceholder: String = "",
+    val panguEnabled: Boolean = false,
+    val blockedWords: List<String> = emptyList(),
 ) {
+    val effectiveComposerPlaceholder: String
+        get() = composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
+
+    val chatTextDisplayOptions: ChatTextDisplayOptions
+        get() = ChatTextDisplayOptions(
+            panguEnabled = panguEnabled,
+            blockedWords = blockedWords,
+        )
+
     fun effectiveWallpaperFor(roomId: Long): ChatWallpaper =
         roomChatWallpapers[roomId] ?: globalChatWallpaper
 }
@@ -184,8 +202,13 @@ class DesktopPreferences(
                 playedVoiceIds = decodePlayedVoiceIds(obj.optJSONArray(KEY_PLAYED_VOICE_IDS)),
                 loadOriginalImagesByDefault = obj.optBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, true),
                 videoPlaybackMode = VideoPlaybackMode.fromId(obj.optString(KEY_VIDEO_PLAYBACK_MODE, null)),
+                customFfmpegPath = obj.optString(KEY_CUSTOM_FFMPEG_PATH, "").trim(),
                 recentReactionKeys = decodeRecentReactionKeys(obj.optJSONArray(KEY_RECENT_REACTION_KEYS)),
                 bridgeStickerSync = obj.optBoolean(KEY_BRIDGE_STICKER_SYNC, false),
+                showMessageSeconds = obj.optBoolean(KEY_SHOW_MESSAGE_SECONDS, true),
+                composerPlaceholder = sanitizeComposerPlaceholder(obj.optString(KEY_COMPOSER_PLACEHOLDER, "")),
+                panguEnabled = obj.optBoolean(KEY_PANGU_ENABLED, false),
+                blockedWords = decodeBlockedWords(obj.optJSONArray(KEY_BLOCKED_WORDS)),
             )
         }.getOrElse { AppPreferencesState() }
     }
@@ -245,8 +268,13 @@ class DesktopPreferences(
         put(KEY_PLAYED_VOICE_IDS, encodePlayedVoiceIds(state.playedVoiceIds))
         put(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, state.loadOriginalImagesByDefault)
         put(KEY_VIDEO_PLAYBACK_MODE, state.videoPlaybackMode.id)
+        put(KEY_CUSTOM_FFMPEG_PATH, state.customFfmpegPath.trim())
         put(KEY_RECENT_REACTION_KEYS, encodeRecentReactionKeys(state.recentReactionKeys))
         put(KEY_BRIDGE_STICKER_SYNC, state.bridgeStickerSync)
+        put(KEY_SHOW_MESSAGE_SECONDS, state.showMessageSeconds)
+        put(KEY_COMPOSER_PLACEHOLDER, sanitizeComposerPlaceholder(state.composerPlaceholder))
+        put(KEY_PANGU_ENABLED, state.panguEnabled)
+        put(KEY_BLOCKED_WORDS, encodeBlockedWords(state.blockedWords))
     }
 
     private fun normalizeVoiceSpeed(speed: Float): Float = when {
@@ -294,6 +322,23 @@ class DesktopPreferences(
                     if (seen.size >= 48) break
                 }
             }
+        }
+
+    private fun sanitizeComposerPlaceholder(raw: String): String =
+        raw.replace("\r", "").replace("\n", "").take(MAX_COMPOSER_PLACEHOLDER_LENGTH)
+
+    private fun decodeBlockedWords(arr: JSONArray?): List<String> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val raw = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            raw.add(arr.optString(i, ""))
+        }
+        return MessageTextPostProcessor.normalizeBlockedWords(raw)
+    }
+
+    private fun encodeBlockedWords(words: List<String>): JSONArray =
+        JSONArray().apply {
+            MessageTextPostProcessor.normalizeBlockedWords(words).forEach { put(it) }
         }
 
     private fun writeAtomically(content: String) {
@@ -359,7 +404,12 @@ class DesktopPreferences(
         const val KEY_PLAYED_VOICE_IDS = "played_voice_ids"
         const val KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT = "load_original_images_by_default"
         const val KEY_VIDEO_PLAYBACK_MODE = "video_playback_mode"
+        const val KEY_CUSTOM_FFMPEG_PATH = "custom_ffmpeg_path"
         const val KEY_RECENT_REACTION_KEYS = "recent_reaction_keys"
         const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
+        const val KEY_SHOW_MESSAGE_SECONDS = "show_message_seconds"
+        const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"
+        const val KEY_PANGU_ENABLED = "pangu_enabled"
+        const val KEY_BLOCKED_WORDS = "blocked_words"
     }
 }

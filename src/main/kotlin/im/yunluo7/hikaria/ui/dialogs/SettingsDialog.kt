@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.ui.dialogs
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,12 +17,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,14 +34,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -50,6 +59,8 @@ import im.yunluo7.hikaria.data.CacheSizeLimit
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
 import im.yunluo7.hikaria.data.ChatWallpaperType
+import im.yunluo7.hikaria.data.DEFAULT_CHAT_FONT_SIZE_SP
+import im.yunluo7.hikaria.data.DEFAULT_COMPOSER_PLACEHOLDER
 import im.yunluo7.hikaria.data.KeepMediaPeriod
 import im.yunluo7.hikaria.data.MAX_CHAT_FONT_SIZE_SP
 import im.yunluo7.hikaria.data.MAX_UI_SCALE
@@ -58,22 +69,34 @@ import im.yunluo7.hikaria.data.MIN_UI_SCALE
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.VideoPlaybackMode
 import im.yunluo7.hikaria.data.formatStorageSize
+import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ConnectionState
 import im.yunluo7.hikaria.model.NotificationMode
+import im.yunluo7.hikaria.model.QqOnlineStatus
 import im.yunluo7.hikaria.platform.DesktopPaths
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.platform.DesktopVideoEngine
 import im.yunluo7.hikaria.platform.DetectedDisplayScale
+import im.yunluo7.hikaria.platform.macos.MacOsLoginItemManager
+import im.yunluo7.hikaria.platform.macos.MacOsLoginItemState
 import im.yunluo7.hikaria.platform.snapUiScale
+import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.Ed25519Auth
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
+import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.chatSenderNameColor
+import im.yunluo7.hikaria.ui.media.decodeStaticOrFirstFrame
 import im.yunluo7.hikaria.ui.theme.AccentSlotChoice
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.LIULI_DEFAULT_SEED
 import im.yunluo7.hikaria.ui.theme.LeftNavMode
 import im.yunluo7.hikaria.ui.theme.LiuliColorRoles
 import im.yunluo7.hikaria.ui.theme.LiuliGlassSettings
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalEffectiveSeedArgb
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import im.yunluo7.hikaria.ui.theme.LocalWallpaperAnalysis
@@ -85,30 +108,51 @@ import im.yunluo7.hikaria.ui.theme.ThemeMode
 import im.yunluo7.hikaria.ui.theme.WallpaperSeedExtractor
 import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
 import im.yunluo7.hikaria.ui.theme.themeSliderColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextButtonColors
-import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Close
+import top.yukonga.miuix.kmp.icon.extended.CloudFill
+import top.yukonga.miuix.kmp.icon.extended.File
+import top.yukonga.miuix.kmp.icon.extended.Image
+import top.yukonga.miuix.kmp.icon.extended.Info
+import top.yukonga.miuix.kmp.icon.extended.Messages
+import top.yukonga.miuix.kmp.icon.extended.Send
+import top.yukonga.miuix.kmp.icon.extended.Theme
+import top.yukonga.miuix.kmp.icon.extended.Tune
+import top.yukonga.miuix.kmp.icon.extended.Undo
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val SETTINGS_TABS = listOf(
-    "Bridge 与账号",
-    "外观",
-    "布局与排版",
-    "通知与托盘",
-    "存储与缓存",
-)
+private enum class SettingsCategory(
+    val title: String,
+    val icon: ImageVector,
+    val badgeColor: Color,
+) {
+    BRIDGE("Bridge 服务端", MiuixIcons.CloudFill, Color(0xFF0088CC)),
+    CHAT("聊天设置", MiuixIcons.Messages, Color(0xFF2AABEE)),
+    APPEARANCE("外观与显示", MiuixIcons.Theme, Color(0xFF8E5AF7)),
+    NOTIFICATIONS("通知与声音", MiuixIcons.Tune, Color(0xFFE53935)),
+    FEATURES("功能与隐私", MiuixIcons.Undo, Color(0xFF34A853)),
+    STORAGE("数据与存储", MiuixIcons.File, Color(0xFFFB8C00)),
+    ABOUT("关于", MiuixIcons.Info, Color(0xFF607D8B)),
+}
 
 private val APPEARANCE_SUB_TABS = listOf(
     "材质",
     "壁纸",
     "配色",
+    "布局与缩放",
 )
 
 private val COMPACT_BTN_PADDING = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -124,77 +168,183 @@ fun SettingsDialog(
     onDismiss: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
-    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, SETTINGS_TABS.lastIndex)) }
+    val categories = SettingsCategory.entries
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, categories.lastIndex)) }
+    var appearanceSubTab by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(activeTab) {
-        if (activeTab == 0 && store.isBridgeConnected) {
+        if (activeTab == SettingsCategory.FEATURES.ordinal && store.isBridgeConnected) {
             store.refreshIgnoredChats(showErrorToast = false)
         }
-        if (activeTab == 4) {
+        if (activeTab == SettingsCategory.STORAGE.ordinal) {
             store.refreshStorageUsage()
         }
     }
 
     DesktopModalDialog(
-        title = "偏好设置",
-        subtitle = "Hikaria 桌面端 · ${SETTINGS_TABS[activeTab]}",
+        title = "设置",
+        subtitle = "琉光 · Hikaria · ${categories[activeTab].title}",
         onDismiss = onDismiss,
-        width = 840.dp,
-        maxHeight = 680.dp,
+        width = 900.dp,
+        maxHeight = 700.dp,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 240.dp, max = 540.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                .heightIn(min = 320.dp, max = 560.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // 左侧导航栏（对齐移动端卡片分组与彩色角标风格）
             Column(
                 modifier = Modifier
-                    .width(156.dp)
+                    .width(212.dp)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(liuli.surfaceCard)
-                    .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SETTINGS_TABS.forEachIndexed { idx, label ->
-                    val selected = idx == activeTab
-                    Box(
+                val connectedSession = store.sessionState as? BridgeSessionState.Connected
+                if (connectedSession != null) {
+                    val account = connectedSession.account
+                    val displayNick = store.selfProfile?.nickname?.takeIf { it.isNotBlank() } ?: account.nick
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (selected) liuli.brand else Color.Transparent)
-                            .clickable { activeTab = idx }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(liuli.surfaceCard)
+                            .border(1.dp, liuli.hairline, RoundedCornerShape(14.dp))
+                            .clickable {
+                                onDismiss()
+                                onOpenSelfProfile()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = label,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) liuli.onBrand else liuli.onGlass,
+                        ChatAvatar(
+                            id = account.uin,
+                            name = displayNick,
+                            isGroup = false,
+                            size = 40.dp,
                         )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = displayNick.ifBlank { account.uin.toString() },
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = liuli.onGlass,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (account.online) {
+                                    "QQ ${account.uin} · ${store.currentOnlineStatus.label}"
+                                } else {
+                                    "QQ ${account.uin} · 已掉线"
+                                },
+                                fontSize = 11.sp,
+                                color = if (account.online) liuli.onGlassSecondary else Color(0xFFE67E22),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(liuli.surfaceCard)
+                        .border(1.dp, liuli.hairline, RoundedCornerShape(16.dp))
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    categories.forEachIndexed { idx, category ->
+                        val selected = idx == activeTab
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (selected) liuli.selectedContainer else Color.Transparent)
+                                .clickable { activeTab = idx }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            SettingsCategoryBadge(
+                                icon = category.icon,
+                                color = category.badgeColor,
+                            )
+                            Text(
+                                text = category.title,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) liuli.onSelectedContainer else liuli.onGlass,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
 
+            // 右侧详情内容区
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
                     .padding(end = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                when (activeTab) {
-                    0 -> BridgeSettingsTab(store, onOpenSelfProfile, onDismiss)
-                    1 -> AppearanceSettingsTab(store)
-                    2 -> LayoutTypographyTab(store, detectedDisplayScale, onRedetectDisplayScale)
-                    3 -> NotificationTrayTab(store)
-                    4 -> StorageSettingsTab(store, paths)
+                when (categories[activeTab]) {
+                    SettingsCategory.BRIDGE -> BridgeSettingsTab(store, onOpenSelfProfile, onDismiss)
+                    SettingsCategory.CHAT -> ChatSettingsTab(
+                        store = store,
+                        onOpenWallpaperSettings = {
+                            appearanceSubTab = 1
+                            activeTab = SettingsCategory.APPEARANCE.ordinal
+                        },
+                    )
+                    SettingsCategory.APPEARANCE -> AppearanceSettingsTab(
+                        store = store,
+                        subTab = appearanceSubTab,
+                        onSubTabChange = { appearanceSubTab = it },
+                        detectedDisplayScale = detectedDisplayScale,
+                        onRedetectDisplayScale = onRedetectDisplayScale,
+                    )
+                    SettingsCategory.NOTIFICATIONS -> NotificationSettingsTab(store)
+                    SettingsCategory.FEATURES -> FeatureSettingsTab(store)
+                    SettingsCategory.STORAGE -> StorageSettingsTab(store, paths)
+                    SettingsCategory.ABOUT -> AboutSettingsTab()
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsCategoryBadge(
+    icon: ImageVector,
+    color: Color,
+) {
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(color),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(15.dp),
+        )
     }
 }
 
@@ -216,7 +366,7 @@ private fun BridgeSettingsTab(
         if (Ed25519Auth.isValidPrivateKeyHex(privateKey)) Ed25519Auth.derivePublicKeyHex(privateKey) else ""
     }
 
-    SettingsGroupCard("Bridge 服务连接") {
+    SettingsSectionGroup("连接配置") {
         DesktopCompactTextField(
             value = serverUrl,
             onValueChange = { serverUrl = it },
@@ -271,7 +421,7 @@ private fun BridgeSettingsTab(
         }
     }
 
-    SettingsGroupCard("账号与登录状态") {
+    SettingsSectionGroup("账号与登录状态") {
         val statusLabel = when (val ss = store.sessionState) {
             BridgeSessionState.Disconnected -> "未连接"
             BridgeSessionState.Connecting -> "正在连接 Bridge…"
@@ -282,6 +432,22 @@ private fun BridgeSettingsTab(
             is BridgeSessionState.Error -> "连接异常：${ss.reason}"
         }
         Text(text = statusLabel, fontSize = 13.sp, color = liuli.onGlass)
+
+        if (store.isBridgeConnected) {
+            SettingsGroupDivider()
+            SettingsLabelRow("QQ 在线状态")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                QqOnlineStatus.entries.forEach { st ->
+                    ChoiceChip(st.label, store.currentOnlineStatus == st) {
+                        store.setOnlineStatus(st)
+                    }
+                }
+            }
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (store.isBridgeConnected) {
                 SettingsActionBtn("个人资料与状态", primary = true) {
@@ -299,14 +465,16 @@ private fun BridgeSettingsTab(
         }
     }
 
-    SettingsGroupCard("Bridge 同步") {
+    SettingsSectionGroup("Bridge 同步") {
         SettingsSwitchRow(
             title = "通过 Bridge 同步表情包",
             summary = "开启后与 Bridge 双向同步本地表情目录",
+            icon = MiuixIcons.CloudFill,
             checked = prefs.bridgeStickerSync,
             onCheckedChange = { store.setBridgeStickerSyncEnabled(it) },
         )
         if (prefs.bridgeStickerSync && store.isBridgeConnected && store.supportsBridgeStickerSync) {
+            SettingsGroupDivider()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingsActionBtn(
                     text = if (store.isSyncingStickers) "同步中…" else "立即同步",
@@ -318,22 +486,276 @@ private fun BridgeSettingsTab(
             }
         }
     }
+}
 
-    if (store.ignoredChats.isNotEmpty()) {
-        SettingsGroupCard("已忽略的会话 (${store.ignoredChats.size})") {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                store.ignoredChats.forEach { ignored ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "${ignored.name} (${ignored.id})",
-                            fontSize = 12.sp,
-                            color = liuli.onGlass,
-                            modifier = Modifier.weight(1f),
-                        )
-                        SettingsActionBtn("恢复显示") { store.unignoreChat(ignored.id) }
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatSettingsTab(
+    store: AppStore,
+    onOpenWallpaperSettings: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val prefs = store.prefsState
+    val roundedFontSize = prefs.chatFontSizeSp.roundToInt()
+    var newBlockedWord by remember { mutableStateOf("") }
+
+    SettingsSectionGroup("效果预览") {
+        DesktopChatPreviewCard(
+            wallpaper = prefs.globalChatWallpaper,
+            fontSizeSp = prefs.chatFontSizeSp,
+            showMessageSeconds = prefs.showMessageSeconds,
+            textOptions = prefs.chatTextDisplayOptions,
+        )
+    }
+
+    SettingsSectionGroup("聊天背景与字号") {
+        val wpName = ChatWallpaperPresets.displayName(prefs.globalChatWallpaper)
+        val customCount = prefs.roomChatWallpapers.size
+        val wpSummary = if (customCount > 0) {
+            "当前全局：$wpName · 已为 $customCount 个会话单独设置"
+        } else {
+            "当前全局：$wpName · 支持设置到单个或所有聊天"
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onOpenWallpaperSettings)
+                .padding(vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SettingsRowIcon(MiuixIcons.Image)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "聊天背景", fontSize = 13.sp, color = liuli.onGlass)
+                Text(text = wpSummary, fontSize = 11.sp, color = liuli.onGlassSecondary)
+            }
+            SettingsActionBtn("前往壁纸设置", onClick = onOpenWallpaperSettings)
+        }
+
+        SettingsGroupDivider()
+
+        SettingsSliderRow(
+            label = "消息文字大小",
+            valueText = "$roundedFontSize sp",
+            value = prefs.chatFontSizeSp,
+            range = MIN_CHAT_FONT_SIZE_SP..MAX_CHAT_FONT_SIZE_SP,
+            onValueChange = { store.setChatFontSizeSp(it.roundToInt().toFloat()) },
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "较小 (${MIN_CHAT_FONT_SIZE_SP.toInt()} sp)",
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary,
+            )
+            if (roundedFontSize != DEFAULT_CHAT_FONT_SIZE_SP.toInt()) {
+                Text(
+                    text = "恢复默认 (${DEFAULT_CHAT_FONT_SIZE_SP.toInt()} sp)",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = liuli.brand,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { store.setChatFontSizeSp(DEFAULT_CHAT_FONT_SIZE_SP) }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            Text(
+                text = "较大 (${MAX_CHAT_FONT_SIZE_SP.toInt()} sp)",
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary,
+            )
+        }
+    }
+
+    SettingsSectionGroup("交互与显示") {
+        SettingsSwitchRow(
+            title = "消息时间显示秒",
+            summary = "开启后在聊天气泡与图片时间中显示秒数（如 17:22:32），关闭时仅显示时分（17:22）",
+            icon = MiuixIcons.Info,
+            checked = prefs.showMessageSeconds,
+            onCheckedChange = store::setShowMessageSeconds,
+        )
+        SettingsGroupDivider()
+        SettingsSwitchRow(
+            title = "对话中显示双方头像",
+            summary = "默认关闭，开启后在气泡右侧同步显示自己头像",
+            icon = MiuixIcons.Messages,
+            checked = prefs.showSelfAvatarInChat,
+            onCheckedChange = store::setShowSelfAvatarInChat,
+        )
+        SettingsGroupDivider()
+        SettingsSwitchRow(
+            title = "回车键发送消息（Shift+Enter 换行）",
+            summary = "关闭后需按 ${DesktopPlatform.primaryModifierLabel()}Enter 发送消息",
+            icon = MiuixIcons.Send,
+            checked = prefs.enterToSend,
+            onCheckedChange = store::setEnterToSend,
+        )
+        SettingsGroupDivider()
+        SettingsSwitchRow(
+            title = "Markdown 渲染",
+            summary = "支持标题、粗体、行内代码、代码块与表格",
+            icon = MiuixIcons.Tune,
+            checked = prefs.markdownEnabled,
+            onCheckedChange = store::setMarkdownEnabled,
+        )
+        SettingsGroupDivider()
+        SettingsLabelRow("群成员昵称着色")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SenderNameColorMode.entries.forEach { m ->
+                ChoiceChip(m.label, prefs.senderNameColorMode == m) { store.setSenderNameColorMode(m) }
+            }
+        }
+    }
+
+    SettingsSectionGroup("输入与消息处理") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(text = "输入框提示文本", fontSize = 13.sp, color = liuli.onGlass)
+                if (prefs.composerPlaceholder.isNotEmpty()) {
+                    Text(
+                        text = "恢复默认",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.brand,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { store.setComposerPlaceholder("") }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Text(
+                text = "自定义聊天输入框为空时显示的文本，留空则显示默认「$DEFAULT_COMPOSER_PLACEHOLDER」",
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary,
+            )
+            DesktopCompactTextField(
+                value = prefs.composerPlaceholder,
+                onValueChange = store::setComposerPlaceholder,
+                placeholder = DEFAULT_COMPOSER_PLACEHOLDER,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        SettingsGroupDivider()
+
+        SettingsSwitchRow(
+            title = "消息 Pangu 化",
+            summary = "默认关闭，开启后按 Pangu 标准在中英文、数字与标点之间自动添加空格并规范标点",
+            icon = MiuixIcons.Tune,
+            checked = prefs.panguEnabled,
+            onCheckedChange = store::setPanguEnabled,
+        )
+
+        SettingsGroupDivider()
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(text = "屏蔽词", fontSize = 13.sp, color = liuli.onGlass)
+                if (prefs.blockedWords.isNotEmpty()) {
+                    Text(
+                        text = "清空全部 (${prefs.blockedWords.size})",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.brand,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { store.clearBlockedWords() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Text(
+                text = "从聊天文字中直接削除已设置的屏蔽词（如屏蔽「可惜」后，「那真的很可惜了」显示为「那真的很了」）",
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary,
+            )
+            val submitBlockedWord = {
+                val candidate = newBlockedWord.trim()
+                if (candidate.isNotEmpty()) {
+                    if (store.addBlockedWord(candidate)) {
+                        newBlockedWord = ""
+                    } else {
+                        store.emitLocalToast("该屏蔽词已存在或已达上限")
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DesktopCompactTextField(
+                    value = newBlockedWord,
+                    onValueChange = { newBlockedWord = it },
+                    placeholder = "输入要屏蔽的词语，回车添加…",
+                    onSubmit = submitBlockedWord,
+                    modifier = Modifier.weight(1f),
+                )
+                SettingsActionBtn(
+                    text = "添加",
+                    primary = true,
+                    enabled = newBlockedWord.isNotBlank(),
+                    onClick = submitBlockedWord,
+                )
+            }
+            if (prefs.blockedWords.isEmpty()) {
+                Text(
+                    text = "暂未设置屏蔽词",
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                )
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    prefs.blockedWords.forEach { word ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(liuli.surfaceCardSubtle)
+                                .border(1.dp, liuli.hairline, RoundedCornerShape(8.dp))
+                                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = word,
+                                fontSize = 12.sp,
+                                color = liuli.onGlass,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .clickable { store.removeBlockedWord(word) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Close,
+                                    contentDescription = "移除屏蔽词",
+                                    tint = liuli.onGlassSecondary,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -341,9 +763,199 @@ private fun BridgeSettingsTab(
     }
 }
 
+@Composable
+private fun DesktopChatPreviewCard(
+    wallpaper: ChatWallpaper,
+    fontSizeSp: Float,
+    showMessageSeconds: Boolean,
+    textOptions: ChatTextDisplayOptions,
+) {
+    val liuli = LocalLiuliPalette.current
+    val chatColors = LocalChatColors.current
+    val baseColor = if (liuli.isDark) Color(0xFF14161A) else Color(0xFFF3F5F8)
+    val lineHeightSp = fontSizeSp * 1.4f
+    val incomingShape = remember {
+        ChatBubbleShape(isSelf = false, isTopNear = false, isBottomNear = false)
+    }
+    val outgoingShape = remember {
+        ChatBubbleShape(isSelf = true, isTopNear = false, isBottomNear = false)
+    }
+    val hairlineBorderColor = if (!chatColors.isDark) Color.Black.copy(alpha = 0.06f) else null
+    val previewSenderColor = remember(chatColors.isDark) {
+        chatSenderNameColor(10001L, chatColors.isDark)
+    }
+    val imageBitmap = produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = wallpaper.type,
+        key2 = wallpaper.imagePath,
+    ) {
+        value = if (wallpaper.type == ChatWallpaperType.IMAGE) {
+            val path = wallpaper.imagePath?.takeIf { it.isNotBlank() }
+            if (path != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes = File(path).readBytes()
+                        decodeStaticOrFirstFrame(bytes, maxDimensionPx = 960)?.bitmap
+                    }.getOrNull()
+                }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+    }.value
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .border(1.dp, liuli.hairline, RoundedCornerShape(14.dp))
+            .background(baseColor),
+    ) {
+        when (wallpaper.type) {
+            ChatWallpaperType.DEFAULT -> {
+                val tint = MiuixTheme.colorScheme.primary.copy(alpha = if (liuli.isDark) 0.12f else 0.08f)
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(Brush.radialGradient(colors = listOf(tint, baseColor))),
+                )
+            }
+            ChatWallpaperType.SOLID -> {
+                val c = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else baseColor
+                Box(modifier = Modifier.matchParentSize().background(c))
+            }
+            ChatWallpaperType.GRADIENT -> {
+                val c1 = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else baseColor
+                val c2 = if (wallpaper.secondaryColor != 0) Color(wallpaper.secondaryColor) else c1
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(Brush.linearGradient(colors = listOf(c1, c2))),
+                )
+            }
+            ChatWallpaperType.IMAGE -> {
+                if (imageBitmap != null) {
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = null,
+                        contentScale = if (liuli.wallpaperFitCover) ContentScale.Crop else ContentScale.Fit,
+                        modifier = if (wallpaper.blurDp > 0.5f) {
+                            Modifier.matchParentSize().blur(wallpaper.blurDp.dp)
+                        } else {
+                            Modifier.matchParentSize()
+                        },
+                    )
+                    if (wallpaper.dimAlpha > 0.005f) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(Color.Black.copy(alpha = wallpaper.dimAlpha)),
+                        )
+                    }
+                }
+            }
+        }
+        if (liuli.hasWallpaper && liuli.scrimAlpha > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(liuli.scrimColor.copy(alpha = liuli.scrimAlpha)),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Start)
+                    .widthIn(max = 320.dp)
+                    .clip(incomingShape)
+                    .background(chatColors.otherBubble)
+                    .then(
+                        if (hairlineBorderColor != null) {
+                            Modifier.border(0.6.dp, hairlineBorderColor, incomingShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(start = 18.dp, end = 12.dp, top = 8.dp, bottom = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = "林清",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = previewSenderColor,
+                )
+                Text(
+                    text = MessageTextPostProcessor.processPlainText(
+                        "你好，这套Hikaria2.0聊天外观看起来如何？",
+                        textOptions,
+                    ),
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = lineHeightSp.sp,
+                    color = chatColors.onOtherBubble,
+                )
+                Text(
+                    text = if (showMessageSeconds) "17:22:31" else "17:22",
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    color = chatColors.onOtherBubble.copy(alpha = 0.52f),
+                    modifier = Modifier.align(Alignment.End),
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .widthIn(max = 320.dp)
+                    .clip(outgoingShape)
+                    .background(chatColors.myBubble)
+                    .then(
+                        if (hairlineBorderColor != null) {
+                            Modifier.border(0.6.dp, hairlineBorderColor, outgoingShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(start = 12.dp, end = 18.dp, top = 8.dp, bottom = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = MessageTextPostProcessor.processPlainText(
+                        "清晰又舒服，背景与字号正好！",
+                        textOptions,
+                    ),
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = lineHeightSp.sp,
+                    color = chatColors.onMyBubble,
+                )
+                Text(
+                    text = if (showMessageSeconds) "17:22:32" else "17:22",
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    color = chatColors.onMyBubble.copy(alpha = 0.52f),
+                    modifier = Modifier.align(Alignment.End),
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AppearanceSettingsTab(store: AppStore) {
+private fun AppearanceSettingsTab(
+    store: AppStore,
+    subTab: Int,
+    onSubTabChange: (Int) -> Unit,
+    detectedDisplayScale: DetectedDisplayScale,
+    onRedetectDisplayScale: () -> Unit,
+) {
     val liuli = LocalLiuliPalette.current
     val prefs = store.prefsState
     val glass = prefs.glassSettings
@@ -352,15 +964,18 @@ private fun AppearanceSettingsTab(store: AppStore) {
     val effectiveSeed = LocalEffectiveSeedArgb.current
     val mismatch = WallpaperSeedExtractor.isWallpaperThemeMismatch(analysis?.averageLuminance, liuli.isDark)
 
-    var subTab by remember { mutableIntStateOf(0) }
+    val systemFonts = remember { DesktopPlatform.listSystemFontFamilies() }
+    var fontQuery by remember { mutableStateOf("") }
+    var showFontList by remember { mutableStateOf(false) }
+    var draftUiScale by remember { mutableStateOf<Float?>(null) }
 
-    // 顶部分段切换：材质 / 壁纸 / 配色
+    // 顶部分段切换：材质 / 壁纸 / 配色 / 布局与缩放
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(liuli.surfaceCard)
-            .border(1.dp, liuli.hairline, RoundedCornerShape(10.dp))
+            .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -369,9 +984,9 @@ private fun AppearanceSettingsTab(store: AppStore) {
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(9.dp))
                     .background(if (selected) liuli.brand else Color.Transparent)
-                    .clickable { subTab = idx }
+                    .clickable { onSubTabChange(idx) }
                     .padding(vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -388,7 +1003,7 @@ private fun AppearanceSettingsTab(store: AppStore) {
     when (subTab) {
         0 -> {
             // ── 材质页 ──
-            SettingsGroupCard("主题") {
+            SettingsSectionGroup("主题与毛玻璃") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -405,15 +1020,17 @@ private fun AppearanceSettingsTab(store: AppStore) {
                         onSelect = store::setThemeMode,
                     )
                 }
+                SettingsGroupDivider()
                 SettingsSwitchRow(
                     title = "实时毛玻璃 Backdrop",
                     summary = "外层浮窗面板采样底层壁纸，内层气泡与卡片保持清晰对比",
+                    icon = MiuixIcons.Theme,
                     checked = prefs.liquidGlassEnabled,
                     onCheckedChange = store::setLiquidGlassEnabled,
                 )
             }
 
-            SettingsGroupCard("材质") {
+            SettingsSectionGroup("材质参数") {
                 SettingsSliderRow(
                     label = "材质模糊",
                     hint = "玻璃层的背景模糊半径",
@@ -454,6 +1071,8 @@ private fun AppearanceSettingsTab(store: AppStore) {
                     range = 0f..1.0f,
                     onValueChange = { store.setGlassSettings(glass.copy(shadowStrength = it)) },
                 )
+
+                SettingsGroupDivider()
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -566,7 +1185,7 @@ private fun AppearanceSettingsTab(store: AppStore) {
         1 -> {
             // ── 壁纸页 ──
             if (mismatch) {
-                SettingsGroupCard("壁纸亮度与主题冲突") {
+                SettingsSectionGroup("壁纸亮度与主题冲突") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -589,7 +1208,7 @@ private fun AppearanceSettingsTab(store: AppStore) {
                 }
             }
 
-            SettingsGroupCard("壁纸选择与填充") {
+            SettingsSectionGroup("壁纸选择与填充") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -628,6 +1247,7 @@ private fun AppearanceSettingsTab(store: AppStore) {
                         onSelect = { store.setGlassSettings(glass.copy(wallpaperFitCover = it)) },
                     )
                 }
+                SettingsGroupDivider()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ChatWallpaperPresets.all.forEach { preset ->
                         val active = prefs.globalChatWallpaper.presetId == preset.id
@@ -635,6 +1255,7 @@ private fun AppearanceSettingsTab(store: AppStore) {
                     }
                 }
                 if (prefs.globalChatWallpaper.type == ChatWallpaperType.IMAGE) {
+                    SettingsGroupDivider()
                     SettingsSliderRow(
                         label = "图片暗化叠加",
                         valueText = "${(prefs.globalChatWallpaper.dimAlpha * 100).roundToInt()}%",
@@ -653,15 +1274,15 @@ private fun AppearanceSettingsTab(store: AppStore) {
             }
         }
 
-        else -> {
+        2 -> {
             // ── 配色页 ──
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(liuli.surfaceCard)
-                    .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .border(1.dp, liuli.hairline, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -678,7 +1299,7 @@ private fun AppearanceSettingsTab(store: AppStore) {
                 )
             }
 
-            SettingsGroupCard("取色来源") {
+            SettingsSectionGroup("取色来源 (Material 3 TonalSpot)") {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ColorSource.entries.forEach { src ->
                         ChoiceChip(src.label, prefs.colorSource == src) { store.setColorSource(src) }
@@ -712,7 +1333,7 @@ private fun AppearanceSettingsTab(store: AppStore) {
                 }
             }
 
-            SettingsGroupCard("配色角色分配") {
+            SettingsSectionGroup("配色角色分配") {
                 RoleSlotSection(
                     label = "强调色",
                     hint = "链接、按钮、@ 提及、开关等使用的颜色。",
@@ -745,19 +1366,6 @@ private fun AppearanceSettingsTab(store: AppStore) {
                         ChoiceChip(c.label, roles.otherBubble == c) { store.setColorRoles(roles.copy(otherBubble = c)) }
                     }
                 }
-
-                SettingsLabelRow("群成员昵称着色")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SenderNameColorMode.entries.forEach { m ->
-                        ChoiceChip(m.label, prefs.senderNameColorMode == m) { store.setSenderNameColorMode(m) }
-                    }
-                }
-                SettingsSwitchRow(
-                    title = "Markdown 渲染",
-                    summary = "支持标题、粗体、行内代码、代码块与表格",
-                    checked = prefs.markdownEnabled,
-                    onCheckedChange = store::setMarkdownEnabled,
-                )
 
                 // 实时气泡与选中预览
                 Column(
@@ -800,234 +1408,198 @@ private fun AppearanceSettingsTab(store: AppStore) {
                 }
             }
         }
-    }
-}
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LayoutTypographyTab(
-    store: AppStore,
-    detectedDisplayScale: DetectedDisplayScale,
-    onRedetectDisplayScale: () -> Unit,
-) {
-    val liuli = LocalLiuliPalette.current
-    val prefs = store.prefsState
-    val systemFonts = remember { DesktopPlatform.listSystemFontFamilies() }
-    var fontQuery by remember { mutableStateOf("") }
-    var showFontList by remember { mutableStateOf(false) }
-    var draftUiScale by remember { mutableStateOf<Float?>(null) }
-
-    SettingsGroupCard("窗口标题栏模式") {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WindowTitleBarMode.entries.forEach { mode ->
-                val selected = prefs.titleBarMode == mode
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) liuli.selectedContainer else liuli.surfaceCardSubtle)
-                        .border(
-                            1.dp,
-                            if (selected) liuli.brand.copy(alpha = 0.55f) else liuli.hairline,
-                            RoundedCornerShape(10.dp),
-                        )
-                        .clickable { store.setTitleBarMode(mode) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = mode.label,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (selected) liuli.onSelectedContainer else liuli.onGlass,
-                    )
-                    Text(
-                        text = mode.hint,
-                        fontSize = 11.sp,
-                        color = if (selected) liuli.onSelectedContainer.copy(alpha = 0.8f) else liuli.onGlassSecondary,
-                    )
+        else -> {
+            // ── 布局与缩放页 ──
+            val isMacOs = remember { DesktopPlatform.isMacOs() }
+            SettingsSectionGroup("窗口标题栏模式") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WindowTitleBarMode.entries.forEach { mode ->
+                        val selected = prefs.titleBarMode == mode
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) liuli.selectedContainer else liuli.surfaceCardSubtle)
+                                .border(
+                                    1.dp,
+                                    if (selected) liuli.brand.copy(alpha = 0.55f) else liuli.hairline,
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .clickable { store.setTitleBarMode(mode) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = mode.displayLabel(isMacOs),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (selected) liuli.onSelectedContainer else liuli.onGlass,
+                            )
+                            Text(
+                                text = mode.displayHint(isMacOs),
+                                fontSize = 11.sp,
+                                color = if (selected) liuli.onSelectedContainer.copy(alpha = 0.8f) else liuli.onGlassSecondary,
+                            )
+                        }
+                    }
                 }
             }
-        }
-    }
 
-    SettingsGroupCard("四岛布局控制") {
-        SettingsLabelRow("最左侧导航岛显示方式")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            LeftNavMode.entries.forEach { m ->
-                ChoiceChip(m.label, prefs.leftNavMode == m) { store.setLeftNavMode(m) }
-            }
-        }
-        SettingsSwitchRow(
-            title = "默认展开右侧群成员/信息栏 (Ctrl + \\)",
-            summary = "可拖拽分隔条自由调整列表与侧栏宽度",
-            checked = prefs.rightSidePanelExpanded,
-            onCheckedChange = store::setRightSidePanelExpanded,
-        )
-    }
-
-    SettingsGroupCard("界面缩放与字体排版") {
-        val detectedPercent = (detectedDisplayScale.effectiveSystemScale * 100).roundToInt()
-        val autoScale = detectedDisplayScale.additionalUiScale.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE)
-        val activeScale = if (prefs.followSystemUiScale) autoScale else prefs.uiScale
-        val followSummary = if (detectedDisplayScale.additionalUiScale == 1.0f &&
-            detectedDisplayScale.effectiveSystemScale > 1.02f
-        ) {
-            "已检测到系统缩放 $detectedPercent%（${detectedDisplayScale.source}），应用已由系统/桌面环境缩放"
-        } else {
-            "当前检测结果：$detectedPercent%（${detectedDisplayScale.source}）"
-        }
-
-        SettingsSwitchRow(
-            title = "跟随系统缩放（自动检测）",
-            summary = followSummary,
-            checked = prefs.followSystemUiScale,
-            onCheckedChange = { enabled ->
-                draftUiScale = null
-                store.setFollowSystemUiScale(enabled)
-                if (enabled) {
-                    onRedetectDisplayScale()
+            SettingsSectionGroup("四岛布局控制") {
+                SettingsLabelRow("最左侧导航岛显示方式")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LeftNavMode.entries.forEach { m ->
+                        ChoiceChip(m.label, prefs.leftNavMode == m) { store.setLeftNavMode(m) }
+                    }
                 }
-            },
-        )
-
-        val sliderValue = draftUiScale ?: activeScale
-        val previewSnapped = snapUiScale(sliderValue)
-        SettingsSliderRow(
-            label = "全局界面缩放 (快捷键 Ctrl + / - / 0)",
-            valueText = when {
-                draftUiScale != null -> "${(previewSnapped * 100).roundToInt()}% (松开生效)"
-                prefs.followSystemUiScale -> "自动 ${(activeScale * 100).roundToInt()}%"
-                else -> "${(prefs.uiScale * 100).roundToInt()}%"
-            },
-            hint = when {
-                draftUiScale != null -> "松开鼠标后应用新的界面缩放"
-                prefs.followSystemUiScale -> "当前自动跟随系统缩放；拖动滑块可切换为手动缩放"
-                else -> "拖动滑块预览比例，松开后生效"
-            },
-            value = sliderValue,
-            range = MIN_UI_SCALE..MAX_UI_SCALE,
-            onValueChange = { raw ->
-                draftUiScale = raw.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE)
-            },
-            onValueChangeFinished = {
-                val target = draftUiScale?.let(::snapUiScale)
-                draftUiScale = null
-                if (target != null) {
-                    store.setUiScale(target)
-                }
-            },
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SettingsActionBtn("重新检测系统缩放") {
-                draftUiScale = null
-                store.setFollowSystemUiScale(true)
-                onRedetectDisplayScale()
-            }
-            SettingsActionBtn("还原 100% 缩放") {
-                draftUiScale = null
-                store.setUiScale(1.0f)
-            }
-        }
-
-        SettingsSliderRow(
-            label = "聊天消息字号",
-            valueText = "${prefs.chatFontSizeSp.roundToInt()} sp",
-            value = prefs.chatFontSizeSp,
-            range = MIN_CHAT_FONT_SIZE_SP..MAX_CHAT_FONT_SIZE_SP,
-            onValueChange = { store.setChatFontSizeSp(it.roundToInt().toFloat()) },
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("系统字体族", fontSize = 13.sp, color = liuli.onGlass)
-                Text(
-                    text = prefs.glassSettings.fontFamilyName.ifBlank { "系统默认" },
-                    fontSize = 11.sp,
-                    color = liuli.onGlassSecondary,
+                SettingsGroupDivider()
+                SettingsSwitchRow(
+                    title = "默认展开右侧群成员/信息栏 (${DesktopPlatform.shortcutLabel("\\")})",
+                    summary = "可拖拽分隔条自由调整列表与侧栏宽度",
+                    checked = prefs.rightSidePanelExpanded,
+                    onCheckedChange = store::setRightSidePanelExpanded,
                 )
             }
-            SettingsActionBtn(if (showFontList) "收起字体列表" else "选择系统字体") {
-                showFontList = !showFontList
-            }
-        }
-        if (showFontList) {
-            DesktopSearchField(
-                query = fontQuery,
-                onQueryChange = { fontQuery = it },
-                placeholder = "搜索系统已安装字体",
-                modifier = Modifier.fillMaxWidth(),
-            )
-            val filtered = remember(systemFonts, fontQuery) {
-                val q = fontQuery.trim().lowercase()
-                (listOf("") + systemFonts.filter { q.isEmpty() || it.lowercase().contains(q) }).take(40)
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 160.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                filtered.forEach { family ->
-                    val label = family.ifBlank { "系统默认" }
-                    val selected = prefs.glassSettings.fontFamilyName == family
-                    Box(
+
+            SettingsSectionGroup("界面缩放与系统字体", hint = "松手后生效") {
+                val detectedPercent = (detectedDisplayScale.effectiveSystemScale * 100).roundToInt()
+                val autoScale = detectedDisplayScale.additionalUiScale.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE)
+                val activeScale = if (prefs.followSystemUiScale) autoScale else prefs.uiScale
+                val followSummary = if (detectedDisplayScale.additionalUiScale == 1.0f &&
+                    detectedDisplayScale.effectiveSystemScale > 1.02f
+                ) {
+                    "已检测到系统缩放 $detectedPercent%（${detectedDisplayScale.source}），应用已由系统/桌面环境缩放"
+                } else {
+                    "当前检测结果：$detectedPercent%（${detectedDisplayScale.source}）"
+                }
+
+                SettingsSwitchRow(
+                    title = "跟随系统缩放（自动检测）",
+                    summary = followSummary,
+                    checked = prefs.followSystemUiScale,
+                    onCheckedChange = { enabled ->
+                        draftUiScale = null
+                        store.setFollowSystemUiScale(enabled)
+                        if (enabled) {
+                            onRedetectDisplayScale()
+                        }
+                    },
+                )
+
+                val sliderValue = draftUiScale ?: activeScale
+                val previewSnapped = snapUiScale(sliderValue)
+                val modPrefix = DesktopPlatform.primaryModifierLabel()
+                SettingsSliderRow(
+                    label = "全局界面缩放 (快捷键 $modPrefix+ / - / 0)",
+                    valueText = when {
+                        draftUiScale != null -> "${(previewSnapped * 100).roundToInt()}% (松开生效)"
+                        prefs.followSystemUiScale -> "自动 ${(activeScale * 100).roundToInt()}%"
+                        else -> "${(prefs.uiScale * 100).roundToInt()}%"
+                    },
+                    hint = when {
+                        draftUiScale != null -> "松开鼠标后应用新的界面缩放"
+                        prefs.followSystemUiScale -> "当前自动跟随系统缩放；拖动滑块可切换为手动缩放"
+                        else -> "拖动滑块预览比例，松开后生效"
+                    },
+                    value = sliderValue,
+                    range = MIN_UI_SCALE..MAX_UI_SCALE,
+                    onValueChange = { raw ->
+                        draftUiScale = raw.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE)
+                    },
+                    onValueChangeFinished = {
+                        val target = draftUiScale?.let(::snapUiScale)
+                        draftUiScale = null
+                        if (target != null) {
+                            store.setUiScale(target)
+                        }
+                    },
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SettingsActionBtn("重新检测系统缩放") {
+                        draftUiScale = null
+                        store.setFollowSystemUiScale(true)
+                        onRedetectDisplayScale()
+                    }
+                    SettingsActionBtn("还原 100% 缩放") {
+                        draftUiScale = null
+                        store.setUiScale(1.0f)
+                    }
+                }
+
+                SettingsGroupDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("系统字体族", fontSize = 13.sp, color = liuli.onGlass)
+                        Text(
+                            text = prefs.glassSettings.fontFamilyName.ifBlank { "系统默认" },
+                            fontSize = 11.sp,
+                            color = liuli.onGlassSecondary,
+                        )
+                    }
+                    SettingsActionBtn(if (showFontList) "收起字体列表" else "选择系统字体") {
+                        showFontList = !showFontList
+                    }
+                }
+                if (showFontList) {
+                    DesktopSearchField(
+                        query = fontQuery,
+                        onQueryChange = { fontQuery = it },
+                        placeholder = "搜索系统已安装字体",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val filtered = remember(systemFonts, fontQuery) {
+                        val q = fontQuery.trim().lowercase()
+                        (listOf("") + systemFonts.filter { q.isEmpty() || it.lowercase().contains(q) }).take(40)
+                    }
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) liuli.selectedContainer else Color.Transparent)
-                            .clickable {
-                                store.setGlassSettings(prefs.glassSettings.copy(fontFamilyName = family))
-                                showFontList = false
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .heightIn(max = 160.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text(
-                            text = label,
-                            fontSize = 12.sp,
-                            color = if (selected) liuli.onSelectedContainer else liuli.onGlass,
-                        )
+                        filtered.forEach { family ->
+                            val label = family.ifBlank { "系统默认" }
+                            val selected = prefs.glassSettings.fontFamilyName == family
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) liuli.selectedContainer else Color.Transparent)
+                                    .clickable {
+                                        store.setGlassSettings(prefs.glassSettings.copy(fontFamilyName = family))
+                                        showFontList = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    color = if (selected) liuli.onSelectedContainer else liuli.onGlass,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
-
-    SettingsGroupCard("聊天交互偏好") {
-        SettingsSwitchRow(
-            title = "Enter 发送消息（Shift+Enter 换行）",
-            summary = "关闭后需按 Ctrl+Enter 发送消息",
-            checked = prefs.enterToSend,
-            onCheckedChange = store::setEnterToSend,
-        )
-        SettingsSwitchRow(
-            title = "气泡右侧显示自己头像",
-            summary = "Telegram 桌面模式默认关闭，开启后在右侧显示自己头像",
-            checked = prefs.showSelfAvatarInChat,
-            onCheckedChange = store::setShowSelfAvatarInChat,
-        )
-        SettingsSwitchRow(
-            title = "防撤回保留原文",
-            summary = "收到撤回通知时保留本地已收到的原始消息内容与虚线标注",
-            checked = prefs.antiRecallEnabled,
-            onCheckedChange = store::setAntiRecallEnabled,
-        )
-    }
 }
 
 @Composable
-private fun NotificationTrayTab(store: AppStore) {
+private fun NotificationSettingsTab(store: AppStore) {
     val prefs = store.prefsState
     val liuli = LocalLiuliPalette.current
     val effectiveMode = store.effectiveNotificationMode
 
-    SettingsGroupCard("桌面通知策略") {
+    SettingsSectionGroup("通知开关与提醒规则") {
         if (store.canSwitchNotificationMode) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1055,26 +1627,33 @@ private fun NotificationTrayTab(store: AppStore) {
                     onSelect = store::setNotificationMode,
                 )
             }
+            SettingsGroupDivider()
         }
         SettingsSwitchRow(
             title = "启用新消息桌面通知",
-            summary = "通过系统通知（Linux libnotify / 托盘弹窗）与提示音提醒",
+            summary = "通过${DesktopPlatform.notificationBackendSummary()}与提示音提醒",
+            icon = MiuixIcons.Messages,
             checked = prefs.notificationsEnabled,
             onCheckedChange = store::setNotificationsEnabled,
         )
+        SettingsGroupDivider()
         SettingsSwitchRow(
             title = "窗口聚焦时也提醒非当前会话消息",
             summary = "当前正在查看的会话永远不重复弹出桌面通知",
+            icon = MiuixIcons.Messages,
             checked = prefs.notifyWhenAppForegroundOtherRoom,
             onCheckedChange = store::setNotifyWhenAppForegroundOtherRoom,
         )
+        SettingsGroupDivider()
         SettingsSwitchRow(
             title = "好友与入群申请提醒",
             summary = "收到系统验证请求时发出桌面通知",
+            icon = MiuixIcons.Info,
             checked = prefs.notifySystemRequests,
             onCheckedChange = store::setNotifySystemRequests,
         )
         if (effectiveMode == NotificationMode.PRIORITY) {
+            SettingsGroupDivider()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1096,6 +1675,7 @@ private fun NotificationTrayTab(store: AppStore) {
             }
         }
         if (store.canSyncNotificationSettings) {
+            SettingsGroupDivider()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1120,6 +1700,22 @@ private fun NotificationTrayTab(store: AppStore) {
                 )
             }
         }
+        SettingsGroupDivider()
+        SettingsSwitchRow(
+            title = "屏蔽 @全体成员 强提醒",
+            summary = "仍然接收群消息，但不因 @全体成员 触发强制通知",
+            icon = MiuixIcons.Tune,
+            checked = prefs.disableAtAll,
+            onCheckedChange = store::setDisableAtAll,
+        )
+        SettingsGroupDivider()
+        SettingsSwitchRow(
+            title = "显示同步消息提示 Toast",
+            summary = "拉取云端消息完成时显示简短悬浮提示",
+            icon = MiuixIcons.Info,
+            checked = prefs.showFetchMessageToast,
+            onCheckedChange = store::setShowFetchMessageToast,
+        )
         Text(
             text = if (effectiveMode == NotificationMode.QQ_NATIVE) {
                 "桌面通知与系统托盘未读列表均遵循各会话的 QQ 通知模式（允许消息提醒 / 免打扰 / 群助手 / 屏蔽）；免打扰或群助手会话仅在 @我 或未被屏蔽的 @全体成员 时提醒。"
@@ -1131,7 +1727,7 @@ private fun NotificationTrayTab(store: AppStore) {
         )
     }
 
-    SettingsGroupCard("后台与系统托盘") {
+    SettingsSectionGroup("后台与系统托盘") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1151,27 +1747,84 @@ private fun NotificationTrayTab(store: AppStore) {
                 onSelect = store::setCloseToTray,
             )
         }
+        if (DesktopPlatform.isMacOs()) {
+            SettingsGroupDivider()
+            val loginItemState = remember(prefs.autoStartOnBoot) {
+                MacOsLoginItemManager.currentStatus()
+            }
+            val effectiveAutoStart = when (loginItemState) {
+                MacOsLoginItemState.ENABLED -> true
+                MacOsLoginItemState.NOT_REGISTERED -> false
+                else -> prefs.autoStartOnBoot
+            }
+            val loginSummary = when {
+                !MacOsLoginItemManager.isSupported() -> "打包为 Hikaria.app 后支持通过 macOS 登录项开机自启"
+                loginItemState == MacOsLoginItemState.REQUIRES_APPROVAL -> "需要在系统设置 → 通用 → 登录项中允许 Hikaria"
+                else -> "登录 macOS 时自动在后台启动 Hikaria 琉光"
+            }
+            SettingsSwitchRow(
+                title = "开机自动启动（登录项）",
+                summary = loginSummary,
+                icon = MiuixIcons.Info,
+                checked = effectiveAutoStart,
+                onCheckedChange = store::setAutoStartOnBoot,
+            )
+        }
     }
+}
 
-    SettingsGroupCard("消息过滤") {
+@Composable
+private fun FeatureSettingsTab(store: AppStore) {
+    val prefs = store.prefsState
+    val liuli = LocalLiuliPalette.current
+
+    SettingsSectionGroup("消息增强") {
         SettingsSwitchRow(
-            title = "忽略 @全体成员 强提醒",
-            summary = "仍然接收群消息，但不因 @全体成员 触发强制通知",
-            checked = prefs.disableAtAll,
-            onCheckedChange = store::setDisableAtAll,
+            title = "消息防撤回",
+            summary = "收到撤回通知时保留本地已收到的原始消息内容与虚线标注",
+            icon = MiuixIcons.Undo,
+            checked = prefs.antiRecallEnabled,
+            onCheckedChange = store::setAntiRecallEnabled,
         )
+        SettingsGroupDivider()
         SettingsSwitchRow(
-            title = "精简群成员头衔",
-            summary = "列表及部分卡片中弱化或移除冗长的群专属头衔后缀",
+            title = "过滤群名特殊表情",
+            summary = "列表及部分卡片中弱化或移除冗长的群名称 QQ 表情占位符",
+            icon = MiuixIcons.Tune,
             checked = prefs.removeGroupEmotes,
             onCheckedChange = store::setRemoveGroupEmotes,
         )
-        SettingsSwitchRow(
-            title = "显示同步消息提示 Toast",
-            summary = "拉取云端消息完成时显示简短悬浮提示",
-            checked = prefs.showFetchMessageToast,
-            onCheckedChange = store::setShowFetchMessageToast,
-        )
+    }
+
+    SettingsSectionGroup(
+        title = "会话管理",
+        hint = if (store.ignoredChats.isNotEmpty()) "${store.ignoredChats.size} 个已忽略" else null,
+    ) {
+        if (store.ignoredChats.isEmpty()) {
+            Text(
+                text = "当前没有已忽略的好友或群聊会话",
+                fontSize = 12.sp,
+                color = liuli.onGlassSecondary,
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                store.ignoredChats.forEachIndexed { idx, ignored ->
+                    if (idx > 0) SettingsGroupDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${ignored.name} (${ignored.id})",
+                            fontSize = 12.sp,
+                            color = liuli.onGlass,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SettingsActionBtn("恢复显示") { store.unignoreChat(ignored.id) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1185,7 +1838,7 @@ private fun StorageSettingsTab(
     val prefs = store.prefsState
     val usage = store.storageUsage
 
-    SettingsGroupCard("视频播放") {
+    SettingsSectionGroup("视频播放") {
         SettingsLabelRow("视频点击打开方式")
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1200,24 +1853,72 @@ private fun StorageSettingsTab(
         Text(
             text = "内置查看器支持快捷键控制，也可随时点击底部「用外部播放器打开」或右键切换外部播放器。",
             fontSize = 11.sp,
-            color = LocalLiuliPalette.current.onGlassSecondary,
+            color = liuli.onGlassSecondary,
         )
+        SettingsGroupDivider()
+        var ffmpegPathDraft by remember(prefs.customFfmpegPath) { mutableStateOf(prefs.customFfmpegPath) }
+        val resolvedFfmpeg = remember(prefs.customFfmpegPath) { DesktopVideoEngine.findExecutable("ffmpeg") }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "自定义 ffmpeg 路径（可选）",
+                fontSize = 13.sp,
+                color = liuli.onGlass,
+            )
+            Text(
+                text = "当前检测：${resolvedFfmpeg ?: "未检测到（可安装 Homebrew ffmpeg 或手动指定可执行文件）"}",
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary,
+            )
+            DesktopCompactTextField(
+                value = ffmpegPathDraft,
+                onValueChange = { ffmpegPathDraft = it },
+                placeholder = "留空则自动探测 /opt/homebrew/bin/ffmpeg 等路径",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SettingsActionBtn("浏览文件") {
+                    val picked = DesktopPlatform.pickOpenFiles(
+                        title = "选择 ffmpeg 可执行文件或目录",
+                        multiSelection = false,
+                        extensions = null,
+                    ).firstOrNull()
+                    if (picked != null) {
+                        ffmpegPathDraft = picked.absolutePath
+                        store.setCustomFfmpegPath(picked.absolutePath)
+                    }
+                }
+                SettingsActionBtn("应用路径") {
+                    store.setCustomFfmpegPath(ffmpegPathDraft)
+                }
+                if (prefs.customFfmpegPath.isNotBlank() || ffmpegPathDraft.isNotBlank()) {
+                    SettingsActionBtn("恢复自动") {
+                        ffmpegPathDraft = ""
+                        store.setCustomFfmpegPath("")
+                    }
+                }
+            }
+        }
     }
 
-    SettingsGroupCard("存储策略") {
+    SettingsSectionGroup("存储策略") {
         SettingsSwitchRow(
             title = "默认加载原图",
             summary = "关闭时列表与看图优先加载缩略图以节省内存和带宽，大图页可点击「查看原图」按需加载",
+            icon = MiuixIcons.Image,
             checked = prefs.loadOriginalImagesByDefault,
             onCheckedChange = store::setLoadOriginalImagesByDefault,
         )
+        SettingsGroupDivider()
         SettingsLabelRow("媒体保留周期")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             KeepMediaPeriod.entries.forEach { p ->
                 ChoiceChip(p.label, prefs.keepMediaPeriod == p) { store.setKeepMediaPeriod(p) }
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        SettingsGroupDivider()
         SettingsLabelRow("最大媒体缓存上限")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             CacheSizeLimit.entries.forEach { l ->
@@ -1226,7 +1927,7 @@ private fun StorageSettingsTab(
         }
     }
 
-    SettingsGroupCard("空间占用明细") {
+    SettingsSectionGroup("空间占用明细") {
         if (store.isCalculatingStorage && usage == null) {
             Text("正在统计本地磁盘缓存…", fontSize = 12.sp, color = liuli.onGlassSecondary)
         } else if (usage == null) {
@@ -1271,6 +1972,7 @@ private fun StorageSettingsTab(
                     }
                 }
             }
+            SettingsGroupDivider()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingsActionBtn("清理全部媒体缓存") {
                     store.clearMediaCacheByCategories(MediaCacheCategory.entries.toSet())
@@ -1281,7 +1983,7 @@ private fun StorageSettingsTab(
     }
 
     if (paths != null) {
-        SettingsGroupCard("本地数据目录") {
+        SettingsSectionGroup("本地数据目录") {
             Text("配置目录：${paths.configDir.absolutePath}", fontSize = 11.sp, color = liuli.onGlassSecondary)
             Text("数据目录：${paths.dataDir.absolutePath}", fontSize = 11.sp, color = liuli.onGlassSecondary)
             Text("缓存目录：${paths.cacheDir.absolutePath}", fontSize = 11.sp, color = liuli.onGlassSecondary)
@@ -1294,28 +1996,118 @@ private fun StorageSettingsTab(
 }
 
 @Composable
-private fun SettingsGroupCard(
+private fun AboutSettingsTab() {
+    val liuli = LocalLiuliPalette.current
+
+    SettingsSectionGroup("应用信息") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SettingsRowIcon(MiuixIcons.Info)
+            Column(modifier = Modifier.weight(1f)) {
+                Text("版本信息", fontSize = 13.sp, color = liuli.onGlass)
+                Text(
+                    text = "琉光·Hikaria 桌面端 · 目标 Bridge 协议 ${BridgeConfig.PROTOCOL_VERSION}",
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                )
+            }
+        }
+    }
+
+    SettingsSectionGroup("开源组件与致谢") {
+        listOf(
+            "compose-miuix-ui/miuix" to "Apache 2.0",
+            "JetBrains Compose Multiplatform" to "Apache 2.0",
+            "Icalingua++" to "AGPL-3.0",
+            "OkHttp" to "Apache 2.0",
+        ).forEachIndexed { idx, (name, license) ->
+            if (idx > 0) SettingsGroupDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = name,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = liuli.onGlass,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = license,
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionGroup(
     title: String,
+    hint: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
-    Column(
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = liuli.onGlassSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            if (!hint.isNullOrBlank()) {
+                Text(
+                    text = hint,
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary.copy(alpha = 0.72f),
+                )
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(liuli.surfaceCard)
+                .border(1.dp, liuli.hairline, RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun SettingsGroupDivider() {
+    val liuli = LocalLiuliPalette.current
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(liuli.surfaceCard)
-            .border(1.dp, liuli.hairline, RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = title,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = liuli.brand,
-        )
-        content()
-    }
+            .height(1.dp)
+            .background(liuli.hairline),
+    )
+}
+
+@Composable
+private fun SettingsRowIcon(icon: ImageVector) {
+    val liuli = LocalLiuliPalette.current
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = liuli.onGlassSecondary,
+        modifier = Modifier.size(20.dp),
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1412,6 +2204,7 @@ private fun SettingsLabelRow(label: String) {
 private fun SettingsSwitchRow(
     title: String,
     summary: String? = null,
+    icon: ImageVector? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -1423,14 +2216,17 @@ private fun SettingsSwitchRow(
             .clickable { onCheckedChange(!checked) }
             .padding(vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (icon != null) {
+            SettingsRowIcon(icon)
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, fontSize = 13.sp, color = liuli.onGlass)
             if (!summary.isNullOrBlank()) {
                 Text(text = summary, fontSize = 11.sp, color = liuli.onGlassSecondary)
             }
         }
-        Spacer(modifier = Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
