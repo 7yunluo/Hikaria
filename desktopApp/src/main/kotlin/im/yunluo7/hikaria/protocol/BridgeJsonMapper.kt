@@ -1,0 +1,1181 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.protocol
+
+import im.yunluo7.hikaria.model.AtMention
+import im.yunluo7.hikaria.model.BridgeLoginForm
+import im.yunluo7.hikaria.model.BridgeNotifyEvent
+import im.yunluo7.hikaria.model.ChatGroup
+import im.yunluo7.hikaria.model.ContactItem
+import im.yunluo7.hikaria.model.GfsEntry
+import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.GroupProfile
+import im.yunluo7.hikaria.model.IgnoredChat
+import im.yunluo7.hikaria.model.LastMessage
+import im.yunluo7.hikaria.model.MentionType
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageButton
+import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.model.MessageReaction
+import im.yunluo7.hikaria.model.OnlineAccountInfo
+import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.RoomNotifyMode
+import im.yunluo7.hikaria.model.StickerItem
+import im.yunluo7.hikaria.model.SystemRequest
+import im.yunluo7.hikaria.model.UserProfile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+import java.net.URLDecoder
+import java.security.MessageDigest
+
+object BridgeJsonMapper {
+
+    fun parseOnlineData(obj: JSONObject): OnlineAccountInfo = OnlineAccountInfo(
+        uin = obj.optLong("uin", 0L),
+        nick = obj.optCleanString("nick"),
+        online = obj.optBoolean("online", true),
+        bkn = obj.optLong("bkn", 0L),
+        canSearchEmoticons = obj.optBoolean("canSearchEmoticons", false),
+        canSetMessageReaction = obj.optBoolean("canSetMessageReaction", false),
+        sysInfo = obj.optCleanString("sysInfo"),
+    )
+
+    fun parseRoom(obj: JSONObject): Room {
+        val lastObj = obj.optJSONObject("lastMessage")
+        val lastMsg = if (lastObj != null) {
+            LastMessage(
+                content = lastObj.optNullableString("content").orEmpty(),
+                timestamp = lastObj.optNullableString("timestamp").orEmpty(),
+                username = MessageFormatter.localizeLastMessageUsername(
+                    lastObj.optNullableString("username").orEmpty(),
+                ),
+                userId = if (lastObj.has("userId") && !lastObj.isNull("userId")) lastObj.optLong("userId") else null,
+            )
+        } else {
+            LastMessage()
+        }
+        val roomId = obj.optLong("roomId", 0L)
+        val isGroup = roomId < 0L
+        val mention = if (isGroup) parseMentionValue(obj.opt("at")) else MentionType.NONE
+        val priority = obj.optInt("priority", 3).coerceIn(1, 5)
+        val rawNotifyMode = if (obj.has("notifyMode") && !obj.isNull("notifyMode")) obj.optInt("notifyMode") else null
+        return Room(
+            roomId = roomId,
+            roomName = obj.optCleanString("roomName", roomId.toString()).ifBlank { roomId.toString() },
+            index = obj.optInt("index", 0),
+            unreadCount = obj.optInt("unreadCount", 0),
+            priority = priority,
+            notifyMode = RoomNotifyMode.fromCode(rawNotifyMode, isGroup = isGroup, fallbackPriority = priority),
+            utime = obj.optLong("utime", 0L),
+            mention = mention,
+            atMessageId = if (isGroup) obj.optNullableString("atMessageId") else null,
+            lastMessage = lastMsg,
+            online = if (obj.has("online") && !obj.isNull("online")) obj.optTruthyBoolean("online", false) else null,
+        )
+    }
+
+    fun parseRoomsArray(arr: JSONArray?): List<Room> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { add(parseRoom(it)) }
+            }
+        }
+    }
+
+    fun parseChatGroup(obj: JSONObject): ChatGroup {
+        val roomsArr = obj.optJSONArray("rooms")
+        val roomIds = buildList {
+            if (roomsArr != null) {
+                for (i in 0 until roomsArr.length()) {
+                    add(roomsArr.optLong(i))
+                }
+            }
+        }
+        return ChatGroup(
+            name = obj.optString("name", ""),
+            index = obj.optInt("index", 0),
+            rooms = roomIds,
+            includeAllPersonal = obj.optTruthyBoolean("includeAllPersonal", false),
+        )
+    }
+
+    fun parseChatGroupsArray(arr: JSONArray?): List<ChatGroup> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { add(parseChatGroup(it)) }
+            }
+        }
+    }
+
+    fun parseMessage(
+        obj: JSONObject,
+        fallbackRoomId: Long,
+        selfUin: Long,
+        serverBaseUrl: String,
+    ): Message {
+        val id = obj.optCleanAnyString("_id")
+        val roomId = if (obj.has("roomId") && !obj.isNull("roomId")) obj.optLong("roomId") else fallbackRoomId
+        val senderId = if (obj.has("senderId") && !obj.isNull("senderId")) obj.optLong("senderId") else 0L
+        val username = obj.optCleanString("username")
+        val isSelf = (selfUin != 0L && senderId == selfUin) || username == "You"
+
+        val files = parseMessageFiles(obj, serverBaseUrl)
+        val replyObj = obj.optJSONObject("replyMessage")
+        val replyPreview = replyObj?.let { parseReplyPreview(it, selfUin, serverBaseUrl) }
+        val reactions = parseReactions(obj.optJSONArray("emoji_reactions"))
+
+        val deleted = obj.optTruthyBoolean("deleted", false)
+        val recallInfo = obj.optNullableString("recallInfo")
+        val rawContent = obj.optCleanString("content")
+
+        return Message(
+            id = id,
+            roomId = roomId,
+            senderId = senderId,
+            username = if (isSelf && (username.isBlank() || username == "You")) "我" else username,
+            content = rawContent,
+            timestamp = obj.optCleanString("timestamp"),
+            date = obj.optCleanString("date"),
+            time = obj.optLong("time", 0L),
+            isSelf = isSelf,
+            role = obj.optNullableString("role"),
+            title = obj.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() },
+            files = files,
+            replyTo = replyPreview,
+            reactions = reactions,
+            deleted = deleted,
+            system = obj.optTruthyBoolean("system", false),
+            recallInfo = recallInfo,
+            code = obj.optNullableString("code"),
+            buttonRows = parseButtonRows(obj.optJSONArray("button_rows")),
+            isMarkdown = obj.optTruthyBoolean("markdown", false),
+            roomName = obj.optNullableString("_roomName"),
+            mention = if (roomId < 0L) parseMentionValue(obj.opt("at")) else MentionType.NONE,
+        )
+    }
+
+    fun parseMentionValue(raw: Any?): MentionType = when {
+        raw is String && raw.equals("all", ignoreCase = true) -> MentionType.ALL
+        raw == true || (raw is Number && raw.toInt() != 0) -> MentionType.ME
+        else -> MentionType.NONE
+    }
+
+    fun parseNotifyEvent(obj: JSONObject, serverBaseUrl: String): BridgeNotifyEvent? {
+        val roomId = obj.optLong("roomId", 0L)
+        if (roomId == 0L) return null
+        val dataObj = obj.optJSONObject("data")
+        val imageUrl = obj.optNullableString("image")
+            ?.let { resolveBridgeAssetUrl(it, serverBaseUrl) }
+            ?.takeIf { it.isNotBlank() }
+        val priority = obj.optInt("priority", 3).coerceIn(1, 5)
+        val rawNotifyMode = if (obj.has("notifyMode") && !obj.isNull("notifyMode")) obj.optInt("notifyMode") else null
+        return BridgeNotifyEvent(
+            priority = priority,
+            notifyMode = rawNotifyMode?.let {
+                RoomNotifyMode.fromCode(it, isGroup = roomId < 0L, fallbackPriority = priority)
+            },
+            roomId = roomId,
+            mention = if (roomId < 0L) parseMentionValue(obj.opt("at")) else MentionType.NONE,
+            isSelfMsg = obj.optTruthyBoolean("isSelfMsg", false),
+            title = dataObj?.optNullableString("title").orEmpty(),
+            body = dataObj?.optNullableString("body").orEmpty(),
+            imageUrl = imageUrl,
+        )
+    }
+
+    private fun parseButtonRows(arr: JSONArray?): List<List<MessageButton>> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val rowArr = arr.optJSONArray(i) ?: continue
+                val row = buildList {
+                    for (j in 0 until rowArr.length()) {
+                        val btnObj = rowArr.optJSONObject(j) ?: continue
+                        val label = btnObj.optString("label", "").trim()
+                        val visitedLabel = btnObj.optNullableString("visited_label")
+                        val url = btnObj.optNullableString("url").orEmpty()
+                        if (label.isNotEmpty() || url.isNotEmpty()) {
+                            add(
+                                MessageButton(
+                                    label = label.ifBlank { url },
+                                    visitedLabel = visitedLabel,
+                                    url = url,
+                                ),
+                            )
+                        }
+                    }
+                }
+                if (row.isNotEmpty()) add(row)
+            }
+        }
+    }
+
+    fun parseMessagesArray(
+        arr: JSONArray?,
+        fallbackRoomId: Long,
+        selfUin: Long,
+        serverBaseUrl: String,
+    ): List<Message> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let {
+                    add(parseMessage(it, fallbackRoomId, selfUin, serverBaseUrl))
+                }
+            }
+        }
+    }
+
+    fun parseFriend(obj: JSONObject): ContactItem {
+        val uin = obj.optLong("uin", obj.optLong("user_id", 0L))
+        val remark = obj.optCleanString("remark")
+        val nick = obj.optCleanString("nick", obj.optCleanString("nickname", uin.toString()))
+        return ContactItem(
+            id = uin,
+            name = remark.ifBlank { nick },
+            remark = remark,
+            category = "好友",
+            isGroup = false,
+            signature = if (remark.isNotBlank() && nick.isNotBlank() && remark != nick) "昵称: $nick" else "",
+            online = if (obj.has("online") && !obj.isNull("online")) obj.optTruthyBoolean("online", false) else null,
+        )
+    }
+
+    fun parseGroup(obj: JSONObject): ContactItem {
+        val gid = obj.optLong("group_id", 0L)
+        val remark = obj.optCleanString("group_remark")
+        val groupName = obj.optCleanString("group_name", gid.toString())
+        return ContactItem(
+            id = if (gid > 0L) -gid else gid,
+            name = remark.ifBlank { groupName },
+            remark = remark,
+            category = "群聊",
+            isGroup = true,
+            memberCount = obj.optInt("member_count", 0),
+        )
+    }
+
+    fun parseGroupProfile(obj: JSONObject): GroupProfile? {
+        val rawGid = kotlin.math.abs(obj.optLong("group_id", 0L))
+        if (rawGid <= 0L) return null
+        val groupName = cleanProfileField(obj.optCleanString("group_name"))
+        val remark = cleanProfileField(obj.optCleanString("group_remark"))
+        return GroupProfile(
+            roomId = -rawGid,
+            groupId = rawGid,
+            groupName = groupName,
+            remark = remark,
+            memberCount = obj.optInt("member_count", 0).coerceAtLeast(0),
+            maxMemberCount = obj.optInt("max_member_count", 0).coerceAtLeast(0),
+            activeMemberCount = obj.optInt("active_member_count", 0).coerceAtLeast(0),
+            ownerId = obj.optLong("owner_id", 0L).coerceAtLeast(0L),
+            grade = obj.optInt("grade", 0).coerceAtLeast(0),
+            createTime = normalizeEpochMillis(obj.optLong("create_time", 0L)),
+            shutupTimeWhole = normalizeEpochMillis(obj.optLong("shutup_time_whole", 0L)),
+            shutupTimeMe = normalizeEpochMillis(obj.optLong("shutup_time_me", 0L)),
+        )
+    }
+
+    private fun cleanProfileField(raw: String): String {
+        val trimmed = raw.trim()
+        val lower = trimmed.lowercase()
+        return if (trimmed.isEmpty() || lower == "unknown" || lower == "null") "" else trimmed
+    }
+
+    fun parseGroupMemberCount(obj: JSONObject?): Int = obj?.optInt("member_count", 0) ?: 0
+
+    fun parseGroupMember(obj: JSONObject): GroupMember = GroupMember(
+        userId = obj.optLong("user_id", obj.optLong("uin", 0L)),
+        nickname = obj.optCleanString("nickname", obj.optCleanString("nick")),
+        card = obj.optCleanString("card"),
+        role = obj.optCleanString("role", "member").ifBlank { "member" },
+        title = obj.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() },
+        sex = cleanProfileField(obj.optCleanString("sex")),
+        age = obj.optInt("age", 0).coerceAtLeast(0),
+        area = cleanProfileField(obj.optCleanString("area")),
+        level = obj.optCleanAnyString("level").trim().takeUnless { it == "0" }.orEmpty(),
+        joinTime = normalizeEpochMillis(obj.optLong("join_time", 0L)),
+        lastSentTime = normalizeEpochMillis(obj.optLong("last_sent_time", 0L)),
+        shutupTime = normalizeEpochMillis(obj.optLong("shutup_time", 0L)),
+    )
+
+    fun parseFriendProfile(obj: JSONObject): UserProfile? {
+        val userId = obj.optLong("uin", obj.optLong("user_id", 0L))
+        if (userId <= 0L) return null
+        val nickname = cleanProfileField(obj.optCleanString("nick", obj.optCleanString("nickname")))
+        val remark = cleanProfileField(obj.optCleanString("remark"))
+        val signature = obj.optNullableString("signature")
+            ?: obj.optNullableString("bio")
+            ?: obj.optNullableString("sign")
+            ?: obj.optNullableString("longNick")
+            ?: ""
+        return UserProfile(
+            userId = userId,
+            nickname = nickname,
+            remark = remark,
+            sex = cleanProfileField(obj.optCleanString("sex")),
+            age = obj.optInt("age", 0).coerceAtLeast(0),
+            birthday = cleanProfileField(obj.optCleanString("birthday")),
+            area = cleanProfileField(obj.optCleanString("area")),
+            signature = cleanProfileField(signature),
+            online = if (obj.has("online") && !obj.isNull("online")) obj.optTruthyBoolean("online", false) else null,
+            isFriend = true,
+        )
+    }
+
+    fun parseUserProfile(obj: JSONObject): UserProfile? {
+        val userId = obj.optLong("uin", obj.optLong("user_id", 0L))
+        if (userId <= 0L) return null
+        val nickname = cleanProfileField(obj.optCleanString("nick", obj.optCleanString("nickname")))
+        val remark = cleanProfileField(obj.optCleanString("remark"))
+        val signature = obj.optNullableString("signature")
+            ?: obj.optNullableString("bio")
+            ?: obj.optNullableString("sign")
+            ?: obj.optNullableString("longNick")
+            ?: ""
+        return UserProfile(
+            userId = userId,
+            nickname = nickname,
+            remark = remark,
+            sex = cleanProfileField(obj.optCleanString("sex")),
+            age = obj.optInt("age", 0).coerceAtLeast(0),
+            birthday = cleanProfileField(obj.optCleanString("birthday")),
+            area = cleanProfileField(obj.optCleanString("area")),
+            signature = cleanProfileField(signature),
+            online = if (obj.has("online") && !obj.isNull("online")) obj.optTruthyBoolean("online", false) else null,
+            isFriend = obj.optTruthyBoolean("isFriend", obj.optTruthyBoolean("is_friend", false)),
+        )
+    }
+
+    fun extractNicknameFromContact(contact: ContactItem): String = when {
+        contact.signature.startsWith("昵称: ") -> contact.signature.removePrefix("昵称: ").trim()
+        contact.remark.isBlank() -> contact.name
+        else -> ""
+    }
+
+    fun parseRoamingStamps(arr: JSONArray?): List<StickerItem> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val url = arr.optJSONObject(i)?.optCleanString("url")?.trim().orEmpty()
+                if (url.isNotEmpty()) {
+                    add(StickerItem(url = url, thumbnailUrl = url))
+                }
+            }
+        }
+    }
+
+    fun parseEmoticonSearchPage(obj: JSONObject?): Result<Pair<List<StickerItem>, String>> {
+        if (obj == null) return Result.failure(IllegalStateException("搜索表情返回为空"))
+        val err = obj.optNullableString("error")
+        if (err != null) return Result.failure(IllegalStateException(err))
+        val itemsArr = obj.optJSONArray("items")
+        val items = buildList {
+            if (itemsArr != null) {
+                for (i in 0 until itemsArr.length()) {
+                    val itemObj = itemsArr.optJSONObject(i) ?: continue
+                    val url = itemObj.optCleanString("url").trim()
+                    if (url.isEmpty()) continue
+                    val thumb = itemObj.optCleanString("thumbnail").trim().ifEmpty { url }
+                    add(StickerItem(url = url, thumbnailUrl = thumb))
+                }
+            }
+        }
+        return Result.success(items to obj.optCleanString("nextCursor"))
+    }
+
+    fun parseReactions(reactionsArr: JSONArray?): List<MessageReaction> {
+        if (reactionsArr == null) return emptyList()
+        return buildList(reactionsArr.length()) {
+            for (i in 0 until reactionsArr.length()) {
+                reactionsArr.optJSONObject(i)?.let { r ->
+                    val rId = r.optCleanString("id")
+                    val rType = r.optInt("type", 1)
+                    add(
+                        MessageReaction(
+                            id = rId,
+                            type = rType,
+                            emoji = mapReactionDisplay(rId, rType),
+                            count = r.optInt("count", 1),
+                            isClicked = r.optTruthyBoolean("is_clicked", false),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun mergeRenewMessage(
+        existing: Message,
+        partialObj: JSONObject,
+        serverBaseUrl: String,
+    ): Message {
+        val nextDeleted = if (partialObj.has("deleted")) {
+            partialObj.optTruthyBoolean("deleted", existing.deleted)
+        } else {
+            existing.deleted
+        }
+        val nextContent = if (partialObj.has("content") && !partialObj.isNull("content")) {
+            partialObj.optCleanString("content", existing.content)
+        } else {
+            existing.content
+        }
+        val nextRecall = partialObj.optNullableString("recallInfo") ?: existing.recallInfo
+        val nextFiles = if (partialObj.has("files") || partialObj.has("file")) {
+            val parsedFiles = parseMessageFiles(partialObj, serverBaseUrl)
+            parsedFiles.mapIndexed { idx, file ->
+                val matchedExisting = (if (parsedFiles.size == existing.files.size) existing.files.getOrNull(idx) else null)
+                    ?: existing.files.firstOrNull { ex ->
+                        (!file.fid.isNullOrBlank() && ex.fid == file.fid) ||
+                            (file.order != null && ex.order == file.order)
+                    }
+                if (matchedExisting != null) {
+                    file.copy(
+                        isFace = file.isFace || matchedExisting.isFace,
+                        durationSec = file.durationSec ?: matchedExisting.durationSec,
+                        waveform = file.waveform.ifEmpty { matchedExisting.waveform },
+                    )
+                } else {
+                    file
+                }
+            }
+        } else {
+            existing.files
+        }
+        val nextReactions = if (partialObj.has("emoji_reactions")) {
+            parseReactions(partialObj.optJSONArray("emoji_reactions"))
+        } else {
+            existing.reactions
+        }
+        return existing.copy(
+            deleted = nextDeleted,
+            content = nextContent,
+            recallInfo = nextRecall,
+            files = nextFiles,
+            reactions = nextReactions,
+        )
+    }
+
+    fun parseSetupAccount(obj: JSONObject?): BridgeLoginForm {
+        if (obj == null) return BridgeLoginForm()
+        val usernameVal = obj.opt("username")?.toString()?.takeIf { it != "null" && it != "0" }.orEmpty()
+        val proto = obj.optInt("protocol", 64).let { if (it == 0) 64 else it }
+        return BridgeLoginForm(
+            username = usernameVal,
+            password = obj.optString("password", ""),
+            protocol = proto,
+            autologin = obj.optBoolean("autologin", true),
+            onlineStatus = obj.optInt("onlineStatus", 11),
+            storageType = obj.optString("storageType", "sqlite").ifBlank { "sqlite" },
+            mdbConnStr = obj.optString("mdbConnStr", ""),
+            useNT = obj.optBoolean("useNT", true),
+        )
+    }
+
+    private val MD5_HEX_REGEX = Regex("^[0-9a-fA-F]{32}$")
+
+    fun md5LowerHex(input: String): String {
+        val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+        return Ed25519Auth.bytesToHex(digest)
+    }
+
+    fun sha256LowerHex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return Ed25519Auth.bytesToHex(digest)
+    }
+
+    fun parseSliderCaptchaCallback(rawUrl: String): String? {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("jsbridge", ignoreCase = true)) return null
+        if (!uri.host.equals("captcha", ignoreCase = true)) return null
+        if (uri.path != "/onVerifyCAPTCHA") return null
+
+        val query = uri.rawQuery ?: return null
+        val encodedP = query.split('&')
+            .firstNotNullOfOrNull { pair ->
+                val eq = pair.indexOf('=')
+                if (eq > 0 && pair.substring(0, eq) == "p") pair.substring(eq + 1) else null
+            } ?: return null
+
+        val pJson = runCatching { URLDecoder.decode(encodedP, "UTF-8") }.getOrNull() ?: return null
+        val obj = runCatching { JSONObject(pJson) }.getOrNull() ?: return null
+        val ticket = obj.optString("ticket", "")
+        val randstr = obj.optString("randstr", "")
+        if (ticket.isEmpty() || randstr.isEmpty()) return null
+        if (obj.has("result") && !obj.isNull("result") && obj.opt("result")?.toString() != "0") return null
+        return "$ticket,$randstr"
+    }
+
+    fun buildSendMessagePayload(
+        roomId: Long,
+        content: String,
+        replyTo: Message? = null,
+        mediaBase64: List<Pair<String, String>> = emptyList(),
+        mediaUrls: List<Pair<String, String>> = emptyList(),
+        sticker: Boolean = false,
+        atMentions: List<AtMention> = emptyList(),
+        uploadedFile: Triple<String, String, Long>? = null,
+        audioFileMeta: Pair<String, Long>? = null,
+    ): JSONObject = JSONObject().apply {
+        put("roomId", roomId)
+        put("content", content)
+        val atArray = JSONArray()
+        for (mention in atMentions) {
+            atArray.put(
+                JSONObject().apply {
+                    if (mention.isAll) {
+                        put("id", "all")
+                    } else if (mention.userId != null) {
+                        put("id", mention.userId)
+                    }
+                    put("text", mention.text)
+                },
+            )
+        }
+        put("at", atArray)
+        if (sticker) put("sticker", true)
+        if (replyTo != null) {
+            put(
+                "replyMessage",
+                JSONObject().apply {
+                    put("_id", replyTo.id)
+                    put("content", replyTo.content)
+                    if (replyTo.senderId != 0L) put("senderId", replyTo.senderId)
+                    put("username", replyTo.username)
+                },
+            )
+        }
+        if (mediaBase64.isNotEmpty() || mediaUrls.isNotEmpty()) {
+            val mediaArr = JSONArray()
+            for ((dataUri, mimeType) in mediaBase64) {
+                mediaArr.put(
+                    JSONObject().apply {
+                        put("b64", dataUri)
+                        put("type", mimeType)
+                    },
+                )
+            }
+            for ((url, mimeType) in mediaUrls) {
+                mediaArr.put(
+                    JSONObject().apply {
+                        put("url", url)
+                        put("type", mimeType)
+                    },
+                )
+            }
+            put("media", mediaArr)
+        }
+        if (uploadedFile != null) {
+            val (hash, mimeType, size) = uploadedFile
+            put(
+                "file",
+                JSONObject().apply {
+                    put("path", hash)
+                    put("type", mimeType)
+                    put("size", size)
+                },
+            )
+        } else if (audioFileMeta != null) {
+            val (mimeType, size) = audioFileMeta
+            put(
+                "file",
+                JSONObject().apply {
+                    put("type", mimeType)
+                    put("size", size)
+                },
+            )
+        }
+    }
+
+    fun canRepeatMessage(message: Message): Boolean {
+        if (message.deleted || message.system) return false
+        if (!message.code.isNullOrBlank()) return true
+        if (message.content.isNotBlank()) return true
+        if (message.files.any { it.isImage && it.url.isNotBlank() }) return true
+        if (message.files.any { it.isAudio && (it.url.isNotBlank() || !it.fid.isNullOrBlank()) }) return true
+        return false
+    }
+
+    fun buildPlusOnePayload(roomId: Long, message: Message): JSONObject = JSONObject().apply {
+        val cleanCode = message.code?.trim().orEmpty()
+        val useCardMode = cleanCode.isNotEmpty()
+        put("roomId", roomId)
+        put("content", if (useCardMode) cleanCode else message.content)
+        put("at", JSONArray())
+        message.replyTo?.takeIf { it.messageId.isNotBlank() }?.let { reply ->
+            put(
+                "replyMessage",
+                JSONObject().apply {
+                    put("_id", reply.messageId)
+                    put("content", reply.content)
+                    if (reply.senderId != null && reply.senderId != 0L) put("senderId", reply.senderId)
+                    put("username", reply.username)
+                },
+            )
+        }
+        if (useCardMode) {
+            val msgType = if (runCatching { JSONObject(cleanCode) }.isSuccess) "json" else "xml"
+            put("messageType", msgType)
+            return@apply
+        }
+        val audio = message.files.firstOrNull { it.isAudio && (it.url.isNotBlank() || !it.fid.isNullOrBlank()) }
+        val images = message.files.filter { it.isImage && it.url.isNotBlank() }
+        if (audio != null) {
+            put(
+                "media",
+                JSONArray().apply {
+                    put(
+                        JSONObject().apply {
+                            put("url", audio.url)
+                            put("type", audio.type)
+                            audio.fid?.takeIf { it.isNotBlank() }?.let { put("fid", it) }
+                        },
+                    )
+                },
+            )
+        } else if (images.isNotEmpty()) {
+            put(
+                "media",
+                JSONArray().apply {
+                    for (img in images) {
+                        put(
+                            JSONObject().apply {
+                                put("url", img.url)
+                                put("type", img.type)
+                                img.order?.let { put("order", it) }
+                            },
+                        )
+                    }
+                },
+            )
+            if (message.content.isBlank() && images.all { MessageVisualClassifier.isDeclaredSticker(it) }) {
+                put("sticker", true)
+            }
+        }
+    }
+
+    fun buildRenewMessagePayload(msg: Message): JSONObject = JSONObject().apply {
+        put("_id", msg.id)
+        put("senderId", msg.senderId)
+        put("username", msg.username)
+        put("content", msg.content)
+        put("timestamp", msg.timestamp)
+        put("date", msg.date)
+        put("time", msg.time)
+        msg.role?.let { put("role", it) }
+        msg.title?.let { put("title", it) }
+        val filesArr = JSONArray()
+        for (file in msg.files) {
+            filesArr.put(
+                JSONObject().apply {
+                    put("type", file.type)
+                    put("url", file.url)
+                    file.order?.let { put("order", it) }
+                    file.name?.let { put("name", it) }
+                    file.fid?.let { put("fid", it) }
+                    file.size?.let { put("size", it) }
+                    file.width?.let { put("width", it) }
+                    file.height?.let { put("height", it) }
+                    if (file.isFace) put("isFace", true)
+                },
+            )
+        }
+        put("files", filesArr)
+    }
+
+    fun buildLoginPayload(form: BridgeLoginForm): JSONObject = JSONObject().apply {
+        val numericUin = form.username.trim().toLongOrNull()
+        val rawPassword = form.password
+        val hashedPassword = when {
+            rawPassword.isEmpty() -> ""
+            MD5_HEX_REGEX.matches(rawPassword) -> rawPassword.lowercase()
+            else -> md5LowerHex(rawPassword)
+        }
+        put("username", numericUin ?: form.username.trim())
+        put("password", hashedPassword)
+        put("protocol", form.protocol)
+        put("autologin", form.autologin)
+        put("onlineStatus", form.onlineStatus)
+        put("storageType", form.storageType)
+        put("mdbConnStr", form.mdbConnStr)
+        put("useNT", form.useNT)
+    }
+
+    fun buildRoomObject(room: Room): JSONObject = JSONObject().apply {
+        put("roomId", room.roomId)
+        put("roomName", room.roomName)
+        put("index", room.index)
+        put("unreadCount", room.unreadCount)
+        put("priority", room.priority)
+        put("notifyMode", room.notifyMode.code)
+        put("utime", room.utime)
+        put(
+            "users",
+            JSONArray().apply {
+                put(JSONObject().apply { put("_id", 1); put("username", "1") })
+                put(JSONObject().apply { put("_id", 2); put("username", "2") })
+            },
+        )
+        put(
+            "lastMessage",
+            JSONObject().apply {
+                put("content", room.lastMessage.content)
+                put("timestamp", room.lastMessage.timestamp)
+                put("username", room.lastMessage.username)
+                room.lastMessage.userId?.let { put("userId", it) }
+            },
+        )
+    }
+
+    private val FAKE_FACE_REGEX = Regex("""\[Face:\s*(\d+)\]""")
+
+    fun buildFakeMessagesArray(messages: List<Message>): JSONArray {
+        val sorted = messages.sortedBy { it.time }
+        return JSONArray().apply {
+            for (msg in sorted) {
+                val segs = JSONArray()
+                val stripped = MessageFormatter.stripForwardMarkers(msg.content)
+                if (stripped.isNotBlank()) {
+                    var cursor = 0
+                    for (match in FAKE_FACE_REGEX.findAll(stripped)) {
+                        if (match.range.first > cursor) {
+                            val chunk = stripped.substring(cursor, match.range.first)
+                            if (chunk.isNotEmpty()) {
+                                segs.put(
+                                    JSONObject().apply {
+                                        put("type", "text")
+                                        put("data", JSONObject().apply { put("text", chunk) })
+                                    },
+                                )
+                            }
+                        }
+                        val faceId = match.groupValues.getOrNull(1)?.toIntOrNull()
+                        if (faceId != null) {
+                            segs.put(
+                                JSONObject().apply {
+                                    put("type", "face")
+                                    put("data", JSONObject().apply { put("id", faceId) })
+                                },
+                            )
+                        }
+                        cursor = match.range.last + 1
+                    }
+                    if (cursor < stripped.length) {
+                        val tail = stripped.substring(cursor)
+                        if (tail.isNotEmpty()) {
+                            segs.put(
+                                JSONObject().apply {
+                                    put("type", "text")
+                                    put("data", JSONObject().apply { put("text", tail) })
+                                },
+                            )
+                        }
+                    }
+                }
+                for (file in msg.files) {
+                    if (file.isImage && file.url.isNotBlank()) {
+                        segs.put(
+                            JSONObject().apply {
+                                put("type", "image")
+                                put(
+                                    "data",
+                                    JSONObject().apply {
+                                        put("file", file.url)
+                                        put("type", "image")
+                                    },
+                                )
+                            },
+                        )
+                    } else if (segs.length() == 0) {
+                        segs.put(
+                            JSONObject().apply {
+                                put("type", "text")
+                                put("data", JSONObject().apply { put("text", "[附件]") })
+                            },
+                        )
+                    }
+                }
+                if (segs.length() == 0) {
+                    segs.put(
+                        JSONObject().apply {
+                            put("type", "text")
+                            put("data", JSONObject().apply { put("text", MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown)) })
+                        },
+                    )
+                }
+                put(
+                    JSONObject().apply {
+                        put("user_id", if (msg.senderId != 0L) msg.senderId else 10000L)
+                        put("nickname", msg.username.ifBlank { msg.senderId.toString() })
+                        put("time", (msg.time / 1000L).coerceAtLeast(1L))
+                        put("message", segs)
+                    },
+                )
+            }
+        }
+    }
+
+    fun buildChatGroupObject(group: ChatGroup): JSONObject = JSONObject().apply {
+        put("name", group.name)
+        put("index", group.index)
+        put(
+            "rooms",
+            JSONArray().apply {
+                group.rooms.forEach { put(it) }
+            },
+        )
+        put("includeAllPersonal", group.includeAllPersonal)
+    }
+
+    fun parseSystemRequest(obj: JSONObject, fallbackFlag: String = ""): SystemRequest {
+        val rawTime = obj.optLong("time", 0L)
+        val normalizedTime = if (rawTime in 1L..999_999_999_999L) rawTime * 1000L else rawTime
+        val flag = obj.optNullableString("flag") ?: fallbackFlag
+        val groupId = obj.optLong("group_id", 0L)
+        val explicitType = obj.optNullableString("request_type")
+        val inferredType = when {
+            explicitType != null -> explicitType
+            groupId != 0L || flag.startsWith("milky_group_") -> "group"
+            else -> "friend"
+        }
+        return SystemRequest(
+            flag = flag,
+            requestType = inferredType,
+            subType = obj.optNullableString("sub_type").orEmpty(),
+            userId = obj.optLong("user_id", 0L),
+            nickname = obj.optNullableString("nickname").orEmpty(),
+            groupId = groupId,
+            groupName = obj.optNullableString("group_name").orEmpty(),
+            source = obj.optNullableString("source").orEmpty(),
+            comment = obj.optNullableString("comment").orEmpty(),
+            time = normalizedTime,
+        )
+    }
+
+    fun parseSystemRequestsMap(obj: JSONObject?): List<SystemRequest> {
+        if (obj == null) return emptyList()
+        val list = mutableListOf<SystemRequest>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val itemObj = obj.optJSONObject(key) ?: continue
+            val parsed = parseSystemRequest(itemObj, fallbackFlag = key)
+            if (parsed.flag.isNotBlank()) {
+                list.add(parsed)
+            }
+        }
+        return list.sortedByDescending { it.time }
+    }
+
+    fun parseIgnoredChatsArray(arr: JSONArray?): List<IgnoredChat> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optLong("id", 0L)
+                if (id == 0L) continue
+                val name = obj.optNullableString("name") ?: id.toString()
+                add(IgnoredChat(id = id, name = name))
+            }
+        }
+    }
+
+    fun parseGfsEntries(arr: JSONArray?): List<GfsEntry> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val fid = obj.optNullableString("fid") ?: continue
+                val name = obj.optNullableString("name") ?: fid
+                val rawCreate = obj.optLong("create_time", 0L)
+                val rawModify = obj.optLong("modify_time", 0L)
+                add(
+                    GfsEntry(
+                        fid = fid,
+                        pid = obj.optNullableString("pid") ?: "/",
+                        name = name,
+                        isDir = obj.optTruthyBoolean("is_dir", false),
+                        size = obj.optLong("size", 0L).coerceAtLeast(0L),
+                        createTime = normalizeEpochMillis(rawCreate),
+                        modifyTime = normalizeEpochMillis(rawModify),
+                        downloadTimes = obj.optInt("download_times", 0).coerceAtLeast(0),
+                        userId = obj.optLong("user_id", 0L),
+                        userName = obj.optNullableString("user_name").orEmpty(),
+                        fileCount = obj.optInt("file_count", 0).coerceAtLeast(0),
+                    ),
+                )
+            }
+        }.sortedWith(
+            compareByDescending<GfsEntry> { it.isDir }
+                .thenByDescending { it.modifyTime }
+                .thenBy { it.name.lowercase() },
+        )
+    }
+
+    private fun normalizeEpochMillis(raw: Long): Long = when {
+        raw <= 0L -> 0L
+        raw < 10_000_000_000L -> raw * 1000L
+        else -> raw
+    }
+
+    private fun parseReplyPreview(
+        replyObj: JSONObject,
+        selfUin: Long,
+        serverBaseUrl: String,
+    ): ReplyPreview {
+        val messageId = replyObj.optCleanAnyString("_id")
+        val senderId = if (replyObj.has("senderId") && !replyObj.isNull("senderId")) replyObj.optLong("senderId") else null
+        val rawUsername = replyObj.optNullableString("username").orEmpty()
+        val isReplySelf = (selfUin != 0L && senderId == selfUin) || rawUsername == "You"
+        val username = when {
+            isReplySelf && (rawUsername.isBlank() || rawUsername == "You") -> "我"
+            rawUsername.isNotBlank() -> rawUsername
+            senderId != null && senderId != 0L -> senderId.toString()
+            else -> ""
+        }
+        val files = parseReplyMessageFiles(replyObj, serverBaseUrl)
+        val code = replyObj.optNullableString("code")
+        val deleted = replyObj.optTruthyBoolean("deleted", false)
+        val rawContent = replyObj.optCleanString("content")
+        return ReplyPreview(
+            messageId = messageId,
+            username = username,
+            content = rawContent,
+            senderId = senderId,
+            files = files,
+            code = code,
+            deleted = deleted,
+        )
+    }
+
+    private fun parseReplyMessageFiles(replyObj: JSONObject, serverBaseUrl: String): List<MessageFile> {
+        val filesArr = replyObj.optJSONArray("files")
+        val files = buildList {
+            if (filesArr != null) {
+                for (i in 0 until filesArr.length()) {
+                    filesArr.optJSONObject(i)?.let { add(parseMessageFile(it, serverBaseUrl)) }
+                }
+            }
+        }.toMutableList()
+        val legacyFile = replyObj.optJSONObject("file")?.let { parseMessageFile(it, serverBaseUrl) }
+        if (files.isEmpty()) {
+            return listOfNotNull(legacyFile)
+        }
+        if (legacyFile != null && legacyFile.url.isNotBlank()) {
+            if (files.size == 1) {
+                val first = files[0]
+                val sameNtId = extractNtFileId(first.url)?.let { it == extractNtFileId(legacyFile.url) } == true
+                if (first.url.isBlank() || (first.url != legacyFile.url && (sameNtId || first.type == legacyFile.type))) {
+                    files[0] = first.copy(url = legacyFile.url)
+                }
+            } else {
+                val legacyNtId = extractNtFileId(legacyFile.url)
+                if (legacyNtId != null) {
+                    for (i in files.indices) {
+                        if (extractNtFileId(files[i].url) == legacyNtId && files[i].url != legacyFile.url) {
+                            files[i] = files[i].copy(url = legacyFile.url)
+                        }
+                    }
+                } else if (!legacyFile.fid.isNullOrBlank()) {
+                    for (i in files.indices) {
+                        if (files[i].fid == legacyFile.fid && files[i].url != legacyFile.url) {
+                            files[i] = files[i].copy(url = legacyFile.url)
+                        }
+                    }
+                }
+            }
+        }
+        return files
+    }
+
+    fun parseMessageFiles(obj: JSONObject, serverBaseUrl: String): List<MessageFile> {
+        val result = mutableListOf<MessageFile>()
+        val filesArr = obj.optJSONArray("files")
+        if (filesArr != null && filesArr.length() > 0) {
+            for (i in 0 until filesArr.length()) {
+                filesArr.optJSONObject(i)?.let { result.add(parseMessageFile(it, serverBaseUrl)) }
+            }
+        } else {
+            obj.optJSONObject("file")?.let { result.add(parseMessageFile(it, serverBaseUrl)) }
+        }
+        return result
+    }
+
+    private fun parseMessageFile(fileObj: JSONObject, serverBaseUrl: String): MessageFile {
+        val mimeType = fileObj.optCleanString("type", "application/octet-stream")
+            .ifBlank { "application/octet-stream" }
+        val rawUrl = fileObj.optCleanString("url")
+        val resolvedUrl = resolveBridgeAssetUrl(rawUrl, serverBaseUrl, mimeType)
+        val isFace = fileObj.optTruthyBoolean("isFace", false) ||
+            fileObj.optTruthyBoolean("asface", false) ||
+            fileObj.optCleanString("sub_type").equals("sticker", ignoreCase = true) ||
+            fileObj.optInt("sub_type", 0) == 1
+        return MessageFile(
+            type = mimeType,
+            url = resolvedUrl,
+            order = if (fileObj.has("order") && !fileObj.isNull("order")) fileObj.optInt("order") else null,
+            size = if (fileObj.has("size") && !fileObj.isNull("size")) fileObj.optLong("size") else null,
+            name = fileObj.optNullableString("name"),
+            fid = fileObj.optNullableString("fid"),
+            durationSec = when {
+                fileObj.has("durationSec") && !fileObj.isNull("durationSec") -> fileObj.optInt("durationSec")
+                fileObj.has("duration") && !fileObj.isNull("duration") -> fileObj.optInt("duration")
+                else -> null
+            }?.takeIf { it > 0 },
+            width = if (fileObj.has("width") && !fileObj.isNull("width")) fileObj.optInt("width") else null,
+            height = if (fileObj.has("height") && !fileObj.isNull("height")) fileObj.optInt("height") else null,
+            isFace = isFace,
+        )
+    }
+
+    private val AUDIO_RECORD_EXTS = setOf("ogg", "opus", "mp3", "wav", "m4a", "amr", "aac", "silk", "slk")
+
+    fun resolveBridgeAssetUrl(rawUrl: String, serverBaseUrl: String, mimeType: String = ""): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.equals("decoding", ignoreCase = true)) return "decoding"
+        if (
+            trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("file://", ignoreCase = true) ||
+            trimmed.startsWith("content://", ignoreCase = true) ||
+            trimmed.startsWith("data:", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        val base = serverBaseUrl.trim().trimEnd('/')
+        if (base.isEmpty()) return trimmed
+        if (trimmed.startsWith("/")) {
+            return "$base$trimmed"
+        }
+        if (trimmed.startsWith("records/", ignoreCase = true)) {
+            return "$base/$trimmed"
+        }
+        val isBareFilename = !trimmed.contains("://") && !trimmed.contains('/')
+        val ext = trimmed.substringAfterLast('.', "").lowercase()
+        val isAudio = mimeType.startsWith("audio/", ignoreCase = true) || ext in AUDIO_RECORD_EXTS
+        if (isBareFilename && isAudio) {
+            return "$base/records/$trimmed"
+        }
+        return trimmed
+    }
+
+    data class NtPicUrlParams(
+        val fileId: String,
+        val appid: String,
+    )
+
+    fun extractNtPicParams(url: String, defaultAppId: String = "1407"): NtPicUrlParams? {
+        val clean = url.trim()
+        if (clean.isEmpty()) return null
+        val lower = clean.lowercase()
+        val isNtDownload = lower.startsWith("https://multimedia.nt.qq.com.cn/download") ||
+            lower.startsWith("http://multimedia.nt.qq.com.cn/download") ||
+            lower.startsWith("https://gchat.qpic.cn/download") ||
+            lower.startsWith("http://gchat.qpic.cn/download")
+        if (!isNtDownload) return null
+        val queryPart = runCatching { URI(clean).rawQuery }.getOrNull()
+            ?: clean.substringAfter('?', "").substringBefore('#').takeIf { it.isNotEmpty() }
+            ?: return null
+        var fileId: String? = null
+        var appId: String? = null
+        for (pair in queryPart.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq <= 0) continue
+            val key = pair.substring(0, eq)
+            val rawValue = pair.substring(eq + 1)
+            val decoded = runCatching { URLDecoder.decode(rawValue, "UTF-8") }
+                .getOrDefault(rawValue)
+                .trim()
+            if (decoded.isEmpty()) continue
+            if (key.equals("fileid", ignoreCase = true) && fileId == null) {
+                fileId = decoded
+            } else if (key.equals("appid", ignoreCase = true) && appId == null) {
+                appId = decoded
+            }
+        }
+        val resolvedFileId = fileId?.takeIf { it.isNotBlank() } ?: return null
+        val resolvedAppId = appId?.takeIf { it.isNotBlank() } ?: defaultAppId.ifBlank { "1407" }
+        return NtPicUrlParams(fileId = resolvedFileId, appid = resolvedAppId)
+    }
+
+    fun extractNtFileId(url: String): String? {
+        val clean = url.trim()
+        if (clean.isEmpty()) return null
+        val queryPart = runCatching { URI(clean).rawQuery }.getOrNull()
+            ?: clean.substringAfter('?', "").substringBefore('#').takeIf { it.isNotEmpty() }
+            ?: return null
+        for (pair in queryPart.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq <= 0) continue
+            val key = pair.substring(0, eq)
+            if (!key.equals("fileid", ignoreCase = true)) continue
+            val rawValue = pair.substring(eq + 1)
+            val decoded = runCatching { URLDecoder.decode(rawValue, "UTF-8") }
+                .getOrDefault(rawValue)
+                .trim()
+            if (decoded.isNotEmpty()) return decoded
+        }
+        return null
+    }
+
+    private fun mapReactionDisplay(id: String, type: Int): String {
+        if (type == 2) {
+            val codePoint = id.toIntOrNull()
+            if (codePoint != null && codePoint in 1..0x10FFFF && codePoint !in 0xD800..0xDFFF) {
+                return runCatching { String(Character.toChars(codePoint)) }.getOrDefault("[$id]")
+            }
+        }
+        return when (id) {
+            "76" -> "👍"
+            "66" -> "❤️"
+            "175" -> "🎉"
+            "181" -> "🔥"
+            "63" -> "🌹"
+            "128077" -> "👍"
+            "10084" -> "❤️"
+            "128293" -> "🔥"
+            else -> {
+                val faceName = if (type == 1) {
+                    id.trim().toIntOrNull()?.let { QqFaceCatalog.nameById[it] }
+                } else {
+                    null
+                }
+                if (faceName != null) "[$faceName]" else "[$id]"
+            }
+        }
+    }
+
+    private fun JSONObject.optTruthyBoolean(key: String, default: Boolean = false): Boolean {
+        if (!has(key) || isNull(key)) return default
+        val value = opt(key)
+        return when {
+            value is Boolean -> value
+            value is Number -> value.toInt() != 0
+            value is String -> value.equals("true", ignoreCase = true) || value == "1"
+            else -> default
+        }
+    }
+
+    private fun JSONObject.optCleanString(key: String, fallback: String = ""): String {
+        if (!has(key) || isNull(key)) return fallback
+        return optString(key, fallback)
+    }
+
+    private fun JSONObject.optCleanAnyString(key: String, fallback: String = ""): String {
+        if (!has(key) || isNull(key)) return fallback
+        val value = opt(key)
+        return if (value == null || value == JSONObject.NULL) fallback else value.toString()
+    }
+
+    private fun JSONObject.optNullableString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        val s = optString(key, "")
+        return s.takeIf { it.isNotEmpty() && it != "null" }
+    }
+}

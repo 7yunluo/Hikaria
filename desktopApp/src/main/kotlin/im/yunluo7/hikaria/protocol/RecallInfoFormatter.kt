@@ -1,0 +1,169 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.protocol
+
+import im.yunluo7.hikaria.model.Message
+import org.json.JSONObject
+
+data class ParsedRecallInfo(
+    val operatorName: String?,
+    val operatorQq: String?,
+    val timeMs: Long?,
+    val rawPlainText: String?,
+)
+
+object RecallInfoFormatter {
+
+    private val OPERATOR_WITH_QQ_REGEX = Regex("""^(.+?)\((\d+)\)$""")
+    private val DIGITS_ONLY_REGEX = Regex("""^\d+$""")
+
+    fun parse(raw: String?): ParsedRecallInfo? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("{")) {
+            return try {
+                val obj = JSONObject(trimmed)
+                val operatorRaw = obj.optString("operator_id", "")
+                    .trim()
+                    .takeUnless { it.isEmpty() || it.equals("null", ignoreCase = true) }
+                val timeMs = obj.optLong("time", 0L).takeIf { it > 0L }
+                var operatorName: String? = null
+                var operatorQq: String? = null
+                if (operatorRaw != null) {
+                    val withQq = OPERATOR_WITH_QQ_REGEX.matchEntire(operatorRaw)
+                    when {
+                        withQq != null -> {
+                            operatorName = withQq.groupValues[1].trim().takeIf { it.isNotEmpty() }
+                            operatorQq = withQq.groupValues[2]
+                        }
+                        DIGITS_ONLY_REGEX.matches(operatorRaw) -> {
+                            operatorQq = operatorRaw
+                        }
+                        else -> {
+                            operatorName = operatorRaw
+                        }
+                    }
+                }
+                ParsedRecallInfo(
+                    operatorName = operatorName,
+                    operatorQq = operatorQq,
+                    timeMs = timeMs,
+                    rawPlainText = null,
+                )
+            } catch (_: Throwable) {
+                ParsedRecallInfo(null, null, null, null)
+            }
+        }
+        return ParsedRecallInfo(null, null, null, rawPlainText = trimmed)
+    }
+
+    fun isRawRecallInfoJson(text: String?): Boolean {
+        val trimmed = text?.trim().orEmpty()
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false
+        return try {
+            val obj = JSONObject(trimmed)
+            obj.has("operator_id") || (obj.has("time") && obj.length() <= 3)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isFallbackRecallContent(content: String, recallInfo: String?): Boolean {
+        val trimmed = content.trim()
+        return trimmed.isEmpty() ||
+            trimmed == "消息已撤回" ||
+            trimmed == "你撤回了一条消息" ||
+            (!recallInfo.isNullOrBlank() && trimmed == recallInfo.trim()) ||
+            isRawRecallInfoJson(trimmed)
+    }
+
+    fun hasPreservedContent(message: Message): Boolean =
+        !isFallbackRecallContent(message.content, message.recallInfo) ||
+            message.files.isNotEmpty() ||
+            !message.code.isNullOrBlank() ||
+            message.replyTo != null
+
+    fun sanitizePreservedBody(message: Message): String =
+        if (message.deleted && isFallbackRecallContent(message.content, message.recallInfo)) {
+            ""
+        } else {
+            message.content
+        }
+
+    fun formatRecallNotice(message: Message, selfUin: Long = 0L): String {
+        val parsed = parse(message.recallInfo)
+        if (parsed?.rawPlainText != null) return parsed.rawPlainText
+
+        val operatorName = parsed?.operatorName?.takeIf { it.isNotBlank() }
+        val operatorQq = parsed?.operatorQq?.takeIf { it.isNotBlank() }
+        val isOperatorSelf = operatorQq != null &&
+            selfUin > 0L &&
+            operatorQq == selfUin.toString()
+        val operatorLabel = when {
+            isOperatorSelf -> "你"
+            operatorName != null -> operatorName
+            operatorQq != null &&
+                message.senderId > 0L &&
+                operatorQq == message.senderId.toString() &&
+                message.username.isNotBlank() -> message.username
+            operatorQq != null -> operatorQq
+            else -> null
+        }
+
+        if (operatorLabel != null) {
+            val recalledOther = operatorQq != null &&
+                message.senderId > 0L &&
+                operatorQq != message.senderId.toString()
+            return if (recalledOther && message.username.isNotBlank()) {
+                if (isOperatorSelf) {
+                    "你撤回了 ${message.username} 的一条消息"
+                } else {
+                    "$operatorLabel 撤回了 ${message.username} 的一条消息"
+                }
+            } else {
+                if (isOperatorSelf) {
+                    "你撤回了一条消息"
+                } else {
+                    "$operatorLabel 撤回了一条消息"
+                }
+            }
+        }
+
+        return when {
+            message.isSelf -> "你撤回了一条消息"
+            message.username.isNotBlank() -> "${message.username} 撤回了一条消息"
+            else -> "消息已撤回"
+        }
+    }
+
+    fun formatAntiRecallBadge(message: Message, selfUin: Long = 0L): String {
+        val parsed = parse(message.recallInfo)
+        if (parsed != null && parsed.rawPlainText == null) {
+            val recalledOther = parsed.operatorQq != null &&
+                message.senderId > 0L &&
+                parsed.operatorQq != message.senderId.toString()
+            if (recalledOther) {
+                val isOperatorSelf = selfUin > 0L && parsed.operatorQq == selfUin.toString()
+                val operatorLabel = if (isOperatorSelf) "你" else (parsed.operatorName ?: parsed.operatorQq)
+                if (!operatorLabel.isNullOrBlank()) {
+                    return "此消息已被 $operatorLabel 撤回"
+                }
+            }
+        }
+        return "此消息已撤回"
+    }
+
+    fun canReEditRecalledMessage(message: Message, selfUin: Long = 0L): Boolean {
+        if (!message.deleted || message.system) return false
+        val isOwnMessage = message.isSelf || (selfUin > 0L && message.senderId == selfUin)
+        if (!isOwnMessage) return false
+        val parsed = parse(message.recallInfo)
+        if (parsed != null && parsed.rawPlainText == null && !parsed.operatorQq.isNullOrBlank()) {
+            val operatorMatchesSelf = (selfUin > 0L && parsed.operatorQq == selfUin.toString()) ||
+                (message.senderId > 0L && parsed.operatorQq == message.senderId.toString())
+            if (!operatorMatchesSelf) return false
+        }
+        return sanitizePreservedBody(message).isNotBlank()
+    }
+}

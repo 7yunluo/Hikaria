@@ -1,0 +1,1317 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.data
+
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.protocol.BridgeJsonMapper
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.Proxy
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+internal class SingleFlightDownloadCoordinator(
+    private val scope: CoroutineScope,
+) {
+    private data class Entry(
+        val deferred: CompletableDeferred<Result<File>> = CompletableDeferred(),
+        val listeners: CopyOnWriteArrayList<(Float) -> Unit> = CopyOnWriteArrayList(),
+    )
+
+    private val inFlight = ConcurrentHashMap<String, Entry>()
+
+    suspend fun run(
+        key: String,
+        onProgress: ((Float) -> Unit)? = null,
+        block: suspend (listeners: CopyOnWriteArrayList<(Float) -> Unit>) -> Result<File>,
+    ): Result<File> {
+        val created = Entry()
+        val existing = inFlight.putIfAbsent(key, created)
+        val active = existing ?: created
+        if (onProgress != null) {
+            active.listeners.add(onProgress)
+        }
+
+        if (existing == null) {
+            scope.launch {
+                var result: Result<File> = Result.failure(IOException("下载被取消"))
+                try {
+                    result = block(created.listeners)
+                } catch (t: Throwable) {
+                    result = Result.failure(t)
+                } finally {
+                    inFlight.remove(key, created)
+                    created.listeners.clear()
+                    created.deferred.complete(result)
+                }
+            }
+        }
+
+        return try {
+            active.deferred.await()
+        } finally {
+            if (onProgress != null) {
+                active.listeners.remove(onProgress)
+            }
+        }
+    }
+}
+
+class MediaCacheManager(
+    private val cacheRootDir: File,
+    private val store: LocalCacheStore,
+    private val onClearExternalImageCache: () -> Unit = {},
+) {
+    val mediaRootDir: File = File(cacheRootDir, "media_cache")
+
+    private val defaultHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val localHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val memoryIndex = ConcurrentHashMap<String, MediaCacheEntry>()
+    private val urlToCacheKey = ConcurrentHashMap<String, String>()
+    private val avatarWriteLocks = ConcurrentHashMap<String, Any>()
+    private val inFlightNtRefreshes = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+    private val resolvedNtUrlCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val activeProgress = ConcurrentHashMap<String, Float>()
+    private val progressBus = MutableSharedFlow<Pair<String, Float?>>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    @Volatile
+    var ntPicUrlRefresher: (suspend (fileId: String, appid: String) -> String?)? = null
+
+    @Volatile
+    var onMediaUrlRefreshed: ((roomId: Long, messageId: String, oldUrl: String, newUrl: String) -> Unit)? = null
+
+    @Volatile
+    private var indexLoaded = false
+    private val indexLoadLock = Any()
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadCoordinator = SingleFlightDownloadCoordinator(bgScope)
+
+    init {
+        bgScope.launch { ensureIndexLoaded() }
+    }
+
+    private fun ensureIndexLoaded() {
+        if (indexLoaded) return
+        synchronized(indexLoadLock) {
+            if (indexLoaded) return
+            val entries = store.listAllMediaEntries()
+            for (entry in entries) {
+                val cleanUrl = sanitizeSourceUrl(entry.sourceUrl)
+                val tracked = if (cleanUrl == entry.sourceUrl) entry else entry.copy(sourceUrl = cleanUrl)
+                memoryIndex[tracked.cacheKey] = tracked
+                if (cleanUrl.isNotBlank()) {
+                    urlToCacheKey[cleanUrl] = tracked.cacheKey
+                }
+            }
+            indexLoaded = true
+        }
+    }
+
+    private fun trackMemoryEntry(entry: MediaCacheEntry) {
+        val cleanUrl = sanitizeSourceUrl(entry.sourceUrl)
+        val tracked = if (cleanUrl == entry.sourceUrl) entry else entry.copy(sourceUrl = cleanUrl)
+        memoryIndex[tracked.cacheKey] = tracked
+        if (cleanUrl.isNotBlank()) {
+            urlToCacheKey[cleanUrl] = tracked.cacheKey
+        }
+    }
+
+    private fun untrackMemoryEntry(cacheKey: String) {
+        val removed = memoryIndex.remove(cacheKey)
+        if (removed != null && removed.sourceUrl.isNotBlank()) {
+            urlToCacheKey.remove(removed.sourceUrl, cacheKey)
+        }
+    }
+
+    fun resolveLocalFile(localPath: String): File = File(mediaRootDir, localPath)
+
+    fun getCachedFile(cacheKey: String, touchAccess: Boolean = true): File? {
+        ensureIndexLoaded()
+        val entry = memoryIndex[cacheKey] ?: if (!indexLoaded) {
+            store.getMediaEntry(cacheKey)?.also { trackMemoryEntry(it) }
+        } else {
+            null
+        } ?: return null
+        val file = resolveLocalFile(entry.localPath)
+        if (!file.exists() || !file.isFile || file.length() <= 0L) {
+            untrackMemoryEntry(cacheKey)
+            bgScope.launch { store.deleteMediaEntries(listOf(cacheKey)) }
+            return null
+        }
+        if (touchAccess) {
+            val now = System.currentTimeMillis()
+            if (now - entry.lastAccessedAt > TOUCH_THROTTLE_MS) {
+                memoryIndex[cacheKey] = entry.copy(lastAccessedAt = now)
+                bgScope.launch { store.touchMediaEntry(cacheKey, now) }
+            }
+        }
+        return file
+    }
+
+    fun getCachedFileByUrl(url: String, touchAccess: Boolean = true): File? {
+        if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
+        ensureIndexLoaded()
+        val memHit = urlToCacheKey[url]?.let { memoryIndex[it] }
+        val entry = memHit ?: if (!indexLoaded) {
+            store.getMediaEntryByUrl(url)?.also { trackMemoryEntry(it) }
+        } else {
+            null
+        } ?: return null
+        return getCachedFile(entry.cacheKey, touchAccess = touchAccess)
+    }
+
+    fun getCachedOriginalFile(cacheKey: String?, url: String, touchAccess: Boolean = false): File? {
+        cacheKey?.takeIf { it.isNotBlank() }?.let { key ->
+            getCachedFile(key, touchAccess = touchAccess)?.let { return it }
+        }
+        getCachedFileByUrl(url, touchAccess = touchAccess)?.let { return it }
+        val orig = QqImageUrlPolicy.toOriginalUrl(url)
+        if (orig != url) {
+            getCachedFileByUrl(orig, touchAccess = touchAccess)?.let { return it }
+        }
+        return null
+    }
+
+    fun getCachedThumbnailFile(cacheKey: String?, url: String, touchAccess: Boolean = false): File? {
+        cacheKey?.takeIf { it.isNotBlank() }?.let { key ->
+            getCachedFile(MediaCacheKey.thumbnailKeyFor(key), touchAccess = touchAccess)?.let { return it }
+        }
+        val thumb = QqImageUrlPolicy.toThumbnailUrl(url)
+        if (thumb != url) {
+            getCachedFileByUrl(thumb, touchAccess = touchAccess)?.let { return it }
+        }
+        return null
+    }
+
+    fun hasCachedOriginal(cacheKey: String?, url: String): Boolean =
+        getCachedOriginalFile(cacheKey, url, touchAccess = false) != null
+
+    fun isCached(cacheKey: String): Boolean = memoryIndex.containsKey(cacheKey)
+
+    fun aliasCachedEntry(
+        fromKey: String,
+        toKey: String,
+        roomId: Long,
+        messageId: String,
+        sourceUrl: String,
+    ): Boolean {
+        ensureIndexLoaded()
+        val existing = memoryIndex[fromKey] ?: store.getMediaEntry(fromKey)?.also { trackMemoryEntry(it) } ?: return false
+        val safeUrl = sanitizeSourceUrl(sourceUrl).ifBlank { sanitizeSourceUrl(existing.sourceUrl) }
+        val aliased = existing.copy(
+            cacheKey = toKey,
+            roomId = roomId,
+            messageId = messageId,
+            sourceUrl = safeUrl,
+            lastAccessedAt = System.currentTimeMillis(),
+        )
+        trackMemoryEntry(aliased)
+        val shouldMove = (
+            fromKey.startsWith("pending_img:") ||
+                fromKey.startsWith("pending_voice:") ||
+                fromKey.startsWith("pending_video:")
+            ) && fromKey != toKey
+        if (shouldMove) {
+            untrackMemoryEntry(fromKey)
+        }
+        bgScope.launch {
+            store.upsertMediaEntry(aliased)
+            if (shouldMove) {
+                store.deleteMediaEntries(listOf(fromKey))
+            }
+        }
+        return true
+    }
+
+    fun materializeInlineDataUri(
+        cacheKey: String,
+        roomId: Long,
+        messageId: String,
+        category: MediaCacheCategory,
+        dataUri: String,
+        suggestedName: String? = null,
+        fallbackMimeType: String = "image/jpeg",
+    ): File? {
+        if (!isInlineDataUri(dataUri)) return null
+        getCachedFile(cacheKey, touchAccess = false)?.let { return it }
+        val commaIdx = dataUri.indexOf(',')
+        if (commaIdx <= 5) return null
+        val header = dataUri.substring(5, commaIdx)
+        if (!header.contains(";base64", ignoreCase = true)) return null
+        val parsedMime = header.substringBefore(';').trim().takeIf { it.isNotBlank() } ?: fallbackMimeType
+        val payload = dataUri.substring(commaIdx + 1)
+        val bytes = runCatching { Base64.getMimeDecoder().decode(payload) }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        return putBytes(
+            cacheKey = cacheKey,
+            roomId = roomId,
+            messageId = messageId,
+            category = category,
+            bytes = bytes,
+            suggestedName = suggestedName,
+            mimeType = parsedMime,
+            sourceUrl = "",
+        )
+    }
+
+    fun sanitizeMessage(message: Message): Message {
+        val hasInlineDirect = message.files.any { isInlineDataUri(it.url) }
+        val hasInlineReply = message.replyTo?.files?.any { isInlineDataUri(it.url) } == true
+        if (!hasInlineDirect && !hasInlineReply) return message
+
+        val sanitizedFiles = if (hasInlineDirect) {
+            sanitizeFileList(message.roomId, message.id, message.files)
+        } else {
+            message.files
+        }
+        val sanitizedReply = message.replyTo?.let { reply ->
+            if (hasInlineReply) {
+                reply.copy(files = sanitizeFileList(message.roomId, reply.messageId, reply.files))
+            } else {
+                reply
+            }
+        }
+        return message.copy(files = sanitizedFiles, replyTo = sanitizedReply)
+    }
+
+    fun sanitizeMessages(messages: List<Message>): List<Message> =
+        if (messages.isEmpty()) messages else messages.map(::sanitizeMessage)
+
+    private fun sanitizeFileList(
+        roomId: Long,
+        messageId: String,
+        files: List<MessageFile>,
+    ): List<MessageFile> {
+        if (files.none { isInlineDataUri(it.url) }) return files
+        return files.map { file ->
+            if (!isInlineDataUri(file.url)) {
+                file
+            } else {
+                val cacheKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+                val cachedFile = materializeInlineDataUri(
+                    cacheKey = cacheKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    category = MediaCacheKey.categoryForFile(file),
+                    dataUri = file.url,
+                    suggestedName = file.name,
+                    fallbackMimeType = file.type.ifBlank { "image/jpeg" },
+                )
+                file.copy(url = cachedFile?.let { "file://${it.absolutePath}" } ?: "")
+            }
+        }
+    }
+
+    fun observeDownloadProgress(cacheKey: String): Flow<Float?> = flow {
+        emit(activeProgress[cacheKey])
+        progressBus.collect { (key, value) ->
+            if (key == cacheKey) emit(value)
+        }
+    }
+
+    fun invalidateCacheEntry(cacheKey: String) {
+        ensureIndexLoaded()
+        val removed = memoryIndex[cacheKey] ?: store.getMediaEntry(cacheKey)
+        untrackMemoryEntry(cacheKey)
+        activeProgress.remove(cacheKey)
+        progressBus.tryEmit(cacheKey to null)
+        if (removed != null && !isLocalPathStillReferenced(removed.localPath)) {
+            runCatching { resolveLocalFile(removed.localPath).delete() }
+        }
+        bgScope.launch { store.deleteMediaEntries(listOf(cacheKey)) }
+    }
+
+    private fun lookupFreshNtUrl(url: String, roomId: Long): String {
+        val defaultAppId = if (roomId > 0L) "1406" else "1407"
+        val params = BridgeJsonMapper.extractNtPicParams(url, defaultAppId = defaultAppId) ?: return url
+        val key = "${params.appid}:${params.fileId}"
+        val cached = resolvedNtUrlCache[key] ?: return url
+        val now = System.currentTimeMillis()
+        if (now - cached.second >= NT_URL_CACHE_TTL_MS || cached.first.isBlank()) {
+            resolvedNtUrlCache.remove(key, cached)
+            return url
+        }
+        return cached.first
+    }
+
+    private suspend fun refreshNtPicUrl(fileId: String, appid: String): String? {
+        val refresher = ntPicUrlRefresher ?: return null
+        val key = "$appid:$fileId"
+        val now = System.currentTimeMillis()
+        resolvedNtUrlCache[key]?.let { (cachedUrl, cachedAt) ->
+            if (now - cachedAt < NT_URL_CACHE_TTL_MS && cachedUrl.isNotBlank()) {
+                return cachedUrl
+            }
+            resolvedNtUrlCache.remove(key, cachedUrl to cachedAt)
+        }
+        val created = CompletableDeferred<String?>()
+        val existing = inFlightNtRefreshes.putIfAbsent(key, created)
+        if (existing != null) {
+            return existing.await()
+        }
+        return try {
+            val fresh = refresher(fileId, appid)?.trim()?.takeIf {
+                it.isNotBlank() && it != "error" && it != "null"
+            }
+            if (fresh != null) {
+                if (resolvedNtUrlCache.size > 200) {
+                    val cutoff = System.currentTimeMillis() - NT_URL_CACHE_TTL_MS
+                    resolvedNtUrlCache.entries.removeIf { it.value.second < cutoff }
+                }
+                resolvedNtUrlCache[key] = fresh to System.currentTimeMillis()
+            }
+            created.complete(fresh)
+            fresh
+        } catch (_: Throwable) {
+            created.complete(null)
+            null
+        } finally {
+            inFlightNtRefreshes.remove(key, created)
+        }
+    }
+
+    suspend fun downloadAndCache(
+        cacheKey: String,
+        roomId: Long,
+        messageId: String,
+        category: MediaCacheCategory,
+        url: String,
+        suggestedName: String? = null,
+        mimeType: String = "",
+        preferThumbnail: Boolean = false,
+        onProgress: ((Float) -> Unit)? = null,
+    ): Result<File> {
+        val existing = getCachedFile(cacheKey, touchAccess = true)
+        if (existing != null) {
+            onProgress?.invoke(1f)
+            return Result.success(existing)
+        }
+        if (url.isBlank()) {
+            return Result.failure(IllegalArgumentException("媒体地址为空"))
+        }
+        if (isInlineDataUri(url)) {
+            val materialized = withContext(Dispatchers.IO) {
+                materializeInlineDataUri(
+                    cacheKey = cacheKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    category = category,
+                    dataUri = url,
+                    suggestedName = suggestedName,
+                    fallbackMimeType = mimeType.ifBlank { "image/jpeg" },
+                )
+            }
+            return if (materialized != null) {
+                onProgress?.invoke(1f)
+                Result.success(materialized)
+            } else {
+                Result.failure(IOException("无法解析内联图片数据"))
+            }
+        }
+
+        val useThumb = preferThumbnail && QqImageUrlPolicy.shouldUseThumbnail(
+            url = url,
+            category = category,
+            mimeType = mimeType,
+            fileName = suggestedName,
+            loadOriginalByDefault = false,
+        )
+        val defaultAppId = if (roomId > 0L) "1406" else "1407"
+        if (!useThumb) {
+            val initialUrl = lookupFreshNtUrl(url, roomId)
+            return downloadCoordinator.run(
+                key = cacheKey,
+                onProgress = onProgress,
+            ) { listeners ->
+                activeProgress[cacheKey] = 0f
+                progressBus.tryEmit(cacheKey to 0f)
+                val progressObserver: (Float) -> Unit = { ratio ->
+                    activeProgress[cacheKey] = ratio
+                    progressBus.tryEmit(cacheKey to ratio)
+                }
+                listeners.add(progressObserver)
+                try {
+                    var result = executeDownload(
+                        cacheKey = cacheKey,
+                        roomId = roomId,
+                        messageId = messageId,
+                        category = category,
+                        url = initialUrl,
+                        suggestedName = suggestedName,
+                        mimeType = mimeType,
+                        listeners = listeners,
+                    )
+                    if (result.isFailure && ntPicUrlRefresher != null) {
+                        val ntParams = BridgeJsonMapper.extractNtPicParams(initialUrl, defaultAppId = defaultAppId)
+                            ?: BridgeJsonMapper.extractNtPicParams(url, defaultAppId = defaultAppId)
+                        if (ntParams != null) {
+                            val freshUrl = refreshNtPicUrl(ntParams.fileId, ntParams.appid)
+                            if (!freshUrl.isNullOrBlank() && freshUrl != initialUrl && freshUrl != url) {
+                                result = executeDownload(
+                                    cacheKey = cacheKey,
+                                    roomId = roomId,
+                                    messageId = messageId,
+                                    category = category,
+                                    url = freshUrl,
+                                    suggestedName = suggestedName,
+                                    mimeType = mimeType,
+                                    listeners = listeners,
+                                )
+                                if (result.isSuccess) {
+                                    onMediaUrlRefreshed?.invoke(roomId, messageId, url, freshUrl)
+                                }
+                            }
+                        }
+                    } else if (result.isSuccess && initialUrl != url) {
+                        onMediaUrlRefreshed?.invoke(roomId, messageId, url, initialUrl)
+                    }
+                    result
+                } finally {
+                    listeners.remove(progressObserver)
+                    activeProgress.remove(cacheKey)
+                    progressBus.tryEmit(cacheKey to null)
+                }
+            }
+        }
+
+        val thumbKey = MediaCacheKey.thumbnailKeyFor(cacheKey)
+        val existingThumb = getCachedFile(thumbKey, touchAccess = true)
+        if (existingThumb != null) {
+            onProgress?.invoke(1f)
+            return Result.success(existingThumb)
+        }
+
+        val baseOriginalUrl = lookupFreshNtUrl(url, roomId)
+        val initialThumbUrl = QqImageUrlPolicy.toThumbnailUrl(baseOriginalUrl)
+        return downloadCoordinator.run(
+            key = thumbKey,
+            onProgress = onProgress,
+        ) { listeners ->
+            activeProgress[thumbKey] = 0f
+            progressBus.tryEmit(thumbKey to 0f)
+            val progressObserver: (Float) -> Unit = { ratio ->
+                activeProgress[thumbKey] = ratio
+                progressBus.tryEmit(thumbKey to ratio)
+            }
+            listeners.add(progressObserver)
+            try {
+                var effectiveOriginalUrl = baseOriginalUrl
+                var result = executeDownload(
+                    cacheKey = thumbKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    category = category,
+                    url = initialThumbUrl,
+                    suggestedName = suggestedName,
+                    mimeType = mimeType,
+                    listeners = listeners,
+                )
+                if (result.isFailure && ntPicUrlRefresher != null) {
+                    val ntParams = BridgeJsonMapper.extractNtPicParams(baseOriginalUrl, defaultAppId = defaultAppId)
+                        ?: BridgeJsonMapper.extractNtPicParams(url, defaultAppId = defaultAppId)
+                    if (ntParams != null) {
+                        val freshUrl = refreshNtPicUrl(ntParams.fileId, ntParams.appid)
+                        if (!freshUrl.isNullOrBlank() && freshUrl != baseOriginalUrl && freshUrl != url) {
+                            effectiveOriginalUrl = freshUrl
+                            val freshThumbUrl = QqImageUrlPolicy.toThumbnailUrl(freshUrl)
+                            result = executeDownload(
+                                cacheKey = thumbKey,
+                                roomId = roomId,
+                                messageId = messageId,
+                                category = category,
+                                url = freshThumbUrl,
+                                suggestedName = suggestedName,
+                                mimeType = mimeType,
+                                listeners = listeners,
+                            )
+                            if (result.isSuccess) {
+                                onMediaUrlRefreshed?.invoke(roomId, messageId, url, freshUrl)
+                            }
+                        }
+                    }
+                } else if (result.isSuccess && baseOriginalUrl != url) {
+                    onMediaUrlRefreshed?.invoke(roomId, messageId, url, baseOriginalUrl)
+                }
+                if (result.isFailure) {
+                    result = executeDownload(
+                        cacheKey = cacheKey,
+                        roomId = roomId,
+                        messageId = messageId,
+                        category = category,
+                        url = effectiveOriginalUrl,
+                        suggestedName = suggestedName,
+                        mimeType = mimeType,
+                        listeners = listeners,
+                    )
+                    if (result.isSuccess && effectiveOriginalUrl != url) {
+                        onMediaUrlRefreshed?.invoke(roomId, messageId, url, effectiveOriginalUrl)
+                    }
+                }
+                result
+            } finally {
+                listeners.remove(progressObserver)
+                activeProgress.remove(thumbKey)
+                progressBus.tryEmit(thumbKey to null)
+            }
+        }
+    }
+
+    suspend fun refreshAvatar(entityId: Long, url: String): Boolean {
+        if (entityId == 0L || url.isBlank()) return false
+        ensureIndexLoaded()
+        val cacheKey = MediaCacheKey.forAvatar(entityId, url)
+        val existingFile = getCachedFile(cacheKey, touchAccess = false)
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val catDir = File(mediaRootDir, MediaCacheCategory.AVATARS.dirName).apply { mkdirs() }
+                val fileName = MediaCacheKey.buildLocalFileName(
+                    cacheKey = cacheKey,
+                    suggestedName = null,
+                    mimeType = "image/jpeg",
+                    url = url,
+                )
+                val targetFile = existingFile ?: File(catDir, fileName)
+                val request = Request.Builder()
+                    .url(url)
+                    .cacheControl(CacheControl.FORCE_NETWORK)
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
+                val bytes = defaultHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@runCatching false
+                    val body = response.body ?: return@runCatching false
+                    body.bytes()
+                }
+                if (bytes.isEmpty()) return@runCatching false
+                writeAvatarBytesIfChanged(
+                    cacheKey = cacheKey,
+                    url = url,
+                    existingFile = existingFile,
+                    targetFile = targetFile,
+                    catDir = catDir,
+                    bytes = bytes,
+                )
+            }.getOrDefault(false)
+        }
+    }
+
+    suspend fun saveAvatarBytes(entityId: Long, url: String, bytes: ByteArray): Boolean {
+        if (entityId == 0L || url.isBlank() || bytes.isEmpty()) return false
+        ensureIndexLoaded()
+        val cacheKey = MediaCacheKey.forAvatar(entityId, url)
+        val existingFile = getCachedFile(cacheKey, touchAccess = false)
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val catDir = File(mediaRootDir, MediaCacheCategory.AVATARS.dirName).apply { mkdirs() }
+                val fileName = MediaCacheKey.buildLocalFileName(
+                    cacheKey = cacheKey,
+                    suggestedName = null,
+                    mimeType = "image/jpeg",
+                    url = url,
+                )
+                val targetFile = existingFile ?: File(catDir, fileName)
+                writeAvatarBytesIfChanged(
+                    cacheKey = cacheKey,
+                    url = url,
+                    existingFile = existingFile,
+                    targetFile = targetFile,
+                    catDir = catDir,
+                    bytes = bytes,
+                )
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun writeAvatarBytesIfChanged(
+        cacheKey: String,
+        url: String,
+        existingFile: File?,
+        targetFile: File,
+        catDir: File,
+        bytes: ByteArray,
+    ): Boolean {
+        val lock = avatarWriteLocks.computeIfAbsent(cacheKey) { Any() }
+        synchronized(lock) {
+            val currentFile = existingFile?.takeIf { it.exists() } ?: targetFile.takeIf { it.exists() }
+            if (currentFile != null && currentFile.length() == bytes.size.toLong()) {
+                if (currentFile.readBytes().contentEquals(bytes)) {
+                    val now = System.currentTimeMillis()
+                    val currentEntry = memoryIndex[cacheKey]
+                    if (currentEntry != null) {
+                        val touched = currentEntry.copy(lastAccessedAt = now)
+                        store.upsertMediaEntry(touched)
+                        trackMemoryEntry(touched)
+                    }
+                    return false
+                }
+            }
+            val tmpFile = File.createTempFile("${targetFile.name}.", ".tmp", catDir)
+            try {
+                FileOutputStream(tmpFile).use { output ->
+                    output.write(bytes)
+                    output.fd.sync()
+                }
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (t: Throwable) {
+                tmpFile.delete()
+                throw t
+            }
+            val now = System.currentTimeMillis()
+            val relPath = "${MediaCacheCategory.AVATARS.dirName}/${targetFile.name}"
+            val entry = MediaCacheEntry(
+                cacheKey = cacheKey,
+                roomId = 0L,
+                messageId = "",
+                category = MediaCacheCategory.AVATARS,
+                localPath = relPath,
+                fileName = targetFile.name,
+                mimeType = "image/jpeg",
+                sourceUrl = sanitizeSourceUrl(url),
+                sizeBytes = targetFile.length(),
+                createdAt = now,
+                lastAccessedAt = now,
+            )
+            store.upsertMediaEntry(entry)
+            trackMemoryEntry(entry)
+            return true
+        }
+    }
+
+    private fun executeDownload(
+        cacheKey: String,
+        roomId: Long,
+        messageId: String,
+        category: MediaCacheCategory,
+        url: String,
+        suggestedName: String?,
+        mimeType: String,
+        listeners: CopyOnWriteArrayList<(Float) -> Unit>,
+    ): Result<File> = runCatching {
+        val catDir = File(mediaRootDir, category.dirName).apply { mkdirs() }
+        val client = if (BridgeHealthClient.isLocalAddress(url)) localHttpClient else defaultHttpClient
+        val isImageCategory = category == MediaCacheCategory.PHOTOS ||
+            category == MediaCacheCategory.STICKERS ||
+            category == MediaCacheCategory.AVATARS
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .get()
+        if (isImageCategory) {
+            requestBuilder.header("Accept", IMAGE_ACCEPT_HEADER)
+        }
+        val request = requestBuilder.build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("下载失败 (HTTP ${response.code})")
+            }
+            val body = response.body ?: throw IOException("响应内容为空")
+            val headerMime = response.header("Content-Type")
+                ?.substringBefore(';')
+                ?.trim()
+                ?.lowercase()
+                .orEmpty()
+            if (isImageCategory && isLikelyInvalidImageContentType(headerMime)) {
+                throw IOException("非图片响应 ($headerMime)")
+            }
+            val effectiveMime = mimeType.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                ?: headerMime.ifBlank { mimeType.ifBlank { "application/octet-stream" } }
+
+            val fileName = MediaCacheKey.buildLocalFileName(
+                cacheKey = cacheKey,
+                suggestedName = suggestedName,
+                mimeType = effectiveMime,
+                url = url,
+            )
+            val targetFile = File(catDir, fileName)
+            val tmpFile = File.createTempFile("$fileName.", ".tmp", catDir)
+
+            try {
+                val totalBytes = body.contentLength()
+                var downloadedBytes = 0L
+                var lastEmitted = -1f
+                val buffer = ByteArray(16 * 1024)
+
+                body.byteStream().use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            output.write(buffer, 0, read)
+                            downloadedBytes += read
+                            if (totalBytes > 0L) {
+                                val ratio = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                if (ratio - lastEmitted >= 0.02f || ratio >= 1f) {
+                                    lastEmitted = ratio
+                                    listeners.forEach { it(ratio) }
+                                }
+                            }
+                        }
+                        output.fd.sync()
+                    }
+                }
+
+                if (!tmpFile.exists() || tmpFile.length() <= 0L) {
+                    throw IOException("下载文件为空")
+                }
+
+                if (isImageCategory) {
+                    val head = ByteArray(32)
+                    val readLen = tmpFile.inputStream().use { it.read(head) }
+                    if (isLikelyInvalidImageBytes(head, readLen)) {
+                        throw IOException("无效图片内容")
+                    }
+                }
+
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+
+                val now = System.currentTimeMillis()
+                val relPath = "${category.dirName}/$fileName"
+                val entry = MediaCacheEntry(
+                    cacheKey = cacheKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    category = category,
+                    localPath = relPath,
+                    fileName = suggestedName?.takeIf { it.isNotBlank() } ?: fileName,
+                    mimeType = effectiveMime,
+                    sourceUrl = sanitizeSourceUrl(url),
+                    sizeBytes = targetFile.length(),
+                    createdAt = now,
+                    lastAccessedAt = now,
+                )
+                store.upsertMediaEntry(entry)
+                trackMemoryEntry(entry)
+                listeners.forEach { it(1f) }
+                targetFile
+            } catch (t: Throwable) {
+                tmpFile.delete()
+                throw t
+            }
+        }
+    }
+
+    /**
+     * Streams a local [sourceFile] into the disk media cache using a fixed 64 KiB buffer
+     * so large media files (such as videos) never get loaded into a heap ByteArray.
+     */
+    fun putFile(
+        cacheKey: String,
+        roomId: Long,
+        messageId: String,
+        category: MediaCacheCategory,
+        sourceFile: File,
+        suggestedName: String? = sourceFile.name,
+        mimeType: String = "application/octet-stream",
+        sourceUrl: String = "",
+    ): File {
+        require(sourceFile.exists() && sourceFile.isFile) { "源文件不存在: ${sourceFile.absolutePath}" }
+        val catDir = File(mediaRootDir, category.dirName).apply { mkdirs() }
+        val fileName = MediaCacheKey.buildLocalFileName(
+            cacheKey = cacheKey,
+            suggestedName = suggestedName,
+            mimeType = mimeType,
+            url = sourceUrl,
+        )
+        val targetFile = File(catDir, fileName)
+        val tmpFile = File.createTempFile("$fileName.", ".tmp", catDir)
+        try {
+            sourceFile.inputStream().buffered().use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        output.write(buffer, 0, read)
+                    }
+                    output.fd.sync()
+                }
+            }
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+            val now = System.currentTimeMillis()
+            val relPath = "${category.dirName}/$fileName"
+            val entry = MediaCacheEntry(
+                cacheKey = cacheKey,
+                roomId = roomId,
+                messageId = messageId,
+                category = category,
+                localPath = relPath,
+                fileName = suggestedName?.takeIf { it.isNotBlank() } ?: fileName,
+                mimeType = mimeType.ifBlank { "application/octet-stream" },
+                sourceUrl = sourceUrl.takeIf { it.isNotBlank() }?.let(::sanitizeSourceUrl).orEmpty(),
+                sizeBytes = targetFile.length(),
+                createdAt = now,
+                lastAccessedAt = now,
+            )
+            store.upsertMediaEntry(entry)
+            trackMemoryEntry(entry)
+            return targetFile
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            throw t
+        }
+    }
+
+    fun putBytes(
+        cacheKey: String,
+        roomId: Long,
+        messageId: String,
+        category: MediaCacheCategory,
+        bytes: ByteArray,
+        suggestedName: String?,
+        mimeType: String,
+        sourceUrl: String = "",
+    ): File? {
+        if (bytes.isEmpty()) return null
+        return runCatching {
+            val catDir = File(mediaRootDir, category.dirName).apply { mkdirs() }
+            val fileName = MediaCacheKey.buildLocalFileName(
+                cacheKey = cacheKey,
+                suggestedName = suggestedName,
+                mimeType = mimeType,
+                url = sourceUrl,
+            )
+            val targetFile = File(catDir, fileName)
+            val tmpFile = File.createTempFile("$fileName.", ".tmp", catDir)
+            try {
+                FileOutputStream(tmpFile).use { output ->
+                    output.write(bytes)
+                    output.fd.sync()
+                }
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (t: Throwable) {
+                tmpFile.delete()
+                throw t
+            }
+            val now = System.currentTimeMillis()
+            val entry = MediaCacheEntry(
+                cacheKey = cacheKey,
+                roomId = roomId,
+                messageId = messageId,
+                category = category,
+                localPath = "${category.dirName}/$fileName",
+                fileName = suggestedName?.takeIf { it.isNotBlank() } ?: fileName,
+                mimeType = mimeType.ifBlank { "application/octet-stream" },
+                sourceUrl = sanitizeSourceUrl(sourceUrl),
+                sizeBytes = targetFile.length(),
+                createdAt = now,
+                lastAccessedAt = now,
+            )
+            store.upsertMediaEntry(entry)
+            trackMemoryEntry(entry)
+            targetFile
+        }.getOrNull()
+    }
+
+    fun resolveMediaUri(file: File): String = file.toURI().toString()
+
+    fun computeStorageUsage(rooms: List<Room>): StorageUsageSummary {
+        val allEntries = store.listAllMediaEntries()
+        val staleKeys = mutableListOf<String>()
+        val categoryBytes = mutableMapOf<MediaCacheCategory, Long>()
+        val categoryCounts = mutableMapOf<MediaCacheCategory, Int>()
+
+        data class RoomBucket(
+            var totalBytes: Long = 0L,
+            var fileCount: Int = 0,
+            val byCatBytes: MutableMap<MediaCacheCategory, Long> = mutableMapOf(),
+            val byCatCounts: MutableMap<MediaCacheCategory, Int> = mutableMapOf(),
+        )
+
+        val roomBuckets = mutableMapOf<Long, RoomBucket>()
+        val countedPaths = HashSet<String>(allEntries.size)
+
+        for (entry in allEntries) {
+            val file = resolveLocalFile(entry.localPath)
+            if (!file.exists() || !file.isFile) {
+                staleKeys.add(entry.cacheKey)
+                continue
+            }
+            val size = file.length()
+            if (countedPaths.add(entry.localPath)) {
+                categoryBytes[entry.category] = (categoryBytes[entry.category] ?: 0L) + size
+                categoryCounts[entry.category] = (categoryCounts[entry.category] ?: 0) + 1
+            }
+
+            if (entry.roomId != 0L) {
+                val bucket = roomBuckets.getOrPut(entry.roomId) { RoomBucket() }
+                bucket.totalBytes += size
+                bucket.fileCount += 1
+                bucket.byCatBytes[entry.category] = (bucket.byCatBytes[entry.category] ?: 0L) + size
+                bucket.byCatCounts[entry.category] = (bucket.byCatCounts[entry.category] ?: 0) + 1
+            }
+        }
+
+        if (staleKeys.isNotEmpty()) {
+            staleKeys.forEach { untrackMemoryEntry(it) }
+            store.deleteMediaEntries(staleKeys)
+        }
+
+        val (coilBytes, coilFiles) = measureDirectory(File(cacheRootDir, "image_cache"))
+        val (cameraBytes, cameraFiles) = measureDirectory(File(cacheRootDir, "camera"))
+        val otherExtraBytes = coilBytes + cameraBytes
+        val otherExtraFiles = coilFiles + cameraFiles
+        if (otherExtraBytes > 0L || otherExtraFiles > 0) {
+            categoryBytes[MediaCacheCategory.OTHER] = (categoryBytes[MediaCacheCategory.OTHER] ?: 0L) + otherExtraBytes
+            categoryCounts[MediaCacheCategory.OTHER] = (categoryCounts[MediaCacheCategory.OTHER] ?: 0) + otherExtraFiles
+        }
+
+        val byCategory = MediaCacheCategory.entries.associateWith { cat ->
+            CategoryStorageInfo(
+                category = cat,
+                bytes = categoryBytes[cat] ?: 0L,
+                fileCount = categoryCounts[cat] ?: 0,
+            )
+        }
+
+        val roomMap = rooms.associateBy { it.roomId }
+        val byRoom = roomBuckets.entries
+            .map { (rid, bucket) ->
+                val known = roomMap[rid]
+                val isGroup = rid < 0L
+                val name = known?.roomName ?: if (isGroup) "群聊 ${abs(rid)}" else "会话 $rid"
+                val roomCatMap = bucket.byCatBytes.keys.associateWith { cat ->
+                    CategoryStorageInfo(
+                        category = cat,
+                        bytes = bucket.byCatBytes[cat] ?: 0L,
+                        fileCount = bucket.byCatCounts[cat] ?: 0,
+                    )
+                }
+                RoomStorageUsage(
+                    roomId = rid,
+                    roomName = name,
+                    isGroup = isGroup,
+                    totalBytes = bucket.totalBytes,
+                    fileCount = bucket.fileCount,
+                    byCategory = roomCatMap,
+                )
+            }
+            .sortedByDescending { it.totalBytes }
+
+        val totalMediaBytes = byCategory.values.sumOf { it.bytes }
+        val dbStats = store.databaseStats()
+
+        return StorageUsageSummary(
+            totalMediaBytes = totalMediaBytes,
+            byCategory = byCategory,
+            byRoom = byRoom,
+            databaseStats = dbStats,
+            computedAtMs = System.currentTimeMillis(),
+        )
+    }
+
+    private fun isLocalPathStillReferenced(localPath: String): Boolean {
+        ensureIndexLoaded()
+        return memoryIndex.values.any { it.localPath == localPath }
+    }
+
+    fun enforcePolicy(
+        keepMedia: KeepMediaPeriod,
+        maxCacheSize: CacheSizeLimit,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        val entries = store.listAllMediaEntries()
+        cleanupTempAndOrphans(nowMs, entries)
+        val staleKeys = mutableListOf<String>()
+        val validEntries = ArrayList<MediaCacheEntry>(entries.size)
+        for (entry in entries) {
+            val file = resolveLocalFile(entry.localPath)
+            if (file.exists() && file.isFile && file.length() > 0L) {
+                validEntries.add(entry)
+            } else {
+                staleKeys.add(entry.cacheKey)
+            }
+        }
+        if (staleKeys.isNotEmpty()) {
+            staleKeys.forEach { untrackMemoryEntry(it) }
+            store.deleteMediaEntries(staleKeys)
+        }
+
+        val (coilBytes, _) = measureDirectory(File(cacheRootDir, "image_cache"))
+        val toEvict = CacheRetentionPolicy.selectEntriesToEvict(
+            entries = validEntries,
+            keepMedia = keepMedia,
+            maxSizeBytes = maxCacheSize.maxBytes,
+            nowMs = nowMs,
+            externalCacheBytes = coilBytes,
+        )
+
+        if (toEvict.isNotEmpty()) {
+            val keys = toEvict.map { it.cacheKey }
+            for (entry in toEvict) {
+                untrackMemoryEntry(entry.cacheKey)
+            }
+            for (entry in toEvict) {
+                if (!isLocalPathStillReferenced(entry.localPath)) {
+                    runCatching { resolveLocalFile(entry.localPath).delete() }
+                }
+            }
+            store.deleteMediaEntries(keys)
+        }
+
+        val maxBytes = maxCacheSize.maxBytes
+        if (maxBytes != null) {
+            val remainingMediaBytes = validEntries.sumOf { it.sizeBytes } - toEvict.sumOf { it.sizeBytes }
+            if (remainingMediaBytes + coilBytes > maxBytes) {
+                runCatching { onClearExternalImageCache() }
+            }
+        }
+        return toEvict.size
+    }
+
+    fun clearCategories(categories: Set<MediaCacheCategory>) {
+        if (categories.isEmpty()) return
+        val entries = store.listMediaEntriesByCategories(categories)
+        for (entry in entries) {
+            untrackMemoryEntry(entry.cacheKey)
+        }
+        for (entry in entries) {
+            if (!isLocalPathStillReferenced(entry.localPath)) {
+                runCatching { resolveLocalFile(entry.localPath).delete() }
+            }
+        }
+        store.deleteMediaEntries(entries.map { it.cacheKey })
+
+        if (MediaCacheCategory.PHOTOS in categories ||
+            MediaCacheCategory.STICKERS in categories ||
+            MediaCacheCategory.AVATARS in categories ||
+            MediaCacheCategory.OTHER in categories
+        ) {
+            runCatching { onClearExternalImageCache() }
+        }
+        if (MediaCacheCategory.OTHER in categories) {
+            runCatching { onClearExternalImageCache() }
+            deleteDirectoryContents(File(cacheRootDir, "camera"))
+            val otherDir = File(mediaRootDir, MediaCacheCategory.OTHER.dirName)
+            deleteDirectoryContents(otherDir)
+        }
+    }
+
+    fun clearRoomCache(roomId: Long, categories: Set<MediaCacheCategory>? = null) {
+        val entries = store.listMediaEntriesByRoom(roomId, categories)
+        for (entry in entries) {
+            untrackMemoryEntry(entry.cacheKey)
+        }
+        for (entry in entries) {
+            if (!isLocalPathStillReferenced(entry.localPath)) {
+                runCatching { resolveLocalFile(entry.localPath).delete() }
+            }
+        }
+        store.deleteMediaEntries(entries.map { it.cacheKey })
+        runCatching { onClearExternalImageCache() }
+    }
+
+    fun clearAllMediaCache() {
+        memoryIndex.clear()
+        urlToCacheKey.clear()
+        store.clearAllMediaEntries()
+        deleteDirectoryContents(mediaRootDir)
+        deleteDirectoryContents(File(cacheRootDir, "camera"))
+        runCatching { onClearExternalImageCache() }
+    }
+
+    private fun cleanupTempAndOrphans(nowMs: Long, entries: List<MediaCacheEntry>) {
+        val knownPaths = entries.mapTo(HashSet()) { it.localPath }
+        if (mediaRootDir.exists()) {
+            mediaRootDir.walkTopDown().forEach { file ->
+                if (!file.isFile) return@forEach
+                val rel = runCatching { file.relativeTo(mediaRootDir).invariantSeparatorsPath }.getOrNull()
+                if (file.name.endsWith(".tmp")) {
+                    if (nowMs - file.lastModified() > TEMP_FILE_TTL_MS) {
+                        file.delete()
+                    }
+                } else if (rel != null && rel !in knownPaths && nowMs - file.lastModified() > TEMP_FILE_TTL_MS) {
+                    file.delete()
+                }
+            }
+        }
+        val cameraDir = File(cacheRootDir, "camera")
+        if (cameraDir.exists()) {
+            cameraDir.listFiles()?.forEach { file ->
+                if (file.isFile && nowMs - file.lastModified() > TEMP_FILE_TTL_MS) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    private fun measureDirectory(dir: File): Pair<Long, Int> {
+        if (!dir.exists()) return 0L to 0
+        var total = 0L
+        var count = 0
+        dir.walkTopDown().forEach { file ->
+            if (file.isFile) {
+                total += file.length()
+                count += 1
+            }
+        }
+        return total to count
+    }
+
+    private fun deleteDirectoryContents(dir: File) {
+        if (!dir.exists()) return
+        dir.listFiles()?.forEach { child ->
+            if (child.isDirectory) {
+                child.deleteRecursively()
+            } else {
+                child.delete()
+            }
+        }
+    }
+
+    companion object {
+        private const val TOUCH_THROTTLE_MS = 60_000L
+        private const val TEMP_FILE_TTL_MS = 3600_000L
+        private const val NT_URL_CACHE_TTL_MS = 60_000L
+        const val MAX_SOURCE_URL_LENGTH = 4096
+        const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        private const val IMAGE_ACCEPT_HEADER = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+
+        fun isInlineDataUri(url: String): Boolean = url.startsWith("data:", ignoreCase = true)
+
+        fun sanitizeSourceUrl(url: String): String =
+            if (isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) "" else url
+
+        internal fun isLikelyInvalidImageContentType(mimeType: String): Boolean {
+            val normalized = mimeType.substringBefore(';').trim().lowercase()
+            if (normalized.isBlank()) return false
+            if (normalized == "image/svg+xml") return false
+            return normalized.startsWith("text/") ||
+                normalized == "application/json" ||
+                normalized == "application/xml" ||
+                normalized == "application/xhtml+xml" ||
+                normalized == "application/javascript"
+        }
+
+        internal fun isLikelyInvalidImageBytes(header: ByteArray, length: Int): Boolean {
+            val n = length.coerceAtMost(header.size)
+            if (n <= 0) return true
+            if (n >= 3 && header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() && header[2] == 0xFF.toByte()) {
+                return false
+            }
+            if (n >= 4 &&
+                header[0] == 0x89.toByte() &&
+                header[1] == 0x50.toByte() &&
+                header[2] == 0x4E.toByte() &&
+                header[3] == 0x47.toByte()
+            ) {
+                return false
+            }
+            if (n >= 4 &&
+                header[0] == 'G'.code.toByte() &&
+                header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() &&
+                header[3] == '8'.code.toByte()
+            ) {
+                return false
+            }
+            if (n >= 12 &&
+                header[0] == 'R'.code.toByte() &&
+                header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() &&
+                header[3] == 'F'.code.toByte() &&
+                header[8] == 'W'.code.toByte() &&
+                header[9] == 'E'.code.toByte() &&
+                header[10] == 'B'.code.toByte() &&
+                header[11] == 'P'.code.toByte()
+            ) {
+                return false
+            }
+            if (n >= 2 && header[0] == 'B'.code.toByte() && header[1] == 'M'.code.toByte()) {
+                return false
+            }
+            if (n >= 8 &&
+                header[4] == 'f'.code.toByte() &&
+                header[5] == 't'.code.toByte() &&
+                header[6] == 'y'.code.toByte() &&
+                header[7] == 'p'.code.toByte()
+            ) {
+                return false
+            }
+            if (n >= 4 &&
+                header[0] == 0x00.toByte() &&
+                header[1] == 0x00.toByte() &&
+                header[2] == 0x01.toByte() &&
+                header[3] == 0x00.toByte()
+            ) {
+                return false
+            }
+            var start = 0
+            if (n >= 3 &&
+                header[0] == 0xEF.toByte() &&
+                header[1] == 0xBB.toByte() &&
+                header[2] == 0xBF.toByte()
+            ) {
+                start = 3
+            }
+            while (start < n &&
+                (header[start] == ' '.code.toByte() ||
+                    header[start] == '\t'.code.toByte() ||
+                    header[start] == '\r'.code.toByte() ||
+                    header[start] == '\n'.code.toByte())
+            ) {
+                start++
+            }
+            if (start >= n) return false
+            val text = String(header, start, n - start, Charsets.UTF_8).lowercase()
+            if (text.startsWith("<svg")) return false
+            return text.startsWith("<html") ||
+                text.startsWith("<!doc") ||
+                text.startsWith("<?xml") ||
+                text.startsWith("{") ||
+                text.startsWith("[")
+        }
+    }
+}

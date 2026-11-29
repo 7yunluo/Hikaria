@@ -1,0 +1,326 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.dialogs
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.model.SearchTimeRange
+import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
+import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
+import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
+import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun GlobalSearchDialog(
+    store: AppStore,
+    initialQuery: String = "",
+    onJumpToMessage: (roomId: Long, messageId: String, roomName: String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var queryInput by remember { mutableStateOf(initialQuery) }
+    var selectedRange by remember { mutableStateOf(SearchTimeRange.ALL) }
+    var senderQqInput by remember { mutableStateOf("") }
+    var showSenderFilter by remember { mutableStateOf(false) }
+    var activeKeyword by remember { mutableStateOf(initialQuery.trim()) }
+    var hasSearched by remember { mutableStateOf(false) }
+
+    fun triggerSearch(loadMore: Boolean, showEmptyHint: Boolean = false) {
+        val kw = queryInput.trim()
+        val senderId = senderQqInput.trim().toLongOrNull()?.takeIf { it > 0L }
+        val (startTime, endTime) = selectedRange.computeBounds()
+        if (kw.isEmpty() && senderId == null && startTime == null) {
+            if (showEmptyHint) {
+                store.emitLocalToast("请输入关键词、发送者 QQ 或选择时间范围")
+            }
+            return
+        }
+        activeKeyword = kw
+        hasSearched = true
+        store.searchMessagesGlobal(
+            keyword = kw,
+            roomId = 0L,
+            senderId = senderId,
+            startTime = startTime,
+            endTime = endTime,
+            loadMore = loadMore,
+        )
+    }
+
+    LaunchedEffect(initialQuery) {
+        if (initialQuery.isNotBlank() && !hasSearched) {
+            triggerSearch(loadMore = false)
+        }
+    }
+
+    val results = store.globalSearchResults
+
+    DesktopModalDialog(
+        title = "全局消息搜索",
+        subtitle = if (store.isBridgeConnected) "搜索远端与本地已缓存的聊天记录" else "当前离线，仅搜索本地已缓存消息",
+        onDismiss = onDismiss,
+        width = 620.dp,
+        maxHeight = 680.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DesktopSearchField(
+                query = queryInput,
+                onQueryChange = { queryInput = it },
+                placeholder = "输入消息关键词（Enter 搜索）",
+                onSubmit = { triggerSearch(loadMore = false, showEmptyHint = true) },
+                modifier = Modifier
+                    .weight(1f)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                            triggerSearch(loadMore = false, showEmptyHint = true)
+                            true
+                        } else {
+                            false
+                        }
+                    },
+            )
+            TextButton(
+                text = if (store.isGlobalSearching) "搜索中" else "搜索",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = { triggerSearch(loadMore = false, showEmptyHint = true) },
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SearchTimeRange.entries.forEach { range ->
+                val selected = range == selectedRange
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) liuli.brand else liuli.hoverOverlay)
+                        .clickable {
+                            selectedRange = range
+                            triggerSearch(loadMore = false)
+                        }
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = range.label,
+                        fontSize = 11.sp,
+                        color = if (selected) liuli.onBrand else liuli.onGlass,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (showSenderFilter) liuli.brand.copy(alpha = 0.22f) else liuli.hoverOverlay)
+                    .clickable { showSenderFilter = !showSenderFilter }
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "按发送者 QQ",
+                    fontSize = 11.sp,
+                    color = if (showSenderFilter) liuli.brand else liuli.onGlass,
+                )
+            }
+        }
+
+        if (showSenderFilter) {
+            Spacer(modifier = Modifier.height(6.dp))
+            DesktopCompactTextField(
+                value = senderQqInput,
+                onValueChange = { senderQqInput = it.filter { ch -> ch.isDigit() } },
+                placeholder = "发送者 QQ 号（留空则不限）",
+                onSubmit = { triggerSearch(loadMore = false) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (results.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxWidth().height(240.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = when {
+                        store.isGlobalSearching -> "正在搜索…"
+                        !hasSearched -> "输入关键词或选择时间范围后开始搜索"
+                        else -> "未找到匹配的消息"
+                    },
+                    fontSize = 13.sp,
+                    color = liuli.onGlassSecondary,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(results, key = { "${it.roomId}_${it.id}" }) { msg ->
+                    val resolvedRoomName = msg.roomName?.takeIf { it.isNotBlank() }
+                        ?: store.rooms.firstOrNull { it.roomId == msg.roomId }?.roomName
+                        ?: msg.roomId.toString()
+                    val textOptions = LocalChatTextDisplayOptions.current
+                    val previewText = remember(msg.content, msg.code, msg.isMarkdown, textOptions) {
+                        MessageTextPostProcessor.processPlainPreviewText(
+                            MessageFormatter.toPlainPreviewText(msg.content, msg.code, msg.isMarkdown),
+                            textOptions,
+                        ).ifBlank { MessageTextPostProcessor.processPlainPreviewText(msg.content, textOptions) }
+                    }
+                    val dateLabel = remember(msg.time) {
+                        if (msg.time > 0L) SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(msg.time))
+                        else msg.timestamp
+                    }
+                    val highlightedPreview = remember(previewText, activeKeyword, liuli.brand, liuli.onGlass) {
+                        buildAnnotatedString {
+                            if (activeKeyword.isBlank()) {
+                                append(previewText)
+                            } else {
+                                val lower = previewText.lowercase()
+                                val q = activeKeyword.lowercase()
+                                var cursor = 0
+                                while (true) {
+                                    val idx = lower.indexOf(q, cursor)
+                                    if (idx < 0) break
+                                    append(previewText.substring(cursor, idx))
+                                    withStyle(
+                                        SpanStyle(
+                                            color = liuli.brand,
+                                            fontWeight = FontWeight.Bold,
+                                            background = liuli.brand.copy(alpha = 0.16f),
+                                        ),
+                                    ) {
+                                        append(previewText.substring(idx, idx + q.length))
+                                    }
+                                    cursor = idx + q.length
+                                }
+                                if (cursor < previewText.length) append(previewText.substring(cursor))
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(liuli.surfaceCardSubtle)
+                            .clickable {
+                                onJumpToMessage(msg.roomId, msg.id, resolvedRoomName)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ChatAvatar(
+                            id = msg.roomId,
+                            name = resolvedRoomName,
+                            isGroup = msg.roomId < 0L,
+                            size = 34.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "$resolvedRoomName · ${msg.username.ifBlank { msg.senderId.toString() }}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = liuli.onGlass,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = dateLabel,
+                                    fontSize = 11.sp,
+                                    color = liuli.onGlassSecondary,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = highlightedPreview,
+                                fontSize = 12.sp,
+                                color = liuli.onGlass,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                if (store.globalSearchHasMore) {
+                    item(key = "load_more") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            TextButton(
+                                text = if (store.isGlobalSearching) "加载中…" else "加载更多结果",
+                                enabled = !store.isGlobalSearching,
+                                onClick = { triggerSearch(loadMore = true) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

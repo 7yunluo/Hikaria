@@ -1,0 +1,456 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.platform
+
+import androidx.compose.runtime.Immutable
+import im.yunluo7.hikaria.data.AppPreferencesState
+import im.yunluo7.hikaria.model.NotificationMode
+import im.yunluo7.hikaria.model.QqOnlineStatus
+import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
+import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
+import java.awt.AlphaComposite
+import java.awt.BasicStroke
+import java.awt.Color as AwtColor
+import java.awt.Graphics2D
+import java.awt.RenderingHints
+import java.awt.geom.Ellipse2D
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.io.File
+import javax.imageio.ImageIO
+
+@Immutable
+data class TrayUnreadRoom(
+    val roomId: Long,
+    val roomName: String,
+    val unreadCount: Int,
+    val previewText: String,
+    val utime: Long,
+)
+
+@Immutable
+data class TraySnapshot(
+    val accountLabel: String,
+    val totalUnread: Int,
+    val unreadRooms: List<TrayUnreadRoom>,
+    val notificationsEnabled: Boolean,
+    val disableAtAll: Boolean,
+    val titleBarHidden: Boolean,
+    val isBridgeConnected: Boolean,
+    val onlineStatus: QqOnlineStatus,
+    val notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
+    val notifyPriority: Int = 3,
+)
+
+@Immutable
+data class TrayTooltip(
+    val title: String,
+    val description: String,
+)
+
+sealed interface TrayAction {
+    data object ShowWindow : TrayAction
+    data class OpenRoom(val roomId: Long) : TrayAction
+    data object MarkAllRead : TrayAction
+    data object OpenSettings : TrayAction
+    data class SetNotificationsEnabled(val enabled: Boolean) : TrayAction
+    data class SetDisableAtAll(val disabled: Boolean) : TrayAction
+    data class SetNotifyPriority(val priority: Int) : TrayAction
+    data class SetTitleBarHidden(val hidden: Boolean) : TrayAction
+    data class SetOnlineStatus(val status: QqOnlineStatus) : TrayAction
+    data object Quit : TrayAction
+}
+
+sealed interface TrayMenuNode {
+    val id: Int
+
+    data class Item(
+        override val id: Int,
+        val label: String,
+        val enabled: Boolean = true,
+        val action: TrayAction? = null,
+    ) : TrayMenuNode
+
+    data class Checkbox(
+        override val id: Int,
+        val label: String,
+        val checked: Boolean,
+        val enabled: Boolean = true,
+        val action: TrayAction,
+    ) : TrayMenuNode
+
+    data class Radio(
+        override val id: Int,
+        val label: String,
+        val checked: Boolean,
+        val enabled: Boolean = true,
+        val action: TrayAction,
+    ) : TrayMenuNode
+
+    data class Submenu(
+        override val id: Int,
+        val label: String,
+        val enabled: Boolean = true,
+        val children: List<TrayMenuNode>,
+    ) : TrayMenuNode
+
+    data class Separator(
+        override val id: Int,
+    ) : TrayMenuNode
+}
+
+object DesktopTrayMenuBuilder {
+    private const val MAX_UNREAD_ROOMS_IN_TRAY = 12
+    private const val MAX_PREVIEW_CHARS = 25
+
+    private val TRAY_ONLINE_STATUS_ORDER = listOf(
+        QqOnlineStatus.ONLINE,
+        QqOnlineStatus.AWAY,
+        QqOnlineStatus.INVISIBLE,
+        QqOnlineStatus.BUSY,
+        QqOnlineStatus.Q_ME,
+        QqOnlineStatus.DND,
+    )
+
+    fun buildSnapshot(
+        accountNick: String?,
+        accountUin: Long?,
+        rooms: List<Room>,
+        prefs: AppPreferencesState,
+        isBridgeConnected: Boolean,
+        onlineStatus: QqOnlineStatus,
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
+    ): TraySnapshot {
+        val accountLabel = if (accountUin != null && accountUin > 0L) {
+            val nick = accountNick.orEmpty().ifBlank { accountUin.toString() }
+            "$nick ($accountUin)"
+        } else {
+            "Hikaria 琉光（未登录）"
+        }
+
+        val trayRooms = rooms.filter { DesktopNotificationPolicy.shouldIncludeRoomInTray(it, prefs, notificationMode) }
+        val totalUnread = trayRooms.sumOf { it.unreadCount }
+        val unreadRooms = trayRooms
+            .sortedByDescending { it.utime }
+            .take(MAX_UNREAD_ROOMS_IN_TRAY)
+            .map { room ->
+                val rawPreview = MessageTextPostProcessor.processPlainPreviewText(
+                    MessageFormatter.toPlainPreviewText(
+                        content = room.lastMessage.content,
+                        code = null,
+                        isMarkdown = false,
+                    ),
+                    prefs.chatTextDisplayOptions,
+                ).replace('\n', ' ').trim()
+                val preview = if (rawPreview.length > MAX_PREVIEW_CHARS) {
+                    "${rawPreview.take(MAX_PREVIEW_CHARS)}..."
+                } else {
+                    rawPreview
+                }
+                TrayUnreadRoom(
+                    roomId = room.roomId,
+                    roomName = room.roomName.ifBlank { room.roomId.toString() },
+                    unreadCount = room.unreadCount,
+                    previewText = preview,
+                    utime = room.utime,
+                )
+            }
+
+        return TraySnapshot(
+            accountLabel = accountLabel,
+            totalUnread = totalUnread,
+            unreadRooms = unreadRooms,
+            notificationsEnabled = prefs.notificationsEnabled,
+            disableAtAll = prefs.disableAtAll,
+            titleBarHidden = prefs.titleBarMode != WindowTitleBarMode.NATIVE,
+            isBridgeConnected = isBridgeConnected,
+            onlineStatus = onlineStatus,
+            notificationMode = notificationMode,
+            notifyPriority = prefs.notifyPriority.coerceIn(1, 5),
+        )
+    }
+
+    fun buildTooltip(snapshot: TraySnapshot): TrayTooltip {
+        val lines = buildList {
+            add(snapshot.accountLabel)
+            if (snapshot.notificationMode == NotificationMode.PRIORITY) {
+                add("通知优先级: ${snapshot.notifyPriority}")
+            }
+            if (snapshot.totalUnread > 0) {
+                add("未读消息: ${snapshot.totalUnread}")
+            }
+            if (!snapshot.notificationsEnabled) {
+                add("桌面通知: 已禁用")
+            }
+        }
+        return TrayTooltip(
+            title = "Hikaria 琉光",
+            description = lines.joinToString("\n"),
+        )
+    }
+
+    fun buildMenu(snapshot: TraySnapshot): List<TrayMenuNode> {
+        var nextId = 1
+        fun allocId(): Int = nextId++
+
+        return buildList {
+            add(
+                TrayMenuNode.Item(
+                    id = allocId(),
+                    label = snapshot.accountLabel,
+                    enabled = false,
+                ),
+            )
+            add(
+                TrayMenuNode.Item(
+                    id = allocId(),
+                    label = "打开",
+                    action = TrayAction.ShowWindow,
+                ),
+            )
+            add(TrayMenuNode.Separator(id = allocId()))
+
+            if (snapshot.unreadRooms.isNotEmpty()) {
+                for (room in snapshot.unreadRooms) {
+                    add(
+                        TrayMenuNode.Item(
+                            id = allocId(),
+                            label = "${room.roomName} (${room.unreadCount})",
+                            action = TrayAction.OpenRoom(room.roomId),
+                        ),
+                    )
+                    if (room.previewText.isNotBlank()) {
+                        add(
+                            TrayMenuNode.Item(
+                                id = allocId(),
+                                label = room.previewText,
+                                enabled = false,
+                            ),
+                        )
+                    }
+                }
+                add(
+                    TrayMenuNode.Item(
+                        id = allocId(),
+                        label = "全部已读",
+                        action = TrayAction.MarkAllRead,
+                    ),
+                )
+                add(TrayMenuNode.Separator(id = allocId()))
+            }
+
+            add(
+                TrayMenuNode.Item(
+                    id = allocId(),
+                    label = "设置",
+                    action = TrayAction.OpenSettings,
+                ),
+            )
+
+            val notifyChildren = buildList {
+                if (snapshot.notificationMode == NotificationMode.PRIORITY) {
+                    val priorityChildren = (1..5).map { level ->
+                        TrayMenuNode.Radio(
+                            id = allocId(),
+                            label = level.toString(),
+                            checked = snapshot.notifyPriority == level,
+                            action = TrayAction.SetNotifyPriority(level),
+                        )
+                    }
+                    add(
+                        TrayMenuNode.Submenu(
+                            id = allocId(),
+                            label = "通知优先级",
+                            children = priorityChildren,
+                        ),
+                    )
+                }
+                add(
+                    TrayMenuNode.Checkbox(
+                        id = allocId(),
+                        label = "禁用通知",
+                        checked = !snapshot.notificationsEnabled,
+                        action = TrayAction.SetNotificationsEnabled(!snapshot.notificationsEnabled),
+                    ),
+                )
+                if (snapshot.notificationsEnabled) {
+                    add(
+                        TrayMenuNode.Checkbox(
+                            id = allocId(),
+                            label = "禁用全体通知",
+                            checked = snapshot.disableAtAll,
+                            action = TrayAction.SetDisableAtAll(!snapshot.disableAtAll),
+                        ),
+                    )
+                }
+            }
+            add(
+                TrayMenuNode.Submenu(
+                    id = allocId(),
+                    label = "通知设置",
+                    children = notifyChildren,
+                ),
+            )
+
+            add(
+                TrayMenuNode.Checkbox(
+                    id = allocId(),
+                    label = "隐藏标题栏",
+                    checked = snapshot.titleBarHidden,
+                    action = TrayAction.SetTitleBarHidden(!snapshot.titleBarHidden),
+                ),
+            )
+
+            val statusChildren = TRAY_ONLINE_STATUS_ORDER.map { status ->
+                TrayMenuNode.Radio(
+                    id = allocId(),
+                    label = status.label,
+                    checked = snapshot.onlineStatus == status,
+                    enabled = snapshot.isBridgeConnected,
+                    action = TrayAction.SetOnlineStatus(status),
+                )
+            }
+            add(
+                TrayMenuNode.Submenu(
+                    id = allocId(),
+                    label = "在线状态",
+                    enabled = snapshot.isBridgeConnected,
+                    children = statusChildren,
+                ),
+            )
+
+            add(TrayMenuNode.Separator(id = allocId()))
+            add(
+                TrayMenuNode.Item(
+                    id = allocId(),
+                    label = "退出",
+                    action = TrayAction.Quit,
+                ),
+            )
+        }
+    }
+
+    fun escapeDbusMenuLabel(label: String): String = label.replace("_", "__")
+}
+
+object TrayIconRenderer {
+    private const val ICON_RESOURCE_PATH = "/icons/hikaria.png"
+
+    private val baseImage: BufferedImage by lazy {
+        val loaded = runCatching {
+            TrayIconRenderer::class.java.getResourceAsStream(ICON_RESOURCE_PATH)?.use { stream ->
+                ImageIO.read(stream)
+            }
+        }.getOrNull()
+        loaded ?: createFallbackIcon()
+    }
+
+    fun renderIcon(size: Int = 32, hasUnread: Boolean = false): BufferedImage {
+        val targetSize = size.coerceAtLeast(16)
+        val out = BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_ARGB)
+        val g: Graphics2D = out.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.drawImage(baseImage, 0, 0, targetSize, targetSize, null)
+
+            if (hasUnread) {
+                val dotDiameter = (targetSize * 0.36).coerceAtLeast(6.0)
+                val margin = (targetSize * 0.04).coerceAtLeast(1.0)
+                val x = targetSize - dotDiameter - margin
+                val y = targetSize - dotDiameter - margin
+                val dot = Ellipse2D.Double(x, y, dotDiameter, dotDiameter)
+                g.color = AwtColor(0xFF, 0x3B, 0x30, 0xFF)
+                g.fill(dot)
+                g.color = AwtColor(0xFF, 0xFF, 0xFF, 0xE6)
+                g.stroke = BasicStroke((targetSize * 0.05f).coerceAtLeast(1.0f))
+                g.draw(dot)
+            }
+        } finally {
+            g.dispose()
+        }
+        return out
+    }
+
+    fun renderNotificationAvatarIcon(iconPath: String?, size: Int = 96): BufferedImage {
+        val targetSize = size.coerceAtLeast(32)
+        val decoded = iconPath
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+            ?.takeIf { it.isFile && it.length() > 0L }
+            ?.let { file ->
+                runCatching { DesktopPlatform.decodeImageBytesToBufferedImage(file.readBytes()) }.getOrNull()
+            }
+            ?.takeIf { it.width > 0 && it.height > 0 }
+            ?: return renderIcon(size = targetSize, hasUnread = false)
+
+        val crop = minOf(decoded.width, decoded.height)
+        val sx = (decoded.width - crop) / 2
+        val sy = (decoded.height - crop) / 2
+        val out = BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_ARGB)
+        val g: Graphics2D = out.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.composite = AlphaComposite.SrcOver
+            g.clip = Ellipse2D.Double(0.0, 0.0, targetSize.toDouble(), targetSize.toDouble())
+            g.drawImage(
+                decoded,
+                0,
+                0,
+                targetSize,
+                targetSize,
+                sx,
+                sy,
+                sx + crop,
+                sy + crop,
+                null,
+            )
+        } finally {
+            g.dispose()
+        }
+        return out
+    }
+
+    fun toArgb32Bytes(image: BufferedImage): ByteArray {
+        val w = image.width
+        val h = image.height
+        val pixels = IntArray(w * h)
+        image.getRGB(0, 0, w, h, pixels, 0, w)
+        val bytes = ByteArray(w * h * 4)
+        var offset = 0
+        for (argb in pixels) {
+            bytes[offset++] = ((argb ushr 24) and 0xFF).toByte()
+            bytes[offset++] = ((argb ushr 16) and 0xFF).toByte()
+            bytes[offset++] = ((argb ushr 8) and 0xFF).toByte()
+            bytes[offset++] = (argb and 0xFF).toByte()
+        }
+        return bytes
+    }
+
+    fun renderMacStatusBarPngBytes(sizePx: Int = 36, hasUnread: Boolean = false): ByteArray {
+        val img = renderIcon(size = sizePx.coerceAtLeast(18), hasUnread = hasUnread)
+        return ByteArrayOutputStream().use { baos ->
+            ImageIO.write(img, "png", baos)
+            baos.toByteArray()
+        }
+    }
+
+    private fun createFallbackIcon(): BufferedImage {
+        val img = BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB)
+        val g = img.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.color = AwtColor(0x1D, 0x9B, 0xF0, 0xFF)
+            g.fillRoundRect(4, 4, 56, 56, 16, 16)
+        } finally {
+            g.dispose()
+        }
+        return img
+    }
+}

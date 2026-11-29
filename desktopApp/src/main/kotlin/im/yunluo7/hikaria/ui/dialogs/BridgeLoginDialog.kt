@@ -1,0 +1,457 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.dialogs
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import im.yunluo7.hikaria.model.BridgeLoginForm
+import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
+import kotlinx.coroutines.delay
+import org.jetbrains.skia.Image as SkiaImage
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.util.Base64
+
+@Composable
+fun BridgeLoginDialog(
+    state: BridgeSessionState.NeedSetup,
+    onDismiss: () -> Unit,
+    onSubmitLogin: (BridgeLoginForm) -> Unit,
+    onConfirmQrScanned: () -> Unit,
+    onSendSmsCode: () -> Unit,
+    onSubmitSms: (String) -> Unit,
+    onCompleteNtVerify: () -> Unit,
+    onCompleteDeviceVerify: () -> Unit,
+    onSubmitSliderTicket: (String) -> Unit,
+    onCancelSliderChallenge: () -> Unit,
+    onRandomDevice: (String) -> Unit,
+    onToast: (String) -> Unit = {},
+) {
+    var uin by remember(state.savedForm.username) { mutableStateOf(state.savedForm.username) }
+    var password by remember(state.savedForm.password) { mutableStateOf(state.savedForm.password) }
+    var protocol by remember(state.savedForm.protocol) {
+        mutableIntStateOf(if (state.savedForm.protocol == 0) 64 else state.savedForm.protocol)
+    }
+    var loginTabIndex by remember {
+        mutableIntStateOf(if (state.savedForm.password.isNotBlank() && state.qrCodeBase64 == null) 1 else 0)
+    }
+    var smsCode by remember { mutableStateOf("") }
+    var smsCountdown by remember { mutableIntStateOf(0) }
+    var sliderTicket by remember { mutableStateOf("") }
+
+    LaunchedEffect(smsCountdown) {
+        if (smsCountdown > 0) {
+            delay(1000L)
+            smsCountdown--
+        }
+    }
+
+    val protocols = remember {
+        listOf(
+            64 to "Pad 9.2",
+            63 to "Phone 9.2",
+            30003 to "Watch",
+            5 to "iPad",
+        )
+    }
+
+    val smsChallenge = state.smsChallenge
+    val sliderChallenge = state.sliderChallenge
+    val deviceChallenge = state.deviceVerifyChallenge
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 380.dp, max = 460.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(MiuixTheme.colorScheme.surfaceContainer)
+                .border(1.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
+                .padding(20.dp),
+        ) {
+            Text(
+                text = "登录 Bridge QQ",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MiuixTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = when {
+                    sliderChallenge != null -> "需要进行滑块安全验证"
+                    deviceChallenge != null -> "需要进行设备锁安全验证"
+                    smsChallenge != null -> "需要进行安全验证以继续登录"
+                    loginTabIndex == 0 -> "输入 QQ 号后获取二维码，支持保存 PNG 后用手机 QQ 扫码"
+                    else -> "使用 QQ 号与密码登录（如遇风控将自动弹出验证）"
+                },
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                when {
+                    sliderChallenge != null -> {
+                        Text(
+                            text = "请在浏览器中打开滑块验证链接，完成后粘贴返回的 ticket（或关闭重试）。",
+                            fontSize = 13.sp,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        TextButton(
+                            text = "在浏览器打开滑块验证",
+                            onClick = { DesktopPlatform.openUrlInBrowser(sliderChallenge.url) },
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        DesktopCompactTextField(
+                            value = sliderTicket,
+                            onValueChange = { sliderTicket = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = "滑块 Ticket",
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            TextButton(text = "取消", onClick = onCancelSliderChallenge)
+                            TextButton(
+                                text = "提交 Ticket",
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                onClick = { onSubmitSliderTicket(sliderTicket) },
+                            )
+                        }
+                    }
+
+                    deviceChallenge != null -> {
+                        Text(
+                            text = "当前设备需要安全验证，请在浏览器打开验证页面完成确认后继续登录。",
+                            fontSize = 13.sp,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TextButton(
+                                text = "打开验证页面",
+                                onClick = { DesktopPlatform.openUrlInBrowser(deviceChallenge.url) },
+                            )
+                            TextButton(
+                                text = "已完成验证，继续登录",
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                onClick = onCompleteDeviceVerify,
+                            )
+                        }
+                    }
+
+                    smsChallenge != null -> {
+                        if (smsChallenge.isNtVerify) {
+                            Text(
+                                text = "当前登录需要完成 QQ 安全验证，请在浏览器打开验证页面完成后点击继续。",
+                                fontSize = 13.sp,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TextButton(
+                                    text = "打开验证页面",
+                                    onClick = { DesktopPlatform.openUrlInBrowser(smsChallenge.url) },
+                                )
+                                TextButton(
+                                    text = "已完成验证，继续登录",
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    onClick = onCompleteNtVerify,
+                                )
+                            }
+                        } else {
+                            if (smsChallenge.phone.isNotBlank()) {
+                                Text(
+                                    text = "绑定手机号：${smsChallenge.phone}",
+                                    fontSize = 13.sp,
+                                    color = MiuixTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+                            DesktopCompactTextField(
+                                value = smsCode,
+                                onValueChange = { smsCode = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                placeholder = "输入短信验证码",
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TextButton(
+                                    text = if (smsCountdown > 0) "重新发送 (${smsCountdown}s)" else "发送短信验证码",
+                                    onClick = {
+                                        if (smsCountdown == 0) {
+                                            smsCountdown = 60
+                                            onSendSmsCode()
+                                        }
+                                    },
+                                )
+                                if (smsChallenge.url.isNotBlank()) {
+                                    TextButton(
+                                        text = "网页验证",
+                                        onClick = { DesktopPlatform.openUrlInBrowser(smsChallenge.url) },
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(
+                                    text = "提交验证码",
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    onClick = { onSubmitSms(smsCode) },
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        DesktopSegmentedSelector(
+                            options = listOf("扫码登录（推荐）", "密码登录"),
+                            selectedIndex = loginTabIndex,
+                            onSelect = { loginTabIndex = it },
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        DesktopCompactTextField(
+                            value = uin,
+                            onValueChange = { uin = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = "QQ 号",
+                        )
+
+                        if (loginTabIndex == 1) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            DesktopCompactTextField(
+                                value = password,
+                                onValueChange = { password = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                placeholder = "QQ 密码",
+                                visualTransformation = PasswordVisualTransformation(),
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        DesktopSegmentedSelector(
+                            options = protocols.map { it.second },
+                            selectedIndex = protocols.indexOfFirst { it.first == protocol }.coerceAtLeast(0),
+                            onSelect = { idx -> protocols.getOrNull(idx)?.let { protocol = it.first } },
+                        )
+
+                        if (loginTabIndex == 0 && !state.qrCodeBase64.isNullOrBlank()) {
+                            val qrBytes = remember(state.qrCodeBase64) { decodeDataUriBytes(state.qrCodeBase64) }
+                            val bitmap = remember(qrBytes) { qrBytes?.let(::bytesToImageBitmap) }
+                            if (bitmap != null && qrBytes != null) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(196.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(Color.White)
+                                            .padding(10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Image(
+                                            bitmap = bitmap,
+                                            contentDescription = "QQ 扫码登录二维码",
+                                            modifier = Modifier.size(176.dp),
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = "正在自动检测扫码状态（每 5 秒）",
+                                        fontSize = 12.sp,
+                                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(
+                                            text = "保存二维码",
+                                            onClick = {
+                                                DesktopPlatform.saveBytesToFile(
+                                                    "hikaria_qr_${System.currentTimeMillis()}.png",
+                                                    qrBytes,
+                                                ).onSuccess { saved ->
+                                                    onToast("已保存二维码至 ${saved.absolutePath}")
+                                                }.onFailure { err ->
+                                                    if (err.message != "已取消保存") {
+                                                        onToast(err.message ?: "保存二维码失败")
+                                                    }
+                                                }
+                                            },
+                                        )
+                                        TextButton(
+                                            text = "已扫码确认",
+                                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                                            onClick = onConfirmQrScanned,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!state.errorMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = state.errorMessage,
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.error,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (smsChallenge == null && sliderChallenge == null && deviceChallenge == null) {
+                        TextButton(
+                            text = "换设备",
+                            onClick = { onRandomDevice(uin) },
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(text = "稍后", onClick = onDismiss)
+                        if (smsChallenge == null && sliderChallenge == null && deviceChallenge == null) {
+                            val actionLabel = when {
+                                state.isSubmitting -> "处理中…"
+                                loginTabIndex == 0 && state.qrCodeBase64 != null -> "刷新二维码"
+                                loginTabIndex == 0 -> "获取二维码"
+                                else -> "登录"
+                            }
+                            TextButton(
+                                text = actionLabel,
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                onClick = {
+                                    val nextPassword = if (loginTabIndex == 0) "" else password
+                                    onSubmitLogin(
+                                        state.savedForm.copy(
+                                            username = uin.trim(),
+                                            password = nextPassword,
+                                            protocol = protocol,
+                                            useNT = true,
+                                        ),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopSegmentedSelector(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MiuixTheme.colorScheme.surface)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(
+                        if (selected) MiuixTheme.colorScheme.primary
+                        else MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                    )
+                    .clickable { onSelect(index) }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+private fun decodeDataUriBytes(dataUri: String): ByteArray? = runCatching {
+    val base64Part = dataUri.substringAfter("base64,", dataUri)
+    Base64.getMimeDecoder().decode(base64Part)
+}.getOrNull()
+
+private fun bytesToImageBitmap(bytes: ByteArray): ImageBitmap? = runCatching {
+    SkiaImage.makeFromEncoded(bytes).use { it.toComposeImageBitmap() }
+}.getOrNull()

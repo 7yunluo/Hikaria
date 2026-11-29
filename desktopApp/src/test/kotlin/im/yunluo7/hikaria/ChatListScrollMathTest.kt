@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria
+
+import im.yunluo7.hikaria.data.MessageWindowReducer
+import im.yunluo7.hikaria.ui.chat.ChatListScrollMath
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatListScrollMathTest {
+
+    @Test
+    fun chronoAndLazyIndexRoundTripWithAndWithoutBottomOffset() {
+        val count = 10
+        for (bottomOffset in listOf(0, 1)) {
+            for (chrono in 0 until count) {
+                val lazy = ChatListScrollMath.chronoToLazyIndex(chrono, count, bottomOffset)
+                assertEquals(chrono, ChatListScrollMath.lazyToChronoIndex(lazy, count, bottomOffset))
+            }
+            assertEquals(bottomOffset + count - 1, ChatListScrollMath.chronoToLazyIndex(0, count, bottomOffset))
+            assertEquals(bottomOffset, ChatListScrollMath.chronoToLazyIndex(count - 1, count, bottomOffset))
+        }
+        assertNull(ChatListScrollMath.lazyToChronoIndex(0, count, bottomOffset = 1))
+        assertNull(ChatListScrollMath.lazyToChronoIndex(count + 1, count, bottomOffset = 1))
+    }
+
+    @Test
+    fun computesVisibleChronoBoundsIgnoringLoaders() {
+        // count = 20, bottomOffset = 1 -> chrono 19 is at lazy 1, chrono 16 is at lazy 4, lazy 0 is newer loader, lazy 21 is older loader
+        val visible = listOf(0, 1, 2, 3, 4, 21)
+        assertEquals(19, ChatListScrollMath.computeNewestVisibleChronoIndex(visible, messageCount = 20, bottomOffset = 1))
+        assertEquals(16, ChatListScrollMath.computeOldestVisibleChronoIndex(visible, messageCount = 20, bottomOffset = 1))
+        assertEquals(-1, ChatListScrollMath.computeNewestVisibleChronoIndex(emptyList(), messageCount = 20, bottomOffset = 0))
+        assertEquals(-1, ChatListScrollMath.computeOldestVisibleChronoIndex(listOf(0), messageCount = 20, bottomOffset = 1))
+    }
+
+    @Test
+    fun computeIsAtBottomRespectsHasMoreNewerAndPosition() {
+        assertTrue(
+            ChatListScrollMath.computeIsAtBottom(
+                newestVisibleChronoIndex = 19,
+                firstVisibleLazyIndex = 0,
+                messageCount = 20,
+                bottomOffset = 0,
+                hasMoreNewer = false,
+            ),
+        )
+        assertFalse(
+            ChatListScrollMath.computeIsAtBottom(
+                newestVisibleChronoIndex = 19,
+                firstVisibleLazyIndex = 0,
+                messageCount = 20,
+                bottomOffset = 0,
+                hasMoreNewer = true,
+            ),
+        )
+        assertFalse(
+            ChatListScrollMath.computeIsAtBottom(
+                newestVisibleChronoIndex = 15,
+                firstVisibleLazyIndex = 4,
+                messageCount = 20,
+                bottomOffset = 0,
+                hasMoreNewer = false,
+            ),
+        )
+    }
+
+    @Test
+    fun prefetchOlderGuardsAgainstUnreadyAndProgrammaticScrollStates() {
+        // Must NOT trigger before roomReady
+        assertFalse(
+            ChatListScrollMath.shouldPrefetchOlder(
+                roomReady = false,
+                isProgrammaticScrolling = false,
+                isInitialLoading = false,
+                isLoadingOlder = false,
+                isJumping = false,
+                hasMoreOlder = true,
+                olderLoadError = null,
+                oldestVisibleChronoIndex = 0,
+                messageCount = 30,
+            ),
+        )
+        // Must NOT trigger during programmatic scroll or initial loading
+        assertFalse(
+            ChatListScrollMath.shouldPrefetchOlder(
+                roomReady = true,
+                isProgrammaticScrolling = true,
+                isInitialLoading = false,
+                isLoadingOlder = false,
+                isJumping = false,
+                hasMoreOlder = true,
+                olderLoadError = null,
+                oldestVisibleChronoIndex = 0,
+                messageCount = 30,
+            ),
+        )
+        // Must NOT trigger while viewport is still at the bottom (oldest visible index > threshold)
+        assertFalse(
+            ChatListScrollMath.shouldPrefetchOlder(
+                roomReady = true,
+                isProgrammaticScrolling = false,
+                isInitialLoading = false,
+                isLoadingOlder = false,
+                isJumping = false,
+                hasMoreOlder = true,
+                olderLoadError = null,
+                oldestVisibleChronoIndex = MessageWindowReducer.PREFETCH_OLDER_THRESHOLD + 5,
+                messageCount = 30,
+            ),
+        )
+        // Triggers once ready and scrolled near oldest loaded messages
+        assertTrue(
+            ChatListScrollMath.shouldPrefetchOlder(
+                roomReady = true,
+                isProgrammaticScrolling = false,
+                isInitialLoading = false,
+                isLoadingOlder = false,
+                isJumping = false,
+                hasMoreOlder = true,
+                olderLoadError = null,
+                oldestVisibleChronoIndex = 3,
+                messageCount = 30,
+            ),
+        )
+    }
+}

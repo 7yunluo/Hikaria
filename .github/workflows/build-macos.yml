@@ -1,0 +1,80 @@
+name: Build macOS DMG
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            os: macos-15
+          - arch: x86_64
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: Verify JDK 25 patch version
+        run: java -version
+
+      - name: Build native macOS bridge dylib
+        run: bash native/macos/build-dylib.sh --arch ${{ matrix.arch }}
+
+      - name: Run Kotlin unit tests
+        run: ./gradlew test --no-daemon --console=plain
+
+      - name: Build Hikaria macOS DMG
+        env:
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash packaging/macos/build-dmg.sh --arch ${{ matrix.arch }}
+
+      - name: Audit macOS app bundle and dylib
+        env:
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          APP_PATH="$(find build/compose/binaries -maxdepth 5 -type d -name 'Hikaria.app' | head -n 1)"
+          test -n "$APP_PATH"
+          plutil -lint "$APP_PATH/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$APP_PATH/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Contents/Info.plist"
+          DYLIB_PATH="$(find "$APP_PATH/Contents" -name 'libhikaria_macos.dylib' | head -n 1)"
+          test -n "$DYLIB_PATH"
+          lipo -info "$DYLIB_PATH"
+          otool -L "$DYLIB_PATH"
+          if [[ -n "$MACOS_SIGN_IDENTITY" ]]; then
+            codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+            spctl -a -t exec -vv "$APP_PATH" || true
+            DMG_FILE="$(find build/distributions -maxdepth 1 -name 'Hikaria-*-macos-*.dmg' | head -n 1)"
+            if [[ -n "$DMG_FILE" ]]; then
+              xcrun stapler validate "$DMG_FILE" || true
+            fi
+          fi
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hikaria-macOS-${{ matrix.arch }}
+          path: build/distributions/Hikaria-*-macos-*.dmg
+          if-no-files-found: error
