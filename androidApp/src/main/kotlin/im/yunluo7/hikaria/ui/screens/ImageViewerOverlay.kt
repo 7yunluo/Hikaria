@@ -81,9 +81,9 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import coil.size.Scale
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Scale
 import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
@@ -1143,7 +1143,7 @@ private fun ZoomableGalleryImage(
                             scale(Scale.FIT)
                         }
                         if (manualRetryNonce > 0) {
-                            setParameter("retry", manualRetryNonce)
+                            memoryCacheKeyExtra("retry", manualRetryNonce.toString())
                         }
                     }
                     .build()
@@ -1155,9 +1155,9 @@ private fun ZoomableGalleryImage(
                 onLoading = { isLoading = true },
                 onSuccess = { state ->
                     isLoading = false
-                    val drawable = state.result.drawable
-                    if (drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0) {
-                        imageSize = IntSize(drawable.intrinsicWidth, drawable.intrinsicHeight)
+                    val img = state.result.image
+                    if (img.width > 0 && img.height > 0) {
+                        imageSize = IntSize(img.width, img.height)
                     } else {
                         val intrinsic = state.painter.intrinsicSize
                         if (intrinsic.width > 0f && intrinsic.height > 0f) {

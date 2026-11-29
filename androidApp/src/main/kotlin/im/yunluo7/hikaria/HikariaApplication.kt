@@ -4,11 +4,14 @@
 package im.yunluo7.hikaria
 
 import android.app.Application
-import coil.ImageLoader
-import coil.ImageLoaderFactory
-import coil.decode.ImageDecoderDecoder
-import coil.disk.DiskCache
-import coil.memory.MemoryCache
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.gif.AnimatedImageDecoder
+import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
 import im.yunluo7.hikaria.data.AppPreferences
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.AppStore
@@ -22,10 +25,11 @@ import im.yunluo7.hikaria.ui.media.CachedMediaImageKeyer
 import im.yunluo7.hikaria.ui.media.LocalVideoThumbnailFetcher
 import im.yunluo7.hikaria.ui.media.LocalVideoThumbnailKeyer
 import okhttp3.OkHttpClient
+import okio.Path.Companion.toOkioPath
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-class HikariaApplication : Application(), ImageLoaderFactory {
+class HikariaApplication : Application(), SingletonImageLoader.Factory {
 
     val appPreferences: AppPreferences by lazy {
         AppPreferences(applicationContext)
@@ -65,7 +69,7 @@ class HikariaApplication : Application(), ImageLoaderFactory {
         }
     }
 
-    override fun newImageLoader(): ImageLoader {
+    override fun newImageLoader(context: PlatformContext): ImageLoader {
         val imageHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -81,21 +85,21 @@ class HikariaApplication : Application(), ImageLoaderFactory {
                 chain.proceed(next)
             }
             .build()
-        return ImageLoader.Builder(this)
-            .okHttpClient(imageHttpClient)
+        return ImageLoader.Builder(context)
             .memoryCache {
-                MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.25)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(File(cacheDir, "image_cache"))
+                    .directory(File(cacheDir, "image_cache").toOkioPath())
                     .maxSizeBytes(128L * 1024 * 1024)
                     .build()
             }
             .components {
-                add(ImageDecoderDecoder.Factory())
+                add(OkHttpNetworkFetcherFactory(callFactory = { imageHttpClient }))
+                add(AnimatedImageDecoder.Factory())
                 add(CachedMediaImageKeyer())
                 add(CachedMediaImageFetcher.Factory(mediaCacheManager))
                 add(LocalVideoThumbnailKeyer())

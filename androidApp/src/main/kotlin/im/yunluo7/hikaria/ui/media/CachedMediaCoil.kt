@@ -3,14 +3,14 @@
 
 package im.yunluo7.hikaria.ui.media
 
-import coil.ImageLoader
-import coil.decode.DataSource
-import coil.decode.ImageSource
-import coil.fetch.FetchResult
-import coil.fetch.Fetcher
-import coil.fetch.SourceResult
-import coil.key.Keyer
-import coil.request.Options
+import coil3.ImageLoader
+import coil3.decode.DataSource
+import coil3.decode.ImageSource
+import coil3.fetch.FetchResult
+import coil3.fetch.Fetcher
+import coil3.fetch.SourceFetchResult
+import coil3.key.Keyer
+import coil3.request.Options
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheManager
 import okio.FileSystem
@@ -46,7 +46,7 @@ class CachedMediaImageFetcher(
                 null
             }
         if (existing != null) {
-            return SourceResult(
+            return SourceFetchResult(
                 source = ImageSource(
                     file = existing.toOkioPath(),
                     fileSystem = FileSystem.SYSTEM,
@@ -70,7 +70,7 @@ class CachedMediaImageFetcher(
             preferThumbnail = data.preferThumbnail,
         ).getOrThrow()
 
-        return SourceResult(
+        return SourceFetchResult(
             source = ImageSource(
                 file = downloaded.toOkioPath(),
                 fileSystem = FileSystem.SYSTEM,

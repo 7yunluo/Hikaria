@@ -76,9 +76,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import coil.size.Scale
+import coil3.DrawableImage
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Scale
 import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.ForwardCardInfo
@@ -2388,7 +2390,7 @@ private fun ChatStickerItem(
                     .crossfade(!isLocalUri && !hasKnownMeta && !hasDecoded)
                     .apply {
                         if (retryGen > 0) {
-                            setParameter("retry", retryGen)
+                            memoryCacheKeyExtra("retry", retryGen.toString())
                         }
                     }
                     .build()
@@ -2401,8 +2403,8 @@ private fun ChatStickerItem(
                 onSuccess = { state ->
                     isLoading = false
                     hasDecoded = true
-                    val d = state.result.drawable
-                    onDecoded(d.intrinsicWidth, d.intrinsicHeight, d is Animatable)
+                    val img = state.result.image
+                    onDecoded(img.width, img.height, (img as? DrawableImage)?.drawable is Animatable)
                 },
                 onError = {
                     isLoading = false
@@ -2537,7 +2539,7 @@ private fun ChatPhotoItem(
                     .crossfade(!isLocalUri && !hasKnownMeta && !hasDecoded)
                     .apply {
                         if (retryGen > 0) {
-                            setParameter("retry", retryGen)
+                            memoryCacheKeyExtra("retry", retryGen.toString())
                         }
                     }
                     .build()
@@ -2550,8 +2552,8 @@ private fun ChatPhotoItem(
                 onSuccess = { state ->
                     isLoading = false
                     hasDecoded = true
-                    val d = state.result.drawable
-                    onDecoded(d.intrinsicWidth, d.intrinsicHeight, d is Animatable)
+                    val img = state.result.image
+                    onDecoded(img.width, img.height, (img as? DrawableImage)?.drawable is Animatable)
                 },
                 onError = {
                     isLoading = false

@@ -4,7 +4,6 @@ compose = "1.12.0"
 agp = "9.5.1"
 miuix = "0.9.4"
 coil3 = "3.6.3"
-coil2 = "2.7.0"
 coroutines = "1.10.2"
 okhttp = "4.12.0"
 socketio = "2.1.2"
@@ -41,14 +40,10 @@ miuix-icons-android = { module = "top.yukonga.miuix.kmp:miuix-icons-android", ve
 miuix-preference-android = { module = "top.yukonga.miuix.kmp:miuix-preference-android", version.ref = "miuix" }
 miuix-blur-android = { module = "top.yukonga.miuix.kmp:miuix-blur-android", version.ref = "miuix" }
 
-# Coil 3 (Desktop; Android upgrades in Phase 2)
+# Coil 3 (Desktop & Android)
 coil3-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil3" }
 coil3-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil3" }
 coil3-gif = { module = "io.coil-kt.coil3:coil-gif", version.ref = "coil3" }
-
-# Coil 2 (Android Phase 1 baseline, removed in Phase 2)
-coil2-compose = { module = "io.coil-kt:coil-compose", version.ref = "coil2" }
-coil2-gif = { module = "io.coil-kt:coil-gif", version.ref = "coil2" }
 
 # Coroutines & Networking & Crypto
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }

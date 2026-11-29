@@ -15,8 +15,6 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.util.LruCache
 import androidx.core.app.NotificationCompat
@@ -24,10 +22,12 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.graphics.drawable.IconCompat
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
-import coil.size.Precision
+import coil3.imageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.size.Precision
+import coil3.toBitmap
 import im.yunluo7.hikaria.MainActivity
 import im.yunluo7.hikaria.R
 import im.yunluo7.hikaria.data.AppPreferencesState
@@ -812,27 +812,12 @@ object BridgeNotificationManager {
                     .allowHardware(false)
                     .build()
                 val result = context.imageLoader.execute(request)
-                val drawable = (result as? SuccessResult)?.drawable ?: return@runCatching null
-                val raw = drawableToBitmap(drawable, AVATAR_TARGET_PX) ?: return@runCatching null
+                val raw = (result as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
                 val circular = toCircularBitmap(raw, AVATAR_TARGET_PX)
                 synchronized(avatarCache) { avatarCache.put(url, circular) }
                 circular
             }.getOrNull()
         }
-    }
-
-    private fun drawableToBitmap(drawable: Drawable, targetSize: Int): Bitmap? {
-        if (drawable is BitmapDrawable) {
-            val bmp = drawable.bitmap
-            if (bmp != null && !bmp.isRecycled) return bmp
-        }
-        val w = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceAtMost(targetSize) ?: targetSize
-        val h = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceAtMost(targetSize) ?: targetSize
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        drawable.setBounds(0, 0, w, h)
-        drawable.draw(canvas)
-        return out
     }
 
     private fun toCircularBitmap(source: Bitmap, targetSize: Int = AVATAR_TARGET_PX): Bitmap {

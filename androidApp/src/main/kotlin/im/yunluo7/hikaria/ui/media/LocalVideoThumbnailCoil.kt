@@ -5,19 +5,19 @@ package im.yunluo7.hikaria.ui.media
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.drawable.BitmapDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.util.Size
-import coil.ImageLoader
-import coil.decode.DataSource
-import coil.fetch.DrawableResult
-import coil.fetch.FetchResult
-import coil.fetch.Fetcher
-import coil.key.Keyer
-import coil.request.Options
-import coil.size.pxOrElse
+import coil3.ImageLoader
+import coil3.asImage
+import coil3.decode.DataSource
+import coil3.fetch.FetchResult
+import coil3.fetch.Fetcher
+import coil3.fetch.ImageFetchResult
+import coil3.key.Keyer
+import coil3.request.Options
+import coil3.size.pxOrElse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -53,8 +53,8 @@ class LocalVideoThumbnailFetcher(
         }.getOrNull() ?: loadFrameWithRetriever(targetWidth, targetHeight)
             ?: throw IOException("Unable to load video thumbnail for ${data.uri}")
 
-        DrawableResult(
-            drawable = BitmapDrawable(context.resources, bitmap),
+        ImageFetchResult(
+            image = bitmap.asImage(),
             isSampled = true,
             dataSource = DataSource.DISK,
         )

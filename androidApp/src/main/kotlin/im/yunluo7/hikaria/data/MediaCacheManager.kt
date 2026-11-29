@@ -6,8 +6,8 @@ package im.yunluo7.hikaria.data
 import android.content.Context
 import android.net.Uri
 import androidx.core.content.FileProvider
-import coil.annotation.ExperimentalCoilApi
-import coil.imageLoader
+import coil3.annotation.ExperimentalCoilApi
+import coil3.imageLoader
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.Room

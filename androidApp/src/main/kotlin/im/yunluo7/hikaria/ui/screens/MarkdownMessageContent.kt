@@ -57,8 +57,9 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.protocol.MarkdownBlock
@@ -443,7 +444,7 @@ private fun MarkdownImageBlock(
                     .crossfade(true)
                     .apply {
                         if (retryNonce > 0) {
-                            setParameter("retry", retryNonce)
+                            memoryCacheKeyExtra("retry", retryNonce.toString())
                         }
                     }
                     .build()

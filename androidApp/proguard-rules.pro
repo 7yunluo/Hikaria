@@ -18,8 +18,8 @@
 -keep class org.bouncycastle.** { *; }
 -dontwarn org.bouncycastle.**
 
--keep class coil.** { *; }
--dontwarn coil.**
+-keep class coil3.** { *; }
+-dontwarn coil3.**
 -dontwarn com.airbnb.lottie.**
 -dontwarn androidx.media3.**
 

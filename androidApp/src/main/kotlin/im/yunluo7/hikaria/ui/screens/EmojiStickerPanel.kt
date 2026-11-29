@@ -69,9 +69,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.decode.BitmapFactoryDecoder
-import coil.request.ImageRequest
+import coil3.DrawableImage
+import coil3.compose.AsyncImage
+import coil3.decode.BitmapFactoryDecoder
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_LOCAL_EMPTY
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_PACK_PREFIX
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_QQ_FACE
@@ -1368,12 +1370,12 @@ private fun RecentStickersPage(
                                 contentDescription = "最近表情",
                                 contentScale = ContentScale.Fit,
                                 onSuccess = { state ->
-                                    val d = state.result.drawable
-                                    if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
+                                    val img = state.result.image
+                                    if (img.width > 0 && img.height > 0) {
                                         val meta = DecodedMediaMeta(
-                                            width = d.intrinsicWidth,
-                                            height = d.intrinsicHeight,
-                                            isAnimated = d is android.graphics.drawable.Animatable,
+                                            width = img.width,
+                                            height = img.height,
+                                            isAnimated = (img as? DrawableImage)?.drawable is android.graphics.drawable.Animatable,
                                             isSticker = true,
                                         )
                                         MediaVisualMetaCache.put(null, entry.url, meta)
@@ -1471,12 +1473,12 @@ private fun RemoteStickerGridPage(
                         contentDescription = "表情",
                         contentScale = ContentScale.Fit,
                         onSuccess = { state ->
-                            val d = state.result.drawable
-                            if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
+                            val img = state.result.image
+                            if (img.width > 0 && img.height > 0) {
                                 val meta = DecodedMediaMeta(
-                                    width = d.intrinsicWidth,
-                                    height = d.intrinsicHeight,
-                                    isAnimated = d is android.graphics.drawable.Animatable,
+                                    width = img.width,
+                                    height = img.height,
+                                    isAnimated = (img as? DrawableImage)?.drawable is android.graphics.drawable.Animatable,
                                     isSticker = true,
                                 )
                                 MediaVisualMetaCache.put(null, sticker.url, meta)
