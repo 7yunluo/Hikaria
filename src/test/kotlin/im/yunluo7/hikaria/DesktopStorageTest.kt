@@ -48,6 +48,7 @@ class DesktopStorageTest {
         assertEquals(File("/tmp/xdg-cache/hikaria-desktop/media_cache"), paths.mediaCacheDir)
         assertEquals(File("/tmp/xdg-data/hikaria-desktop/wallpapers"), paths.wallpapersDir)
         assertEquals(File("/tmp/xdg-data/hikaria-desktop/local_stickers"), paths.stickersDir)
+        assertEquals(File("/tmp/xdg-data/hikaria-desktop/local_sticker_state.json"), paths.stickerStateFile)
     }
 
     @Test

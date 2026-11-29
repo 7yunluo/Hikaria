@@ -469,7 +469,7 @@ class AppStore(
         instance?.also(::attachMediaCacheCallbacks)
     }
     val localStickerLibrary: LocalStickerLibrary? by lazy {
-        paths?.let { LocalStickerLibrary(it.stickersDir) }
+        paths?.let { LocalStickerLibrary(it.stickersDir, it.stickerStateFile) }
     }
 
     init {
@@ -5609,6 +5609,16 @@ class AppStore(
     fun resolveLocalStickerFile(packId: String, fileName: String): File? =
         localStickerLibrary?.stickerFile(packId, fileName)
 
+    fun refreshLocalStickers() {
+        val lib = localStickerLibrary ?: return
+        ioScope.launch(stickerWriteDispatcher) {
+            val loaded = runCatching { lib.loadIndex() }.getOrNull() ?: return@launch
+            onMain {
+                localStickerIndex = loaded
+            }
+        }
+    }
+
     fun recordRecentQqFace(faceId: Int) {
         localStickerIndex = localStickerIndex.copy(
             recentFaceIds = recordRecentFaceId(localStickerIndex.recentFaceIds, faceId),
@@ -5804,10 +5814,14 @@ class AppStore(
     fun renameLocalStickerPack(packId: String, newName: String) {
         val lib = localStickerLibrary ?: return
         ioScope.launch(stickerWriteDispatcher) {
-            val updated = lib.renamePack(packId, newName)
+            val res = runCatching { lib.renamePack(packId, newName) }
             onMain {
-                localStickerIndex = updated
-                emitToast("已重命名表情包")
+                res.onSuccess { updated ->
+                    localStickerIndex = updated
+                    emitToast("已重命名表情包")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "重命名表情包失败")
+                }
             }
         }
     }
@@ -5823,10 +5837,14 @@ class AppStore(
     fun deleteLocalStickerPack(packId: String) {
         val lib = localStickerLibrary ?: return
         ioScope.launch(stickerWriteDispatcher) {
-            val updated = lib.deletePack(packId)
+            val res = runCatching { lib.deletePack(packId) }
             onMain {
-                localStickerIndex = updated
-                emitToast("已删除本地表情包")
+                res.onSuccess { updated ->
+                    localStickerIndex = updated
+                    emitToast("已删除本地表情包")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "删除本地表情包失败")
+                }
             }
         }
     }
@@ -5834,10 +5852,14 @@ class AppStore(
     fun deleteLocalSticker(packId: String, stickerId: String) {
         val lib = localStickerLibrary ?: return
         ioScope.launch(stickerWriteDispatcher) {
-            val updated = lib.deleteSticker(packId, stickerId)
+            val res = runCatching { lib.deleteSticker(packId, stickerId) }
             onMain {
-                localStickerIndex = updated
-                emitToast("已移出表情")
+                res.onSuccess { updated ->
+                    localStickerIndex = updated
+                    emitToast("已移出表情")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "移出表情失败")
+                }
             }
         }
     }

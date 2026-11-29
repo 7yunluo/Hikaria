@@ -249,6 +249,10 @@ fun StickerPanel(
     var showClearRecentDialog by remember { mutableStateOf(false) }
 
     val packsById = remember(localPacks) { localPacks.associateBy { it.id } }
+
+    LaunchedEffect(Unit) {
+        store.refreshLocalStickers()
+    }
     val validRecentStickers = remember(stickerIndex.recentStickers, packsById) {
         stickerIndex.recentStickers.filter { entry ->
             when (entry) {
@@ -1052,7 +1056,7 @@ fun StickerPanel(
                 TextButton(
                     text = "保存名称",
                     colors = ButtonDefaults.textButtonColorsPrimary(),
-                    enabled = renamePackInput.isNotBlank(),
+                    enabled = activeManagePack.id.isNotEmpty() && renamePackInput.isNotBlank(),
                     onClick = {
                         store.renameLocalStickerPack(activeManagePack.id, renamePackInput)
                         managingPackId = null
@@ -1060,19 +1064,21 @@ fun StickerPanel(
                 )
             },
         ) {
-            DesktopCompactTextField(
-                value = renamePackInput,
-                onValueChange = { renamePackInput = it },
-                placeholder = "表情包名称",
-                onSubmit = {
-                    if (renamePackInput.isNotBlank()) {
-                        store.renameLocalStickerPack(activeManagePack.id, renamePackInput)
-                        managingPackId = null
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(10.dp))
+            if (activeManagePack.id.isNotEmpty()) {
+                DesktopCompactTextField(
+                    value = renamePackInput,
+                    onValueChange = { renamePackInput = it },
+                    placeholder = "表情包名称",
+                    onSubmit = {
+                        if (renamePackInput.isNotBlank()) {
+                            store.renameLocalStickerPack(activeManagePack.id, renamePackInput)
+                            managingPackId = null
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
