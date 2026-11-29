@@ -3,6 +3,8 @@
 
 package im.yunluo7.hikaria.platform
 
+import im.yunluo7.hikaria.ui.components.isWindowDragThresholdReached
+import im.yunluo7.hikaria.ui.components.isWindowTitleBarDoubleClick
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -278,5 +280,51 @@ class DesktopPlatformTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun windowsPlatformHelpersProduceValidValuesAndCommands() {
+        assertEquals(true, DesktopPlatform.parseWindowsAppsUseLightTheme(0))
+        assertEquals(false, DesktopPlatform.parseWindowsAppsUseLightTheme(1))
+        assertNull(DesktopPlatform.parseWindowsAppsUseLightTheme(null))
+
+        val sampleFile = File("/tmp/hikaria/test image.png")
+        assertEquals(
+            listOf("explorer.exe", "/select,${sampleFile.absolutePath}"),
+            DesktopPlatform.buildWindowsExplorerSelectCommand(sampleFile),
+        )
+
+        assertEquals(
+            "*.png;*.jpg",
+            DesktopPlatform.buildWindowsFileDialogFilter(listOf("png", ".JPG", "png", " ")),
+        )
+        assertNull(DesktopPlatform.buildWindowsFileDialogFilter(emptyList()))
+        assertNull(DesktopPlatform.buildWindowsFileDialogFilter(null))
+
+        val script = DesktopPlatform.buildWindowsFolderPickerScript("选择'Hikaria'文件夹")
+        assertTrue(script.contains("FolderBrowserDialog"))
+        assertTrue(script.contains("AutoUpgradeEnabled = \$true"))
+        assertTrue(script.contains("选择''Hikaria''文件夹"))
+        assertTrue(script.contains("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8"))
+    }
+
+    @Test
+    fun windowsRoundCornerArcAndTitleBarDragHelpersWorkAcrossScales() {
+        assertEquals(28, computeRoundRectArcPx(widthPx = 1000, heightPx = 700, radiusDp = 14, scale = 1.0))
+        assertEquals(42, computeRoundRectArcPx(widthPx = 1000, heightPx = 700, radiusDp = 14, scale = 1.5))
+        assertEquals(56, computeRoundRectArcPx(widthPx = 1000, heightPx = 700, radiusDp = 14, scale = 2.0))
+        assertEquals(20, computeRoundRectArcPx(widthPx = 20, heightPx = 100, radiusDp = 14, scale = 1.0))
+        assertNull(computeRoundRectArcPx(widthPx = 0, heightPx = 100))
+        assertNull(computeRoundRectArcPx(widthPx = 100, heightPx = -5))
+
+        assertFalse(isWindowDragThresholdReached(0, 0))
+        assertFalse(isWindowDragThresholdReached(2, -2))
+        assertTrue(isWindowDragThresholdReached(3, 0))
+        assertTrue(isWindowDragThresholdReached(0, -4))
+
+        assertTrue(isWindowTitleBarDoubleClick(prevTimeMs = 1000L, nowMs = 1250L, prevX = 100, prevY = 50, nowX = 104, nowY = 53))
+        assertFalse(isWindowTitleBarDoubleClick(prevTimeMs = 0L, nowMs = 200L, prevX = 100, prevY = 50, nowX = 100, nowY = 50))
+        assertFalse(isWindowTitleBarDoubleClick(prevTimeMs = 1000L, nowMs = 1600L, prevX = 100, prevY = 50, nowX = 100, nowY = 50))
+        assertFalse(isWindowTitleBarDoubleClick(prevTimeMs = 1000L, nowMs = 1200L, prevX = 100, prevY = 50, nowX = 120, nowY = 50))
     }
 }

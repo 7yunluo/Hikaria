@@ -12,7 +12,34 @@ import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.platform.DesktopTrayMenuBuilder
 import im.yunluo7.hikaria.platform.TrayAction
 import im.yunluo7.hikaria.platform.TrayIconRenderer
+import im.yunluo7.hikaria.platform.MENUITEMINFOW
+import im.yunluo7.hikaria.platform.MFS_CHECKED
+import im.yunluo7.hikaria.platform.MFS_DEFAULT
+import im.yunluo7.hikaria.platform.MFS_DISABLED
+import im.yunluo7.hikaria.platform.MFS_ENABLED
+import im.yunluo7.hikaria.platform.MFT_RADIOCHECK
+import im.yunluo7.hikaria.platform.MFT_SEPARATOR
+import im.yunluo7.hikaria.platform.MIIM_SUBMENU
+import im.yunluo7.hikaria.platform.NIIF_INFO
+import im.yunluo7.hikaria.platform.NIIF_LARGE_ICON
+import im.yunluo7.hikaria.platform.NIIF_USER
+import im.yunluo7.hikaria.platform.NOTIFYICONDATAW
+import im.yunluo7.hikaria.platform.TPM_BOTTOMALIGN
+import im.yunluo7.hikaria.platform.TPM_LEFTALIGN
+import im.yunluo7.hikaria.platform.TPM_NONOTIFY
+import im.yunluo7.hikaria.platform.TPM_RETURNCMD
+import im.yunluo7.hikaria.platform.TPM_RIGHTALIGN
+import im.yunluo7.hikaria.platform.TPM_RIGHTBUTTON
+import im.yunluo7.hikaria.platform.TPM_TOPALIGN
 import im.yunluo7.hikaria.platform.TrayMenuNode
+import im.yunluo7.hikaria.platform.Win32MenuItemSpec
+import im.yunluo7.hikaria.platform.buildWin32MenuSpecs
+import im.yunluo7.hikaria.platform.copyToFixedWCharBuffer
+import im.yunluo7.hikaria.platform.escapeWin32MenuLabel
+import im.yunluo7.hikaria.platform.formatWin32Tooltip
+import im.yunluo7.hikaria.platform.resolveBalloonInfoFlags
+import im.yunluo7.hikaria.platform.resolveNotificationClickAction
+import im.yunluo7.hikaria.platform.resolvePopupAlignmentFlags
 import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -289,5 +316,199 @@ class DesktopTrayTest {
         assertEquals(32 * 32 * 4, normalBytes.size)
         assertEquals(32 * 32 * 4, unreadBytes.size)
         assertFalse(normalBytes.contentEquals(unreadBytes))
+    }
+
+    @Test
+    fun win32MenuLabelEscapingAndFixedWCharBuffer() {
+        assertEquals("A&&B 设置", escapeWin32MenuLabel("A&B 设置"))
+        assertEquals("退出", escapeWin32MenuLabel("退出"))
+
+        val buffer = CharArray(8) { 'x' }
+        copyToFixedWCharBuffer("中文托盘", buffer)
+        assertEquals("中文托盘", String(buffer, 0, 4))
+        assertTrue((4 until 8).all { buffer[it] == '\u0000' })
+
+        copyToFixedWCharBuffer("一二三四五六七八九十", buffer)
+        assertEquals("一二三四五六七", String(buffer, 0, 7))
+        assertEquals('\u0000', buffer[7])
+    }
+
+    @Test
+    fun win32TooltipFormatsAndTruncatesTo127Chars() {
+        val normal = DesktopTrayMenuBuilder.buildSnapshot(
+            accountNick = "北原七七",
+            accountUin = 762300446L,
+            rooms = emptyList(),
+            prefs = AppPreferencesState(),
+            isBridgeConnected = true,
+            onlineStatus = QqOnlineStatus.ONLINE,
+        )
+        val normalText = formatWin32Tooltip(normal)
+        assertTrue(normalText.startsWith("Hikaria 琉光\n"))
+        assertTrue(normalText.length <= 127)
+
+        val longSnapshot = normal.copy(accountLabel = "很长的昵称".repeat(60))
+        val longText = formatWin32Tooltip(longSnapshot)
+        assertEquals(127, longText.length)
+        assertTrue(longText.endsWith("…"))
+    }
+
+    @Test
+    fun win32PopupAlignmentFollowsCursorHalfAndDropDirection() {
+        val common = TPM_RIGHTBUTTON or TPM_NONOTIFY or TPM_RETURNCMD
+        assertEquals(
+            TPM_BOTTOMALIGN or TPM_LEFTALIGN or common,
+            resolvePopupAlignmentFlags(cursorY = 1050, monitorTop = 0, monitorBottom = 1080, rightDropAlignment = false),
+        )
+        assertEquals(
+            TPM_TOPALIGN or TPM_LEFTALIGN or common,
+            resolvePopupAlignmentFlags(cursorY = 10, monitorTop = 0, monitorBottom = 1080, rightDropAlignment = false),
+        )
+        assertEquals(
+            TPM_BOTTOMALIGN or TPM_RIGHTALIGN or common,
+            resolvePopupAlignmentFlags(cursorY = 1050, monitorTop = 0, monitorBottom = 1080, rightDropAlignment = true),
+        )
+    }
+
+    @Test
+    fun win32MenuSpecsMapAllNodeTypesAndRadioFlags() {
+        val rooms = listOf(
+            Room(
+                roomId = -1001L,
+                roomName = "A&B",
+                unreadCount = 2,
+                utime = 1000L,
+                lastMessage = LastMessage(content = "hello"),
+            ),
+        )
+        val snapshot = DesktopTrayMenuBuilder.buildSnapshot(
+            accountNick = "北原七七",
+            accountUin = 762300446L,
+            rooms = rooms,
+            prefs = AppPreferencesState(
+                notificationsEnabled = true,
+                disableAtAll = true,
+                titleBarMode = WindowTitleBarMode.HOVER_CAPSULE,
+            ),
+            isBridgeConnected = true,
+            onlineStatus = QqOnlineStatus.AWAY,
+        )
+        val result = buildWin32MenuSpecs(DesktopTrayMenuBuilder.buildMenu(snapshot))
+        val top = result.items
+
+        fun find(label: String, list: List<Win32MenuItemSpec> = top): Win32MenuItemSpec =
+            list.first { it.label == label }
+
+        val header = top.first()
+        assertEquals("北原七七 (762300446)", header.label)
+        assertEquals(MFS_DISABLED, header.fState and MFS_DISABLED)
+        assertFalse(header.id in result.actions)
+
+        val open = find("打开")
+        assertTrue(open.fState and MFS_DEFAULT != 0)
+        assertEquals(TrayAction.ShowWindow, result.actions[open.id])
+
+        val roomItem = find("A&&B (2)")
+        assertEquals(MFS_ENABLED, roomItem.fState and MFS_DISABLED)
+        assertEquals(TrayAction.OpenRoom(-1001L), result.actions[roomItem.id])
+        val preview = find("hello")
+        assertEquals(MFS_DISABLED, preview.fState and MFS_DISABLED)
+        assertFalse(preview.id in result.actions)
+
+        val titleBar = find("隐藏标题栏")
+        assertTrue(titleBar.fState and MFS_CHECKED != 0)
+        assertEquals(0, titleBar.fType and MFT_RADIOCHECK)
+        assertEquals(TrayAction.SetTitleBarHidden(false), result.actions[titleBar.id])
+
+        val notifySubmenu = find("通知设置")
+        assertTrue(notifySubmenu.fMask and MIIM_SUBMENU != 0)
+        assertEquals(MFS_ENABLED, notifySubmenu.fState and MFS_DISABLED)
+        val disableNotif = find("禁用通知", notifySubmenu.children)
+        assertEquals(0, disableNotif.fState and MFS_CHECKED)
+        assertEquals(0, disableNotif.fType and MFT_RADIOCHECK)
+        val disableAtAll = find("禁用全体通知", notifySubmenu.children)
+        assertTrue(disableAtAll.fState and MFS_CHECKED != 0)
+
+        val statusSubmenu = find("在线状态")
+        assertEquals(6, statusSubmenu.children.size)
+        assertTrue(statusSubmenu.children.all { it.fType and MFT_RADIOCHECK != 0 })
+        assertTrue(find("离开", statusSubmenu.children).fState and MFS_CHECKED != 0)
+        assertEquals(0, find("在线", statusSubmenu.children).fState and MFS_CHECKED)
+
+        val separators = top.filter { it.fType == MFT_SEPARATOR }
+        assertTrue(separators.size >= 2)
+        assertTrue(separators.all { it.label == null && it.id !in result.actions })
+
+        assertEquals(TrayAction.Quit, result.actions[find("退出").id])
+
+        val loggedOut = buildWin32MenuSpecs(
+            DesktopTrayMenuBuilder.buildMenu(
+                DesktopTrayMenuBuilder.buildSnapshot(
+                    accountNick = null,
+                    accountUin = null,
+                    rooms = emptyList(),
+                    prefs = AppPreferencesState(),
+                    isBridgeConnected = false,
+                    onlineStatus = QqOnlineStatus.ONLINE,
+                ),
+            ),
+        )
+        val offlineStatus = loggedOut.items.first { it.label == "在线状态" }
+        assertEquals(MFS_DISABLED, offlineStatus.fState and MFS_DISABLED)
+        assertTrue(offlineStatus.children.all { it.fState and MFS_DISABLED == MFS_DISABLED && it.id !in loggedOut.actions })
+    }
+
+    @Test
+    fun win32JnaStructSizesMatchNativeAbi() {
+        val is64 = com.sun.jna.Native.POINTER_SIZE == 8
+        // char[] 在 JNA 中按 wchar_t 计宽：Windows 为 2 字节，Linux 为 4 字节。
+        // NOTIFYICONDATAW 共有 128 + 256 + 64 = 448 个宽字符，Windows 上应为 976 / 956 字节。
+        val wcharExtra = 448 * (com.sun.jna.Native.WCHAR_SIZE - 2)
+        assertEquals((if (is64) 976 else 956) + wcharExtra, NOTIFYICONDATAW().size())
+        assertEquals(if (is64) 80 else 48, MENUITEMINFOW().size())
+        assertEquals(NOTIFYICONDATAW().size(), NOTIFYICONDATAW().cbSize)
+        assertEquals(MENUITEMINFOW().size(), MENUITEMINFOW().cbSize)
+    }
+
+    @Test
+    fun win32NotificationClickOpensRoomWhenRoomIdPresent() {
+        assertEquals(TrayAction.ShowWindow, resolveNotificationClickAction(0L))
+        assertEquals(TrayAction.OpenRoom(-1001L), resolveNotificationClickAction(-1001L))
+        assertEquals(TrayAction.OpenRoom(123456L), resolveNotificationClickAction(123456L))
+    }
+
+    @Test
+    fun win32BalloonFlagsAndCircularAvatarRenderer() {
+        assertEquals(NIIF_USER or NIIF_LARGE_ICON, resolveBalloonInfoFlags(true))
+        assertEquals(NIIF_INFO, resolveBalloonInfoFlags(false))
+
+        val fallback = TrayIconRenderer.renderNotificationAvatarIcon(null, size = 64)
+        assertEquals(64, fallback.width)
+        assertEquals(64, fallback.height)
+
+        val tmpFile = java.io.File.createTempFile("hikaria_avatar_test_", ".png")
+        try {
+            val src = java.awt.image.BufferedImage(40, 40, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+            val g = src.createGraphics()
+            g.color = java.awt.Color(0x1D, 0x9B, 0xF0, 0xFF)
+            g.fillRect(0, 0, 40, 40)
+            g.dispose()
+            javax.imageio.ImageIO.write(src, "png", tmpFile)
+
+            val rendered = TrayIconRenderer.renderNotificationAvatarIcon(tmpFile.absolutePath, size = 64)
+            assertEquals(64, rendered.width)
+            assertEquals(64, rendered.height)
+            // Corner pixel outside circle clip must be transparent
+            val cornerAlpha = (rendered.getRGB(0, 0) ushr 24) and 0xFF
+            assertEquals(0, cornerAlpha)
+            // Center pixel must be opaque blue
+            val centerArgb = rendered.getRGB(32, 32)
+            assertEquals(0xFF, (centerArgb ushr 24) and 0xFF)
+            assertEquals(0x1D, (centerArgb ushr 16) and 0xFF)
+            assertEquals(0x9B, (centerArgb ushr 8) and 0xFF)
+            assertEquals(0xF0, centerArgb and 0xFF)
+        } finally {
+            tmpFile.delete()
+        }
     }
 }

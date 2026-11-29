@@ -76,55 +76,142 @@ object DesktopVideoEngine {
     private const val MAX_PLAYBACK_EDGE_PX = 1280
     private val executableCache = ConcurrentHashMap<String, String>()
 
-    fun findExecutable(bin: String): String? {
-        executableCache[bin]?.let { cached ->
-            if (cached.isNotBlank()) return cached
-            return null
-        }
+    @Volatile
+    private var customFfmpegPath: String? = null
 
-        val osName = System.getProperty("os.name").orEmpty().lowercase(Locale.US)
-        val isWindows = osName.contains("win")
+    fun setCustomFfmpegPath(path: String?) {
+        val normalized = path?.trim().orEmpty().ifBlank { null }
+        if (customFfmpegPath != normalized) {
+            customFfmpegPath = normalized
+            executableCache.clear()
+        }
+    }
+
+    fun getCustomFfmpegPath(): String = customFfmpegPath.orEmpty()
+
+    private fun defaultSystemDirs(osName: String): List<String> {
+        val lowerOs = osName.lowercase(Locale.US)
+        val isWindows = lowerOs.contains("win")
+        val isMac = lowerOs.contains("mac") || lowerOs.contains("darwin")
+        if (isWindows) return emptyList()
+        return if (isMac) {
+            listOf("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin", "/usr/sbin")
+        } else {
+            listOf("/usr/bin", "/usr/local/bin", "/usr/sbin", "/opt/homebrew/bin")
+        }
+    }
+
+    internal fun findExecutableInPaths(
+        bin: String,
+        osName: String = System.getProperty("os.name").orEmpty(),
+        customPath: String? = customFfmpegPath,
+        appResourcesDir: String? = System.getProperty("compose.application.resources.dir"),
+        systemDirs: List<String> = defaultSystemDirs(osName),
+        extraDirs: List<String> = emptyList(),
+        pathLookup: (String) -> String? = { name -> defaultWhichLookup(name, osName) },
+    ): String? {
+        val lowerOs = osName.lowercase(Locale.US)
+        val isWindows = lowerOs.contains("win")
         val namesToTry = if (isWindows && !bin.endsWith(".exe", ignoreCase = true)) {
             listOf("$bin.exe", bin)
         } else {
             listOf(bin)
         }
 
-        if (!isWindows) {
-            val commonDirs = listOf("/usr/bin", "/usr/local/bin", "/usr/sbin", "/opt/homebrew/bin")
-            for (dir in commonDirs) {
+        val custom = customPath?.trim()?.takeIf { it.isNotEmpty() }
+        if (custom != null) {
+            val customFile = File(custom)
+            if (customFile.isFile && customFile.canExecute()) {
+                val baseName = customFile.nameWithoutExtension.lowercase(Locale.US)
+                val targetBase = bin.lowercase(Locale.US)
+                if (baseName == targetBase) {
+                    return customFile.absolutePath
+                }
+                if (bin == "ffprobe" && baseName == "ffmpeg") {
+                    val siblingProbe = File(customFile.parentFile, namesToTry.first())
+                    if (siblingProbe.isFile && siblingProbe.canExecute()) {
+                        return siblingProbe.absolutePath
+                    }
+                }
+            } else if (customFile.isDirectory) {
                 for (name in namesToTry) {
-                    val candidate = File(dir, name)
-                    if (candidate.exists() && candidate.canExecute()) {
-                        executableCache[bin] = candidate.absolutePath
+                    val candidate = File(customFile, name)
+                    if (candidate.isFile && candidate.canExecute()) {
                         return candidate.absolutePath
                     }
                 }
             }
         }
 
-        val locatorCmd = if (isWindows) "where" else "which"
-        for (name in namesToTry) {
-            val found = runCatching {
-                val p = ProcessBuilder(locatorCmd, name).start()
-                val text = p.inputStream.bufferedReader().readText()
-                    .lineSequence()
-                    .map { it.trim() }
-                    .firstOrNull { it.isNotBlank() }
-                if (p.waitFor(3, TimeUnit.SECONDS) && p.exitValue() == 0 && text != null) {
-                    text
-                } else {
-                    null
+        val dirs = buildList {
+            appResourcesDir?.trim()?.takeIf { it.isNotEmpty() }?.let { resDir ->
+                add(File(resDir, "bin").absolutePath)
+                add(resDir)
+            }
+            addAll(systemDirs)
+            addAll(extraDirs)
+        }
+
+        for (dir in dirs) {
+            for (name in namesToTry) {
+                val candidate = File(dir, name)
+                if (candidate.exists() && candidate.isFile && candidate.canExecute()) {
+                    return candidate.absolutePath
                 }
-            }.getOrNull()
-            if (!found.isNullOrBlank()) {
-                executableCache[bin] = found
-                return found
             }
         }
 
-        executableCache[bin] = ""
+        for (name in namesToTry) {
+            val found = pathLookup(name)
+            if (!found.isNullOrBlank()) {
+                return found
+            }
+        }
         return null
+    }
+
+    private fun defaultWhichLookup(name: String, osName: String): String? {
+        val lowerOs = osName.lowercase(Locale.US)
+        val isWindows = lowerOs.contains("win")
+        val isMac = lowerOs.contains("mac") || lowerOs.contains("darwin")
+        val locatorCmd = if (isWindows) "where" else "which"
+        val direct = runCatching {
+            val p = ProcessBuilder(locatorCmd, name).start()
+            val text = p.inputStream.bufferedReader().readText()
+                .lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotBlank() }
+            if (p.waitFor(3, TimeUnit.SECONDS) && p.exitValue() == 0 && text != null) text else null
+        }.getOrNull()
+        if (!direct.isNullOrBlank()) return direct
+
+        if (isMac) {
+            val launchctlPath = runCatching {
+                val p = ProcessBuilder("launchctl", "getenv", "PATH").start()
+                val text = p.inputStream.bufferedReader().readText().trim()
+                if (p.waitFor(2, TimeUnit.SECONDS) && p.exitValue() == 0) text else ""
+            }.getOrDefault("")
+            for (dir in launchctlPath.split(File.pathSeparatorChar)) {
+                val clean = dir.trim()
+                if (clean.isEmpty()) continue
+                val candidate = File(clean, name)
+                if (candidate.isFile && candidate.canExecute()) {
+                    return candidate.absolutePath
+                }
+            }
+        }
+        return null
+    }
+
+    fun findExecutable(bin: String): String? {
+        executableCache[bin]?.let { cached ->
+            if (cached.isNotBlank()) return cached
+            return null
+        }
+
+        val resolved = findExecutableInPaths(bin = bin)
+        executableCache[bin] = resolved.orEmpty()
+        return resolved
     }
 
     fun isFfmpegAvailable(): Boolean = findExecutable("ffmpeg") != null

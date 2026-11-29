@@ -8,7 +8,10 @@ build/
 *.jks
 *.key
 .DS_Store
+.claude/
 local.properties
 packaging/arch/pkg/
 packaging/arch/src/
+packaging/windows/installer/target/
+packaging/app-resources/macos/*.dylib
 *.pkg.tar.*

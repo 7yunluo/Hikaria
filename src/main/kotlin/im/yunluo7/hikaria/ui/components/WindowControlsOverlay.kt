@@ -30,6 +30,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.unit.dp
@@ -79,8 +80,8 @@ fun BoxScope.WindowControlsOverlay(
                 .align(Alignment.TopEnd)
                 .fillMaxWidth(0.32f)
                 .height(14.dp)
-                .onPointerEvent(PointerEventType.Enter) { hoveringTopEdge = true }
-                .onPointerEvent(PointerEventType.Exit) { hoveringTopEdge = false },
+                .onPointerEvent(PointerEventType.Enter, pass = PointerEventPass.Initial) { hoveringTopEdge = true }
+                .onPointerEvent(PointerEventType.Exit, pass = PointerEventPass.Initial) { hoveringTopEdge = false },
         )
     }
 

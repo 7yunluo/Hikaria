@@ -9,13 +9,17 @@ import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.QqOnlineStatus
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
+import java.awt.AlphaComposite
 import java.awt.BasicStroke
 import java.awt.Color as AwtColor
 import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.geom.Ellipse2D
 import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.io.File
 import javax.imageio.ImageIO
 
 @Immutable
@@ -133,10 +137,13 @@ object DesktopTrayMenuBuilder {
             .sortedByDescending { it.utime }
             .take(MAX_UNREAD_ROOMS_IN_TRAY)
             .map { room ->
-                val rawPreview = MessageFormatter.toPlainPreviewText(
-                    content = room.lastMessage.content,
-                    code = null,
-                    isMarkdown = false,
+                val rawPreview = MessageTextPostProcessor.processPlainPreviewText(
+                    MessageFormatter.toPlainPreviewText(
+                        content = room.lastMessage.content,
+                        code = null,
+                        isMarkdown = false,
+                    ),
+                    prefs.chatTextDisplayOptions,
                 ).replace('\n', ' ').trim()
                 val preview = if (rawPreview.length > MAX_PREVIEW_CHARS) {
                     "${rawPreview.take(MAX_PREVIEW_CHARS)}..."
@@ -369,6 +376,47 @@ object TrayIconRenderer {
         return out
     }
 
+    fun renderNotificationAvatarIcon(iconPath: String?, size: Int = 96): BufferedImage {
+        val targetSize = size.coerceAtLeast(32)
+        val decoded = iconPath
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+            ?.takeIf { it.isFile && it.length() > 0L }
+            ?.let { file ->
+                runCatching { DesktopPlatform.decodeImageBytesToBufferedImage(file.readBytes()) }.getOrNull()
+            }
+            ?.takeIf { it.width > 0 && it.height > 0 }
+            ?: return renderIcon(size = targetSize, hasUnread = false)
+
+        val crop = minOf(decoded.width, decoded.height)
+        val sx = (decoded.width - crop) / 2
+        val sy = (decoded.height - crop) / 2
+        val out = BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_ARGB)
+        val g: Graphics2D = out.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.composite = AlphaComposite.SrcOver
+            g.clip = Ellipse2D.Double(0.0, 0.0, targetSize.toDouble(), targetSize.toDouble())
+            g.drawImage(
+                decoded,
+                0,
+                0,
+                targetSize,
+                targetSize,
+                sx,
+                sy,
+                sx + crop,
+                sy + crop,
+                null,
+            )
+        } finally {
+            g.dispose()
+        }
+        return out
+    }
+
     fun toArgb32Bytes(image: BufferedImage): ByteArray {
         val w = image.width
         val h = image.height
@@ -383,6 +431,14 @@ object TrayIconRenderer {
             bytes[offset++] = (argb and 0xFF).toByte()
         }
         return bytes
+    }
+
+    fun renderMacStatusBarPngBytes(sizePx: Int = 36, hasUnread: Boolean = false): ByteArray {
+        val img = renderIcon(size = sizePx.coerceAtLeast(18), hasUnread = hasUnread)
+        return ByteArrayOutputStream().use { baos ->
+            ImageIO.write(img, "png", baos)
+            baos.toByteArray()
+        }
     }
 
     private fun createFallbackIcon(): BufferedImage {

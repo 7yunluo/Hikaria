@@ -21,7 +21,9 @@ import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.SystemRequest
 import im.yunluo7.hikaria.model.buildQqAvatarUrl
+import im.yunluo7.hikaria.platform.macos.MacOsNotificationBackend
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,8 +59,9 @@ object DesktopNotificationPolicy {
         val isGroup = room?.isGroup ?: (message.roomId < 0L)
         val defaultPriority = if (isGroup) 2 else 4
         val priority = effectivePriority ?: room?.priority ?: defaultPriority
-        val mention = messageMention
-            ?: if (message.mention != MentionType.NONE) message.mention else (room?.mention ?: MentionType.NONE)
+        val rawMention = messageMention
+            ?: if (message.mention != MentionType.NONE) message.mention else (room?.effectiveMention ?: MentionType.NONE)
+        val mention = if (isGroup) rawMention else MentionType.NONE
         if (notificationMode == NotificationMode.PRIORITY) {
             return priority >= prefs.notifyPriority.coerceIn(1, 5) ||
                 mention == MentionType.ME ||
@@ -95,12 +98,13 @@ object DesktopNotificationPolicy {
         if (isAppForeground && !prefs.notifyWhenAppForegroundOtherRoom) {
             return false
         }
+        val isGroup = room?.isGroup ?: (event.roomId < 0L)
+        val mention = if (isGroup) event.mention else MentionType.NONE
         if (notificationMode == NotificationMode.PRIORITY) {
             return event.priority >= prefs.notifyPriority.coerceIn(1, 5) ||
-                event.mention == MentionType.ME ||
-                (event.mention == MentionType.ALL && !prefs.disableAtAll)
+                mention == MentionType.ME ||
+                (mention == MentionType.ALL && !prefs.disableAtAll)
         }
-        val isGroup = room?.isGroup ?: (event.roomId < 0L)
         val notifyMode = (event.notifyMode
             ?: room?.effectiveNotifyMode
             ?: RoomNotifyMode.fromCode(null, isGroup = isGroup, fallbackPriority = event.priority))
@@ -111,7 +115,7 @@ object DesktopNotificationPolicy {
         if (notifyMode == RoomNotifyMode.NOTIFY) {
             return true
         }
-        return when (event.mention) {
+        return when (mention) {
             MentionType.ME -> true
             MentionType.ALL -> !prefs.disableAtAll
             MentionType.NONE -> false
@@ -124,15 +128,16 @@ object DesktopNotificationPolicy {
         notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ): Boolean {
         if (room.unreadCount <= 0) return false
+        val mention = room.effectiveMention
         if (notificationMode == NotificationMode.PRIORITY) {
             return room.priority >= prefs.notifyPriority.coerceIn(1, 5) ||
-                room.mention == MentionType.ME ||
-                (room.mention == MentionType.ALL && !prefs.disableAtAll)
+                mention == MentionType.ME ||
+                (mention == MentionType.ALL && !prefs.disableAtAll)
         }
         return when (room.effectiveNotifyMode) {
             RoomNotifyMode.BLOCK -> false
             RoomNotifyMode.NOTIFY -> true
-            RoomNotifyMode.RECEIVE_NO_NOTIFY, RoomNotifyMode.GROUP_ASSISTANT -> when (room.mention) {
+            RoomNotifyMode.RECEIVE_NO_NOTIFY, RoomNotifyMode.GROUP_ASSISTANT -> when (mention) {
                 MentionType.ME -> true
                 MentionType.ALL -> !prefs.disableAtAll
                 MentionType.NONE -> false
@@ -329,7 +334,10 @@ internal object FreedesktopNotificationCodec {
 
 class DesktopNotificationService(
     private val trayStateProvider: () -> TrayState? = { null },
+    private val trayNotificationSender: ((Long, String, String, String?) -> Unit)? = null,
     private val isWindowFocusedProvider: () -> Boolean = { true },
+    private val onPermissionChanged: (Boolean) -> Unit = {},
+    private val onMacBackgroundRoomNotification: (Long) -> Unit = {},
 ) : DesktopNotificationHook {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -356,6 +364,10 @@ class DesktopNotificationService(
     private val isLinux: Boolean by lazy {
         val os = System.getProperty("os.name").orEmpty().lowercase(Locale.US)
         os.contains("linux") || os.contains("nix")
+    }
+
+    private val isMac: Boolean by lazy {
+        DesktopPlatform.isMacOs()
     }
 
     private val hasGdbus: Boolean by lazy {
@@ -398,7 +410,22 @@ class DesktopNotificationService(
         this.onOpenRoom = onOpenRoom
         this.onMarkRoomRead = onMarkRoomRead
         this.onReplyRoom = onReplyRoom
-        ensureMonitorRunning()
+        if (isMac) {
+            MacOsNotificationBackend.init(
+                onOpenRoom = onOpenRoom,
+                onMarkRoomRead = onMarkRoomRead,
+                onReplyRoom = onReplyRoom,
+                onPermissionChanged = onPermissionChanged,
+            )
+        } else {
+            ensureMonitorRunning()
+        }
+    }
+
+    fun requestPermissionIfSupported() {
+        if (isMac) {
+            MacOsNotificationBackend.requestAuthorizationIfNeeded()
+        }
     }
 
     private fun ensureMonitorRunning() {
@@ -485,7 +512,10 @@ class DesktopNotificationService(
             return
         }
         val title = room?.roomName?.ifBlank { null } ?: message.username.ifBlank { "Hikaria 琉光" }
-        val plain = MessageFormatter.toPlainPreviewText(message.content, message.code, message.isMarkdown)
+        val plain = MessageTextPostProcessor.processPlainPreviewText(
+            MessageFormatter.toPlainPreviewText(message.content, message.code, message.isMarkdown),
+            prefs.chatTextDisplayOptions,
+        )
             .ifBlank {
                 when {
                     message.files.any { it.isImage } -> "[图片]"
@@ -504,6 +534,7 @@ class DesktopNotificationService(
         val targetRoomId = room?.roomId ?: message.roomId
         dispatchRoomNotification(
             roomId = targetRoomId,
+            messageId = message.id,
             title = title,
             body = body,
             previewImageUrl = imageUrl,
@@ -532,12 +563,26 @@ class DesktopNotificationService(
             return
         }
         val summary = room?.roomName?.ifBlank { null } ?: event.title.ifBlank { "Hikaria 琉光" }
+        val body = MessageTextPostProcessor.processPlainPreviewText(event.body, prefs.chatTextDisplayOptions)
         dispatchRoomNotification(
             roomId = event.roomId,
+            messageId = null,
             title = summary,
-            body = event.body,
+            body = body,
             previewImageUrl = event.imageUrl,
         )
+    }
+
+    override fun onRecalledMessage(messageId: String) {
+        if (isMac) {
+            MacOsNotificationBackend.cancelByMessageId(messageId)
+        }
+    }
+
+    override fun onCancelRoomNotification(roomId: Long) {
+        if (isMac) {
+            MacOsNotificationBackend.cancelByRoomId(roomId)
+        }
     }
 
     override fun onSystemRequest(request: SystemRequest, prefs: AppPreferencesState) {
@@ -554,6 +599,7 @@ class DesktopNotificationService(
 
     private fun dispatchRoomNotification(
         roomId: Long,
+        messageId: String?,
         title: String,
         body: String,
         previewImageUrl: String? = null,
@@ -561,6 +607,25 @@ class DesktopNotificationService(
         val cleanTitle = title.take(80)
         val cleanBody = body.take(240)
         if (cleanBody.isBlank()) return
+
+        if (isMac) {
+            scope.launch {
+                val avatarPath = resolveAvatarFilePath(roomId)
+                val previewImagePath = previewImageUrl?.let { resolvePreviewImagePath(it) }
+                MacOsNotificationBackend.sendRoomNotification(
+                    roomId = roomId,
+                    messageId = messageId,
+                    title = cleanTitle,
+                    body = cleanBody,
+                    avatarPath = avatarPath,
+                    previewImagePath = previewImagePath,
+                )
+                if (!isWindowFocusedProvider()) {
+                    onMacBackgroundRoomNotification(roomId)
+                }
+            }
+            return
+        }
 
         if (hasGdbus) {
             ensureMonitorRunning()
@@ -614,13 +679,28 @@ class DesktopNotificationService(
             return
         }
 
-        dispatchTrayFallback(cleanTitle, cleanBody)
+        if (trayNotificationSender != null) {
+            scope.launch {
+                val iconPath = resolveAvatarFilePath(roomId)
+                dispatchTrayFallback(cleanTitle, cleanBody, roomId, iconPath)
+            }
+            return
+        }
+
+        dispatchTrayFallback(cleanTitle, cleanBody, roomId)
     }
 
     private fun dispatchSimpleNotification(title: String, body: String) {
         val cleanTitle = title.take(80)
         val cleanBody = body.take(240)
         if (cleanBody.isBlank()) return
+
+        if (isMac) {
+            scope.launch {
+                MacOsNotificationBackend.sendSimpleNotification(cleanTitle, cleanBody)
+            }
+            return
+        }
 
         if (hasGdbus) {
             scope.launch {
@@ -671,7 +751,7 @@ class DesktopNotificationService(
         iconPath: String,
     ) {
         if (!hasNotifySend) {
-            dispatchTrayFallback(title, body)
+            dispatchTrayFallback(title, body, roomId, iconPath.takeIf { it != "hikaria" })
             return
         }
         runCatching {
@@ -704,7 +784,16 @@ class DesktopNotificationService(
         }
     }
 
-    private fun dispatchTrayFallback(title: String, body: String) {
+    private fun dispatchTrayFallback(
+        title: String,
+        body: String,
+        roomId: Long = 0L,
+        iconPath: String? = null,
+    ) {
+        trayNotificationSender?.let { sender ->
+            runCatching { sender(roomId, title, body, iconPath) }
+            return
+        }
         runCatching {
             trayStateProvider()?.sendNotification(
                 Notification(
@@ -739,17 +828,25 @@ class DesktopNotificationService(
     }
 
     private fun resolvePreviewImageUri(roomId: Long, imageUrl: String): String? {
+        val file = resolvePreviewImagePath(imageUrl)?.let(::File) ?: return null
+        return file.toURI().toString()
+    }
+
+    private fun resolvePreviewImagePath(imageUrl: String): String? {
         val cacheMgr = mediaCacheProvider() ?: return null
         val file = cacheMgr.getCachedFileByUrl(imageUrl, touchAccess = false)
             ?: cacheMgr.getCachedFile(MediaCacheKey.forUrl(imageUrl), touchAccess = false)
             ?: return null
-        return if (file.exists() && file.length() > 0L) file.toURI().toString() else null
+        return if (file.exists() && file.length() > 0L) file.absolutePath else null
     }
 
     fun close() {
         runCatching { monitorProcess?.destroyForcibly() }
         monitorProcess = null
         activeNotifRooms.clear()
+        if (isMac) {
+            MacOsNotificationBackend.close()
+        }
         scope.cancel()
     }
 }
@@ -832,16 +929,19 @@ object DesktopVoicePlayer {
     }
 
     private fun resolveExternalAudioCommand(file: File): List<String>? {
-        val candidates = listOf(
-            "ffplay" to listOf("ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", file.absolutePath),
-            "mpv" to listOf("mpv", "--no-video", "--really-quiet", file.absolutePath),
-            "paplay" to listOf("paplay", file.absolutePath),
-        )
+        val isMac = DesktopPlatform.isMacOs()
+        val candidates = buildList {
+            add("ffplay" to listOf("-nodisp", "-autoexit", "-loglevel", "quiet", file.absolutePath))
+            add("mpv" to listOf("--no-video", "--really-quiet", file.absolutePath))
+            if (!isMac) {
+                add("paplay" to listOf(file.absolutePath))
+            } else {
+                add("afplay" to listOf(file.absolutePath))
+            }
+        }
         for ((bin, args) in candidates) {
-            val found = runCatching {
-                ProcessBuilder("which", bin).start().waitFor() == 0
-            }.getOrDefault(false)
-            if (found) return args
+            val resolved = DesktopVideoEngine.findExecutable(bin) ?: continue
+            return listOf(resolved) + args
         }
         return null
     }

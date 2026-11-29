@@ -3,6 +3,11 @@
 
 package im.yunluo7.hikaria.platform
 
+import com.sun.jna.platform.win32.Advapi32Util
+import com.sun.jna.platform.win32.WinReg
+import im.yunluo7.hikaria.platform.macos.MacOsClipboardAndFiles
+import im.yunluo7.hikaria.platform.macos.MacOsNativeBridge
+import im.yunluo7.hikaria.platform.macos.MacOsThemeObserver
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
@@ -182,6 +187,70 @@ except Exception:
         return os.contains("linux") || os.contains("nix")
     }
 
+    private fun isWindows(): Boolean =
+        System.getProperty("os.name").orEmpty().lowercase(Locale.US).contains("win")
+
+    fun isMacOs(osName: String = System.getProperty("os.name").orEmpty()): Boolean =
+        MacOsNativeBridge.isMacOs(osName)
+
+    fun primaryModifierLabel(isMacOs: Boolean = isMacOs()): String =
+        if (isMacOs) "⌘" else "Ctrl+"
+
+    fun shortcutLabel(
+        key: String,
+        shift: Boolean = false,
+        isMacOs: Boolean = isMacOs(),
+    ): String = if (isMacOs) {
+        if (shift) "⌘⇧$key" else "⌘$key"
+    } else {
+        if (shift) "Ctrl+Shift+$key" else "Ctrl+$key"
+    }
+
+    fun notificationBackendSummary(osName: String = System.getProperty("os.name").orEmpty()): String {
+        val lower = osName.lowercase(Locale.US)
+        return when {
+            lower.contains("mac") || lower.contains("darwin") -> "系统通知中心"
+            lower.contains("win") -> "Windows 原生通知与托盘气泡"
+            else -> "Linux libnotify / 托盘弹窗"
+        }
+    }
+
+    internal fun parseWindowsAppsUseLightTheme(value: Int?): Boolean? = when (value) {
+        null -> null
+        0 -> true
+        else -> false
+    }
+
+    internal fun buildWindowsExplorerSelectCommand(file: File): List<String> =
+        listOf("explorer.exe", "/select,${file.absolutePath}")
+
+    internal fun buildWindowsFileDialogFilter(extensions: List<String>?): String? {
+        val normalized = extensions
+            .orEmpty()
+            .map { it.trim().lstripDots().lowercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (normalized.isEmpty()) return null
+        return normalized.joinToString(";") { "*.$it" }
+    }
+
+    private fun String.lstripDots(): String = dropWhile { it == '.' }
+
+    internal fun buildWindowsFolderPickerScript(title: String): String {
+        val escapedTitle = title.replace("'", "''")
+        return """
+            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+            Add-Type -AssemblyName System.Windows.Forms
+            ${'$'}d = New-Object System.Windows.Forms.FolderBrowserDialog
+            ${'$'}d.AutoUpgradeEnabled = ${'$'}true
+            ${'$'}d.UseDescriptionForTitle = ${'$'}true
+            ${'$'}d.Description = '$escapedTitle'
+            if (${'$'}d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                [Console]::Out.Write(${'$'}d.SelectedPath)
+            }
+        """.trimIndent()
+    }
+
     internal fun isWaylandSession(env: Map<String, String> = System.getenv()): Boolean {
         if (!isLinux()) return false
         val waylandDisplay = env["WAYLAND_DISPLAY"]?.trim().orEmpty()
@@ -307,7 +376,8 @@ except Exception:
         flavors.any { flavor ->
             flavor == DataFlavor.javaFileListFlavor ||
                 flavor.isMimeTypeEqual("text/uri-list") ||
-                flavor.isMimeTypeEqual("x-special/gnome-copied-files")
+                flavor.isMimeTypeEqual("x-special/gnome-copied-files") ||
+                flavor.isMimeTypeEqual("public.file-url")
         }
 
     internal fun extractFilesFromTransferable(transferable: Transferable): List<File> {
@@ -323,7 +393,7 @@ except Exception:
         }
 
         val flavors = transferable.transferDataFlavors
-        for (targetMime in listOf("text/uri-list", "x-special/gnome-copied-files")) {
+        for (targetMime in listOf("text/uri-list", "x-special/gnome-copied-files", "public.file-url")) {
             val candidates = flavors.filter { it.isMimeTypeEqual(targetMime) }
             for (flavor in candidates) {
                 val rawText = runCatching {
@@ -640,11 +710,27 @@ except Exception:
             }.getOrDefault(false)
             if (shown) return true
         }
+        if (isWindows() && dirOrFile.isFile) {
+            val selected = runCatching {
+                ProcessBuilder(buildWindowsExplorerSelectCommand(dirOrFile)).start()
+                true
+            }.getOrDefault(false)
+            if (selected) return true
+        }
+        if (isMacOs() && dirOrFile.isFile) {
+            if (MacOsClipboardAndFiles.revealInFinder(dirOrFile)) return true
+        }
         val target = if (dirOrFile.isDirectory) dirOrFile else (dirOrFile.parentFile ?: dirOrFile)
         return openFileWithSystem(target)
     }
 
     private fun pickSaveDestinationFile(defaultFileName: String): Result<File> = runCatching {
+        if (isMacOs()) {
+            val outFile = MacOsClipboardAndFiles.pickSaveDestinationFile(defaultFileName)
+                ?: error("已取消保存")
+            outFile.parentFile?.mkdirs()
+            return@runCatching outFile
+        }
         if (isLinux()) {
             when (
                 val native = pickNativeLinux(
@@ -707,6 +793,13 @@ except Exception:
         multiSelection: Boolean = true,
         extensions: List<String>? = null,
     ): List<File> = runCatching {
+        if (isMacOs()) {
+            return@runCatching MacOsClipboardAndFiles.pickOpenFiles(
+                title = title,
+                multiSelection = multiSelection,
+                extensions = extensions,
+            )
+        }
         if (isLinux()) {
             when (
                 val native = pickNativeLinux(
@@ -721,6 +814,24 @@ except Exception:
                 NativePickResult.Cancelled -> return@runCatching emptyList()
                 NativePickResult.Unavailable -> Unit
             }
+        }
+
+        if (isWindows()) {
+            val dialog = FileDialog(null as Frame?, title, FileDialog.LOAD).apply {
+                isMultipleMode = multiSelection
+                buildWindowsFileDialogFilter(extensions)?.let { file = it }
+                isVisible = true
+            }
+            val files = dialog.files?.toList().orEmpty()
+            val fallback = if (files.isEmpty()) {
+                val dir = dialog.directory
+                val name = dialog.file
+                if (!dir.isNullOrBlank() && !name.isNullOrBlank()) listOf(File(dir, name)) else emptyList()
+            } else {
+                files
+            }
+            dialog.dispose()
+            return@runCatching fallback
         }
 
         val chooser = JFileChooser().apply {
@@ -745,6 +856,9 @@ except Exception:
     }.getOrDefault(emptyList())
 
     fun pickDirectory(title: String = "选择文件夹"): File? = runCatching {
+        if (isMacOs()) {
+            return@runCatching MacOsClipboardAndFiles.pickDirectory(title)
+        }
         if (isLinux()) {
             when (
                 val native = pickNativeLinux(
@@ -758,6 +872,30 @@ except Exception:
                 is NativePickResult.Selected -> return@runCatching native.files.firstOrNull()
                 NativePickResult.Cancelled -> return@runCatching null
                 NativePickResult.Unavailable -> Unit
+            }
+        }
+
+        if (isWindows()) {
+            val psResult = runCatching {
+                val proc = ProcessBuilder(
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-STA",
+                    "-Command",
+                    buildWindowsFolderPickerScript(title),
+                ).start()
+                val out = proc.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
+                val exit = proc.waitFor()
+                if (exit == 0) {
+                    val picked = out.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.isDirectory }
+                    true to picked
+                } else {
+                    false to null
+                }
+            }.getOrNull()
+            if (psResult != null && psResult.first) {
+                return@runCatching psResult.second
             }
         }
 
@@ -778,6 +916,11 @@ except Exception:
 
     fun copyImageToClipboard(imageBytes: ByteArray): Boolean = runCatching {
         if (imageBytes.isEmpty()) return@runCatching false
+        if (isMacOs()) {
+            if (MacOsClipboardAndFiles.copyImageToClipboard(imageBytes)) {
+                return@runCatching true
+            }
+        }
         val isGif = isGifBytes(imageBytes)
         val mime = if (isGif) "image/gif" else "image/png"
         val payload = if (isGif) imageBytes else (encodeImageBytesToPng(imageBytes) ?: return@runCatching false)
@@ -813,6 +956,10 @@ except Exception:
     }.getOrDefault(false)
 
     fun readClipboardFiles(): List<File> = runCatching<List<File>> {
+        if (isMacOs()) {
+            val macFiles = MacOsClipboardAndFiles.readClipboardFiles()
+            if (macFiles.isNotEmpty()) return@runCatching macFiles
+        }
         if (isWaylandSession()) {
             val types = runProcessCaptureLines(listOf("wl-paste", "--list-types"), timeoutSeconds = 2L)
             val uriType = listOf("text/uri-list", "x-special/gnome-copied-files").firstOrNull { target ->
@@ -860,6 +1007,9 @@ except Exception:
     }.getOrDefault(emptyList())
 
     fun readClipboardImage(): ClipboardImagePayload? = runCatching<ClipboardImagePayload?> {
+        if (isMacOs()) {
+            MacOsClipboardAndFiles.readClipboardImage()?.let { return@runCatching it }
+        }
         if (isWaylandSession()) {
             val types = runProcessCaptureLines(listOf("wl-paste", "--list-types"), timeoutSeconds = 2L)
             val mime = selectPreferredClipboardImageMime(types)
@@ -978,6 +1128,20 @@ except Exception:
     }.getOrDefault(emptyList())
 
     fun detectSystemDarkTheme(): Boolean? {
+        if (isMacOs()) {
+            return MacOsThemeObserver.detectDarkTheme()
+        }
+        if (isWindows()) {
+            val raw = runCatching {
+                val keyPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+                if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, keyPath, "AppsUseLightTheme")) {
+                    Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, keyPath, "AppsUseLightTheme")
+                } else {
+                    null
+                }
+            }.getOrNull()
+            return parseWindowsAppsUseLightTheme(raw)
+        }
         val os = System.getProperty("os.name").orEmpty().lowercase(Locale.US)
         if (!os.contains("linux") && !os.contains("nix")) {
             return null

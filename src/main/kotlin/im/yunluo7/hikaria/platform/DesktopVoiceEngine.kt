@@ -31,6 +31,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sound.sampled.AudioFormat
@@ -331,16 +332,7 @@ object DesktopAudioDecoder {
         return DecodedPcm(samples = shorts, sampleRate = VOICE_SAMPLE_RATE, durationMs = durationMs)
     }
 
-    internal fun findExecutable(bin: String): String? {
-        val candidates = listOf("/usr/bin/$bin", "/usr/local/bin/$bin", "/usr/sbin/$bin")
-        candidates.firstOrNull { File(it).canExecute() }?.let { return it }
-        val whichOk = runCatching {
-            val p = ProcessBuilder("which", bin).start()
-            val path = p.inputStream.bufferedReader().readText().trim()
-            if (p.waitFor() == 0 && path.isNotBlank()) path else null
-        }.getOrNull()
-        return whichOk
-    }
+    internal fun findExecutable(bin: String): String? = DesktopVideoEngine.findExecutable(bin)
 }
 
 object DesktopVoicePlaybackController {
@@ -800,14 +792,25 @@ object DesktopVoicePlaybackController {
         }
     }
 
-    private fun resolveExternalAudioCommand(file: File): List<String>? {
-        val candidates = listOf(
-            "ffplay" to listOf("ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", file.absolutePath),
-            "mpv" to listOf("mpv", "--no-video", "--really-quiet", file.absolutePath),
-            "paplay" to listOf("paplay", file.absolutePath),
-        )
+    internal fun resolveExternalAudioCommand(
+        file: File,
+        osName: String = System.getProperty("os.name").orEmpty(),
+        findExecutable: (String) -> String? = { DesktopAudioDecoder.findExecutable(it) },
+    ): List<String>? {
+        val lowerOs = osName.lowercase(Locale.US)
+        val isMac = lowerOs.contains("mac") || lowerOs.contains("darwin")
+        val candidates = buildList {
+            add("ffplay" to listOf("-nodisp", "-autoexit", "-loglevel", "quiet", file.absolutePath))
+            add("mpv" to listOf("--no-video", "--really-quiet", file.absolutePath))
+            if (!isMac) {
+                add("paplay" to listOf(file.absolutePath))
+            } else {
+                add("afplay" to listOf(file.absolutePath))
+            }
+        }
         for ((bin, args) in candidates) {
-            if (DesktopAudioDecoder.findExecutable(bin) != null) return args
+            val resolved = findExecutable(bin) ?: continue
+            return listOf(resolved) + args
         }
         return null
     }
@@ -1097,41 +1100,64 @@ class DesktopVoiceRecorder {
         return null
     }
 
-    private fun startExternalCaptureProcess(): Process? {
-        DesktopAudioDecoder.findExecutable("parecord")?.let { bin ->
-            val p = runCatching {
-                ProcessBuilder(
-                    bin,
-                    "--raw",
-                    "--rate=$VOICE_SAMPLE_RATE",
-                    "--channels=1",
-                    "--format=s16le",
-                ).start()
-            }.getOrNull()
-            if (p != null) return p
+    internal fun buildExternalCaptureCommand(
+        osName: String = System.getProperty("os.name").orEmpty(),
+        findExecutable: (String) -> String? = { DesktopAudioDecoder.findExecutable(it) },
+    ): List<String>? {
+        val lowerOs = osName.lowercase(Locale.US)
+        val isMac = lowerOs.contains("mac") || lowerOs.contains("darwin")
+        if (isMac) {
+            val ffmpeg = findExecutable("ffmpeg") ?: return null
+            return listOf(
+                ffmpeg,
+                "-loglevel",
+                "error",
+                "-f",
+                "avfoundation",
+                "-i",
+                ":default",
+                "-f",
+                "s16le",
+                "-ac",
+                "1",
+                "-ar",
+                VOICE_SAMPLE_RATE.toString(),
+                "-",
+            )
         }
-        DesktopAudioDecoder.findExecutable("ffmpeg")?.let { bin ->
-            val p = runCatching {
-                ProcessBuilder(
-                    bin,
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "pulse",
-                    "-i",
-                    "default",
-                    "-f",
-                    "s16le",
-                    "-ac",
-                    "1",
-                    "-ar",
-                    VOICE_SAMPLE_RATE.toString(),
-                    "-",
-                ).start()
-            }.getOrNull()
-            if (p != null) return p
+        findExecutable("parecord")?.let { bin ->
+            return listOf(
+                bin,
+                "--raw",
+                "--rate=$VOICE_SAMPLE_RATE",
+                "--channels=1",
+                "--format=s16le",
+            )
+        }
+        findExecutable("ffmpeg")?.let { bin ->
+            return listOf(
+                bin,
+                "-loglevel",
+                "error",
+                "-f",
+                "pulse",
+                "-i",
+                "default",
+                "-f",
+                "s16le",
+                "-ac",
+                "1",
+                "-ar",
+                VOICE_SAMPLE_RATE.toString(),
+                "-",
+            )
         }
         return null
+    }
+
+    private fun startExternalCaptureProcess(): Process? {
+        val cmd = buildExternalCaptureCommand() ?: return null
+        return runCatching { ProcessBuilder(cmd).start() }.getOrNull()
     }
 
     private fun postToMain(block: () -> Unit) {
