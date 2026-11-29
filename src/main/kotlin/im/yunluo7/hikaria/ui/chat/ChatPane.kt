@@ -30,7 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.window.WindowDraggableArea
+import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,7 +55,9 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +81,7 @@ import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.StandaloneFaceContent
@@ -122,7 +125,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
-private val TelegramChatRevealEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+private val ChatRevealEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
 private data class DesktopViewportTick(
     val newestVis: Int,
@@ -189,6 +192,8 @@ fun WindowScope.ChatPane(
     isRightPanelExpanded: Boolean,
     onToggleRightPanel: () -> Unit,
     onToggleWindowMaximize: () -> Unit,
+    onRestoreBeforeDrag: () -> Unit = {},
+    onOpenGroupProfile: (Long) -> Unit = {},
     onOpenGroupManagement: (Long) -> Unit = {},
     onManageGroupMember: (Long, GroupMember) -> Unit = { _, _ -> },
     onCustomMuteGroupMember: (Long, GroupMember) -> Unit = { _, _ -> },
@@ -216,6 +221,8 @@ fun WindowScope.ChatPane(
                 titleBarMode = store.prefsState.titleBarMode,
                 isRightPanelExpanded = isRightPanelExpanded,
                 onToggleMaximize = onToggleWindowMaximize,
+                onRestoreBeforeDrag = onRestoreBeforeDrag,
+                onOpenRoomProfile = {},
                 onToggleSearch = {},
                 onOpenGroupManagement = {},
                 onOpenGroupAnnouncements = {},
@@ -246,7 +253,7 @@ fun WindowScope.ChatPane(
                             color = liuli.onGlass,
                         )
                         Text(
-                            text = "从左侧选择一个会话开始聊天，或按 Ctrl+Shift+F 全局搜索",
+                            text = "从左侧选择一个会话开始聊天，或按 ${DesktopPlatform.shortcutLabel("F", shift = true)} 全局搜索",
                             fontSize = 13.sp,
                             color = liuli.onGlassSecondary,
                         )
@@ -260,6 +267,9 @@ fun WindowScope.ChatPane(
     val messages = store.messagesFor(room.roomId)
     val roomMessagesById = remember(messages) {
         messages.associateBy { it.id }
+    }
+    val plusOneMessageIds = remember(messages) {
+        MessageRepeatPolicy.computePlusOneMessageIds(messages)
     }
     val groupMembers = store.groupMembersByRoom[room.roomId]
     val groupMembersById = remember(room.isGroup, groupMembers) {
@@ -372,7 +382,7 @@ fun WindowScope.ChatPane(
         }
     }
 
-    // 打开/切换会话时停在底部或恢复上次阅读锚点（类 Telegram）
+    // 打开/切换会话时停在底部或恢复上次阅读锚点
     LaunchedEffect(room.roomId, messages.isNotEmpty(), windowState.isInitialLoading) {
         if (readyRoomId == room.roomId || windowState.isInitialLoading || messages.isEmpty()) {
             return@LaunchedEffect
@@ -403,7 +413,7 @@ fun WindowScope.ChatPane(
         if (contentReady) {
             contentReveal.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 220, easing = TelegramChatRevealEasing),
+                animationSpec = tween(durationMillis = 220, easing = ChatRevealEasing),
             )
         }
     }
@@ -693,6 +703,19 @@ fun WindowScope.ChatPane(
             titleBarMode = store.prefsState.titleBarMode,
             isRightPanelExpanded = isRightPanelExpanded,
             onToggleMaximize = onToggleWindowMaximize,
+            onRestoreBeforeDrag = onRestoreBeforeDrag,
+            onOpenRoomProfile = {
+                if (!room.isGroup) {
+                    onOpenUserProfile(
+                        UserProfileTarget(
+                            userId = room.roomId,
+                            nameHint = room.roomName,
+                        ),
+                    )
+                } else {
+                    onOpenGroupProfile(room.roomId)
+                }
+            },
             onToggleSearch = { onSetShowSessionSearch(!showSessionSearch) },
             onOpenGroupManagement = { onOpenGroupManagement(room.roomId) },
             onOpenGroupAnnouncements = { onOpenGroupAnnouncements(room.roomId) },
@@ -911,6 +934,11 @@ fun WindowScope.ChatPane(
                             highlighted = highlightedMessageId == msg.id,
                             selectionMode = selectionMode,
                             isSelected = msg.id in selectedIds,
+                            showPlusOne = !selectionMode && msg.id in plusOneMessageIds,
+                            onRepeatMessage = { targetMsg ->
+                                val targetRoomId = targetMsg.roomId.takeIf { it != 0L } ?: room.roomId
+                                store.repeatMessage(targetRoomId, targetMsg)
+                            },
                             onToggleSelect = {
                                 if (msg.id in selectedIds) selectedIds.remove(msg.id)
                                 else selectedIds.add(msg.id)
@@ -1180,7 +1208,7 @@ fun WindowScope.ChatPane(
             }
         }
 
-        DesktopTelegramMessageMenu(
+        DesktopMessageContextMenu(
             anchor = menuAnchor,
             isGroup = room.isGroup,
             antiRecallEnabled = store.prefsState.antiRecallEnabled,
@@ -1282,7 +1310,7 @@ fun WindowScope.ChatPane(
             },
             onSaveImage = { msg ->
                 menuAnchor = null
-                val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopTelegramMessageMenu
+                val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopMessageContextMenu
                 scope.launch {
                     val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
                     val file = mediaCache?.downloadAndCache(
@@ -1312,19 +1340,19 @@ fun WindowScope.ChatPane(
             },
             onSaveToLocalStickers = { msg ->
                 menuAnchor = null
-                val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopTelegramMessageMenu
+                val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopMessageContextMenu
                 val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
                 val cached = mediaCache?.getCachedFile(key, touchAccess = false)
                 pendingSaveStickerTarget = Triple(firstImg.url, firstImg.name, cached)
             },
             onPlayVideoInternal = { msg ->
                 menuAnchor = null
-                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopTelegramMessageMenu
+                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
                 onOpenVideoViewer(DesktopVideoViewerTarget(room.roomId, msg.id, firstVid))
             },
             onPlayVideoExternal = { msg ->
                 menuAnchor = null
-                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopTelegramMessageMenu
+                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
                 scope.launch {
                     store.resolveAndCacheVideoFile(room.roomId, msg.id, firstVid)
                         .onSuccess { localFile ->
@@ -1339,7 +1367,7 @@ fun WindowScope.ChatPane(
             },
             onSaveVideo = { msg ->
                 menuAnchor = null
-                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopTelegramMessageMenu
+                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
                 scope.launch {
                     store.resolveAndCacheVideoFile(room.roomId, msg.id, firstVid)
                         .onSuccess { localFile ->
@@ -1363,7 +1391,7 @@ fun WindowScope.ChatPane(
             },
             onRevealVideoInFolder = { msg ->
                 menuAnchor = null
-                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopTelegramMessageMenu
+                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
                 val key = MediaCacheKey.forMessageFile(room.roomId, msg.id, firstVid)
                 val cached = mediaCache?.getCachedOriginalFile(key, firstVid.url, touchAccess = false)
                 if (cached != null && cached.exists()) {
@@ -1496,13 +1524,15 @@ fun WindowScope.ChatPane(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun WindowScope.TransparentChatHeader(
     room: Room?,
     titleBarMode: WindowTitleBarMode,
     isRightPanelExpanded: Boolean,
     onToggleMaximize: () -> Unit,
+    onRestoreBeforeDrag: () -> Unit,
+    onOpenRoomProfile: () -> Unit = {},
     onToggleSearch: () -> Unit,
     onOpenGroupManagement: () -> Unit,
     onOpenGroupAnnouncements: () -> Unit,
@@ -1524,49 +1554,80 @@ private fun WindowScope.TransparentChatHeader(
         Shadow.None
     }
 
-    val headerContent: @Composable () -> Unit = {
+    val isCustomTitleBar = titleBarMode != WindowTitleBarMode.NATIVE || DesktopPlatform.isMacOs()
+    val rowModifier = Modifier
+        .fillMaxWidth()
+        .height(48.dp)
+        .let { base ->
+            if (!isCustomTitleBar) {
+                base.combinedClickable(onClick = {}, onDoubleClick = onToggleMaximize)
+            } else {
+                base
+            }
+        }
+        .padding(start = 8.dp, end = if (titleBarMode == WindowTitleBarMode.PINNED_BUTTONS) 124.dp else 14.dp)
+
+    HikariaWindowDragArea(
+        enabled = isCustomTitleBar,
+        onDoubleClick = onToggleMaximize,
+        onRestoreBeforeDrag = onRestoreBeforeDrag,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .combinedClickable(
-                    onClick = {},
-                    onDoubleClick = onToggleMaximize,
-                )
-                .padding(start = 14.dp, end = if (titleBarMode == WindowTitleBarMode.PINNED_BUTTONS) 124.dp else 14.dp),
+            modifier = rowModifier,
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             if (room != null) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = room.roomName.ifBlank { room.roomId.toString() },
-                        style = TextStyle(
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = liuli.onGlass,
-                            shadow = haloShadow,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val sub = if (room.isGroup) {
-                        if (room.memberCount > 0) "${room.memberCount} 名成员" else "群聊"
-                    } else {
-                        when (room.online) {
-                            true -> "在线"
-                            false -> "离线"
-                            null -> "私聊"
+                var titleHovered by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HikariaWindowDragArea(
+                        enabled = isCustomTitleBar,
+                        onClick = onOpenRoomProfile,
+                        onRestoreBeforeDrag = onRestoreBeforeDrag,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (titleHovered) liuli.onGlass.copy(alpha = 0.08f) else Color.Transparent)
+                            .onPointerEvent(PointerEventType.Enter) { titleHovered = true }
+                            .onPointerEvent(PointerEventType.Exit) { titleHovered = false }
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    ) {
+                        Column {
+                            Text(
+                                text = room.roomName.ifBlank { room.roomId.toString() },
+                                style = TextStyle(
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = liuli.onGlass,
+                                    shadow = haloShadow,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val sub = if (room.isGroup) {
+                                if (room.memberCount > 0) "${room.memberCount} 名成员" else "群聊"
+                            } else {
+                                when (room.online) {
+                                    true -> "在线"
+                                    false -> "离线"
+                                    null -> "私聊"
+                                }
+                            }
+                            Text(
+                                text = sub,
+                                style = TextStyle(
+                                    fontSize = 11.sp,
+                                    color = liuli.onGlassSecondary,
+                                    shadow = haloShadow,
+                                ),
+                            )
                         }
                     }
-                    Text(
-                        text = sub,
-                        style = TextStyle(
-                            fontSize = 11.sp,
-                            color = liuli.onGlassSecondary,
-                            shadow = haloShadow,
-                        ),
-                    )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1604,7 +1665,7 @@ private fun WindowScope.TransparentChatHeader(
                     )
                     HeaderGhostButton(
                         icon = MiuixIcons.Search,
-                        contentDescription = "搜索本会话 (Ctrl+F)",
+                        contentDescription = "搜索本会话 (${DesktopPlatform.shortcutLabel("F")})",
                         onClick = onToggleSearch,
                     )
                     HeaderGhostButton(
@@ -1614,7 +1675,11 @@ private fun WindowScope.TransparentChatHeader(
                     )
                     HeaderGhostButton(
                         icon = MiuixIcons.Sidebar,
-                        contentDescription = if (isRightPanelExpanded) "折叠右侧栏 (Ctrl+\\)" else "展开右侧栏 (Ctrl+\\)",
+                        contentDescription = if (isRightPanelExpanded) {
+                            "折叠右侧栏 (${DesktopPlatform.shortcutLabel("\\")})"
+                        } else {
+                            "展开右侧栏 (${DesktopPlatform.shortcutLabel("\\")})"
+                        },
                         active = isRightPanelExpanded,
                         onClick = onToggleRightPanel,
                     )
@@ -1628,14 +1693,6 @@ private fun WindowScope.TransparentChatHeader(
                 )
             }
         }
-    }
-
-    if (titleBarMode != WindowTitleBarMode.NATIVE) {
-        WindowDraggableArea {
-            headerContent()
-        }
-    } else {
-        headerContent()
     }
 }
 

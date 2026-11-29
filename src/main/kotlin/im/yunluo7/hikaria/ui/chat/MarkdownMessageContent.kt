@@ -62,8 +62,10 @@ import im.yunluo7.hikaria.protocol.MarkdownBlock
 import im.yunluo7.hikaria.protocol.MarkdownInline
 import im.yunluo7.hikaria.protocol.MarkdownTexNode
 import im.yunluo7.hikaria.protocol.MessageMarkdownParser
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
@@ -86,7 +88,10 @@ internal fun MarkdownMessageContent(
     onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val blocks = remember(content) { MessageMarkdownParser.parse(content) }
+    val textOptions = LocalChatTextDisplayOptions.current
+    val blocks = remember(content, textOptions) {
+        MessageTextPostProcessor.processMarkdownBlocks(MessageMarkdownParser.parse(content), textOptions)
+    }
     val chatFontSizeSp = LocalChatFontSizeSp.current
     val linkColor = if (textColor == MiuixTheme.colorScheme.onPrimary) {
         textColor

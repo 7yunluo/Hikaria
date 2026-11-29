@@ -9,13 +9,13 @@ import im.yunluo7.hikaria.ui.chat.computeInlineTimestampLayout
 import im.yunluo7.hikaria.ui.chat.shouldRenderAsRecalledBubble
 import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
 import im.yunluo7.hikaria.ui.components.computeMessageGrouping
-import im.yunluo7.hikaria.ui.components.telegramSenderColorIndex
+import im.yunluo7.hikaria.ui.components.chatSenderColorIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class TelegramBubbleGroupingTest {
+class ChatBubbleGroupingTest {
 
     private fun msg(
         id: String,
@@ -99,9 +99,9 @@ class TelegramBubbleGroupingTest {
     fun senderColorIndexIsDeterministicAndInBounds() {
         val ids = listOf(0L, 1L, -1L, 123456789L, -987654321L, Long.MIN_VALUE, Long.MAX_VALUE)
         ids.forEach { id ->
-            val idx = telegramSenderColorIndex(id)
+            val idx = chatSenderColorIndex(id)
             assertTrue("Expected index in 0..6 for $id, got $idx", idx in 0..6)
-            assertEquals(idx, telegramSenderColorIndex(id))
+            assertEquals(idx, chatSenderColorIndex(id))
         }
     }
 

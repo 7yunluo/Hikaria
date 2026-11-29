@@ -173,7 +173,7 @@ class RoomListNotificationTracker {
                             index = index,
                             roomId = room.roomId,
                             label = room.roomName.ifBlank { room.roomId.toString() },
-                            signature = RoomUnreadSignature(room.unreadCount, room.utime, room.mention),
+                            signature = RoomUnreadSignature(room.unreadCount, room.utime, room.effectiveMention),
                         )
                     }
                 }

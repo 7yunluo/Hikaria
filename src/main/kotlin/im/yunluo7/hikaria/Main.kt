@@ -10,9 +10,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,12 +31,14 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
@@ -51,6 +56,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.MenuScope
@@ -77,8 +83,15 @@ import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.platform.DesktopDisplayScale
 import im.yunluo7.hikaria.platform.DesktopNotificationService
+import im.yunluo7.hikaria.platform.DesktopVideoEngine
 import im.yunluo7.hikaria.platform.DetectedDisplayScale
 import im.yunluo7.hikaria.platform.DisplayMonitorHint
+import im.yunluo7.hikaria.platform.macos.MacOsAppLifecycle
+import im.yunluo7.hikaria.platform.macos.MacOsApplicationMenuBar
+import im.yunluo7.hikaria.platform.macos.MacOsKeyboardPolicy
+import im.yunluo7.hikaria.platform.macos.MacOsNativeBridge
+import im.yunluo7.hikaria.platform.macos.MacOsStatusBarTray
+import im.yunluo7.hikaria.platform.macos.MacOsWindowIntegration
 import im.yunluo7.hikaria.platform.snapUiScale
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.platform.DesktopPaths
@@ -90,6 +103,8 @@ import im.yunluo7.hikaria.platform.LinuxStatusNotifierTray
 import im.yunluo7.hikaria.platform.TrayAction
 import im.yunluo7.hikaria.platform.TrayIconRenderer
 import im.yunluo7.hikaria.platform.TrayMenuNode
+import im.yunluo7.hikaria.platform.WindowsNativeTray
+import im.yunluo7.hikaria.platform.WindowsWindowIntegration
 import im.yunluo7.hikaria.ui.chat.ChatPane
 import im.yunluo7.hikaria.ui.chat.DesktopVideoViewerTarget
 import im.yunluo7.hikaria.ui.chat.ImageViewerDialog
@@ -106,9 +121,11 @@ import im.yunluo7.hikaria.ui.components.ResizerHandle
 import im.yunluo7.hikaria.ui.components.RightSidePanel
 import im.yunluo7.hikaria.ui.components.WallpaperLayer
 import im.yunluo7.hikaria.ui.components.WindowControlsOverlay
+import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
 import im.yunluo7.hikaria.ui.dialogs.BridgeLoginDialog
 import im.yunluo7.hikaria.ui.dialogs.ChatGroupManagerDialog
 import im.yunluo7.hikaria.ui.dialogs.ContactsDialog
+import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopRoomMediaGalleryDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardMessagesDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardTargetDialog
@@ -120,6 +137,7 @@ import im.yunluo7.hikaria.ui.dialogs.GroupEssenceDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupFilesDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupHonorDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupManagementDialog
+import im.yunluo7.hikaria.ui.dialogs.GroupProfileDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupMemberCustomMuteDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupMemberManageDialog
 import im.yunluo7.hikaria.ui.dialogs.SettingsDialog
@@ -158,6 +176,7 @@ import java.awt.event.WindowFocusListener
 import java.beans.PropertyChangeListener
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 private fun loadBundledAppIconPainter(): BitmapPainter? = runCatching {
     DesktopPlatform::class.java.getResourceAsStream("/icons/hikaria.png")?.use { stream ->
@@ -222,45 +241,66 @@ private fun MenuScope.renderTrayMenuNodes(
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
-fun main() = application {
-    val paths = remember { DesktopPaths.default().apply { ensureDirectories() } }
-    val prefs = remember { DesktopPreferences(paths.prefsFile) }
-    val iconPainter = remember { loadBundledAppIconPainter() }
-    val imageLoader = remember { DesktopImageLoaderHolder.getOrCreate(paths.cacheDir) }
+fun main() {
+    MacOsAppLifecycle.configurePreLaunchSystemProperties()
+    application {
+        val paths = remember { DesktopPaths.default().apply { ensureDirectories() } }
+        val prefs = remember { DesktopPreferences(paths.prefsFile) }
+        val iconPainter = remember { loadBundledAppIconPainter() }
+        val imageLoader = remember { DesktopImageLoaderHolder.getOrCreate(paths.cacheDir) }
 
-    val awtTraySupported = remember { runCatching { SystemTray.isSupported() }.getOrDefault(false) }
-    val isLinuxOs = remember { LinuxStatusNotifierTray.isLinuxOs() }
-    val linuxTray = remember { LinuxStatusNotifierTray() }
-    var linuxTrayActive by remember { mutableStateOf(false) }
-    var linuxTrayChecked by remember { mutableStateOf(!isLinuxOs) }
-    val useAwtTray = linuxTrayChecked && !linuxTrayActive && awtTraySupported
-    val isTrayActive = linuxTrayActive || useAwtTray
-    val trayState = rememberTrayState()
-    var isWindowFocused by remember { mutableStateOf(true) }
-    var isWindowVisible by remember { mutableStateOf(true) }
-    var awtWindowRef by remember { mutableStateOf<java.awt.Window?>(null) }
+        val awtTraySupported = remember { runCatching { SystemTray.isSupported() }.getOrDefault(false) }
+        val isLinuxOs = remember { LinuxStatusNotifierTray.isLinuxOs() }
+        val linuxTray = remember { if (isLinuxOs) LinuxStatusNotifierTray() else null }
+        var linuxTrayActive by remember { mutableStateOf(false) }
+        var linuxTrayChecked by remember { mutableStateOf(!isLinuxOs) }
+        val isWindowsOs = remember { WindowsNativeTray.isWindowsOs() }
+        val windowsTray = remember { if (isWindowsOs) WindowsNativeTray() else null }
+        var windowsTrayActive by remember { mutableStateOf(false) }
+        val isMacOs = remember { DesktopPlatform.isMacOs() }
+        val macTray = remember { if (isMacOs) MacOsStatusBarTray() else null }
+        var macTrayActive by remember { mutableStateOf(false) }
+        var macTrayChecked by remember { mutableStateOf(!isMacOs) }
+        val useAwtTray = !isWindowsOs && linuxTrayChecked && !linuxTrayActive && macTrayChecked && !macTrayActive && awtTraySupported
+        val isTrayActive = linuxTrayActive || windowsTrayActive || macTrayActive || useAwtTray
+        val trayState = rememberTrayState()
+        var isWindowFocused by remember { mutableStateOf(true) }
+        var isWindowVisible by remember { mutableStateOf(true) }
+        var awtWindowRef by remember { mutableStateOf<java.awt.Window?>(null) }
+        var storeRef by remember { mutableStateOf<AppStore?>(null) }
 
-    val notificationService = remember {
-        DesktopNotificationService(
-            trayStateProvider = {
-                if (linuxTrayChecked && !linuxTrayActive && awtTraySupported) {
-                    trayState
+        val notificationService = remember {
+            DesktopNotificationService(
+                trayStateProvider = {
+                    if (!isWindowsOs && !isMacOs && linuxTrayChecked && !linuxTrayActive && awtTraySupported) {
+                        trayState
+                    } else {
+                        null
+                    }
+                },
+                trayNotificationSender = if (isWindowsOs) {
+                    { roomId: Long, title: String, body: String, iconPath: String? ->
+                        windowsTray?.showNotification(title, body, roomId, iconPath)
+                    }
                 } else {
                     null
-                }
-            },
-            isWindowFocusedProvider = { isWindowVisible && isWindowFocused },
-        )
-    }
-    val store = remember {
-        AppStore(
-            prefs = prefs,
-            paths = paths,
-            notificationHook = notificationService,
-        ).also {
-            DesktopVoicePlaybackController.initSpeed(it.prefsState.voicePlaybackSpeed)
+                },
+                isWindowFocusedProvider = { isWindowVisible && isWindowFocused },
+                onPermissionChanged = { granted -> storeRef?.onNotificationPermissionChanged(granted) },
+                onMacBackgroundRoomNotification = { macTray?.requestAttention(critical = false) },
+            )
         }
-    }
+        val store = remember {
+            AppStore(
+                prefs = prefs,
+                paths = paths,
+                notificationHook = notificationService,
+            ).also {
+                storeRef = it
+                DesktopVoicePlaybackController.initSpeed(it.prefsState.voicePlaybackSpeed)
+                DesktopVideoEngine.setCustomFfmpegPath(it.prefsState.customFfmpegPath)
+            }
+        }
 
     val windowState = rememberWindowState(
         width = store.prefsState.windowWidthDp.dp,
@@ -296,12 +336,15 @@ fun main() = application {
     var forwardCardDialog by remember { mutableStateOf<ForwardCardInfo?>(null) }
     var forwardTargetsMessages by remember { mutableStateOf<List<Message>?>(null) }
     var profileTarget by remember { mutableStateOf<UserProfileTarget?>(null) }
+    var groupProfileRoomId by remember { mutableStateOf<Long?>(null) }
     var viewerState by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     var videoViewerTarget by remember { mutableStateOf<DesktopVideoViewerTarget?>(null) }
+    var showAboutDialog by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var isDraggingFilesOver by remember { mutableStateOf(false) }
 
     fun hasAnyModalOpen(): Boolean = showSettingsTab != null ||
+        showAboutDialog ||
         showContactsDialog ||
         showGlobalSearch ||
         showGroupManager ||
@@ -318,6 +361,7 @@ fun main() = application {
         forwardCardDialog != null ||
         forwardTargetsMessages != null ||
         profileTarget != null ||
+        groupProfileRoomId != null ||
         viewerState != null ||
         videoViewerTarget != null ||
         (store.showLoginDialog && store.sessionState is BridgeSessionState.NeedSetup)
@@ -338,6 +382,9 @@ fun main() = application {
         isWindowVisible = true
         isWindowFocused = true
         store.setAppInForeground(true)
+        if (isMacOs) {
+            MacOsNativeBridge.activateApp()
+        }
         awtWindowRef?.let { win ->
             if (win is Frame) {
                 win.extendedState = win.extendedState and Frame.ICONIFIED.inv()
@@ -406,12 +453,17 @@ fun main() = application {
         showStickerPanel = false
     }
 
+    val quitInvoked = remember { AtomicBoolean(false) }
+
     fun quitApplication() {
+        if (!quitInvoked.compareAndSet(false, true)) return
         store.setWindowSizeDp(
             windowState.size.width.value,
             windowState.size.height.value,
         )
-        linuxTray.close()
+        linuxTray?.close()
+        windowsTray?.close()
+        macTray?.close()
         notificationService.close()
         store.close()
         DesktopVoicePlaybackController.stop()
@@ -460,9 +512,10 @@ fun main() = application {
     )
 
     DisposableEffect(Unit) {
-        if (isLinuxOs) {
+        val tray = linuxTray
+        if (isLinuxOs && tray != null) {
             try {
-                linuxTrayActive = linuxTray.start(traySnapshot) { action ->
+                linuxTrayActive = tray.start(traySnapshot) { action ->
                     dispatchTrayAction(action)
                 }
             } finally {
@@ -471,13 +524,75 @@ fun main() = application {
         }
         onDispose {
             linuxTrayActive = false
-            linuxTray.close()
+            tray?.close()
         }
     }
 
     LaunchedEffect(linuxTrayActive, traySnapshot) {
         if (linuxTrayActive) {
-            linuxTray.update(traySnapshot)
+            linuxTray?.update(traySnapshot)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val tray = windowsTray
+        if (isWindowsOs && tray != null) {
+            windowsTrayActive = tray.start(traySnapshot) { action ->
+                dispatchTrayAction(action)
+            }
+        }
+        onDispose {
+            windowsTrayActive = false
+            tray?.close()
+        }
+    }
+
+    LaunchedEffect(windowsTrayActive, traySnapshot) {
+        if (windowsTrayActive) {
+            windowsTray?.update(traySnapshot)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val tray = macTray
+        if (isMacOs && tray != null) {
+            try {
+                macTrayActive = tray.start(traySnapshot) { action ->
+                    dispatchTrayAction(action)
+                }
+            } finally {
+                macTrayChecked = true
+            }
+        }
+        onDispose {
+            macTrayActive = false
+            tray?.close()
+        }
+    }
+
+    LaunchedEffect(macTrayActive, traySnapshot) {
+        if (macTrayActive) {
+            macTray?.update(traySnapshot)
+        }
+    }
+
+    LaunchedEffect(isMacOs, store.prefsState.notificationsEnabled) {
+        if (isMacOs && store.prefsState.notificationsEnabled) {
+            notificationService.requestPermissionIfSupported()
+        }
+    }
+
+    LaunchedEffect(isMacOs) {
+        if (isMacOs) {
+            MacOsAppLifecycle.registerDesktopHandlers(
+                onReopen = { showMainWindow() },
+                onQuit = { quitApplication() },
+                onPreferences = { showMainWindow(openSettings = true) },
+                onAbout = {
+                    showMainWindow()
+                    showAboutDialog = true
+                },
+            )
         }
     }
 
@@ -522,6 +637,40 @@ fun main() = application {
     }
 
     val isUndecorated = prefsState.titleBarMode != WindowTitleBarMode.NATIVE
+    val isMaximized = windowState.placement == WindowPlacement.Maximized
+    var isMacFullscreen by remember { mutableStateOf(false) }
+    val safeInsets = MacOsWindowIntegration.resolveTrafficLightSafeInsets(
+        isMacOs = isMacOs,
+        titleBarMode = prefsState.titleBarMode,
+        isFullscreen = isMacFullscreen,
+    )
+    val applyWindowRounding = (isWindowsOs || isMacOs) && isUndecorated && !isMaximized && !isMacFullscreen
+    val latestApplyRounding by rememberUpdatedState(applyWindowRounding)
+
+    fun restoreWindowBeforeDrag() {
+        windowState.placement = WindowPlacement.Floating
+    }
+
+    fun toggleWindowMaximize() {
+        if (isMacOs) {
+            awtWindowRef?.let { MacOsWindowIntegration.performZoom(it) }
+            return
+        }
+        windowState.placement = if (windowState.placement == WindowPlacement.Maximized) {
+            WindowPlacement.Floating
+        } else {
+            WindowPlacement.Maximized
+        }
+    }
+
+    fun switchAdjacentRoom(delta: Int) {
+        val list = if (showGroupAssistant) store.groupAssistantRooms() else store.filteredRooms()
+        if (list.isNotEmpty()) {
+            val idx = list.indexOfFirst { it.roomId == store.selectedRoomId }
+            val nextIdx = if (idx < 0) 0 else (idx + delta + list.size) % list.size
+            store.openRoom(list[nextIdx].roomId)
+        }
+    }
 
     key(isUndecorated) {
         Window(
@@ -533,8 +682,50 @@ fun main() = application {
             icon = iconPainter,
             onPreviewKeyEvent = { event ->
                 if (event.type != KeyEventType.KeyDown) return@Window false
-                val mod = event.isCtrlPressed || event.isMetaPressed
+                val mod = if (isMacOs) event.isMetaPressed else (event.isCtrlPressed || event.isMetaPressed)
                 when {
+                    MacOsKeyboardPolicy.isMacFullscreenShortcut(
+                        isMacOs = isMacOs,
+                        isMetaPressed = event.isMetaPressed,
+                        isCtrlPressed = event.isCtrlPressed,
+                        isShiftPressed = event.isShiftPressed,
+                        key = event.key,
+                    ) -> {
+                        awtWindowRef?.let { MacOsWindowIntegration.toggleFullscreen(it) }
+                        true
+                    }
+                    MacOsKeyboardPolicy.isMacCloseWindowShortcut(
+                        isMacOs = isMacOs,
+                        isMetaPressed = event.isMetaPressed,
+                        isCtrlPressed = event.isCtrlPressed,
+                        isAltPressed = event.isAltPressed,
+                        key = event.key,
+                    ) -> {
+                        handleCloseRequest()
+                        true
+                    }
+                    MacOsKeyboardPolicy.isMacMinimizeWindowShortcut(
+                        isMacOs = isMacOs,
+                        isMetaPressed = event.isMetaPressed,
+                        isCtrlPressed = event.isCtrlPressed,
+                        isAltPressed = event.isAltPressed,
+                        key = event.key,
+                    ) -> {
+                        awtWindowRef?.let { win ->
+                            if (win is Frame) win.extendedState = Frame.ICONIFIED
+                        }
+                        true
+                    }
+                    MacOsKeyboardPolicy.isMacHideAppShortcut(
+                        isMacOs = isMacOs,
+                        isMetaPressed = event.isMetaPressed,
+                        isCtrlPressed = event.isCtrlPressed,
+                        isAltPressed = event.isAltPressed,
+                        key = event.key,
+                    ) -> {
+                        MacOsNativeBridge.hideApp()
+                        true
+                    }
                     mod && (event.key == Key.Equals || event.key == Key.NumPadAdd) -> {
                         store.setUiScale(snapUiScale(effectiveUiScale + 0.10f))
                         true
@@ -579,19 +770,14 @@ fun main() = application {
                         }
                     }
                     (event.isAltPressed && (event.key == Key.DirectionUp || event.key == Key.DirectionDown)) ||
-                        (mod && event.key == Key.Tab) -> {
-                        val list = if (showGroupAssistant) store.groupAssistantRooms() else store.filteredRooms()
-                        if (list.isNotEmpty()) {
-                            val idx = list.indexOfFirst { it.roomId == store.selectedRoomId }
-                            val delta = when {
-                                event.isAltPressed && event.key == Key.DirectionUp -> -1
-                                event.isAltPressed && event.key == Key.DirectionDown -> 1
-                                event.isShiftPressed -> -1
-                                else -> 1
-                            }
-                            val nextIdx = if (idx < 0) 0 else (idx + delta + list.size) % list.size
-                            store.openRoom(list[nextIdx].roomId)
+                        (MacOsKeyboardPolicy.shouldSwitchRoomWithTab(isMacOs, event.isCtrlPressed, event.isMetaPressed) && event.key == Key.Tab) -> {
+                        val delta = when {
+                            event.isAltPressed && event.key == Key.DirectionUp -> -1
+                            event.isAltPressed && event.key == Key.DirectionDown -> 1
+                            event.isShiftPressed -> -1
+                            else -> 1
                         }
+                        switchAdjacentRoom(delta)
                         true
                     }
                     event.key == Key.Escape -> {
@@ -609,6 +795,32 @@ fun main() = application {
                 }
             },
         ) {
+            if (isMacOs) {
+                MacOsApplicationMenuBar(
+                    hasSelectedRoom = store.selectedRoomId != null,
+                    isRightPanelExpanded = prefsState.rightSidePanelExpanded,
+                    onGlobalSearch = { showGlobalSearch = true },
+                    onToggleSessionSearch = {
+                        if (store.selectedRoomId != null) {
+                            showSessionSearch = !showSessionSearch
+                        }
+                    },
+                    onMarkAllRead = { store.markNotifiedRoomsRead() },
+                    onZoomIn = { store.setUiScale(snapUiScale(effectiveUiScale + 0.10f)) },
+                    onZoomOut = { store.setUiScale(snapUiScale(effectiveUiScale - 0.10f)) },
+                    onZoomReset = {
+                        store.setFollowSystemUiScale(true)
+                        scaleDetectSeq += 1
+                    },
+                    onToggleRightPanel = { store.toggleRightSidePanel() },
+                    onToggleFullscreen = { MacOsWindowIntegration.toggleFullscreen(window) },
+                    onPreviousRoom = { switchAdjacentRoom(-1) },
+                    onNextRoom = { switchAdjacentRoom(1) },
+                    onMinimizeWindow = { window.extendedState = Frame.ICONIFIED },
+                    onZoomWindow = { MacOsWindowIntegration.performZoom(window) },
+                    onCloseWindow = { handleCloseRequest() },
+                )
+            }
             val currentBaseDensity = LocalDensity.current.density
             LaunchedEffect(currentBaseDensity) {
                 windowBaseDensity = currentBaseDensity
@@ -640,7 +852,13 @@ fun main() = application {
 
                 val componentListener = object : ComponentAdapter() {
                     override fun componentMoved(e: ComponentEvent?) = syncMonitorHint()
-                    override fun componentResized(e: ComponentEvent?) = syncMonitorHint()
+                    override fun componentResized(e: ComponentEvent?) {
+                        syncMonitorHint()
+                        WindowsWindowIntegration.applyWindowCornerRegion(
+                            window = window,
+                            roundedCorners = latestApplyRounding,
+                        )
+                    }
                 }
                 window.addComponentListener(componentListener)
 
@@ -781,12 +999,29 @@ fun main() = application {
                 liquidGlassEnabled = prefsState.liquidGlassEnabled,
                 uiScale = effectiveUiScale,
                 chatFontSizeSp = prefsState.chatFontSizeSp,
+                showMessageSeconds = prefsState.showMessageSeconds,
+                chatTextDisplayOptions = prefsState.chatTextDisplayOptions,
                 wallpaper = activeWallpaper,
                 colorRoles = prefsState.colorRoles,
                 glassSettings = prefsState.glassSettings,
             ) {
                 val rootBackdrop = rememberLayerBackdrop()
                 val liuli = LocalLiuliPalette.current
+
+                LaunchedEffect(window, liuli.isDark, applyWindowRounding, prefsState.titleBarMode, prefsState.themeMode) {
+                    WindowsWindowIntegration.applyWindowAppearance(
+                        window = window,
+                        isDark = liuli.isDark,
+                        roundedCorners = applyWindowRounding,
+                    )
+                    MacOsWindowIntegration.applyWindowAppearance(
+                        window = window,
+                        titleBarMode = prefsState.titleBarMode,
+                        themeMode = prefsState.themeMode,
+                        isDark = liuli.isDark,
+                        onFullscreenChanged = { isMacFullscreen = it },
+                    )
+                }
 
                 var roomsWidthDp by remember { mutableStateOf(prefsState.roomsPaneWidthDp) }
                 var rightWidthDp by remember { mutableStateOf(prefsState.rightSidePanelWidthDp) }
@@ -811,9 +1046,19 @@ fun main() = application {
                     LocalDesktopImageLoader provides imageLoader,
                     LocalLoadOriginalImagesByDefault provides prefsState.loadOriginalImagesByDefault,
                 ) {
+                    val windowShape = if (applyWindowRounding) RoundedCornerShape(14.dp) else RectangleShape
+                    val windowOutlineColor = if (liuli.isDark) {
+                        Color.White.copy(alpha = 0.14f)
+                    } else {
+                        Color.Black.copy(alpha = 0.10f)
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .clip(windowShape)
+                            .let { base ->
+                                if (applyWindowRounding) base.border(1.dp, windowOutlineColor, windowShape) else base
+                            }
                             // 表情面板展开时，点击面板以外的区域收起面板
                             .pointerInput(Unit) {
                                 awaitPointerEventScope {
@@ -859,7 +1104,12 @@ fun main() = application {
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(8.dp),
+                                .padding(
+                                    start = 8.dp,
+                                    end = 8.dp,
+                                    bottom = 8.dp,
+                                    top = safeInsets.topRowPaddingDp.dp,
+                                ),
                         ) {
                             if (prefsState.leftNavMode == LeftNavMode.PINNED) {
                                 LeftNavPinnedIsland(
@@ -882,6 +1132,9 @@ fun main() = application {
                                 onOpenSelfProfile = openSelfProfile,
                                 onOpenBridgeConfig = { showSettingsTab = 0 },
                                 onOpenGroupManager = { showGroupManager = true },
+                                isUndecorated = isUndecorated || safeInsets.isFusedTitleBar,
+                                onToggleWindowMaximize = ::toggleWindowMaximize,
+                                onRestoreBeforeDrag = ::restoreWindowBeforeDrag,
                                 modifier = Modifier.width(roomsWidthDp.dp),
                             )
 
@@ -915,13 +1168,9 @@ fun main() = application {
                                 canAutoFocusComposer = canAutoFocusComposer,
                                 isRightPanelExpanded = prefsState.rightSidePanelExpanded,
                                 onToggleRightPanel = { store.toggleRightSidePanel() },
-                                onToggleWindowMaximize = {
-                                    windowState.placement = if (windowState.placement == WindowPlacement.Maximized) {
-                                        WindowPlacement.Floating
-                                    } else {
-                                        WindowPlacement.Maximized
-                                    }
-                                },
+                                onToggleWindowMaximize = ::toggleWindowMaximize,
+                                onRestoreBeforeDrag = ::restoreWindowBeforeDrag,
+                                onOpenGroupProfile = { gid -> groupProfileRoomId = gid },
                                 onOpenGroupManagement = { gid -> groupManagementRoomId = gid },
                                 onManageGroupMember = { gid, member -> managingGroupMember = gid to member },
                                 onCustomMuteGroupMember = { gid, member -> customMuteGroupMember = gid to member },
@@ -969,6 +1218,7 @@ fun main() = application {
                                 RightSidePanel(
                                     store = store,
                                     room = selectedRoom,
+                                    onOpenGroupProfile = { gid -> groupProfileRoomId = gid },
                                     onOpenGroupManagement = { gid -> groupManagementRoomId = gid },
                                     onManageGroupMember = { gid, member -> managingGroupMember = gid to member },
                                     onCustomMuteMember = { gid, member -> customMuteGroupMember = gid to member },
@@ -986,6 +1236,9 @@ fun main() = application {
                                         mentionSeq += 1
                                         externalMentionRequest = mentionSeq.toLong() to member
                                     },
+                                    isUndecorated = isUndecorated || safeInsets.isFusedTitleBar,
+                                    onToggleWindowMaximize = ::toggleWindowMaximize,
+                                    onRestoreBeforeDrag = ::restoreWindowBeforeDrag,
                                     modifier = Modifier.width(rightWidthDp.dp),
                                 )
                             }
@@ -1003,20 +1256,35 @@ fun main() = application {
                             onFilterSelected = { showGroupAssistant = false },
                         )
 
-                        // 无边框右上角窗口控制胶囊（悬浮唤出 / 常驻）
-                        WindowControlsOverlay(
-                            mode = prefsState.titleBarMode,
-                            isMaximized = windowState.placement == WindowPlacement.Maximized,
-                            onMinimize = { window.extendedState = Frame.ICONIFIED },
-                            onToggleMaximize = {
-                                windowState.placement = if (windowState.placement == WindowPlacement.Maximized) {
-                                    WindowPlacement.Floating
-                                } else {
-                                    WindowPlacement.Maximized
-                                }
-                            },
-                            onClose = { handleCloseRequest() },
-                        )
+                        // 无边框模式 / macOS 融合标题栏顶部外边距条支持拖动与双击缩放
+                        if (isUndecorated || safeInsets.trafficLightDragStripDp > 0) {
+                            val stripHeightDp = if (safeInsets.trafficLightDragStripDp > 0) {
+                                safeInsets.trafficLightDragStripDp
+                            } else {
+                                8
+                            }
+                            HikariaWindowDragArea(
+                                enabled = true,
+                                onDoubleClick = ::toggleWindowMaximize,
+                                onRestoreBeforeDrag = ::restoreWindowBeforeDrag,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .padding(start = if (safeInsets.trafficLightDragStripDp > 0) 76.dp else 0.dp)
+                                    .height(stripHeightDp.dp),
+                            )
+                        }
+
+                        // 无边框右上角窗口控制胶囊（悬浮唤出 / 常驻；macOS 融合模式由原生红绿灯负责）
+                        if (!safeInsets.isFusedTitleBar) {
+                            WindowControlsOverlay(
+                                mode = prefsState.titleBarMode,
+                                isMaximized = isMaximized,
+                                onMinimize = { window.extendedState = Frame.ICONIFIED },
+                                onToggleMaximize = ::toggleWindowMaximize,
+                                onClose = { handleCloseRequest() },
+                            )
+                        }
 
                         // 拖拽文件悬浮提示
                         AnimatedVisibility(
@@ -1293,6 +1561,25 @@ fun main() = application {
                             )
                         }
 
+                        val activeGroupProfileRoomId = groupProfileRoomId
+                        if (activeGroupProfileRoomId != null) {
+                            val groupRoom = store.rooms.firstOrNull { it.roomId == activeGroupProfileRoomId }
+                            GroupProfileDialog(
+                                roomId = activeGroupProfileRoomId,
+                                nameHint = groupRoom?.roomName.orEmpty(),
+                                store = store,
+                                onOpenGroupChat = { gid -> store.openRoom(gid) },
+                                onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                onOpenGroupManagement = { gid -> groupManagementRoomId = gid },
+                                onOpenGroupAnnouncements = { gid -> groupAnnouncementsRoomId = gid },
+                                onOpenGroupEssence = { gid -> groupEssenceRoomId = gid },
+                                onOpenGroupAlbum = { gid -> groupAlbumRoomId = gid },
+                                onOpenGroupFiles = { gid -> groupFilesRoomId = gid },
+                                onOpenImageViewer = { urls, idx -> viewerState = urls to idx },
+                                onDismiss = { groupProfileRoomId = null },
+                            )
+                        }
+
                         val imgViewer = viewerState
                         if (imgViewer != null) {
                             ImageViewerDialog(
@@ -1314,9 +1601,38 @@ fun main() = application {
                                 onDismiss = { videoViewerTarget = null },
                             )
                         }
+
+                        if (showAboutDialog) {
+                            DesktopModalDialog(
+                                title = "关于 Hikaria 琉光",
+                                subtitle = "Version 0.1.0",
+                                onDismiss = { showAboutDialog = false },
+                                width = 420.dp,
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(
+                                        text = "Hikaria 琉光 是一款基于 Kotlin 与 Compose Multiplatform 构建的跨平台第三方即时通讯桌面客户端。",
+                                        fontSize = 13.sp,
+                                        color = liuli.onGlass,
+                                    )
+                                    Text(
+                                        text = "许可证：GNU General Public License v3.0 or later (GPL-3.0-or-later)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = liuli.onGlassSecondary,
+                                    )
+                                    Text(
+                                        text = "项目主页：https://github.com/7yunluo/Hikaria-desktop",
+                                        fontSize = 12.sp,
+                                        color = liuli.brand,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
     }
 }

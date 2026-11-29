@@ -66,7 +66,7 @@ import top.yukonga.miuix.kmp.icon.extended.Close
 import kotlin.math.roundToInt
 
 @Composable
-fun TelegramWaveformSeekBar(
+fun VoiceWaveformSeekBar(
     waveform: List<Int>,
     progress: Float,
     playedColor: Color,
@@ -204,7 +204,7 @@ fun TelegramWaveformSeekBar(
 }
 
 @Composable
-fun TelegramVoiceMessageContent(
+fun VoiceMessageContent(
     message: Message,
     file: MessageFile,
     waveform: List<Int>,
@@ -317,7 +317,7 @@ fun TelegramVoiceMessageContent(
         Column(
             modifier = Modifier.width(waveformWidthDp),
         ) {
-            TelegramWaveformSeekBar(
+            VoiceWaveformSeekBar(
                 waveform = effectiveWaveform,
                 progress = displayedProgress,
                 playedColor = playedColor,

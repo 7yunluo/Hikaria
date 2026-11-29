@@ -20,9 +20,9 @@ import androidx.compose.ui.unit.dp
 import im.yunluo7.hikaria.model.Message
 import kotlin.math.min
 
-const val TELEGRAM_BUBBLE_RADIUS_DP = 17f
-const val TELEGRAM_BUBBLE_NEAR_RADIUS_DP = 6f
-const val TELEGRAM_BUBBLE_TAIL_WIDTH_DP = 6f
+const val CHAT_BUBBLE_RADIUS_DP = 17f
+const val CHAT_BUBBLE_NEAR_RADIUS_DP = 6f
+const val CHAT_BUBBLE_TAIL_WIDTH_DP = 6f
 
 @Immutable
 data class MessageBubbleGrouping(
@@ -60,14 +60,14 @@ fun computeMessageGrouping(
 }
 
 @Immutable
-class TelegramBubbleShape(
+class ChatBubbleShape(
     val isSelf: Boolean,
     val isTopNear: Boolean,
     val isBottomNear: Boolean,
     val hasTail: Boolean = !isBottomNear,
-    val cornerRadius: Dp = TELEGRAM_BUBBLE_RADIUS_DP.dp,
-    val nearCornerRadius: Dp = TELEGRAM_BUBBLE_NEAR_RADIUS_DP.dp,
-    val tailWidth: Dp = TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp,
+    val cornerRadius: Dp = CHAT_BUBBLE_RADIUS_DP.dp,
+    val nearCornerRadius: Dp = CHAT_BUBBLE_NEAR_RADIUS_DP.dp,
+    val tailWidth: Dp = CHAT_BUBBLE_TAIL_WIDTH_DP.dp,
 ) : Shape {
 
     override fun createOutline(
@@ -207,7 +207,7 @@ class TelegramBubbleShape(
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is TelegramBubbleShape) return false
+        if (other !is ChatBubbleShape) return false
         return isSelf == other.isSelf &&
             isTopNear == other.isTopNear &&
             isBottomNear == other.isBottomNear &&
@@ -229,14 +229,14 @@ class TelegramBubbleShape(
     }
 }
 
-fun telegramPhotoShape(
+fun chatPhotoShape(
     isSelf: Boolean,
     isTopNear: Boolean,
     isBottomNear: Boolean,
 ): RoundedCornerShape {
     val far = 16.dp
-    val nearTop = if (isTopNear) TELEGRAM_BUBBLE_NEAR_RADIUS_DP.dp else far
-    val nearBottom = if (isBottomNear) TELEGRAM_BUBBLE_NEAR_RADIUS_DP.dp else far
+    val nearTop = if (isTopNear) CHAT_BUBBLE_NEAR_RADIUS_DP.dp else far
+    val nearBottom = if (isBottomNear) CHAT_BUBBLE_NEAR_RADIUS_DP.dp else far
     return if (isSelf) {
         RoundedCornerShape(topStart = far, topEnd = nearTop, bottomStart = far, bottomEnd = nearBottom)
     } else {
@@ -244,7 +244,7 @@ fun telegramPhotoShape(
     }
 }
 
-private val TelegramSenderColorsLight = listOf(
+private val ChatSenderColorsLight = listOf(
     Color(0xFFCC2929),
     Color(0xFFD96B16),
     Color(0xFF7B47D6),
@@ -254,7 +254,7 @@ private val TelegramSenderColorsLight = listOf(
     Color(0xFFC7387E),
 )
 
-private val TelegramSenderColorsDark = listOf(
+private val ChatSenderColorsDark = listOf(
     Color(0xFFFF8A80),
     Color(0xFFFFB74D),
     Color(0xFFC5A3FF),
@@ -264,10 +264,10 @@ private val TelegramSenderColorsDark = listOf(
     Color(0xFFF48FB1),
 )
 
-fun telegramSenderColorIndex(senderId: Long): Int =
+fun chatSenderColorIndex(senderId: Long): Int =
     ((senderId xor (senderId ushr 32)).toInt() and 0x7FFFFFFF) % 7
 
-fun telegramSenderNameColor(senderId: Long, isDark: Boolean): Color {
-    val index = telegramSenderColorIndex(senderId)
-    return if (isDark) TelegramSenderColorsDark[index] else TelegramSenderColorsLight[index]
+fun chatSenderNameColor(senderId: Long, isDark: Boolean): Color {
+    val index = chatSenderColorIndex(senderId)
+    return if (isDark) ChatSenderColorsDark[index] else ChatSenderColorsLight[index]
 }

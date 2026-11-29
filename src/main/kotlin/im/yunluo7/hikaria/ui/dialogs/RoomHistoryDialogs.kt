@@ -53,11 +53,14 @@ import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -381,7 +384,11 @@ fun DesktopSenderMessagesDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(messages, key = { it.id }) { msg ->
-                    val preview = MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown)
+                    val textOptions = LocalChatTextDisplayOptions.current
+                    val preview = MessageTextPostProcessor.processPlainPreviewText(
+                        MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown),
+                        textOptions,
+                    )
                         .trim()
                         .ifBlank {
                             when {
@@ -403,19 +410,21 @@ fun DesktopSenderMessagesDialog(
                             }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {
+                        val showSeconds = LocalShowMessageSeconds.current
+                        val formattedTime = MessageFormatter.formatMessageTimestamp(msg, showSeconds)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = msg.date.ifBlank { msg.timestamp },
+                                text = msg.date.ifBlank { formattedTime },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = liuli.brand,
                             )
                             Text(
-                                text = msg.timestamp,
+                                text = formattedTime,
                                 fontSize = 11.sp,
                                 color = liuli.onGlassSecondary,
                             )

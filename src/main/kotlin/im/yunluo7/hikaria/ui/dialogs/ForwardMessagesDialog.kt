@@ -43,7 +43,7 @@ import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.StandaloneFaceContent
 import im.yunluo7.hikaria.ui.chat.DesktopMessageMenuAnchor
 import im.yunluo7.hikaria.ui.chat.DesktopMessageRow
-import im.yunluo7.hikaria.ui.chat.DesktopTelegramMessageMenu
+import im.yunluo7.hikaria.ui.chat.DesktopMessageContextMenu
 import im.yunluo7.hikaria.ui.chat.DesktopVideoViewerTarget
 import im.yunluo7.hikaria.ui.chat.MessageDayLabelFormatter
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
@@ -214,7 +214,7 @@ fun ForwardMessagesDialog(
             }
         } else null,
         overlay = {
-            DesktopTelegramMessageMenu(
+            DesktopMessageContextMenu(
                 anchor = menuAnchor,
                 isGroup = true,
                 antiRecallEnabled = store.prefsState.antiRecallEnabled,
@@ -292,7 +292,7 @@ fun ForwardMessagesDialog(
                 },
                 onSaveImage = { msg ->
                     menuAnchor = null
-                    val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopTelegramMessageMenu
+                    val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopMessageContextMenu
                     scope.launch {
                         val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
                         val file = mediaCache?.downloadAndCache(
@@ -322,19 +322,19 @@ fun ForwardMessagesDialog(
                 },
                 onSaveToLocalStickers = { msg ->
                     menuAnchor = null
-                    val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopTelegramMessageMenu
+                    val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopMessageContextMenu
                     val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
                     val cached = mediaCache?.getCachedFile(key, touchAccess = false)
                     pendingSaveStickerTarget = Triple(firstImg.url, firstImg.name, cached)
                 },
                 onPlayVideoInternal = { msg ->
                     menuAnchor = null
-                    val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopTelegramMessageMenu
+                    val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
                     onOpenVideoViewer(DesktopVideoViewerTarget(msg.roomId, msg.id, firstVid))
                 },
                 onPlayVideoExternal = { msg ->
                     menuAnchor = null
-                    val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopTelegramMessageMenu
+                    val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
                     scope.launch {
                         store.resolveAndCacheVideoFile(msg.roomId, msg.id, firstVid)
                             .onSuccess { localFile ->
@@ -349,7 +349,7 @@ fun ForwardMessagesDialog(
                 },
                 onSaveVideo = { msg ->
                     menuAnchor = null
-                    val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopTelegramMessageMenu
+                    val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
                     scope.launch {
                         store.resolveAndCacheVideoFile(msg.roomId, msg.id, firstVid)
                             .onSuccess { localFile ->
@@ -373,7 +373,7 @@ fun ForwardMessagesDialog(
                 },
                 onRevealVideoInFolder = { msg ->
                     menuAnchor = null
-                    val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopTelegramMessageMenu
+                    val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
                     val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstVid)
                     val cached = mediaCache?.getCachedOriginalFile(key, firstVid.url, touchAccess = false)
                     if (cached != null && cached.exists()) {

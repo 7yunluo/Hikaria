@@ -33,13 +33,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.WindowScope
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.NotificationMode
@@ -70,11 +76,12 @@ import top.yukonga.miuix.kmp.icon.extended.Reply
 import top.yukonga.miuix.kmp.icon.extended.Tune
 import kotlin.math.abs
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
-fun RightSidePanel(
+fun WindowScope.RightSidePanel(
     store: AppStore,
     room: Room,
+    onOpenGroupProfile: (Long) -> Unit = {},
     onOpenGroupManagement: (Long) -> Unit = {},
     onManageGroupMember: (Long, GroupMember) -> Unit = { _, _ -> },
     onCustomMuteMember: (Long, GroupMember) -> Unit = { _, _ -> },
@@ -89,6 +96,9 @@ fun RightSidePanel(
     onOpenUserProfile: (UserProfileTarget) -> Unit,
     onOpenImageViewer: (urls: List<String>, initialIndex: Int) -> Unit = { _, _ -> },
     onMentionMember: (GroupMember) -> Unit,
+    isUndecorated: Boolean = false,
+    onToggleWindowMaximize: () -> Unit = {},
+    onRestoreBeforeDrag: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -156,16 +166,22 @@ fun RightSidePanel(
                 .fillMaxSize()
                 .padding(horizontal = 12.dp, vertical = 12.dp),
         ) {
-            // 顶部摘要卡片
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(liuli.surfaceCard)
-                    .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
-                    .padding(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            // 顶部摘要卡片（顶部空白区支持拖动窗口）
+            HikariaWindowDragArea(
+                enabled = isUndecorated,
+                onDoubleClick = onToggleWindowMaximize,
+                onRestoreBeforeDrag = onRestoreBeforeDrag,
+                modifier = Modifier.fillMaxWidth(),
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(liuli.surfaceCard)
+                        .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                 ChatAvatar(
                     id = room.roomId,
                     name = room.roomName,
@@ -180,22 +196,44 @@ fun RightSidePanel(
                                 ),
                             )
                         } else {
-                            val avatarUrl = buildQqAvatarUrl(room.roomId, original = true)
-                            if (avatarUrl.isNotBlank()) {
-                                onOpenImageViewer(listOf(avatarUrl), 0)
-                            }
+                            onOpenGroupProfile(room.roomId)
                         }
                     },
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = room.roomName,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = liuli.onGlass,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                var summaryNameHovered by remember { mutableStateOf(false) }
+                HikariaWindowDragArea(
+                    enabled = isUndecorated,
+                    onClick = {
+                        if (!room.isGroup) {
+                            onOpenUserProfile(
+                                UserProfileTarget(
+                                    userId = room.roomId,
+                                    nameHint = room.roomName,
+                                ),
+                            )
+                        } else {
+                            onOpenGroupProfile(room.roomId)
+                        }
+                    },
+                    onRestoreBeforeDrag = onRestoreBeforeDrag,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (summaryNameHovered) liuli.onGlass.copy(alpha = 0.08f) else Color.Transparent)
+                        .onPointerEvent(PointerEventType.Enter) { summaryNameHovered = true }
+                        .onPointerEvent(PointerEventType.Exit) { summaryNameHovered = false }
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = room.roomName,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = liuli.onGlass,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = if (room.isGroup) "群号 $rawUin · 点击复制" else "QQ $rawUin · 点击复制",
@@ -209,6 +247,7 @@ fun RightSidePanel(
                         }
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))

@@ -79,7 +79,7 @@ import im.yunluo7.hikaria.platform.DesktopVideoPosterManager
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
-import im.yunluo7.hikaria.ui.media.TelegramMediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -373,7 +373,7 @@ fun VideoViewerDialog(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            TelegramMediaLoadingSpinner(
+                            MediaLoadingSpinner(
                                 progress = downloadProgress,
                                 size = 54.dp,
                             )
@@ -475,7 +475,7 @@ fun VideoViewerDialog(
                         }
                     }
                     activeSession != null && activeSession.isBuffering -> {
-                        TelegramMediaLoadingSpinner(size = 50.dp)
+                        MediaLoadingSpinner(size = 50.dp)
                     }
                     activeSession != null && !activeSession.isPlaying -> {
                         Box(

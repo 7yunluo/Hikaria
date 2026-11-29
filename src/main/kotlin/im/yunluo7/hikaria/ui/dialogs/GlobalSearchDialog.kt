@@ -43,9 +43,11 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.SearchTimeRange
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -215,9 +217,12 @@ fun GlobalSearchDialog(
                     val resolvedRoomName = msg.roomName?.takeIf { it.isNotBlank() }
                         ?: store.rooms.firstOrNull { it.roomId == msg.roomId }?.roomName
                         ?: msg.roomId.toString()
-                    val previewText = remember(msg.content, msg.code, msg.isMarkdown) {
-                        MessageFormatter.toPlainPreviewText(msg.content, msg.code, msg.isMarkdown)
-                            .ifBlank { msg.content }
+                    val textOptions = LocalChatTextDisplayOptions.current
+                    val previewText = remember(msg.content, msg.code, msg.isMarkdown, textOptions) {
+                        MessageTextPostProcessor.processPlainPreviewText(
+                            MessageFormatter.toPlainPreviewText(msg.content, msg.code, msg.isMarkdown),
+                            textOptions,
+                        ).ifBlank { MessageTextPostProcessor.processPlainPreviewText(msg.content, textOptions) }
                     }
                     val dateLabel = remember(msg.time) {
                         if (msg.time > 0L) SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(msg.time))

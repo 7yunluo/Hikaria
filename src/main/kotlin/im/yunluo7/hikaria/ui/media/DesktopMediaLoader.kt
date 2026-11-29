@@ -832,7 +832,7 @@ fun CachedMediaImage(
                 if (placeholder != null) {
                     placeholder()
                 } else if (showLoadingSpinner) {
-                    TelegramMediaLoadingSpinner(size = spinnerSize)
+                    MediaLoadingSpinner(size = spinnerSize)
                 }
             }
         }
@@ -854,7 +854,7 @@ fun CachedMediaImage(
             if (placeholder != null) {
                 placeholder()
             } else if (showLoadingSpinner) {
-                TelegramMediaLoadingSpinner(
+                MediaLoadingSpinner(
                     progress = downloadProgress,
                     size = spinnerSize,
                 )

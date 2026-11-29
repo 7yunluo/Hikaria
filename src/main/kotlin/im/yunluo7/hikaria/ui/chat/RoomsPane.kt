@@ -50,7 +50,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.WindowScope
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.RoomListEntry
 import im.yunluo7.hikaria.data.buildRoomListEntries
@@ -69,12 +72,15 @@ import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
@@ -100,10 +106,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val TelegramEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+private val PanelEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
 @Composable
-fun RoomsPane(
+fun WindowScope.RoomsPane(
     store: AppStore,
     showGroupAssistant: Boolean,
     onOpenGroupAssistant: () -> Unit,
@@ -111,6 +117,9 @@ fun RoomsPane(
     onOpenSelfProfile: () -> Unit,
     onOpenBridgeConfig: () -> Unit,
     onOpenGroupManager: () -> Unit,
+    isUndecorated: Boolean = false,
+    onToggleWindowMaximize: () -> Unit = {},
+    onRestoreBeforeDrag: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -182,7 +191,7 @@ fun RoomsPane(
         targetValue = if (showGroupAssistant) 1f else 0f,
         animationSpec = tween(
             durationMillis = if (showGroupAssistant) 220 else 200,
-            easing = TelegramEaseOutQuint,
+            easing = PanelEaseOutQuint,
         ),
         label = "desktop_group_assistant_transition",
     )
@@ -210,14 +219,20 @@ fun RoomsPane(
                         .fillMaxSize()
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                 ) {
-            // 顶部工具条（无叠玻璃，纯透明容器）
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // 顶部工具条（无叠玻璃，纯透明容器，空白区支持拖动窗口）
+            HikariaWindowDragArea(
+                enabled = isUndecorated,
+                onDoubleClick = onToggleWindowMaximize,
+                onRestoreBeforeDrag = onRestoreBeforeDrag,
+                modifier = Modifier.fillMaxWidth(),
             ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart,
@@ -225,6 +240,8 @@ fun RoomsPane(
                     ConnectionBadgeButton(
                         session = store.sessionState,
                         selfAccount = store.selfAccount,
+                        isUndecorated = isUndecorated,
+                        onRestoreBeforeDrag = onRestoreBeforeDrag,
                         onClick = {
                             when (store.sessionState) {
                                 is BridgeSessionState.NeedSetup -> store.openLoginDialog()
@@ -247,6 +264,7 @@ fun RoomsPane(
                     contentDescription = "同步消息",
                     onClick = { store.syncRoomsAndHistory() },
                 )
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -430,9 +448,11 @@ fun RoomsPane(
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun ConnectionBadgeButton(
+private fun WindowScope.ConnectionBadgeButton(
     session: BridgeSessionState,
     selfAccount: OnlineAccountInfo?,
+    isUndecorated: Boolean = false,
+    onRestoreBeforeDrag: () -> Unit = {},
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -458,54 +478,58 @@ private fun ConnectionBadgeButton(
     val badgeShape = if (avatarAccount != null) CircleShape else RoundedCornerShape(10.dp)
     val badgeBg = if (hovered) liuli.brand.copy(alpha = 0.12f) else liuli.onGlass.copy(alpha = 0.06f)
 
-    Row(
+    HikariaWindowDragArea(
+        enabled = isUndecorated,
+        onClick = onClick,
+        onRestoreBeforeDrag = onRestoreBeforeDrag,
         modifier = Modifier
             .clip(badgeShape)
             .background(badgeBg)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
-            .clickable(onClick = onClick)
-            .then(
-                if (avatarAccount != null) {
-                    Modifier.padding(start = 4.dp, end = 10.dp, top = 3.dp, bottom = 3.dp)
-                } else {
-                    Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                },
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .pointerHoverIcon(PointerIcon.Hand),
     ) {
-        if (avatarAccount != null) {
-            Box(contentAlignment = Alignment.BottomEnd) {
-                ChatAvatar(
-                    id = avatarAccount.uin,
-                    name = avatarAccount.nick.ifBlank { avatarAccount.uin.toString() },
-                    isGroup = false,
-                    size = 24.dp,
-                )
+        Row(
+            modifier = if (avatarAccount != null) {
+                Modifier.padding(start = 4.dp, end = 10.dp, top = 3.dp, bottom = 3.dp)
+            } else {
+                Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (avatarAccount != null) {
+                Box(contentAlignment = Alignment.BottomEnd) {
+                    ChatAvatar(
+                        id = avatarAccount.uin,
+                        name = avatarAccount.nick.ifBlank { avatarAccount.uin.toString() },
+                        isGroup = false,
+                        size = 24.dp,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                }
+            } else {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
+                        .size(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
                         .background(dotColor),
                 )
             }
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(dotColor),
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = liuli.onGlass,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = liuli.onGlass,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -745,14 +769,14 @@ private fun RoomItemRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (room.mention == MentionType.ME) {
+                if (room.effectiveMention == MentionType.ME) {
                     Text(
                         text = "[有人@我]",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = liuli.mentionAtMeFg,
                     )
-                } else if (room.mention == MentionType.ALL) {
+                } else if (room.effectiveMention == MentionType.ALL) {
                     Text(
                         text = "[@全体]",
                         fontSize = 11.sp,
@@ -760,11 +784,17 @@ private fun RoomItemRow(
                         color = if (selected) liuli.onSelectedContainer else liuli.brand,
                     )
                 }
+                val textOptions = LocalChatTextDisplayOptions.current
                 val previewText = buildString {
                     if (room.isGroup && room.lastMessage.username.isNotBlank()) {
                         append("${MessageFormatter.localizeLastMessageUsername(room.lastMessage.username)}: ")
                     }
-                    append(MessageFormatter.localizePreviewPlaceholders(room.lastMessage.content))
+                    append(
+                        MessageTextPostProcessor.processPlainPreviewText(
+                            MessageFormatter.localizePreviewPlaceholders(room.lastMessage.content),
+                            textOptions,
+                        ),
+                    )
                 }
                 Text(
                     text = previewText.ifBlank { " " },
@@ -789,12 +819,12 @@ private fun RoomItemRow(
                 Spacer(modifier = Modifier.height(4.dp))
                 val badgeBg = when {
                     isMuted -> liuli.onGlassTertiary.copy(alpha = 0.72f)
-                    room.mention == MentionType.ME -> chatColors.mentionAccent
+                    room.effectiveMention == MentionType.ME -> chatColors.mentionAccent
                     else -> liuli.brand
                 }
                 val badgeFg = when {
                     isMuted -> Color.White
-                    room.mention == MentionType.ME -> Color.White
+                    room.effectiveMention == MentionType.ME -> Color.White
                     else -> liuli.onBrand
                 }
                 Box(
@@ -973,7 +1003,8 @@ private fun GroupAssistantEntryRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(2.dp))
-            val summary = remember(entry.rooms.size, hasMentionMe, hasMentionAll, latest, liuli, chatColors) {
+            val textOptions = LocalChatTextDisplayOptions.current
+            val summary = remember(entry.rooms.size, hasMentionMe, hasMentionAll, latest, liuli, chatColors, textOptions) {
                 buildAnnotatedString {
                     when {
                         hasMentionMe -> withStyle(
@@ -989,7 +1020,12 @@ private fun GroupAssistantEntryRow(
                     }
                     if (latest != null) {
                         append("${latest.roomName}: ")
-                        append(MessageFormatter.toPlainPreviewText(latest.lastMessage.content))
+                        append(
+                            MessageTextPostProcessor.processPlainPreviewText(
+                                MessageFormatter.toPlainPreviewText(latest.lastMessage.content),
+                                textOptions,
+                            ),
+                        )
                     } else {
                         append("共 ${entry.rooms.size} 个折叠群聊")
                     }

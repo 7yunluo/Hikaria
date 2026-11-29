@@ -76,6 +76,7 @@ import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.QqReactionCatalog
 import im.yunluo7.hikaria.protocol.ReactionChoice
@@ -88,6 +89,7 @@ import im.yunluo7.hikaria.ui.components.DesktopContextMenuDivider
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuRow
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -282,7 +284,7 @@ internal fun canShowDesktopMessageReactions(
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun DesktopTelegramMessageMenu(
+internal fun DesktopMessageContextMenu(
     anchor: DesktopMessageMenuAnchor?,
     isGroup: Boolean,
     antiRecallEnabled: Boolean,
@@ -397,11 +399,15 @@ internal fun DesktopTelegramMessageMenu(
     val density = LocalDensity.current
 
     val antiRecallPreserved = msg.deleted && antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(msg)
-    val copyText = remember(msg.id, msg.content, msg.code, msg.deleted, msg.recallInfo, msg.isMarkdown) {
-        MessageFormatter.toPlainPreviewText(
-            RecallInfoFormatter.sanitizePreservedBody(msg),
-            msg.code,
-            isMarkdown = msg.isMarkdown,
+    val textOptions = LocalChatTextDisplayOptions.current
+    val copyText = remember(msg.id, msg.content, msg.code, msg.deleted, msg.recallInfo, msg.isMarkdown, textOptions) {
+        MessageTextPostProcessor.processPlainPreviewText(
+            MessageFormatter.toPlainPreviewText(
+                RecallInfoFormatter.sanitizePreservedBody(msg),
+                msg.code,
+                isMarkdown = msg.isMarkdown,
+            ),
+            textOptions,
         ).trim()
     }
     val hasCopyableText = copyText.isNotEmpty() && (!msg.deleted || antiRecallPreserved)

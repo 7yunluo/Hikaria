@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -61,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
@@ -122,6 +124,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.ImageVisualKind
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
@@ -135,21 +138,23 @@ import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
 import im.yunluo7.hikaria.ui.components.buildGroupMuteMenuItems
-import im.yunluo7.hikaria.ui.components.TELEGRAM_BUBBLE_TAIL_WIDTH_DP
-import im.yunluo7.hikaria.ui.components.TelegramBubbleShape
+import im.yunluo7.hikaria.ui.components.CHAT_BUBBLE_TAIL_WIDTH_DP
+import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.computeMessageGrouping
-import im.yunluo7.hikaria.ui.components.telegramPhotoShape
-import im.yunluo7.hikaria.ui.components.telegramSenderNameColor
+import im.yunluo7.hikaria.ui.components.chatPhotoShape
+import im.yunluo7.hikaria.ui.components.chatSenderNameColor
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.DesktopSuperEmojiView
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
-import im.yunluo7.hikaria.ui.media.TelegramMediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import im.yunluo7.hikaria.ui.theme.OtherBubbleChoice
 import im.yunluo7.hikaria.ui.theme.SelfBubbleChoice
 import im.yunluo7.hikaria.ui.theme.SenderNameColorMode
@@ -584,6 +589,8 @@ fun DesktopMessageRow(
     onFilterBySender: (Long, String) -> Unit = { _, _ -> },
     onManageGroupMember: (Long, GroupMember) -> Unit = { _, _ -> },
     onCustomMuteMember: (Long, GroupMember) -> Unit = { _, _ -> },
+    showPlusOne: Boolean = false,
+    onRepeatMessage: ((Message) -> Unit)? = null,
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
@@ -1052,8 +1059,8 @@ fun DesktopMessageRow(
                 )
             }
 
-            val belowBubbleStart = if (message.isSelf) 0.dp else TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp
-            val belowBubbleEnd = if (message.isSelf) TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
+            val belowBubbleStart = if (message.isSelf) 0.dp else CHAT_BUBBLE_TAIL_WIDTH_DP.dp
+            val belowBubbleEnd = if (message.isSelf) CHAT_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
 
             if (showAsRecalledBubble) {
                 val recallBadgeText = remember(message.id, message.recallInfo, message.senderId, selfUin) {
@@ -1116,6 +1123,14 @@ fun DesktopMessageRow(
             }
         }
 
+        if (showPlusOne && !selectionMode && !message.isSelf && onRepeatMessage != null) {
+            Spacer(modifier = Modifier.width(6.dp))
+            MessagePlusOneButton(
+                onClick = { onRepeatMessage(message) },
+                modifier = Modifier.padding(bottom = if (message.reactions.isNotEmpty()) 30.dp else 4.dp),
+            )
+        }
+
         if (showRightAvatar) {
             Spacer(modifier = Modifier.width(4.dp))
             if (showRightAvatarImage) {
@@ -1169,6 +1184,43 @@ fun DesktopMessageRow(
                 Spacer(modifier = Modifier.width(34.dp))
             }
         }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun MessagePlusOneButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember { mutableStateOf(false) }
+    val bg = if (hovered) {
+        liuli.brand.copy(alpha = 0.22f).compositeOver(liuli.acrylicElevated.copy(alpha = 0.88f))
+    } else {
+        liuli.acrylicElevated.copy(alpha = if (liuli.hasWallpaper) 0.72f else 0.82f)
+    }
+    val borderColor = if (hovered) liuli.brand.copy(alpha = 0.55f) else liuli.hairline
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 28.dp, minHeight = 28.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .border(0.75.dp, borderColor, CircleShape)
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "+1",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (hovered) liuli.brand else liuli.onGlass,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1238,15 +1290,15 @@ private fun DesktopMessageVisualContent(
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
     val bubbleShape = remember(message.isSelf, grouping) {
-        TelegramBubbleShape(
+        ChatBubbleShape(
             isSelf = message.isSelf,
             isTopNear = grouping.isTopNear,
             isBottomNear = grouping.isBottomNear,
             hasTail = grouping.showTail,
         )
     }
-    val tailInsetStart = if (message.isSelf) 0.dp else TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp
-    val tailInsetEnd = if (message.isSelf) TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
+    val tailInsetStart = if (message.isSelf) 0.dp else CHAT_BUBBLE_TAIL_WIDTH_DP.dp
+    val tailInsetEnd = if (message.isSelf) CHAT_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
     val bubbleBg = if (message.isSelf) liuli.selfBubble else liuli.otherBubble
     val effectiveBubbleBg = if (isRecalled) {
         bubbleBg.copy(alpha = if (liuli.isDark) 0.78f else 0.86f)
@@ -1371,7 +1423,7 @@ private fun DesktopMessageVisualContent(
                     }
                 }
 
-                TelegramTimestampPill(
+                MediaTimestampPill(
                     message = message,
                     containerAlpha = 0.40f,
                     onRetryPending = onRetryPending,
@@ -1408,7 +1460,7 @@ private fun DesktopMessageVisualContent(
                 }
 
                 val mediaShape = remember(message.isSelf, grouping) {
-                    telegramPhotoShape(
+                    chatPhotoShape(
                         isSelf = message.isSelf,
                         isTopNear = grouping.isTopNear,
                         isBottomNear = grouping.isBottomNear,
@@ -1450,7 +1502,7 @@ private fun DesktopMessageVisualContent(
                             modifier = Modifier.size(displaySize.widthDp.dp, displaySize.heightDp.dp),
                         )
                     } else {
-                        TelegramPhotoAlbumGrid(
+                        PhotoAlbumGrid(
                             roomId = message.roomId,
                             messageId = message.id,
                             files = message.files,
@@ -1462,7 +1514,7 @@ private fun DesktopMessageVisualContent(
                         )
                     }
 
-                    TelegramTimestampPill(
+                    MediaTimestampPill(
                         message = message,
                         containerAlpha = 0.50f,
                         onRetryPending = onRetryPending,
@@ -1500,7 +1552,7 @@ private fun DesktopMessageVisualContent(
                 }
 
                 val mediaShape = remember(message.isSelf, grouping) {
-                    telegramPhotoShape(
+                    chatPhotoShape(
                         isSelf = message.isSelf,
                         isTopNear = grouping.isTopNear,
                         isBottomNear = grouping.isBottomNear,
@@ -1538,7 +1590,7 @@ private fun DesktopMessageVisualContent(
                         }
                     }
 
-                    TelegramTimestampPill(
+                    MediaTimestampPill(
                         message = message,
                         containerAlpha = 0.50f,
                         onRetryPending = onRetryPending,
@@ -1660,7 +1712,7 @@ private fun DesktopMessageVisualContent(
                                     modifier = Modifier.size(displaySize.widthDp.dp, displaySize.heightDp.dp),
                                 )
                             } else {
-                                TelegramPhotoAlbumGrid(
+                                PhotoAlbumGrid(
                                     roomId = message.roomId,
                                     messageId = message.id,
                                     files = message.files,
@@ -2164,7 +2216,7 @@ private fun DesktopChatPhotoTile(
 }
 
 @Composable
-private fun TelegramPhotoAlbumGrid(
+private fun PhotoAlbumGrid(
     roomId: Long,
     messageId: String,
     files: List<MessageFile>,
@@ -2321,7 +2373,10 @@ private fun DesktopRichMessageText(
     val liuli = LocalLiuliPalette.current
     val chatFontSizeSp = LocalChatFontSizeSp.current
     val fontFamily = LocalLiuliFontFamily.current
-    val segments = remember(displayBody) { MessageFormatter.tokenizeRichText(displayBody) }
+    val textOptions = LocalChatTextDisplayOptions.current
+    val segments = remember(displayBody, textOptions) {
+        MessageTextPostProcessor.processRichSegments(MessageFormatter.tokenizeRichText(displayBody), textOptions)
+    }
     val currentOnMentionClick by rememberUpdatedState(onOpenUserProfile)
     val (annotated, inlineContent) = remember(
         segments,
@@ -2489,7 +2544,7 @@ private fun InlineBubbleSenderHeader(
     val liuli = LocalLiuliPalette.current
     val nameColor = remember(header.senderId, isDarkBubble, senderNameColorMode, liuli.tertiary) {
         when (senderNameColorMode) {
-            SenderNameColorMode.ANDROID_SEVEN_COLOR -> telegramSenderNameColor(header.senderId, isDarkBubble)
+            SenderNameColorMode.ANDROID_SEVEN_COLOR -> chatSenderNameColor(header.senderId, isDarkBubble)
             SenderNameColorMode.LIULI_TERTIARY -> liuli.tertiary
         }
     }
@@ -2661,9 +2716,13 @@ private fun StandaloneReplyCard(
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
+    val textOptions = LocalChatTextDisplayOptions.current
     val cardBg = if (isSelf) liuli.selfBubble.copy(alpha = 0.88f) else liuli.otherBubble.copy(alpha = 0.88f)
     val fg = if (isSelf) liuli.onSelfBubble else liuli.onOtherBubble
-    val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+    val displayInfo = remember(reply, textOptions) {
+        val resolved = ReplyPreviewFormatter.resolve(reply)
+        resolved.copy(text = MessageTextPostProcessor.processPlainPreviewText(resolved.text, textOptions))
+    }
     Row(
         modifier = modifier
             .widthIn(min = 120.dp, max = 260.dp)
@@ -2728,7 +2787,11 @@ private fun BubbleReplyBlock(
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
-    val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+    val textOptions = LocalChatTextDisplayOptions.current
+    val displayInfo = remember(reply, textOptions) {
+        val resolved = ReplyPreviewFormatter.resolve(reply)
+        resolved.copy(text = MessageTextPostProcessor.processPlainPreviewText(resolved.text, textOptions))
+    }
     Row(
         modifier = Modifier
             .clip(BubbleReplyShape)
@@ -3000,12 +3063,16 @@ private fun DesktopReplyThumbnailBox(
 }
 
 @Composable
-private fun TelegramTimestampPill(
+private fun MediaTimestampPill(
     message: Message,
     containerAlpha: Float,
     onRetryPending: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val showSeconds = LocalShowMessageSeconds.current
+    val formattedTimestamp = remember(message.timestamp, message.time, showSeconds) {
+        MessageFormatter.formatMessageTimestamp(message, showSeconds)
+    }
     Row(
         modifier = modifier
             .clip(CircleShape)
@@ -3030,7 +3097,7 @@ private fun TelegramTimestampPill(
             )
         }
         Text(
-            text = message.timestamp,
+            text = formattedTimestamp,
             fontSize = 10.sp,
             color = Color.White.copy(alpha = 0.94f),
             maxLines = 1,
@@ -3045,6 +3112,10 @@ private fun BubbleTimestampRow(
     onRetryPending: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val showSeconds = LocalShowMessageSeconds.current
+    val formattedTimestamp = remember(message.timestamp, message.time, showSeconds) {
+        MessageFormatter.formatMessageTimestamp(message, showSeconds)
+    }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -3073,7 +3144,7 @@ private fun BubbleTimestampRow(
             }
         }
         Text(
-            text = message.timestamp,
+            text = formattedTimestamp,
             fontSize = 11.sp,
             lineHeight = 13.sp,
             color = bubbleFg.copy(alpha = 0.52f),
@@ -3126,7 +3197,7 @@ private fun VoiceAudioBar(
     val isPlaying = isCurrent && DesktopVoicePlaybackController.isPlaying
     val isPaused = isCurrent && DesktopVoicePlaybackController.isPaused
 
-    TelegramVoiceMessageContent(
+    VoiceMessageContent(
         message = message,
         file = file,
         waveform = cachedMeta?.waveform ?: file.waveform,
@@ -3291,7 +3362,7 @@ private fun DesktopChatVideoTile(
             )
         }
 
-        // Top-left duration/size/stage pill (matches Telegram style)
+        // Top-left duration/size/stage pill
         Text(
             text = badgeParts.joinToString(" · "),
             fontSize = 10.5.sp,
@@ -3309,7 +3380,7 @@ private fun DesktopChatVideoTile(
 
         // Centered play button or progress spinner
         if (isBusy) {
-            TelegramMediaLoadingSpinner(
+            MediaLoadingSpinner(
                 progress = busyProgress,
                 size = 46.dp,
             )
@@ -3415,8 +3486,14 @@ private fun ForwardMessageCard(
     accentColor: Color,
     onClick: () -> Unit,
 ) {
-    val previewLines = remember(card.previewLines) {
-        card.previewLines.map { MessageFormatter.toPlainPreviewText(it) }
+    val textOptions = LocalChatTextDisplayOptions.current
+    val previewLines = remember(card.previewLines, textOptions) {
+        card.previewLines.map {
+            MessageTextPostProcessor.processPlainPreviewText(
+                MessageFormatter.toPlainPreviewText(it),
+                textOptions,
+            )
+        }
     }
     Column(
         modifier = Modifier

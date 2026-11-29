@@ -99,7 +99,10 @@ import im.yunluo7.hikaria.platform.DesktopVideoPosterManager
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.platform.DesktopVoiceRecorder
+import im.yunluo7.hikaria.platform.macos.MacOsAudioPermission
+import im.yunluo7.hikaria.platform.macos.MacOsMicAuthStatus
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.RecallInfoFormatter
 import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
 import im.yunluo7.hikaria.protocol.VoiceRecordingMode
@@ -108,6 +111,7 @@ import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
@@ -597,10 +601,34 @@ fun ChatComposer(
             store.emitLocalToast("Bridge 未连接，无法发送语音")
             return
         }
-        DesktopVoicePlaybackController.stop()
-        voiceRecorder.start(VoiceRecordingMode.LOCKED).onFailure { err ->
-            store.emitLocalToast(err.message ?: "无法开启录音")
+        fun beginRecorder() {
+            DesktopVoicePlaybackController.stop()
+            voiceRecorder.start(VoiceRecordingMode.LOCKED).onFailure { err ->
+                store.emitLocalToast(err.message ?: "无法开启录音")
+            }
         }
+        if (DesktopPlatform.isMacOs()) {
+            when (MacOsAudioPermission.checkStatus()) {
+                MacOsMicAuthStatus.NOT_DETERMINED -> {
+                    MacOsAudioPermission.requestAccess { granted ->
+                        if (granted) {
+                            beginRecorder()
+                        } else {
+                            store.emitLocalToast("未获得麦克风权限，请在系统设置 → 隐私与安全性 → 麦克风 中允许 Hikaria")
+                            MacOsAudioPermission.openMicrophoneSettings()
+                        }
+                    }
+                    return
+                }
+                MacOsMicAuthStatus.DENIED, MacOsMicAuthStatus.RESTRICTED -> {
+                    store.emitLocalToast("麦克风权限已被拒绝，正在打开系统设置 → 隐私与安全性 → 麦克风")
+                    MacOsAudioPermission.openMicrophoneSettings()
+                    return
+                }
+                MacOsMicAuthStatus.AUTHORIZED, MacOsMicAuthStatus.UNAVAILABLE -> Unit
+            }
+        }
+        beginRecorder()
     }
 
     // 同步外部插入表情文本
@@ -842,6 +870,7 @@ fun ChatComposer(
             (store.fileUploadProgress?.roomId == room.roomId)
 
         if (hasAboveOverlay) {
+            val textOptions = LocalChatTextDisplayOptions.current
             GlassPanel(
                 shape = RoundedCornerShape(16.dp),
                 opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
@@ -854,11 +883,14 @@ fun ChatComposer(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     editAndResendTarget?.let { target ->
-                        val previewText = remember(target.id, target.content, target.files, target.code) {
-                            MessageFormatter.toPlainPreviewText(
-                                RecallInfoFormatter.sanitizePreservedBody(target),
-                                target.code,
-                                isMarkdown = target.isMarkdown,
+                        val previewText = remember(target.id, target.content, target.files, target.code, textOptions) {
+                            MessageTextPostProcessor.processPlainPreviewText(
+                                MessageFormatter.toPlainPreviewText(
+                                    RecallInfoFormatter.sanitizePreservedBody(target),
+                                    target.code,
+                                    isMarkdown = target.isMarkdown,
+                                ),
+                                textOptions,
                             ).ifBlank {
                                 if (target.files.any { it.isImage }) "[图片]" else target.content
                             }
@@ -903,6 +935,9 @@ fun ChatComposer(
                         val replyInfo = remember(replyMsg) {
                             ReplyPreviewFormatter.resolve(im.yunluo7.hikaria.model.ReplyPreview.fromMessage(replyMsg))
                         }
+                        val replyPreviewText = remember(replyInfo.text, textOptions) {
+                            MessageTextPostProcessor.processPlainPreviewText(replyInfo.text, textOptions)
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -921,7 +956,7 @@ fun ChatComposer(
                                     color = liuli.brand,
                                 )
                                 Text(
-                                    text = replyInfo.text,
+                                    text = replyPreviewText,
                                     fontSize = 12.sp,
                                     color = liuli.onGlassSecondary,
                                     maxLines = 1,
@@ -1270,7 +1305,7 @@ fun ChatComposer(
                                         )
                                     }
                                 }
-                                TelegramWaveformSeekBar(
+                                VoiceWaveformSeekBar(
                                     waveform = voiceRecorder.previewWaveform,
                                     progress = previewProgress,
                                     playedColor = Color.White,
@@ -1354,7 +1389,7 @@ fun ChatComposer(
                             ) {
                                 if (fieldValue.text.isEmpty()) {
                                     Text(
-                                        text = "输入消息…",
+                                        text = store.prefsState.effectiveComposerPlaceholder,
                                         fontSize = chatFontSizeSp.sp,
                                         color = liuli.onGlassSecondary.copy(alpha = 0.60f),
                                         maxLines = 1,

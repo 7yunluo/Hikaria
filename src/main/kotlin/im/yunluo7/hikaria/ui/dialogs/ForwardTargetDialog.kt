@@ -32,8 +32,10 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
@@ -98,10 +100,14 @@ fun ForwardTargetDialog(
         else allTargets.filter { it.name.lowercase().contains(q) || it.roomId.toString().contains(q) }
     }
 
-    val summaryText = remember(messages) {
+    val textOptions = LocalChatTextDisplayOptions.current
+    val summaryText = remember(messages, textOptions) {
         if (messages.size == 1) {
             val m = messages.first()
-            MessageFormatter.toPlainPreviewText(m.content, m.code, m.isMarkdown)
+            MessageTextPostProcessor.processPlainPreviewText(
+                MessageFormatter.toPlainPreviewText(m.content, m.code, m.isMarkdown),
+                textOptions,
+            )
                 .trim()
                 .ifBlank { "[消息]" }
                 .take(64)

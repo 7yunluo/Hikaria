@@ -67,11 +67,11 @@ class RoomListNotificationBannerTest {
         assertEquals(3, banner.totalUnreadCount)
 
         val tie = listOf(
-            conv(room(1, unread = 1, utime = 500)),
-            conv(room(2, unread = 1, utime = 500, mention = MentionType.ME)),
-            conv(room(3, unread = 1, utime = 500)),
+            conv(room(-1, unread = 1, utime = 500)),
+            conv(room(-2, unread = 1, utime = 500, mention = MentionType.ME)),
+            conv(room(-3, unread = 1, utime = 500)),
         ) + readFiller(10, 4)
-        assertEquals("room_2", tracker.resolve(tie, prefs, 3..6, false)!!.targetEntryKey)
+        assertEquals("room_-2", tracker.resolve(tie, prefs, 3..6, false)!!.targetEntryKey)
 
         val tie2 = listOf(
             conv(room(1, unread = 1, utime = 500)),
@@ -207,5 +207,35 @@ class RoomListNotificationBannerTest {
         assertEquals("[有人@我] 有新消息", formatRoomNotificationBannerText(banner(mention = true)))
         assertEquals("[有人@我] 2 个会话有新消息", formatRoomNotificationBannerText(banner(count = 2, mention = true)))
         assertFalse(formatRoomNotificationBannerText(banner()).isBlank())
+    }
+
+    @Test
+    fun privateChatMentionIsTreatedAsNormalMessage() {
+        val tracker = RoomListNotificationTracker()
+        val filler = readFiller(10, 4)
+
+        // Private chat (positive roomId) with mention=ME must NOT show [有人@我]
+        val privateNotify = listOf(
+            conv(room(10001L, name = "好友", unread = 1, utime = 500, mode = RoomNotifyMode.NOTIFY, mention = MentionType.ME)),
+        ) + filler
+        val banner = tracker.resolve(privateNotify, prefs, 1..4, false)
+        assertNotNull(banner)
+        assertFalse(banner!!.hasMentionMe)
+        assertEquals("有新消息", formatRoomNotificationBannerText(banner))
+
+        // Muted private chat with mention=ME must NOT bypass RECEIVE_NO_NOTIFY
+        val privateMuted = listOf(
+            conv(
+                room(
+                    10002L,
+                    name = "免打扰好友",
+                    unread = 1,
+                    utime = 600,
+                    mode = RoomNotifyMode.RECEIVE_NO_NOTIFY,
+                    mention = MentionType.ME,
+                ),
+            ),
+        ) + filler
+        assertNull(tracker.resolve(privateMuted, prefs, 1..4, false))
     }
 }
