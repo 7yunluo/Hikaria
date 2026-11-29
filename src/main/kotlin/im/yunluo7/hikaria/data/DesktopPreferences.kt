@@ -5,6 +5,7 @@ package im.yunluo7.hikaria.data
 
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.BridgeConfig
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.LIULI_DEFAULT_SEED
 import im.yunluo7.hikaria.ui.theme.LeftNavMode
@@ -50,6 +51,8 @@ data class AppPreferencesState(
     val colorSource: ColorSource = ColorSource.SYSTEM,
     val seedColor: Int = LIULI_DEFAULT_SEED,
     val liquidGlassEnabled: Boolean = true,
+    val notificationMode: NotificationMode? = null,
+    val notifyPriority: Int = 3,
     val disableAtAll: Boolean = false,
     val removeGroupEmotes: Boolean = false,
     val backgroundKeepAlive: Boolean = true,
@@ -129,6 +132,8 @@ class DesktopPreferences(
                 colorSource = ColorSource.fromId(obj.optString(KEY_COLOR_SOURCE, ColorSource.SYSTEM.id)),
                 seedColor = obj.optInt(KEY_SEED_COLOR, LIULI_DEFAULT_SEED),
                 liquidGlassEnabled = obj.optBoolean(KEY_LIQUID_GLASS, true),
+                notificationMode = NotificationMode.fromId(obj.optString(KEY_NOTIFICATION_MODE, "")),
+                notifyPriority = obj.optInt(KEY_NOTIFY_PRIORITY, 3).coerceIn(1, 5),
                 disableAtAll = obj.optBoolean(KEY_DISABLE_AT_ALL, false),
                 removeGroupEmotes = obj.optBoolean(KEY_REMOVE_GROUP_EMOTES, false),
                 backgroundKeepAlive = obj.optBoolean(KEY_BACKGROUND_KEEP_ALIVE, true),
@@ -200,6 +205,8 @@ class DesktopPreferences(
         put(KEY_COLOR_SOURCE, state.colorSource.id)
         put(KEY_SEED_COLOR, state.seedColor)
         put(KEY_LIQUID_GLASS, state.liquidGlassEnabled)
+        state.notificationMode?.let { put(KEY_NOTIFICATION_MODE, it.id) }
+        put(KEY_NOTIFY_PRIORITY, state.notifyPriority.coerceIn(1, 5))
         put(KEY_DISABLE_AT_ALL, state.disableAtAll)
         put(KEY_REMOVE_GROUP_EMOTES, state.removeGroupEmotes)
         put(KEY_BACKGROUND_KEEP_ALIVE, state.backgroundKeepAlive)
@@ -312,6 +319,8 @@ class DesktopPreferences(
         const val KEY_COLOR_SOURCE = "color_source"
         const val KEY_SEED_COLOR = "seed_color"
         const val KEY_LIQUID_GLASS = "liquid_glass"
+        const val KEY_NOTIFICATION_MODE = "notification_mode"
+        const val KEY_NOTIFY_PRIORITY = "notify_priority"
         const val KEY_DISABLE_AT_ALL = "disable_at_all"
         const val KEY_REMOVE_GROUP_EMOTES = "remove_group_emotes"
         const val KEY_BACKGROUND_KEEP_ALIVE = "background_keep_alive"

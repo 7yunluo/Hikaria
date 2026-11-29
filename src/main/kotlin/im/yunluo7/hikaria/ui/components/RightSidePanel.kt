@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.SenderBadgeKind
@@ -250,15 +251,26 @@ fun RightSidePanel(
                 PanelActionChip(if (room.isPinned) "取消置顶" else "置顶") {
                     store.togglePinRoom(room.roomId)
                 }
-                PanelActionChip(
-                    label = room.effectiveNotifyMode.shortLabel,
-                ) {
-                    val next = if (room.effectiveNotifyMode == RoomNotifyMode.NOTIFY) {
-                        RoomNotifyMode.RECEIVE_NO_NOTIFY
-                    } else {
-                        RoomNotifyMode.NOTIFY
+                if (store.effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
+                    PanelActionChip(
+                        label = room.effectiveNotifyMode.shortLabel,
+                    ) {
+                        val next = if (room.effectiveNotifyMode == RoomNotifyMode.NOTIFY) {
+                            RoomNotifyMode.RECEIVE_NO_NOTIFY
+                        } else {
+                            RoomNotifyMode.NOTIFY
+                        }
+                        store.setRoomNotifyMode(room.roomId, next)
                     }
-                    store.setRoomNotifyMode(room.roomId, next)
+                } else {
+                    val threshold = store.prefsState.notifyPriority.coerceIn(1, 5)
+                    val muted = room.priority < threshold
+                    PanelActionChip(
+                        label = "优先级 ${room.priority}",
+                    ) {
+                        val nextPriority = if (muted) maxOf(3, threshold) else 1
+                        store.setRoomPriority(room.roomId, nextPriority)
+                    }
                 }
                 PanelActionChip("改备注") {
                     remarkInput = room.roomName

@@ -73,6 +73,7 @@ import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.platform.DesktopDisplayScale
 import im.yunluo7.hikaria.platform.DesktopNotificationService
@@ -382,6 +383,12 @@ fun main() = application {
         showGroupAssistant = false
     }
 
+    LaunchedEffect(store.effectiveNotificationMode) {
+        if (store.effectiveNotificationMode != NotificationMode.QQ_NATIVE) {
+            showGroupAssistant = false
+        }
+    }
+
     LaunchedEffect(store) {
         store.toastEvents.collectLatest { msg ->
             toastMessage = msg
@@ -431,6 +438,7 @@ fun main() = application {
             TrayAction.OpenSettings -> showMainWindow(openSettings = true)
             is TrayAction.SetNotificationsEnabled -> store.setNotificationsEnabled(action.enabled)
             is TrayAction.SetDisableAtAll -> store.setDisableAtAll(action.disabled)
+            is TrayAction.SetNotifyPriority -> store.setNotifyPriority(action.priority)
             is TrayAction.SetTitleBarHidden -> {
                 store.setTitleBarMode(
                     if (action.hidden) lastNonNativeTitleBarMode else WindowTitleBarMode.NATIVE,
@@ -448,6 +456,7 @@ fun main() = application {
         prefs = store.prefsState,
         isBridgeConnected = store.isBridgeConnected,
         onlineStatus = store.currentOnlineStatus,
+        notificationMode = store.effectiveNotificationMode,
     )
 
     DisposableEffect(Unit) {

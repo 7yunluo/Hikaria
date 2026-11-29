@@ -6,6 +6,7 @@ package im.yunluo7.hikaria.data
 import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.SystemRequest
@@ -21,6 +22,7 @@ interface DesktopNotificationHook {
         effectiveNotifyMode: RoomNotifyMode?,
         isAppForeground: Boolean,
         selfName: String,
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ) = Unit
 
     fun onBridgeNotifyEvent(
@@ -30,6 +32,7 @@ interface DesktopNotificationHook {
         isForegroundViewingRoom: Boolean,
         isAppForeground: Boolean,
         selfName: String,
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ) = Unit
 
     fun onRecalledMessage(messageId: String) = Unit

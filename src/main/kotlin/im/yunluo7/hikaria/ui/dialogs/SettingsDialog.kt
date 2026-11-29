@@ -60,6 +60,7 @@ import im.yunluo7.hikaria.data.VideoPlaybackMode
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ConnectionState
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.platform.DesktopPaths
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DetectedDisplayScale
@@ -1024,8 +1025,37 @@ private fun LayoutTypographyTab(
 private fun NotificationTrayTab(store: AppStore) {
     val prefs = store.prefsState
     val liuli = LocalLiuliPalette.current
+    val effectiveMode = store.effectiveNotificationMode
 
     SettingsGroupCard("桌面通知策略") {
+        if (store.canSwitchNotificationMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("通知模式", fontSize = 13.sp, color = liuli.onGlass)
+                    Text(
+                        text = if (effectiveMode == NotificationMode.QQ_NATIVE) {
+                            "按会话的 QQ 通知设置过滤提醒并支持群助手折叠"
+                        } else {
+                            "按 Icalingua 数值优先级与全局阈值过滤桌面通知"
+                        },
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                SegmentedPillRow(
+                    options = listOf(
+                        NotificationMode.QQ_NATIVE to NotificationMode.QQ_NATIVE.label,
+                        NotificationMode.PRIORITY to NotificationMode.PRIORITY.label,
+                    ),
+                    selected = effectiveMode,
+                    onSelect = store::setNotificationMode,
+                )
+            }
+        }
         SettingsSwitchRow(
             title = "启用新消息桌面通知",
             summary = "通过系统通知（Linux libnotify / 托盘弹窗）与提示音提醒",
@@ -1044,31 +1074,58 @@ private fun NotificationTrayTab(store: AppStore) {
             checked = prefs.notifySystemRequests,
             onCheckedChange = store::setNotifySystemRequests,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("同步 QQ 通知设置", fontSize = 13.sp, color = liuli.onGlass)
-                Text(
-                    text = if (store.isSyncingNotificationSettings) {
-                        "正在从 QQ 拉取群消息设置…"
-                    } else {
-                        "从 QQ 拉取群消息提醒、免打扰、群助手与屏蔽设置（仅 oicq 协议）"
-                    },
-                    fontSize = 11.sp,
-                    color = liuli.onGlassSecondary,
+        if (effectiveMode == NotificationMode.PRIORITY) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("通知优先级", fontSize = 13.sp, color = liuli.onGlass)
+                    Text(
+                        text = "大等于本优先级的会话会弹出桌面通知并在托盘计数",
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                SegmentedPillRow(
+                    options = (1..5).map { it to it.toString() },
+                    selected = prefs.notifyPriority.coerceIn(1, 5),
+                    onSelect = store::setNotifyPriority,
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            SettingsActionBtn(
-                text = if (store.isSyncingNotificationSettings) "同步中…" else "立即同步",
-                enabled = store.isBridgeConnected && !store.isSyncingNotificationSettings,
-                onClick = store::syncNotificationSettings,
-            )
+        }
+        if (store.canSyncNotificationSettings) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("同步 QQ 通知设置", fontSize = 13.sp, color = liuli.onGlass)
+                    Text(
+                        text = if (store.isSyncingNotificationSettings) {
+                            "正在从 QQ 拉取群消息设置…"
+                        } else {
+                            "从 QQ 拉取群消息提醒、免打扰、群助手与屏蔽设置"
+                        },
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                SettingsActionBtn(
+                    text = if (store.isSyncingNotificationSettings) "同步中…" else "立即同步",
+                    enabled = store.isBridgeConnected && !store.isSyncingNotificationSettings,
+                    onClick = store::syncNotificationSettings,
+                )
+            }
         }
         Text(
-            text = "桌面通知与系统托盘未读列表均遵循各会话的 QQ 通知模式（允许消息提醒 / 免打扰 / 群助手 / 屏蔽）；免打扰或群助手会话仅在 @我 或未被屏蔽的 @全体成员 时提醒。",
+            text = if (effectiveMode == NotificationMode.QQ_NATIVE) {
+                "桌面通知与系统托盘未读列表均遵循各会话的 QQ 通知模式（允许消息提醒 / 免打扰 / 群助手 / 屏蔽）；免打扰或群助手会话仅在 @我 或未被屏蔽的 @全体成员 时提醒。"
+            } else {
+                "桌面通知与系统托盘未读列表将依据会话优先级（1–5）是否大等于全局「通知优先级」进行提醒，低于阈值的会话仅在 @我 或未被屏蔽的 @全体成员 时提醒。"
+            },
             fontSize = 11.sp,
             color = liuli.onGlassSecondary,
         )

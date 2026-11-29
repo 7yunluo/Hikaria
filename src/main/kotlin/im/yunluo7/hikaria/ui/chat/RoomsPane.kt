@@ -64,6 +64,7 @@ import im.yunluo7.hikaria.data.buildRoomListEntries
 import im.yunluo7.hikaria.data.filterAssistantRoomsForList
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.MentionType
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
@@ -560,20 +561,37 @@ private fun RoomContextMenuRow(
             add(LiuliContextMenuItem(label = "标为未读", icon = MiuixIcons.Messages) { store.markRoomUnread(room.roomId) })
         }
         add(LiuliContextMenuItem(label = "修改备注名", icon = MiuixIcons.Edit) { onEditRemark() })
-        RoomNotifyMode.optionsFor(room.isGroup).forEachIndexed { idx, mode ->
-            val modeIcon = when (mode) {
-                RoomNotifyMode.NOTIFY -> MiuixIcons.VolumeUp
-                RoomNotifyMode.RECEIVE_NO_NOTIFY -> MiuixIcons.VolumeOff
-                RoomNotifyMode.GROUP_ASSISTANT -> MiuixIcons.Folder
-                RoomNotifyMode.BLOCK -> MiuixIcons.Blocklist
+        if (store.effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
+            RoomNotifyMode.optionsFor(room.isGroup).forEachIndexed { idx, mode ->
+                val modeIcon = when (mode) {
+                    RoomNotifyMode.NOTIFY -> MiuixIcons.VolumeUp
+                    RoomNotifyMode.RECEIVE_NO_NOTIFY -> MiuixIcons.VolumeOff
+                    RoomNotifyMode.GROUP_ASSISTANT -> MiuixIcons.Folder
+                    RoomNotifyMode.BLOCK -> MiuixIcons.Blocklist
+                }
+                add(
+                    LiuliContextMenuItem(
+                        label = mode.label,
+                        icon = modeIcon,
+                        isSelected = room.effectiveNotifyMode == mode,
+                        dividerBefore = idx == 0,
+                    ) { store.setRoomNotifyMode(room.roomId, mode) },
+                )
+            }
+        } else {
+            val priorityChildren = (1..5).map { level ->
+                LiuliContextMenuItem(
+                    label = level.toString(),
+                    isSelected = room.priority == level,
+                ) { store.setRoomPriority(room.roomId, level) }
             }
             add(
                 LiuliContextMenuItem(
-                    label = mode.label,
-                    icon = modeIcon,
-                    isSelected = room.effectiveNotifyMode == mode,
-                    dividerBefore = idx == 0,
-                ) { store.setRoomNotifyMode(room.roomId, mode) },
+                    label = "通知优先级",
+                    icon = MiuixIcons.VolumeUp,
+                    dividerBefore = true,
+                    children = priorityChildren,
+                ),
             )
         }
         store.chatGroups.forEachIndexed { idx, group ->
@@ -622,10 +640,16 @@ private fun RoomContextMenuRow(
         )
     }
 
+    val isRoomMuted = room.isMutedIn(
+        mode = store.effectiveNotificationMode,
+        notifyPriority = store.prefsState.notifyPriority,
+    )
+
     ContextMenuArea(items = { items }) {
         RoomItemRow(
             room = room,
             selected = selected,
+            isMuted = isRoomMuted,
             indented = indented,
             highlighted = highlighted,
             onClick = onSelect,
@@ -638,6 +662,7 @@ private fun RoomContextMenuRow(
 private fun RoomItemRow(
     room: Room,
     selected: Boolean,
+    isMuted: Boolean,
     indented: Boolean = false,
     highlighted: Boolean = false,
     onClick: () -> Unit,
@@ -763,12 +788,12 @@ private fun RoomItemRow(
             if (room.unreadCount > 0) {
                 Spacer(modifier = Modifier.height(4.dp))
                 val badgeBg = when {
-                    room.isMuted -> liuli.onGlassTertiary.copy(alpha = 0.72f)
+                    isMuted -> liuli.onGlassTertiary.copy(alpha = 0.72f)
                     room.mention == MentionType.ME -> chatColors.mentionAccent
                     else -> liuli.brand
                 }
                 val badgeFg = when {
-                    room.isMuted -> Color.White
+                    isMuted -> Color.White
                     room.mention == MentionType.ME -> Color.White
                     else -> liuli.onBrand
                 }

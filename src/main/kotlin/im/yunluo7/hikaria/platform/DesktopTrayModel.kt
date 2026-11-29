@@ -5,6 +5,7 @@ package im.yunluo7.hikaria.platform
 
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.data.AppPreferencesState
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.QqOnlineStatus
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.protocol.MessageFormatter
@@ -36,6 +37,8 @@ data class TraySnapshot(
     val titleBarHidden: Boolean,
     val isBridgeConnected: Boolean,
     val onlineStatus: QqOnlineStatus,
+    val notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
+    val notifyPriority: Int = 3,
 )
 
 @Immutable
@@ -51,6 +54,7 @@ sealed interface TrayAction {
     data object OpenSettings : TrayAction
     data class SetNotificationsEnabled(val enabled: Boolean) : TrayAction
     data class SetDisableAtAll(val disabled: Boolean) : TrayAction
+    data class SetNotifyPriority(val priority: Int) : TrayAction
     data class SetTitleBarHidden(val hidden: Boolean) : TrayAction
     data class SetOnlineStatus(val status: QqOnlineStatus) : TrayAction
     data object Quit : TrayAction
@@ -114,6 +118,7 @@ object DesktopTrayMenuBuilder {
         prefs: AppPreferencesState,
         isBridgeConnected: Boolean,
         onlineStatus: QqOnlineStatus,
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ): TraySnapshot {
         val accountLabel = if (accountUin != null && accountUin > 0L) {
             val nick = accountNick.orEmpty().ifBlank { accountUin.toString() }
@@ -122,7 +127,7 @@ object DesktopTrayMenuBuilder {
             "Hikaria 琉光（未登录）"
         }
 
-        val trayRooms = rooms.filter { DesktopNotificationPolicy.shouldIncludeRoomInTray(it, prefs) }
+        val trayRooms = rooms.filter { DesktopNotificationPolicy.shouldIncludeRoomInTray(it, prefs, notificationMode) }
         val totalUnread = trayRooms.sumOf { it.unreadCount }
         val unreadRooms = trayRooms
             .sortedByDescending { it.utime }
@@ -156,12 +161,17 @@ object DesktopTrayMenuBuilder {
             titleBarHidden = prefs.titleBarMode != WindowTitleBarMode.NATIVE,
             isBridgeConnected = isBridgeConnected,
             onlineStatus = onlineStatus,
+            notificationMode = notificationMode,
+            notifyPriority = prefs.notifyPriority.coerceIn(1, 5),
         )
     }
 
     fun buildTooltip(snapshot: TraySnapshot): TrayTooltip {
         val lines = buildList {
             add(snapshot.accountLabel)
+            if (snapshot.notificationMode == NotificationMode.PRIORITY) {
+                add("通知优先级: ${snapshot.notifyPriority}")
+            }
             if (snapshot.totalUnread > 0) {
                 add("未读消息: ${snapshot.totalUnread}")
             }
@@ -234,6 +244,23 @@ object DesktopTrayMenuBuilder {
             )
 
             val notifyChildren = buildList {
+                if (snapshot.notificationMode == NotificationMode.PRIORITY) {
+                    val priorityChildren = (1..5).map { level ->
+                        TrayMenuNode.Radio(
+                            id = allocId(),
+                            label = level.toString(),
+                            checked = snapshot.notifyPriority == level,
+                            action = TrayAction.SetNotifyPriority(level),
+                        )
+                    }
+                    add(
+                        TrayMenuNode.Submenu(
+                            id = allocId(),
+                            label = "通知优先级",
+                            children = priorityChildren,
+                        ),
+                    )
+                }
                 add(
                     TrayMenuNode.Checkbox(
                         id = allocId(),
