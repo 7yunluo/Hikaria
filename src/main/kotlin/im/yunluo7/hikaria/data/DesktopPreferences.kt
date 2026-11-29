@@ -88,6 +88,7 @@ data class AppPreferencesState(
     val loadOriginalImagesByDefault: Boolean = true,
     val videoPlaybackMode: VideoPlaybackMode = VideoPlaybackMode.INTERNAL,
     val recentReactionKeys: List<String> = emptyList(),
+    val bridgeStickerSync: Boolean = false,
 ) {
     fun effectiveWallpaperFor(roomId: Long): ChatWallpaper =
         roomChatWallpapers[roomId] ?: globalChatWallpaper
@@ -179,6 +180,7 @@ class DesktopPreferences(
                 loadOriginalImagesByDefault = obj.optBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, true),
                 videoPlaybackMode = VideoPlaybackMode.fromId(obj.optString(KEY_VIDEO_PLAYBACK_MODE, null)),
                 recentReactionKeys = decodeRecentReactionKeys(obj.optJSONArray(KEY_RECENT_REACTION_KEYS)),
+                bridgeStickerSync = obj.optBoolean(KEY_BRIDGE_STICKER_SYNC, false),
             )
         }.getOrElse { AppPreferencesState() }
     }
@@ -237,6 +239,7 @@ class DesktopPreferences(
         put(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, state.loadOriginalImagesByDefault)
         put(KEY_VIDEO_PLAYBACK_MODE, state.videoPlaybackMode.id)
         put(KEY_RECENT_REACTION_KEYS, encodeRecentReactionKeys(state.recentReactionKeys))
+        put(KEY_BRIDGE_STICKER_SYNC, state.bridgeStickerSync)
     }
 
     private fun normalizeVoiceSpeed(speed: Float): Float = when {
@@ -348,5 +351,6 @@ class DesktopPreferences(
         const val KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT = "load_original_images_by_default"
         const val KEY_VIDEO_PLAYBACK_MODE = "video_playback_mode"
         const val KEY_RECENT_REACTION_KEYS = "recent_reaction_keys"
+        const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
     }
 }

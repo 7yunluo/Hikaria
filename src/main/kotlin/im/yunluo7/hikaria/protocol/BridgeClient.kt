@@ -4,6 +4,10 @@
 package im.yunluo7.hikaria.protocol
 
 import im.yunluo7.hikaria.data.BridgeHealthClient
+import im.yunluo7.hikaria.data.DownloadedStickerPayload
+import im.yunluo7.hikaria.data.StickerSyncFileMeta
+import im.yunluo7.hikaria.data.StickerSyncManifest
+import im.yunluo7.hikaria.data.StickerSyncTransport
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.BridgeLoginForm
@@ -32,6 +36,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -81,6 +86,8 @@ interface BridgeCallbacks {
     fun onNotifyEvent(event: BridgeNotifyEvent) = Unit
     fun onNotifyMessage(title: String, message: String) = Unit
     fun onReconnecting(attempt: Int) = Unit
+    fun onStickerSyncCapabilityChanged(supported: Boolean) = Unit
+    fun onStickerSyncUpdated(revision: Long) = Unit
     fun onAuthFailed(reason: String)
     fun onConnectionError(reason: String)
     fun onDisconnected()
@@ -149,10 +156,14 @@ class BridgeClient(
     @Volatile
     private var historyCursor: Boolean = false
 
+    @Volatile
+    private var stickerSync: Boolean = false
+
     val currentBaseUrl: String get() = baseUrl
     val currentSelfUin: Long get() = selfUin
     val isConnected: Boolean get() = socket?.connected() == true
     val hasActiveSocket: Boolean get() = socket != null
+    val supportsStickerSync: Boolean get() = stickerSync && isConnected
 
     fun reconnectIfDisconnected() {
         val current = socket ?: return
@@ -213,6 +224,7 @@ class BridgeClient(
         socket = null
         reconnectAttemptListener = null
         selfUin = 0L
+        stickerSync = false
         if (current != null && listener != null) {
             current.io()?.off(Manager.EVENT_RECONNECT_ATTEMPT, listener)
         }
@@ -269,6 +281,8 @@ class BridgeClient(
             val cap = args.firstOrNull() as? JSONObject
             searchCursor = cap?.optBoolean("searchCursor", false) == true
             historyCursor = cap?.optBoolean("historyCursor", false) == true
+            stickerSync = cap?.optBoolean("stickerSync", false) == true
+            callbacks.onStickerSyncCapabilityChanged(stickerSync)
         }
 
         s.on("authFailed") {
@@ -476,6 +490,13 @@ class BridgeClient(
             if (req.flag.isNotBlank()) {
                 callbacks.onSystemRequestReceived(req)
             }
+        }
+
+        s.on("stickerSyncUpdated") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject
+            val rev = obj?.optLong("revision", 0L) ?: 0L
+            callbacks.onStickerSyncUpdated(rev)
         }
     }
 
@@ -2113,5 +2134,200 @@ class BridgeClient(
         val data = obj.optJSONObject("data")
             ?: return Result.failure(IllegalStateException("群荣誉返回数据无效"))
         return Result.success(data)
+    }
+
+    fun stickerSyncTransport(): StickerSyncTransport = object : StickerSyncTransport {
+        override suspend fun requestToken(): Result<String> = requestStickerSyncToken()
+        override suspend fun fetchManifest(): Result<StickerSyncManifest> = fetchStickerSyncManifest()
+        override suspend fun createDirs(dirs: List<String>): Result<Unit> = createRemoteStickerDirs(dirs)
+        override suspend fun deleteEntries(paths: List<String>, dirs: List<String>): Result<Unit> =
+            deleteRemoteStickers(paths, dirs)
+        override suspend fun downloadFile(token: String, relPath: String): Result<DownloadedStickerPayload> =
+            downloadStickerFile(token, relPath)
+        override suspend fun uploadFile(
+            token: String,
+            relPath: String,
+            bytes: ByteArray,
+            mtime: Long,
+        ): Result<StickerSyncFileMeta> = uploadStickerFile(token, relPath, bytes, mtime)
+    }
+
+    suspend fun requestStickerSyncToken(): Result<String> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "stickerSync:requestToken",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取表情同步凭证超时"))
+        val token = obj.optString("token", "").trim()
+        if (!obj.optBoolean("ok", false) || token.isEmpty()) {
+            val err = obj.optString("error", "").ifBlank { "获取表情同步凭证失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        return Result.success(token)
+    }
+
+    suspend fun fetchStickerSyncManifest(): Result<StickerSyncManifest> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val obj = withTimeoutOrNull(30_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "stickerSync:manifest",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取远端表情清单超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "获取远端表情清单失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        val revision = obj.optLong("revision", 0L)
+        val filesArr = obj.optJSONArray("files")
+        val files = buildList {
+            if (filesArr != null) {
+                for (i in 0 until filesArr.length()) {
+                    val item = filesArr.optJSONObject(i) ?: continue
+                    val p = item.optString("path", "").trim()
+                    val sha = item.optString("sha256", "").trim()
+                    if (p.isNotEmpty() && sha.isNotEmpty()) {
+                        add(
+                            StickerSyncFileMeta(
+                                path = p,
+                                sha256 = sha,
+                                size = item.optLong("size", 0L),
+                                mtime = item.optLong("mtime", 0L),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        val dirsArr = obj.optJSONArray("dirs")
+        val dirs = buildList {
+            if (dirsArr != null) {
+                for (i in 0 until dirsArr.length()) {
+                    val d = dirsArr.optString(i, "").trim()
+                    if (d.isNotEmpty()) add(d)
+                }
+            }
+        }
+        return Result.success(StickerSyncManifest(revision = revision, files = files, dirs = dirs))
+    }
+
+    suspend fun createRemoteStickerDirs(dirs: List<String>): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val payload = JSONObject().put("dirs", JSONArray(dirs))
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "stickerSync:mkdir",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("创建远端表情目录超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "").ifBlank { "创建远端表情目录失败" }))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun deleteRemoteStickers(paths: List<String>, dirs: List<String>): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val payload = JSONObject()
+            .put("paths", JSONArray(paths))
+            .put("dirs", JSONArray(dirs))
+        val obj = withTimeoutOrNull(20_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "stickerSync:delete",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("删除远端表情超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "").ifBlank { "删除远端表情失败" }))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun downloadStickerFile(token: String, relPath: String): Result<DownloadedStickerPayload> =
+        withContext(Dispatchers.IO) {
+            val base = baseUrl.trimEnd('/')
+            val httpUrl = "$base/api/sticker-sync/file".toHttpUrlOrNull()
+                ?.newBuilder()
+                ?.addQueryParameter("path", relPath)
+                ?.build()
+                ?: return@withContext Result.failure(IllegalStateException("Bridge 地址无效"))
+            val client = if (BridgeHealthClient.isLocalAddress(base)) localUploadHttpClient else uploadHttpClient
+            val req = Request.Builder()
+                .url(httpUrl)
+                .header("X-Sticker-Token", token)
+                .get()
+                .build()
+            runCatching {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        error("下载表情失败 (HTTP ${resp.code})")
+                    }
+                    val bytes = resp.body?.bytes() ?: error("响应内容为空")
+                    val mtime = resp.header("X-Sticker-Mtime")?.toLongOrNull()
+                    DownloadedStickerPayload(bytes = bytes, mtime = mtime)
+                }
+            }
+        }
+
+    suspend fun uploadStickerFile(
+        token: String,
+        relPath: String,
+        bytes: ByteArray,
+        mtime: Long,
+    ): Result<StickerSyncFileMeta> = withContext(Dispatchers.IO) {
+        val base = baseUrl.trimEnd('/')
+        val httpUrl = "$base/api/sticker-sync/file".toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.addQueryParameter("path", relPath)
+            ?.addQueryParameter("mtime", mtime.toString())
+            ?.build()
+            ?: return@withContext Result.failure(IllegalStateException("Bridge 地址无效"))
+        val client = if (BridgeHealthClient.isLocalAddress(base)) localUploadHttpClient else uploadHttpClient
+        val body = bytes.toRequestBody("application/octet-stream".toMediaType())
+        val req = Request.Builder()
+            .url(httpUrl)
+            .header("X-Sticker-Token", token)
+            .put(body)
+            .build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val err = runCatching { JSONObject(rawBody).optString("error", "") }.getOrDefault("")
+                    error(err.ifBlank { "上传表情失败 (HTTP ${resp.code})" })
+                }
+                val root = JSONObject(rawBody)
+                if (!root.optBoolean("ok", false)) {
+                    error(root.optString("error", "").ifBlank { "上传表情失败" })
+                }
+                val fileObj = root.optJSONObject("file") ?: error("服务端未返回文件信息")
+                StickerSyncFileMeta(
+                    path = fileObj.optString("path", relPath),
+                    sha256 = fileObj.optString("sha256", ""),
+                    size = fileObj.optLong("size", bytes.size.toLong()),
+                    mtime = fileObj.optLong("mtime", mtime),
+                )
+            }
+        }
     }
 }
