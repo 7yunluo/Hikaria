@@ -390,6 +390,41 @@ fun BridgeSettingsScreen(
                 )
             }
         }
+
+        item(key = "bridge_sticker_sync") {
+            SectionGroup(title = "Bridge 同步") {
+                GlassSwitchPreference(
+                    title = "通过 Bridge 同步表情包",
+                    summary = "开启后与 Bridge 双向同步本地表情目录",
+                    checked = prefs.bridgeStickerSync,
+                    onCheckedChange = { store.setBridgeStickerSyncEnabled(it) },
+                )
+                if (prefs.bridgeStickerSync) {
+                    GroupDivider()
+                    val syncSummary = when {
+                        store.isSyncingStickers -> "正在同步表情包…"
+                        !store.isBridgeConnected -> "当前 Bridge 尚未连接"
+                        !store.supportsBridgeStickerSync -> "当前 Bridge 暂不支持表情包同步"
+                        else -> "立即与 Bridge 双向同步本地表情目录"
+                    }
+                    BasicComponent(
+                        title = "立即同步",
+                        summary = syncSummary,
+                        startAction = { SettingIcon(MiuixIcons.Refresh) },
+                        endActions = {
+                            ValueText(if (store.isSyncingStickers) "同步中…" else "同步")
+                        },
+                        onClick = {
+                            if (!store.isSyncingStickers) {
+                                withLocalNetwork(prefs.bridgeConfig.serverUrl) {
+                                    store.syncLocalStickersWithBridge(manual = true)
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
     }
 
     if (showServerDialog) {
