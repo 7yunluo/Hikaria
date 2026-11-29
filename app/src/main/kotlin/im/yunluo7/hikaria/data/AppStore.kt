@@ -186,6 +186,9 @@ class AppStore(
         get() = (sessionState as? BridgeSessionState.Connected)?.account
             ?: lastKnownAccount
 
+    val canSetMessageReaction: Boolean
+        get() = (sessionState as? BridgeSessionState.Connected)?.account?.canSetMessageReaction ?: false
+
     var showLoginDialog by mutableStateOf(false)
         private set
 
@@ -423,6 +426,11 @@ class AppStore(
 
     private val pendingCloudHistoryByRoom = mutableMapOf<Long, PendingCloudHistoryFetch>()
     private val pendingNotifyByRoom = mutableMapOf<Long, ArrayDeque<PendingNotifyRecord>>()
+    private val reactionStateLock = Any()
+    private val inFlightReactionKeys = mutableSetOf<String>()
+    private val reactionServerEpochByMessage = mutableMapOf<String, Long>()
+    private val reactionServerEpochByRoom = mutableMapOf<Long, Long>()
+    internal var messageReactionSender: (suspend (Long, String, String, Int, Boolean) -> Result<Unit>)? = null
     private var manuallyDisconnected = false
     private var remoteSearchSessionToken = 0L
     private var globalSearchSessionToken = 0L
@@ -816,58 +824,15 @@ class AppStore(
                     }
                     applyDeletedToBufferedMessages(deferredIncomingByRoom, messageId)
                     applyDeletedToCachedTail(liveTailCacheByRoom, messageId)
-                    touchedMessages.forEach { (rid, msg) -> persistRoomMessages(rid, listOf(msg)) }
+                    touchedMessages.forEach { (rid, msg) ->
+                        bumpReactionMessageEpoch(rid, messageId)
+                        persistRoomMessages(rid, listOf(msg))
+                    }
                     appContext?.let { BridgeNotificationManager.handleRecalledMessage(it, messageId) }
                 }
 
                 override fun onRenewMessage(roomId: Long, messageId: String, partialObj: JSONObject) = onMain {
-                    val baseUrl = bridgeClient.currentBaseUrl
-                    var newlyRecalled = false
-                    val current = messagesByRoom[roomId]
-                    if (current != null) {
-                        var changed = false
-                        var updatedMsg: Message? = null
-                        val updated = current.map { msg ->
-                            if (msg.id != messageId) {
-                                msg
-                            } else {
-                                val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
-                                if (merged != msg) {
-                                    changed = true
-                                    updatedMsg = merged
-                                    if (!msg.deleted && merged.deleted) newlyRecalled = true
-                                }
-                                merged
-                            }
-                        }
-                        if (changed && updatedMsg != null) {
-                            messagesByRoom = messagesByRoom + (roomId to updated)
-                            persistRoomMessages(roomId, listOf(updatedMsg!!))
-                        }
-                    }
-                    deferredIncomingByRoom[roomId]?.let { buf ->
-                        for (i in buf.indices) {
-                            if (buf[i].id == messageId) {
-                                val merged = BridgeJsonMapper.mergeRenewMessage(buf[i], partialObj, baseUrl)
-                                if (!buf[i].deleted && merged.deleted) newlyRecalled = true
-                                buf[i] = merged
-                            }
-                        }
-                    }
-                    liveTailCacheByRoom[roomId]?.let { tail ->
-                        liveTailCacheByRoom[roomId] = tail.map { msg ->
-                            if (msg.id != messageId) {
-                                msg
-                            } else {
-                                val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
-                                if (!msg.deleted && merged.deleted) newlyRecalled = true
-                                merged
-                            }
-                        }
-                    }
-                    if (newlyRecalled) {
-                        appContext?.let { BridgeNotificationManager.handleRecalledMessage(it, messageId) }
-                    }
+                    applyRenewMessage(roomId, messageId, partialObj)
                 }
 
                 override fun onRenewMessageUrl(messageId: String, url: String) = onMain {
@@ -2122,6 +2087,59 @@ class AppStore(
         this.selfProfile = selfProfile
     }
 
+    internal fun applyRenewMessage(roomId: Long, messageId: String, partialObj: JSONObject) {
+        if (partialObj.has("emoji_reactions")) {
+            bumpReactionMessageEpoch(roomId, messageId)
+        }
+        val baseUrl = bridgeClient.currentBaseUrl
+        var newlyRecalled = false
+        val current = messagesByRoom[roomId]
+        if (current != null) {
+            var changed = false
+            var updatedMsg: Message? = null
+            val updated = current.map { msg ->
+                if (msg.id != messageId) {
+                    msg
+                } else {
+                    val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
+                    if (merged != msg) {
+                        changed = true
+                        updatedMsg = merged
+                        if (!msg.deleted && merged.deleted) newlyRecalled = true
+                    }
+                    merged
+                }
+            }
+            if (changed && updatedMsg != null) {
+                messagesByRoom = messagesByRoom + (roomId to updated)
+                persistRoomMessages(roomId, listOf(updatedMsg!!))
+            }
+        }
+        deferredIncomingByRoom[roomId]?.let { buf ->
+            for (i in buf.indices) {
+                if (buf[i].id == messageId) {
+                    val merged = BridgeJsonMapper.mergeRenewMessage(buf[i], partialObj, baseUrl)
+                    if (!buf[i].deleted && merged.deleted) newlyRecalled = true
+                    buf[i] = merged
+                }
+            }
+        }
+        liveTailCacheByRoom[roomId]?.let { tail ->
+            liveTailCacheByRoom[roomId] = tail.map { msg ->
+                if (msg.id != messageId) {
+                    msg
+                } else {
+                    val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
+                    if (!msg.deleted && merged.deleted) newlyRecalled = true
+                    merged
+                }
+            }
+        }
+        if (newlyRecalled) {
+            appContext?.let { BridgeNotificationManager.handleRecalledMessage(it, messageId) }
+        }
+    }
+
     internal fun applySetMessages(roomId: Long, messages: List<Message>) {
         hasReceivedLiveSnapshot = true
         val pendingFetch = pendingCloudHistoryByRoom.remove(roomId)
@@ -2165,6 +2183,7 @@ class AppStore(
                     )
                 }
             } else {
+                bumpReactionRoomEpoch(roomId)
                 messagesByRoom = messagesByRoom + (roomId to normalized)
                 updateWindow(roomId) {
                     RoomMessageWindow(
@@ -4540,6 +4559,28 @@ class AppStore(
         toggleReactionInternal(roomId, messageId, reaction.id, reaction.type, reaction.emoji)
     }
 
+    private fun currentReactionEpoch(roomId: Long, messageId: String): Long = synchronized(reactionStateLock) {
+        (reactionServerEpochByRoom[roomId] ?: 0L) + (reactionServerEpochByMessage["$roomId:$messageId"] ?: 0L)
+    }
+
+    private fun bumpReactionMessageEpoch(roomId: Long, messageId: String) {
+        synchronized(reactionStateLock) {
+            val key = "$roomId:$messageId"
+            reactionServerEpochByMessage[key] = (reactionServerEpochByMessage[key] ?: 0L) + 1L
+        }
+    }
+
+    private fun bumpReactionRoomEpoch(roomId: Long) {
+        synchronized(reactionStateLock) {
+            reactionServerEpochByRoom[roomId] = (reactionServerEpochByRoom[roomId] ?: 0L) + 1L
+            val prefix = "$roomId:"
+            val it = reactionServerEpochByMessage.keys.iterator()
+            while (it.hasNext()) {
+                if (it.next().startsWith(prefix)) it.remove()
+            }
+        }
+    }
+
     private fun toggleReactionInternal(
         roomId: Long,
         messageId: String,
@@ -4547,58 +4588,100 @@ class AppStore(
         reactionType: Int,
         displayEmoji: String,
     ) {
+        if (roomId >= 0L) {
+            emitToast("仅群聊消息支持表情回应")
+            return
+        }
         val list = messagesByRoom[roomId] ?: return
         val targetMsg = list.firstOrNull { it.id == messageId } ?: return
-        val existing = targetMsg.reactions.firstOrNull { it.id == reactionId && it.type == reactionType }
-        val setFlag = existing?.isClicked != true
+        if (targetMsg.deleted || targetMsg.system) return
 
-        if (setFlag) {
-            recordRecentReaction(reactionId, reactionType)
+        val remoteSender = messageReactionSender
+        val shouldSendRemote = remoteSender != null || bridgeClient.isConnected
+        if (shouldSendRemote) {
+            if (remoteSender == null && !canSetMessageReaction) {
+                emitToast("当前 Bridge 适配器不支持表情回应")
+                return
+            }
+            if (targetMsg.sendStatus != SendStatus.SENT) {
+                emitToast("消息尚未发送完成，暂不支持表情回应")
+                return
+            }
         }
 
-        if (bridgeClient.isConnected) {
-            ioScope.launch {
-                val res = bridgeClient.setMessageReaction(roomId, messageId, reactionId, reactionType, setFlag)
-                res.onFailure { err ->
-                    onMain { emitToast(err.message ?: "表情回应失败") }
-                }
+        val existing = targetMsg.reactions.firstOrNull { it.id == reactionId && it.type == reactionType }
+        val setFlag = existing?.isClicked != true
+        val inFlightKey = "$roomId:$messageId:$reactionType:$reactionId"
+        if (shouldSendRemote) {
+            val acquired = synchronized(reactionStateLock) {
+                inFlightReactionKeys.add(inFlightKey)
             }
+            if (!acquired) return
         }
 
         val updated = list.map { msg ->
             if (msg.id != messageId) return@map msg
-            val nextReactions = if (existing == null) {
-                msg.reactions + MessageReaction(
-                    id = reactionId,
-                    type = reactionType,
-                    emoji = displayEmoji,
-                    count = 1,
-                    isClicked = true,
-                )
-            } else if (existing.isClicked) {
-                if (existing.count <= 1) {
-                    msg.reactions.filterNot { it.id == reactionId && it.type == reactionType }
-                } else {
-                    msg.reactions.map {
-                        if (it.id == reactionId && it.type == reactionType) {
-                            it.copy(count = it.count - 1, isClicked = false)
-                        } else {
-                            it
-                        }
-                    }
-                }
-            } else {
-                msg.reactions.map {
-                    if (it.id == reactionId && it.type == reactionType) {
-                        it.copy(count = it.count + 1, isClicked = true)
-                    } else {
-                        it
-                    }
-                }
-            }
-            msg.copy(reactions = nextReactions)
+            msg.copy(
+                reactions = applyOptimisticReactionToggle(
+                    reactions = msg.reactions,
+                    reactionId = reactionId,
+                    reactionType = reactionType,
+                    displayEmoji = displayEmoji,
+                    setFlag = setFlag,
+                ),
+            )
         }
         messagesByRoom = messagesByRoom + (roomId to updated)
+
+        if (!shouldSendRemote) {
+            if (setFlag) {
+                recordRecentReaction(reactionId, reactionType)
+            }
+            return
+        }
+
+        val epochAtStart = currentReactionEpoch(roomId, messageId)
+        ioScope.launch {
+            val res = try {
+                remoteSender?.invoke(roomId, messageId, reactionId, reactionType, setFlag)
+                    ?: bridgeClient.setMessageReaction(roomId, messageId, reactionId, reactionType, setFlag)
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            onMain {
+                synchronized(reactionStateLock) {
+                    inFlightReactionKeys.remove(inFlightKey)
+                }
+                res.onSuccess {
+                    if (setFlag) {
+                        recordRecentReaction(reactionId, reactionType)
+                    }
+                }.onFailure { err ->
+                    if (currentReactionEpoch(roomId, messageId) == epochAtStart) {
+                        val currentList = messagesByRoom[roomId]
+                        if (currentList != null) {
+                            val reverted = currentList.map { msg ->
+                                if (msg.id != messageId || msg.deleted || msg.system) {
+                                    msg
+                                } else {
+                                    msg.copy(
+                                        reactions = applyOptimisticReactionToggle(
+                                            reactions = msg.reactions,
+                                            reactionId = reactionId,
+                                            reactionType = reactionType,
+                                            displayEmoji = displayEmoji,
+                                            setFlag = !setFlag,
+                                        ),
+                                    )
+                                }
+                            }
+                            messagesByRoom = messagesByRoom + (roomId to reverted)
+                        }
+                    }
+                    emitToast(err.message ?: "表情回应失败")
+                }
+            }
+        }
     }
 
     private fun recordRecentReaction(reactionId: String, reactionType: Int) {
@@ -7490,4 +7573,59 @@ internal fun shouldShowServerNotice(
     val trimmed = text.trim()
     if (trimmed == "开始拉取消息") return false
     return !FETCH_MESSAGE_NOTICE_REGEX.containsMatchIn(trimmed)
+}
+
+internal fun canReactToMessage(
+    isGroup: Boolean,
+    message: Message,
+    canSetMessageReaction: Boolean = true,
+): Boolean = isGroup &&
+    canSetMessageReaction &&
+    !message.deleted &&
+    !message.system &&
+    message.sendStatus == SendStatus.SENT
+
+private fun applyOptimisticReactionToggle(
+    reactions: List<MessageReaction>,
+    reactionId: String,
+    reactionType: Int,
+    displayEmoji: String,
+    setFlag: Boolean,
+): List<MessageReaction> {
+    val existing = reactions.firstOrNull { it.id == reactionId && it.type == reactionType }
+    return if (setFlag) {
+        if (existing == null) {
+            reactions + MessageReaction(
+                id = reactionId,
+                type = reactionType,
+                emoji = displayEmoji,
+                count = 1,
+                isClicked = true,
+            )
+        } else if (existing.isClicked) {
+            reactions
+        } else {
+            reactions.map {
+                if (it.id == reactionId && it.type == reactionType) {
+                    it.copy(count = it.count + 1, isClicked = true)
+                } else {
+                    it
+                }
+            }
+        }
+    } else {
+        if (existing == null || !existing.isClicked) {
+            reactions
+        } else if (existing.count <= 1) {
+            reactions.filterNot { it.id == reactionId && it.type == reactionType }
+        } else {
+            reactions.map {
+                if (it.id == reactionId && it.type == reactionType) {
+                    it.copy(count = it.count - 1, isClicked = false)
+                } else {
+                    it
+                }
+            }
+        }
+    }
 }

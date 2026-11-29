@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import im.yunluo7.hikaria.data.canReactToMessage
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
@@ -151,10 +152,21 @@ internal fun computeAndroidExpandedReactionBounds(
     return AndroidExpandedReactionBounds(x = x, y = y, width = w, height = h)
 }
 
+internal fun canShowAndroidMessageReactions(
+    isGroup: Boolean,
+    message: Message,
+    canSetMessageReaction: Boolean = true,
+): Boolean = canReactToMessage(
+    isGroup = isGroup,
+    message = message,
+    canSetMessageReaction = canSetMessageReaction,
+)
+
 @Composable
 internal fun TelegramMessageContextMenu(
     anchor: MessageMenuAnchor?,
     isGroup: Boolean,
+    canSetMessageReaction: Boolean = true,
     recentReactionKeys: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onReact: (Message, ReactionChoice) -> Unit,
@@ -295,6 +307,12 @@ internal fun TelegramMessageContextMenu(
     val isPending = msg.isSelf && msg.id.startsWith("pending-") && !msg.deleted
     val canRecall = GroupManagementPolicy.canRecallMessage(isGroup, msg, selfRole, targetRole)
     val isSelf = msg.isSelf
+    val canReact = canShowAndroidMessageReactions(isGroup, msg, canSetMessageReaction)
+    LaunchedEffect(canReact) {
+        if (!canReact) {
+            reactionExpanded = false
+        }
+    }
     val pivotX = if (isSelf) 0.88f else 0.12f
     val menuPivotX = if (isSelf) 0.90f else 0.10f
     val density = LocalDensity.current
@@ -344,7 +362,7 @@ internal fun TelegramMessageContextMenu(
             Layout(
                 modifier = Modifier.fillMaxSize(),
                 content = {
-                    if (msg.deleted) {
+                    if (!canReact) {
                         Box(modifier = Modifier.size(0.dp))
                     } else if (reactionExpanded) {
                         val expandedShape = RoundedCornerShape(20.dp)
@@ -730,42 +748,64 @@ internal fun TelegramMessageContextMenu(
                 val isReactionAbove: Boolean
                 val isMenuAbove: Boolean
 
-                when {
-                    // Case 1: 常规 — 上方放表情回应，下方放操作菜单，原气泡完整露出在中间
-                    spaceAbove >= reactionH && spaceBelow >= menuH -> {
-                        reactionY = anchorTop - gapPx - reactionH
-                        menuY = anchorBottom + gapPx
-                        isReactionAbove = true
-                        isMenuAbove = false
+                if (reactionH == 0) {
+                    reactionY = safeTop
+                    isReactionAbove = true
+                    when {
+                        spaceBelow >= menuH -> {
+                            menuY = anchorBottom + gapPx
+                            isMenuAbove = false
+                        }
+                        spaceAbove >= menuH -> {
+                            menuY = anchorTop - gapPx - menuH
+                            isMenuAbove = true
+                        }
+                        else -> {
+                            menuY = (anchorBottom + gapPx).coerceIn(
+                                safeTop,
+                                (safeBottom - menuH).coerceAtLeast(safeTop),
+                            )
+                            isMenuAbove = menuY < anchorTop
+                        }
                     }
-                    // Case 2: 靠近底部 — 反应胶囊和菜单都放到原气泡上方
-                    spaceAbove >= reactionH + gapPx + menuH -> {
-                        menuY = anchorTop - gapPx - menuH
-                        reactionY = menuY - gapPx - reactionH
-                        isReactionAbove = true
-                        isMenuAbove = true
-                    }
-                    // Case 3: 靠近顶部 — 反应胶囊和菜单都放到原气泡下方
-                    spaceBelow >= reactionH + gapPx + menuH -> {
-                        reactionY = anchorBottom + gapPx
-                        menuY = reactionY + reactionH + gapPx
-                        isReactionAbove = false
-                        isMenuAbove = false
-                    }
-                    // Case 4: 兜底（超高图片等）— 上下安全区内排布，不互相遮挡
-                    else -> {
-                        val clampReactionY = (anchorTop - gapPx - reactionH).coerceIn(
-                            safeTop,
-                            (safeBottom - reactionH - gapPx - menuH).coerceAtLeast(safeTop),
-                        )
-                        val clampedMenuY = (clampReactionY + reactionH + gapPx).coerceIn(
-                            safeTop,
-                            (safeBottom - menuH).coerceAtLeast(safeTop),
-                        )
-                        reactionY = (clampedMenuY - gapPx - reactionH).coerceAtLeast(safeTop)
-                        menuY = clampedMenuY
-                        isReactionAbove = reactionY < anchorTop
-                        isMenuAbove = menuY < anchorTop
+                } else {
+                    when {
+                        // Case 1: 常规 — 上方放表情回应，下方放操作菜单，原气泡完整露出在中间
+                        spaceAbove >= reactionH && spaceBelow >= menuH -> {
+                            reactionY = anchorTop - gapPx - reactionH
+                            menuY = anchorBottom + gapPx
+                            isReactionAbove = true
+                            isMenuAbove = false
+                        }
+                        // Case 2: 靠近底部 — 反应胶囊和菜单都放到原气泡上方
+                        spaceAbove >= reactionH + gapPx + menuH -> {
+                            menuY = anchorTop - gapPx - menuH
+                            reactionY = menuY - gapPx - reactionH
+                            isReactionAbove = true
+                            isMenuAbove = true
+                        }
+                        // Case 3: 靠近顶部 — 反应胶囊和菜单都放到原气泡下方
+                        spaceBelow >= reactionH + gapPx + menuH -> {
+                            reactionY = anchorBottom + gapPx
+                            menuY = reactionY + reactionH + gapPx
+                            isReactionAbove = false
+                            isMenuAbove = false
+                        }
+                        // Case 4: 兜底（超高图片等）— 上下安全区内排布，不互相遮挡
+                        else -> {
+                            val clampReactionY = (anchorTop - gapPx - reactionH).coerceIn(
+                                safeTop,
+                                (safeBottom - reactionH - gapPx - menuH).coerceAtLeast(safeTop),
+                            )
+                            val clampedMenuY = (clampReactionY + reactionH + gapPx).coerceIn(
+                                safeTop,
+                                (safeBottom - menuH).coerceAtLeast(safeTop),
+                            )
+                            reactionY = (clampedMenuY - gapPx - reactionH).coerceAtLeast(safeTop)
+                            menuY = clampedMenuY
+                            isReactionAbove = reactionY < anchorTop
+                            isMenuAbove = menuY < anchorTop
+                        }
                     }
                 }
 

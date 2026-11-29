@@ -1616,6 +1616,7 @@ fun ChatScreen(
                                 message = msg,
                                 originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { roomMessagesById[it] },
                                 isGroup = room.isGroup,
+                                canSetMessageReaction = store.canSetMessageReaction,
                                 showSenderHeader = room.isGroup && !msg.isSelf,
                                 showSenderAvatar = showIncomingAvatarSlot,
                                 showSenderAvatarSlot = showIncomingAvatarSlot,
@@ -1830,6 +1831,7 @@ fun ChatScreen(
                                     message = msg,
                                     originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { roomMessagesById[it] },
                                     isGroup = room.isGroup,
+                                    canSetMessageReaction = store.canSetMessageReaction,
                                     showSenderHeader = room.isGroup && !msg.isSelf && !grouping.sameSenderAsPrev,
                                     showSenderAvatar = showIncomingAvatarSlot && !grouping.sameSenderAsNext,
                                     showSenderAvatarSlot = showIncomingAvatarSlot,
@@ -2888,6 +2890,7 @@ fun ChatScreen(
         TelegramMessageContextMenu(
             anchor = menuAnchor,
             isGroup = room.isGroup,
+            canSetMessageReaction = store.canSetMessageReaction,
             recentReactionKeys = store.prefsState.recentReactionKeys,
             selfRole = chatSelfRole,
             groupMembersById = chatMembersById,
@@ -4426,6 +4429,7 @@ private fun ChatMessageListRow(
     message: Message,
     originalReplyMessage: Message? = null,
     isGroup: Boolean,
+    canSetMessageReaction: Boolean = true,
     showSenderHeader: Boolean,
     showSenderAvatar: Boolean = showSenderHeader,
     showSenderAvatarSlot: Boolean = isGroup && !message.isSelf,
@@ -4454,6 +4458,7 @@ private fun ChatMessageListRow(
         message = message,
         originalReplyMessage = originalReplyMessage,
         isGroup = isGroup,
+        canSetMessageReaction = canSetMessageReaction,
         showSenderHeader = showSenderHeader,
         showSenderAvatar = showSenderAvatar,
         showSenderAvatarSlot = showSenderAvatarSlot,
@@ -4514,6 +4519,7 @@ private fun MessageRow(
     message: Message,
     originalReplyMessage: Message? = null,
     isGroup: Boolean,
+    canSetMessageReaction: Boolean = true,
     showSenderHeader: Boolean,
     showSenderAvatar: Boolean = showSenderHeader,
     showSenderAvatarSlot: Boolean = isGroup && !message.isSelf,
@@ -4898,6 +4904,11 @@ private fun MessageRow(
             }
 
             if (message.reactions.isNotEmpty()) {
+                val canToggleReaction = canShowAndroidMessageReactions(
+                    isGroup = isGroup,
+                    message = message,
+                    canSetMessageReaction = canSetMessageReaction,
+                )
                 FlowRow(
                     modifier = Modifier.padding(start = belowBubbleStart, end = belowBubbleEnd, top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -4925,7 +4936,13 @@ private fun MessageRow(
                                 .clip(CircleShape)
                                 .background(activeBg)
                                 .border(1.dp, activeBorder, CircleShape)
-                                .clickable { onToggleReaction(reaction) }
+                                .then(
+                                    when {
+                                        multiSelectMode -> Modifier.clickable { onToggleSelect() }
+                                        canToggleReaction -> Modifier.clickable { onToggleReaction(reaction) }
+                                        else -> Modifier
+                                    },
+                                )
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,

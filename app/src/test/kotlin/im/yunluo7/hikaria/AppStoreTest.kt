@@ -27,6 +27,14 @@ import im.yunluo7.hikaria.ui.components.AvatarRefreshState
 import im.yunluo7.hikaria.ui.liquid.formatNavUnreadBadge
 import im.yunluo7.hikaria.ui.screens.RoomListEntry
 import im.yunluo7.hikaria.ui.screens.buildRoomListEntries
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1096,5 +1104,151 @@ class AppStoreTest {
         assertEquals("1", formatNavUnreadBadge(1))
         assertEquals("99", formatNavUnreadBadge(99))
         assertEquals("99+", formatNavUnreadBadge(100))
+    }
+
+    @Test
+    fun toggleReactionRejectsPrivateChatMessagesWithoutMutatingState() = runBlocking {
+        val store = AppStore()
+        val dmRoomId = 1437933815L
+        val msgId = "dm-msg-1"
+        var remoteCalled = false
+        store.messageReactionSender = { _, _, _, _, _ ->
+            remoteCalled = true
+            Result.success(Unit)
+        }
+        store.applySetMessages(
+            dmRoomId,
+            listOf(
+                Message(
+                    id = msgId,
+                    roomId = dmRoomId,
+                    senderId = dmRoomId,
+                    username = "北原李依",
+                    content = "/续标识",
+                    timestamp = "15:40",
+                    time = 1000L,
+                    sendStatus = SendStatus.SENT,
+                ),
+            ),
+        )
+
+        val toastDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(2_000L) { store.toastEvents.first() }
+        }
+        store.toggleReaction(dmRoomId, msgId, ReactionChoice("424", 1))
+
+        assertEquals("仅群聊消息支持表情回应", toastDeferred.await())
+        assertFalse(remoteCalled)
+        assertTrue(store.messagesFor(dmRoomId).first { it.id == msgId }.reactions.isEmpty())
+        assertTrue(store.prefsState.recentReactionKeys.isEmpty())
+    }
+
+    @Test
+    fun toggleReactionRollsBackOptimisticAddAndRemoveOnRemoteFailure() = runBlocking {
+        val store = AppStore()
+        val groupRoomId = -1101652058L
+        val msgId = "group-msg-1"
+        val existingReaction = MessageReaction(id = "76", type = 1, emoji = "👍", count = 2, isClicked = true)
+        store.applySetMessages(
+            groupRoomId,
+            listOf(
+                Message(
+                    id = msgId,
+                    roomId = groupRoomId,
+                    senderId = 100L,
+                    username = "Alice",
+                    content = "hello",
+                    timestamp = "15:40",
+                    time = 1000L,
+                    reactions = listOf(existingReaction),
+                    sendStatus = SendStatus.SENT,
+                ),
+            ),
+        )
+
+        store.messageReactionSender = { _, _, _, _, _ ->
+            Result.failure(IllegalStateException("无法定位群消息"))
+        }
+
+        val addToast = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(2_000L) { store.toastEvents.first() }
+        }
+        store.toggleReaction(groupRoomId, msgId, ReactionChoice("424", 1))
+        assertEquals("无法定位群消息", addToast.await())
+        val afterFailedAdd = store.messagesFor(groupRoomId).first { it.id == msgId }.reactions
+        assertEquals(listOf(existingReaction), afterFailedAdd)
+        assertTrue(store.prefsState.recentReactionKeys.isEmpty())
+
+        val removeToast = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(2_000L) { store.toastEvents.first() }
+        }
+        store.toggleReaction(groupRoomId, msgId, existingReaction)
+        assertEquals("无法定位群消息", removeToast.await())
+        val afterFailedRemove = store.messagesFor(groupRoomId).first { it.id == msgId }.reactions
+        assertEquals(listOf(existingReaction), afterFailedRemove)
+    }
+
+    @Test
+    fun toggleReactionFailureDoesNotClobberNewerServerRenewMessage() = runBlocking {
+        val store = AppStore()
+        val groupRoomId = -1101652058L
+        val msgId = "group-msg-2"
+        store.applySetMessages(
+            groupRoomId,
+            listOf(
+                Message(
+                    id = msgId,
+                    roomId = groupRoomId,
+                    senderId = 100L,
+                    username = "Alice",
+                    content = "hello",
+                    timestamp = "15:40",
+                    time = 1000L,
+                    sendStatus = SendStatus.SENT,
+                ),
+            ),
+        )
+
+        val requestStarted = CompletableDeferred<Unit>()
+        val finishRequest = CompletableDeferred<Result<Unit>>()
+        store.messageReactionSender = { _, _, _, _, _ ->
+            requestStarted.complete(Unit)
+            finishRequest.await()
+        }
+
+        val toastDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(2_000L) { store.toastEvents.first() }
+        }
+        store.toggleReaction(groupRoomId, msgId, ReactionChoice("424", 1))
+        withTimeout(2_000L) { requestStarted.await() }
+
+        val renewPayload = JSONObject().put(
+            "emoji_reactions",
+            JSONArray().put(
+                JSONObject()
+                    .put("id", "424")
+                    .put("type", 1)
+                    .put("count", 3)
+                    .put("is_clicked", true),
+            ),
+        )
+        store.applyRenewMessage(groupRoomId, msgId, renewPayload)
+
+        finishRequest.complete(Result.failure(IllegalStateException("操作超时")))
+        assertEquals("操作超时", toastDeferred.await())
+
+        val finalReactions = store.messagesFor(groupRoomId).first { it.id == msgId }.reactions
+        assertEquals(
+            listOf(
+                MessageReaction(
+                    id = "424",
+                    type = 1,
+                    emoji = ReactionChoice("424", 1).displayText,
+                    count = 3,
+                    isClicked = true,
+                ),
+            ),
+            finalReactions,
+        )
     }
 }

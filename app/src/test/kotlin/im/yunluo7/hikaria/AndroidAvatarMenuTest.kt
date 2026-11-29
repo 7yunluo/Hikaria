@@ -3,8 +3,11 @@
 
 package im.yunluo7.hikaria
 
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.ui.screens.AndroidAvatarMenuAction
+import im.yunluo7.hikaria.ui.screens.canShowAndroidMessageReactions
 import im.yunluo7.hikaria.ui.screens.resolveAndroidAvatarMenuActions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -201,5 +204,27 @@ class AndroidAvatarMenuTest {
                 isTargetMuted = false,
             ).isEmpty(),
         )
+    }
+
+    @Test
+    fun canShowAndroidMessageReactionsRequiresGroupSupportedAndSentNormalMessage() {
+        val baseMsg = Message(
+            id = "m-react",
+            roomId = -1101652058L,
+            senderId = 10001L,
+            username = "Alice",
+            content = "hi",
+            timestamp = "15:40",
+            time = 1000L,
+            sendStatus = SendStatus.SENT,
+        )
+
+        assertTrue(canShowAndroidMessageReactions(isGroup = true, message = baseMsg, canSetMessageReaction = true))
+        assertFalse(canShowAndroidMessageReactions(isGroup = false, message = baseMsg, canSetMessageReaction = true))
+        assertFalse(canShowAndroidMessageReactions(isGroup = true, message = baseMsg, canSetMessageReaction = false))
+        assertFalse(canShowAndroidMessageReactions(isGroup = true, message = baseMsg.copy(deleted = true), canSetMessageReaction = true))
+        assertFalse(canShowAndroidMessageReactions(isGroup = true, message = baseMsg.copy(system = true), canSetMessageReaction = true))
+        assertFalse(canShowAndroidMessageReactions(isGroup = true, message = baseMsg.copy(sendStatus = SendStatus.SENDING), canSetMessageReaction = true))
+        assertFalse(canShowAndroidMessageReactions(isGroup = true, message = baseMsg.copy(sendStatus = SendStatus.FAILED), canSetMessageReaction = true))
     }
 }
