@@ -41,7 +41,7 @@ esac
 
 if [[ -z "$VERSION" ]]; then
   VERSION="$(sed -n 's/^[[:space:]]*packageVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$DESKTOP_DIR/build.gradle.kts" | head -n 1)"
-  VERSION="${VERSION:-0.1.0}"
+  VERSION="${VERSION:-0.2.0}"
 fi
 
 cd "$REPO_ROOT"
@@ -61,6 +61,7 @@ if [[ -z "$APP_PATH" || ! -d "$APP_PATH" ]]; then
   exit 1
 fi
 echo "Found app bundle: $APP_PATH"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_PATH/Contents/Info.plist" 2>/dev/null || true
 
 SIGN_IDENTITY="${MACOS_SIGN_IDENTITY:-}"
 ENTITLEMENTS="$DESKTOP_DIR/packaging/macos/entitlements.plist"

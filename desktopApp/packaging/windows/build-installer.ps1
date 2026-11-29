@@ -15,13 +15,13 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     if ($GradleText -match 'version\s*=\s*"([^"]+)"') {
         $Version = $Matches[1]
     } else {
-        $Version = "0.1.0"
+        $Version = "0.2.0"
     }
 }
 
 if (-not $SkipGradle) {
     Write-Host "==> Building Hikaria distributable app-image..."
-    & (Join-Path $RepoRoot "gradlew.bat") :desktopApp:createDistributable -Phikaria.desktopOnly=true --no-daemon --console=plain
+    & (Join-Path $RepoRoot "gradlew.bat") :desktopApp:createDistributable "-Phikaria.desktopOnly=true" --no-daemon --console=plain
     if ($LASTEXITCODE -ne 0) {
         throw "gradlew.bat :desktopApp:createDistributable failed with exit code $LASTEXITCODE"
     }
