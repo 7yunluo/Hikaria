@@ -26,6 +26,7 @@ import im.yunluo7.hikaria.model.GroupAlbumPhotoPage
 import im.yunluo7.hikaria.model.GroupAnnouncement
 import im.yunluo7.hikaria.model.GroupAnnouncementDraft
 import im.yunluo7.hikaria.model.GroupAnnouncementPage
+import im.yunluo7.hikaria.model.GroupEssenceMessage
 import im.yunluo7.hikaria.model.GroupEssencePage
 import im.yunluo7.hikaria.model.GroupHonorBoard
 import im.yunluo7.hikaria.model.GroupHonorCategory
@@ -69,8 +70,10 @@ import im.yunluo7.hikaria.protocol.GroupAlbumClient
 import im.yunluo7.hikaria.protocol.GroupAnnouncementApiException
 import im.yunluo7.hikaria.protocol.GroupAnnouncementClient
 import im.yunluo7.hikaria.protocol.GroupEssenceClient
+import im.yunluo7.hikaria.protocol.GroupEssenceIndex
 import im.yunluo7.hikaria.protocol.GroupHonorClient
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.GroupWebApiException
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
@@ -207,6 +210,9 @@ class AppStore(
         private set
 
     var groupMembersByRoom by mutableStateOf<Map<Long, List<GroupMember>>>(emptyMap())
+        private set
+
+    var groupEssenceIndexByRoom by mutableStateOf<Map<Long, GroupEssenceIndex>>(emptyMap())
         private set
 
     var fileUploadProgress by mutableStateOf<FileUploadProgress?>(null)
@@ -405,6 +411,8 @@ class AppStore(
     private val groupMembersRefreshedAtMs = ConcurrentHashMap<Long, Long>()
     private val avatarRefreshSemaphore = Semaphore(4)
     private val groupMembersLoadingRooms = mutableSetOf<Long>()
+    private val groupEssenceLoadingRooms = ConcurrentHashMap.newKeySet<Long>()
+    private val groupEssenceMutationEpoch = ConcurrentHashMap<Long, Long>()
     private val groupMemberCounts = mutableMapOf<Long, Int>()
     private val pendingOutgoingMeta = mutableMapOf<String, PendingOutgoingPayload>()
     private val fallbackRenewTimestamp = mutableMapOf<String, Long>()
@@ -627,6 +635,9 @@ class AppStore(
                     historyCursor: Boolean,
                 ) = onMain {
                     cachedCookiesByDomain.clear()
+                    groupEssenceIndexByRoom = emptyMap()
+                    groupEssenceLoadingRooms.clear()
+                    groupEssenceMutationEpoch.clear()
                     stopQrPolling()
                     isReLoggingInQq = false
                     if (account.online) {
@@ -750,6 +761,23 @@ class AppStore(
                             isAppForeground = appForegroundState,
                             selfName = selfAccount?.nick?.ifBlank { "我" } ?: "我",
                         )
+                    }
+                    if (roomId < 0L && message.system && message.id.trim().startsWith("essence-", ignoreCase = true)) {
+                        val notice = GroupManagementPolicy.parseEssenceNoticeMessage(message)
+                        if (notice != null) {
+                            groupEssenceMutationEpoch[roomId] = (groupEssenceMutationEpoch[roomId] ?: 0L) + 1L
+                            groupEssenceIndexByRoom = groupEssenceIndexByRoom + (
+                                roomId to GroupManagementPolicy.applyEssenceMutation(
+                                    existing = groupEssenceIndexByRoom[roomId],
+                                    roomId = roomId,
+                                    messageId = "",
+                                    isSet = notice.isSet,
+                                    msgSeq = notice.msgSeq,
+                                )
+                            )
+                        } else if (groupEssenceIndexByRoom.containsKey(roomId)) {
+                            ensureGroupEssenceIndexLoaded(roomId, force = true)
+                        }
                     }
                     if (appForegroundState && roomId == selectedRoomId && !curWin.hasMoreNewer && message.id.isNotBlank()) {
                         bridgeClient.reportRead(message.id)
@@ -936,6 +964,9 @@ class AppStore(
 
                 override fun onDisconnected() = onMain {
                     cachedCookiesByDomain.clear()
+                    groupEssenceIndexByRoom = emptyMap()
+                    groupEssenceLoadingRooms.clear()
+                    groupEssenceMutationEpoch.clear()
                     clearAllCloudHistoryFetches()
                     roomLoadedAtMs.clear()
                     selfProfile = null
@@ -1024,6 +1055,9 @@ class AppStore(
     fun disconnectBridge() {
         manuallyDisconnected = true
         cachedCookiesByDomain.clear()
+        groupEssenceIndexByRoom = emptyMap()
+        groupEssenceLoadingRooms.clear()
+        groupEssenceMutationEpoch.clear()
         stopQrPolling()
         clearAllPendingNotifies()
         clearAllCloudHistoryFetches()
@@ -1281,6 +1315,12 @@ class AppStore(
         if (roomId >= 0L || selectedRoomId != roomId) return
         if (sessionState !is BridgeSessionState.Connected) return
         loadGroupMembersIfNeeded(roomId)
+        val existingMembers = groupMembersByRoom[roomId]
+        if (!existingMembers.isNullOrEmpty() &&
+            GroupManagementPolicy.resolveSelfRole(existingMembers, selfAccount?.uin ?: 0L).rank >= GroupRoleRank.ADMIN.rank
+        ) {
+            ensureGroupEssenceIndexLoaded(roomId)
+        }
         val curRoom = rooms.firstOrNull { it.roomId == roomId }
         if (curRoom != null && curRoom.memberCount <= 0) {
             ioScope.launch {
@@ -3876,6 +3916,9 @@ class AppStore(
                     groupMembersRefreshedAtMs[roomId] = System.currentTimeMillis()
                     groupMembersByRoom = groupMembersByRoom + (roomId to members)
                     applyGroupMemberCounts(mapOf(roomId to members.size))
+                    if (GroupManagementPolicy.resolveSelfRole(members, selfAccount?.uin ?: 0L).rank >= GroupRoleRank.ADMIN.rank) {
+                        ensureGroupEssenceIndexLoaded(roomId)
+                    }
                 }
                 if (force && !silent) {
                     emitToast(if (members.isNotEmpty()) "已刷新群成员 (${members.size})" else "刷新群成员失败")
@@ -6628,10 +6671,87 @@ class AppStore(
         }
     }
 
+    fun ensureGroupEssenceIndexLoaded(
+        roomId: Long,
+        force: Boolean = false,
+    ) {
+        if (roomId >= 0L || !bridgeClient.isConnected) return
+        val cached = groupEssenceIndexByRoom[roomId]
+        val now = System.currentTimeMillis()
+        if (!force && cached != null) {
+            if (cached.isComplete && !cached.failed && now - cached.loadedAtMs < GROUP_ESSENCE_INDEX_TTL_MS) return
+            if (cached.failed && now - cached.loadedAtMs < GROUP_ESSENCE_INDEX_FAIL_COOLDOWN_MS) return
+        }
+        if (!groupEssenceLoadingRooms.add(roomId)) return
+        val startEpoch = groupEssenceMutationEpoch[roomId] ?: 0L
+        ioScope.launch {
+            val collected = mutableListOf<GroupEssenceMessage>()
+            var completedAll = false
+            var failedFirstPage = false
+            var currentPage = 0
+            try {
+                for (pageIdx in 0 until GROUP_ESSENCE_INDEX_MAX_PAGES) {
+                    val res = fetchGroupEssenceMessages(
+                        roomId = roomId,
+                        pageStart = currentPage,
+                        pageLimit = 50,
+                        syncIndex = false,
+                    )
+                    val page = res.getOrNull()
+                    if (page == null) {
+                        if (pageIdx == 0) {
+                            failedFirstPage = true
+                        } else {
+                            completedAll = false
+                        }
+                        break
+                    }
+                    collected.addAll(page.items)
+                    val nextPage = page.nextPageStart
+                    if (!page.hasMore || nextPage == null) {
+                        completedAll = true
+                        break
+                    }
+                    currentPage = nextPage
+                }
+            } catch (_: Throwable) {
+                if (collected.isEmpty()) failedFirstPage = true
+            }
+            onMain {
+                groupEssenceLoadingRooms.remove(roomId)
+                val finishedAt = System.currentTimeMillis()
+                if (failedFirstPage) {
+                    val prev = groupEssenceIndexByRoom[roomId] ?: GroupEssenceIndex()
+                    groupEssenceIndexByRoom = groupEssenceIndexByRoom + (
+                        roomId to prev.copy(
+                            isComplete = false,
+                            failed = true,
+                            loadedAtMs = finishedAt,
+                        )
+                    )
+                } else {
+                    val currentEpoch = groupEssenceMutationEpoch[roomId] ?: 0L
+                    if (currentEpoch == startEpoch) {
+                        groupEssenceIndexByRoom = groupEssenceIndexByRoom + (
+                            roomId to GroupManagementPolicy.buildEssenceIndex(
+                                items = collected,
+                                isComplete = completedAll,
+                                loadedAtMs = finishedAt,
+                            )
+                        )
+                    } else if (!force) {
+                        ensureGroupEssenceIndexLoaded(roomId, force = true)
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun fetchGroupEssenceMessages(
         roomId: Long,
         pageStart: Int = 0,
         pageLimit: Int = 20,
+        syncIndex: Boolean = true,
     ): Result<GroupEssencePage> {
         if (roomId >= 0L) {
             return Result.failure(IllegalArgumentException("仅支持查看群精华消息"))
@@ -6664,7 +6784,7 @@ class AppStore(
                 webRes
             }
         }
-        return baseResult.map { page ->
+        val mapped = baseResult.map { page ->
             val members = groupMembersByRoom[roomId].orEmpty()
             val memberById = members.associateBy { it.userId }
             val selfUin = selfAccount?.uin ?: 0L
@@ -6692,6 +6812,22 @@ class AppStore(
                 canManage = page.canManage || isAdmin,
             )
         }
+        if (syncIndex && pageStart == 0) {
+            mapped.onSuccess { page ->
+                if (!page.hasMore) {
+                    onMain {
+                        groupEssenceIndexByRoom = groupEssenceIndexByRoom + (
+                            roomId to GroupManagementPolicy.buildEssenceIndex(
+                                items = page.items,
+                                isComplete = true,
+                                loadedAtMs = System.currentTimeMillis(),
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return mapped
     }
 
     suspend fun setGroupEssence(
@@ -6726,6 +6862,21 @@ class AppStore(
             bridgeRes
         }
         finalRes.onSuccess {
+            val matchedMsg = messagesByRoom[roomId]?.firstOrNull { it.id == messageId }
+            groupEssenceMutationEpoch[roomId] = (groupEssenceMutationEpoch[roomId] ?: 0L) + 1L
+            onMain {
+                groupEssenceIndexByRoom = groupEssenceIndexByRoom + (
+                    roomId to GroupManagementPolicy.applyEssenceMutation(
+                        existing = groupEssenceIndexByRoom[roomId],
+                        roomId = roomId,
+                        messageId = messageId,
+                        isSet = isSet,
+                        msgSeq = msgSeq,
+                        senderId = matchedMsg?.senderId,
+                        senderTimeSec = matchedMsg?.time?.takeIf { it > 0L }?.div(1000L),
+                    )
+                )
+            }
             emitToast(if (isSet) "已设为精华消息" else "已移出精华消息")
         }.onFailure { err ->
             emitToast(err.message ?: if (isSet) "设置精华消息失败" else "移出精华消息失败")
@@ -7351,6 +7502,9 @@ class AppStore(
         const val ROOM_REFETCH_SKIP_MS = 10L * 60_000L
         const val AVATAR_REFRESH_COOLDOWN_MS = 5L * 60_000L
         const val GROUP_MEMBERS_REFRESH_COOLDOWN_MS = 2L * 60_000L
+        const val GROUP_ESSENCE_INDEX_TTL_MS = 300_000L
+        const val GROUP_ESSENCE_INDEX_FAIL_COOLDOWN_MS = 30_000L
+        const val GROUP_ESSENCE_INDEX_MAX_PAGES = 10
         const val BACKGROUND_ROOM_TRIM_THRESHOLD = 100
         const val BACKGROUND_ROOM_KEEP_MESSAGES = 80
         const val ACTIVE_LIVE_TAIL_TRIM_THRESHOLD = 400

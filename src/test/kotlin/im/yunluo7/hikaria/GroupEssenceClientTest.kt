@@ -3,17 +3,23 @@
 
 package im.yunluo7.hikaria
 
+import im.yunluo7.hikaria.model.GroupEssenceMessage
 import im.yunluo7.hikaria.model.GroupEssenceSegmentKind
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.GroupEssenceClient
+import im.yunluo7.hikaria.protocol.GroupEssenceIndex
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.GroupWebApiException
+import im.yunluo7.hikaria.protocol.MessageEssenceState
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.util.Base64
 
 class GroupEssenceClientTest {
 
@@ -132,6 +138,143 @@ class GroupEssenceClientTest {
         assertEquals("测试", segs[0].text)
         assertEquals("@Alice ", segs[1].text)
         assertEquals("https://gchat.qpic.cn/x.png", segs[2].imageUrl)
+        assertEquals("", page.items.first().rawMessageId)
+
+        val onebotArr = JSONArray(
+            """
+            [
+              {
+                "message_id": 987654,
+                "sender_id": 20001,
+                "operator_id": 20002,
+                "content": [{ "type": "text", "data": { "text": "onebot" } }]
+              }
+            ]
+            """.trimIndent(),
+        )
+        val onebotPage = GroupEssenceClient.parseBridgeEssenceResponse(onebotArr, isEnd = true, pageIndex = 0, pageSize = 20)
+        assertEquals("987654", onebotPage.items.first().rawMessageId)
+    }
+
+    private fun encodeGroupMessageId(groupId: Long, senderId: Long, msgSeq: Long, timeSec: Long): String {
+        val buf = ByteBuffer.allocate(21)
+        buf.putInt(groupId.toInt())
+        buf.putInt(senderId.toInt())
+        buf.putInt(msgSeq.toInt())
+        buf.putInt(0)
+        buf.putInt(timeSec.toInt())
+        buf.put(1.toByte())
+        return Base64.getEncoder().encodeToString(buf.array())
+    }
+
+    @Test
+    fun extractGroupMessageSeqParsesValidIdsAndRejectsInvalidOrMismatched() {
+        val encoded = encodeGroupMessageId(groupId = 123456L, senderId = 10001L, msgSeq = 7890L, timeSec = 1700000000L)
+        assertEquals(7890L, GroupManagementPolicy.extractGroupMessageSeq(encoded, roomId = -123456L))
+        assertEquals(7890L, GroupManagementPolicy.extractGroupMessageSeq(encoded, roomId = null))
+        assertNull(GroupManagementPolicy.extractGroupMessageSeq(encoded, roomId = -654321L))
+        assertNull(GroupManagementPolicy.extractGroupMessageSeq("not-base64!", roomId = -123456L))
+        assertNull(GroupManagementPolicy.extractGroupMessageSeq("AAECAw==", roomId = -123456L))
+        assertNull(GroupManagementPolicy.extractGroupMessageSeq("987654321", roomId = -123456L))
+    }
+
+    @Test
+    fun parseEssenceNoticeMessageParsesMilkyAndOicqNotices() {
+        val milkySet = Message(
+            id = "essence-1700000000000-123456-4567",
+            roomId = -123456L,
+            senderId = 10001L,
+            username = "",
+            content = "管理员 设置了一条精华消息",
+            timestamp = "12:00:00",
+            time = 1700000000000L,
+            system = true,
+        )
+        val milkyRemove = milkySet.copy(
+            id = "essence-1700000001000-123456-4567",
+            content = "管理员 移除了一条精华消息",
+        )
+        val oicqSet = milkySet.copy(
+            id = "essence-1700000002000-123456-10002-8888",
+            content = "张三 (10002) 的消息被 管理员 (10001) 设为精华消息",
+        )
+        val oicqRemove = milkySet.copy(
+            id = "essence-1700000003000-123456-10002-8888",
+            content = "张三 (10002) 的消息被 管理员 (10001) 移出精华消息",
+        )
+
+        val p1 = GroupManagementPolicy.parseEssenceNoticeMessage(milkySet)
+        assertEquals(4567L, p1?.msgSeq)
+        assertEquals(true, p1?.isSet)
+
+        val p2 = GroupManagementPolicy.parseEssenceNoticeMessage(milkyRemove)
+        assertEquals(4567L, p2?.msgSeq)
+        assertEquals(false, p2?.isSet)
+
+        val p3 = GroupManagementPolicy.parseEssenceNoticeMessage(oicqSet)
+        assertEquals(8888L, p3?.msgSeq)
+        assertEquals(true, p3?.isSet)
+
+        val p4 = GroupManagementPolicy.parseEssenceNoticeMessage(oicqRemove)
+        assertEquals(8888L, p4?.msgSeq)
+        assertEquals(false, p4?.isSet)
+
+        assertNull(GroupManagementPolicy.parseEssenceNoticeMessage(milkySet.copy(system = false)))
+        assertNull(GroupManagementPolicy.parseEssenceNoticeMessage(milkySet.copy(id = "mute-123-456")))
+    }
+
+    @Test
+    fun resolveMessageEssenceStateHandlesCompletePartialFailedAndMutations() {
+        val roomId = -123456L
+        val msgIdInEssence = encodeGroupMessageId(123456L, 10001L, 101L, 1700000100L)
+        val msgIdNotInEssence = encodeGroupMessageId(123456L, 10002L, 102L, 1700000200L)
+        val msgInEssence = Message(
+            id = msgIdInEssence,
+            roomId = roomId,
+            senderId = 10001L,
+            username = "A",
+            content = "hi",
+            timestamp = "12:00",
+            time = 1700000100_000L,
+        )
+        val msgNotInEssence = msgInEssence.copy(id = msgIdNotInEssence, senderId = 10002L, time = 1700000200_000L)
+
+        // Null index -> UNKNOWN
+        assertEquals(MessageEssenceState.UNKNOWN, GroupManagementPolicy.resolveMessageEssenceState(roomId, msgInEssence, null))
+
+        // Complete index matching msgSeq -> ESSENCE / NOT_ESSENCE
+        val completeIndex = GroupManagementPolicy.buildEssenceIndex(
+            items = listOf(
+                GroupEssenceMessage(id = "101_0_1700000100_0", msgSeq = 101L, senderUin = 10001L, senderTimeSec = 1700000100L),
+            ),
+            isComplete = true,
+        )
+        assertEquals(MessageEssenceState.ESSENCE, GroupManagementPolicy.resolveMessageEssenceState(roomId, msgInEssence, completeIndex))
+        assertEquals(MessageEssenceState.NOT_ESSENCE, GroupManagementPolicy.resolveMessageEssenceState(roomId, msgNotInEssence, completeIndex))
+
+        // OneBot rawMessageId matching
+        val onebotMsgIn = msgInEssence.copy(id = "90001")
+        val onebotMsgOut = msgNotInEssence.copy(id = "90002")
+        val onebotIndex = GroupManagementPolicy.buildEssenceIndex(
+            items = listOf(GroupEssenceMessage(id = "90001", msgSeq = 0L, rawMessageId = "90001")),
+            isComplete = true,
+        )
+        assertEquals(MessageEssenceState.ESSENCE, GroupManagementPolicy.resolveMessageEssenceState(roomId, onebotMsgIn, onebotIndex))
+        assertEquals(MessageEssenceState.NOT_ESSENCE, GroupManagementPolicy.resolveMessageEssenceState(roomId, onebotMsgOut, onebotIndex))
+
+        // OneBot numeric ID + web digest list (msgSeq only, no rawMessageId) fallback via (senderId, senderTimeSec)
+        assertEquals(MessageEssenceState.ESSENCE, GroupManagementPolicy.resolveMessageEssenceState(roomId, onebotMsgIn, completeIndex))
+        assertEquals(MessageEssenceState.NOT_ESSENCE, GroupManagementPolicy.resolveMessageEssenceState(roomId, onebotMsgOut, completeIndex))
+
+        // Failed / incomplete index -> UNKNOWN for unmatched, exact after local mutations
+        val failedIndex = GroupEssenceIndex(isComplete = false, failed = true, loadedAtMs = 1L)
+        assertEquals(MessageEssenceState.UNKNOWN, GroupManagementPolicy.resolveMessageEssenceState(roomId, msgNotInEssence, failedIndex))
+        val afterSet = GroupManagementPolicy.applyEssenceMutation(failedIndex, roomId, msgIdNotInEssence, isSet = true)
+        assertEquals(MessageEssenceState.ESSENCE, GroupManagementPolicy.resolveMessageEssenceState(roomId, msgNotInEssence, afterSet))
+        val afterUnset = GroupManagementPolicy.applyEssenceMutation(afterSet, roomId, msgIdNotInEssence, isSet = false)
+        assertEquals(MessageEssenceState.NOT_ESSENCE, GroupManagementPolicy.resolveMessageEssenceState(roomId, msgNotInEssence, afterUnset))
+        val afterReSet = GroupManagementPolicy.applyEssenceMutation(afterUnset, roomId, msgIdNotInEssence, isSet = true)
+        assertEquals(MessageEssenceState.ESSENCE, GroupManagementPolicy.resolveMessageEssenceState(roomId, msgNotInEssence, afterReSet))
     }
 
     @Test

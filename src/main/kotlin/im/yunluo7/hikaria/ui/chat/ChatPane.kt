@@ -77,6 +77,7 @@ import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
@@ -275,6 +276,7 @@ fun WindowScope.ChatPane(
             im.yunluo7.hikaria.protocol.GroupRoleRank.MEMBER
         }
     }
+    val roomEssenceIndex = store.groupEssenceIndexByRoom[room.roomId]
     val windowState = store.windowStateFor(room.roomId)
     val listState = remember(room.roomId) { LazyListState() }
     val jumpNavigator = remember(room.roomId) { ChatJumpNavigator() }
@@ -1171,6 +1173,13 @@ fun WindowScope.ChatPane(
         }
         }
 
+        LaunchedEffect(menuAnchor?.message?.id, room.roomId, selfGroupRole) {
+            val anchorMsg = menuAnchor?.message
+            if (anchorMsg != null && GroupManagementPolicy.canManageEssence(room.isGroup, anchorMsg, selfGroupRole)) {
+                store.ensureGroupEssenceIndexLoaded(room.roomId)
+            }
+        }
+
         DesktopTelegramMessageMenu(
             anchor = menuAnchor,
             isGroup = room.isGroup,
@@ -1178,6 +1187,9 @@ fun WindowScope.ChatPane(
             recentReactionKeys = store.prefsState.recentReactionKeys,
             selfRole = selfGroupRole,
             groupMembersById = groupMembersById,
+            resolveEssenceState = { msg ->
+                GroupManagementPolicy.resolveMessageEssenceState(room.roomId, msg, roomEssenceIndex)
+            },
             onDismiss = { menuAnchor = null },
             onReact = { msg, choice ->
                 menuAnchor = null

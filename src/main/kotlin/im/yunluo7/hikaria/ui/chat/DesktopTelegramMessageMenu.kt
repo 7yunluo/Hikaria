@@ -73,6 +73,7 @@ import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.CloudHistoryPolicy
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
+import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.QqReactionCatalog
@@ -301,6 +302,7 @@ internal fun DesktopTelegramMessageMenu(
     onDeletePending: (Message) -> Unit,
     selfRole: GroupRoleRank = GroupRoleRank.MEMBER,
     groupMembersById: Map<Long, GroupMember> = emptyMap(),
+    resolveEssenceState: (Message) -> MessageEssenceState = { MessageEssenceState.UNKNOWN },
 ) {
     var displayedAnchor by remember { mutableStateOf<DesktopMessageMenuAnchor?>(null) }
     var reactionExpanded by remember { mutableStateOf(false) }
@@ -870,20 +872,42 @@ internal fun DesktopTelegramMessageMenu(
                             )
                         }
                         if (GroupManagementPolicy.canManageEssence(isGroup, msg, selfRole)) {
-                            DesktopContextMenuRow(
-                                icon = MiuixIcons.Favorites,
-                                label = "设为精华",
-                                textColor = liuli.onGlass,
-                                hoverBg = liuli.hoverOverlay,
-                                onClick = { if (anchor != null) onSetEssence(msg, true) },
-                            )
-                            DesktopContextMenuRow(
-                                icon = MiuixIcons.Unpin,
-                                label = "移出精华",
-                                textColor = liuli.onGlass,
-                                hoverBg = liuli.hoverOverlay,
-                                onClick = { if (anchor != null) onSetEssence(msg, false) },
-                            )
+                            when (resolveEssenceState(msg)) {
+                                MessageEssenceState.ESSENCE -> {
+                                    DesktopContextMenuRow(
+                                        icon = MiuixIcons.Unpin,
+                                        label = "移出精华",
+                                        textColor = liuli.onGlass,
+                                        hoverBg = liuli.hoverOverlay,
+                                        onClick = { if (anchor != null) onSetEssence(msg, false) },
+                                    )
+                                }
+                                MessageEssenceState.NOT_ESSENCE -> {
+                                    DesktopContextMenuRow(
+                                        icon = MiuixIcons.Favorites,
+                                        label = "设为精华",
+                                        textColor = liuli.onGlass,
+                                        hoverBg = liuli.hoverOverlay,
+                                        onClick = { if (anchor != null) onSetEssence(msg, true) },
+                                    )
+                                }
+                                MessageEssenceState.UNKNOWN -> {
+                                    DesktopContextMenuRow(
+                                        icon = MiuixIcons.Favorites,
+                                        label = "设为精华",
+                                        textColor = liuli.onGlass,
+                                        hoverBg = liuli.hoverOverlay,
+                                        onClick = { if (anchor != null) onSetEssence(msg, true) },
+                                    )
+                                    DesktopContextMenuRow(
+                                        icon = MiuixIcons.Unpin,
+                                        label = "移出精华",
+                                        textColor = liuli.onGlass,
+                                        hoverBg = liuli.hoverOverlay,
+                                        onClick = { if (anchor != null) onSetEssence(msg, false) },
+                                    )
+                                }
+                            }
                         }
                         if (!msg.code.isNullOrBlank()) {
                             DesktopContextMenuRow(
