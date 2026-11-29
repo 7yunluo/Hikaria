@@ -17,7 +17,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -55,7 +54,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,11 +96,13 @@ import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.TwoPaneResizeHandleOverlay
 import im.yunluo7.hikaria.ui.components.clampTwoPaneLeftRatio
 import im.yunluo7.hikaria.ui.components.computeOverlayParallaxProgress
+import im.yunluo7.hikaria.ui.components.computePredictiveBackCardTransform
 import im.yunluo7.hikaria.ui.components.drawSwipeBackEdgeShadow
 import im.yunluo7.hikaria.ui.components.isTwoPane
 import im.yunluo7.hikaria.ui.components.needsLocalNetworkPermission
 import im.yunluo7.hikaria.ui.components.rememberImeTargetVisible
 import im.yunluo7.hikaria.ui.components.rememberLocalNetworkAction
+import im.yunluo7.hikaria.ui.components.rememberPredictiveBackState
 import im.yunluo7.hikaria.ui.components.rememberStableInsets
 import im.yunluo7.hikaria.ui.components.rememberSwipeBackState
 import im.yunluo7.hikaria.ui.components.swipeBackGesture
@@ -177,6 +177,7 @@ private val ContactsTabIcon: ImageVector by lazy {
 }
 
 private val PanelEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+private val PanelExitEasing = CubicBezierEasing(0.2f, 0f, 0.6f, 1f)
 
 @Composable
 fun MainScreen(store: AppStore) {
@@ -313,26 +314,24 @@ fun MainScreen(store: AppStore) {
         }
     }
 
-    val chatBackProgress = remember { Animatable(0f) }
-    var chatBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    val chatBackState = rememberPredictiveBackState()
     val chatSwipeState = rememberSwipeBackState()
     var chatSwipeBackEnabled by remember { mutableStateOf(true) }
     var skipNextChatExitAnim by remember { mutableStateOf(false) }
 
-    val groupAssistantBackProgress = remember { Animatable(0f) }
-    var groupAssistantBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    val groupAssistantBackState = rememberPredictiveBackState()
     val groupAssistantSwipeState = rememberSwipeBackState()
     var skipNextAssistantExitAnim by remember { mutableStateOf(false) }
 
-    val settingsBackProgress = remember { Animatable(0f) }
-    var settingsBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    val settingsBackState = rememberPredictiveBackState()
+    var skipNextSettingsExitAnim by remember { mutableStateOf(false) }
 
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(showSinglePaneChat, selectedRoom?.roomId) {
         if (showSinglePaneChat) {
-            chatBackProgress.snapTo(0f)
+            chatBackState.reset()
             chatSwipeState.reset()
             skipNextChatExitAnim = false
             chatSwipeBackEnabled = true
@@ -340,33 +339,40 @@ fun MainScreen(store: AppStore) {
     }
     LaunchedEffect(showSinglePaneGroupAssistant) {
         if (showSinglePaneGroupAssistant) {
-            groupAssistantBackProgress.snapTo(0f)
+            groupAssistantBackState.reset()
             groupAssistantSwipeState.reset()
             skipNextAssistantExitAnim = false
         }
     }
     LaunchedEffect(hasSettingsSubPage, currentSettingsDest) {
         if (hasSettingsSubPage) {
-            settingsBackProgress.snapTo(0f)
+            settingsBackState.reset()
+            skipNextSettingsExitAnim = false
         }
     }
 
     PredictiveBackHandler(enabled = hasSettingsSubPage) { progressFlow ->
         try {
             progressFlow.collect { backEvent ->
-                settingsBackEdge = backEvent.swipeEdge
-                settingsBackProgress.snapTo(backEvent.progress)
+                settingsBackState.updateDrag(backEvent.progress, backEvent.swipeEdge)
             }
-            if (settingsBackStack.isNotEmpty()) {
-                settingsBackStack.removeAt(settingsBackStack.lastIndex)
-            }
-        } catch (e: CancellationException) {
-            if (settingsBackProgress.value != 0f) {
-                scope.launch {
-                    settingsBackProgress.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 500f))
-                    settingsBackProgress.snapTo(0f)
+            if (!settingsBackState.isExiting && settingsBackStack.isNotEmpty()) {
+                if (settingsBackStack.size == 1) {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    settingsBackState.finishExit(scope) {
+                        skipNextSettingsExitAnim = true
+                        if (settingsBackStack.isNotEmpty()) {
+                            settingsBackStack.removeAt(settingsBackStack.lastIndex)
+                        }
+                    }
+                } else {
+                    settingsBackStack.removeAt(settingsBackStack.lastIndex)
+                    settingsBackState.reset()
                 }
             }
+        } catch (e: CancellationException) {
+            settingsBackState.cancelDrag(scope)
             throw e
         }
     }
@@ -374,17 +380,18 @@ fun MainScreen(store: AppStore) {
     PredictiveBackHandler(enabled = showSinglePaneChat && !hasSettingsSubPage) { progressFlow ->
         try {
             progressFlow.collect { backEvent ->
-                chatBackEdge = backEvent.swipeEdge
-                chatBackProgress.snapTo(backEvent.progress)
+                chatBackState.updateDrag(backEvent.progress, backEvent.swipeEdge)
             }
-            store.closeRoom()
-        } catch (e: CancellationException) {
-            if (chatBackProgress.value != 0f) {
-                scope.launch {
-                    chatBackProgress.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 500f))
-                    chatBackProgress.snapTo(0f)
+            if (!chatBackState.isExiting) {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                chatBackState.finishExit(scope) {
+                    skipNextChatExitAnim = true
+                    store.closeRoom()
                 }
             }
+        } catch (e: CancellationException) {
+            chatBackState.cancelDrag(scope)
             throw e
         }
     }
@@ -392,17 +399,18 @@ fun MainScreen(store: AppStore) {
     PredictiveBackHandler(enabled = showSinglePaneGroupAssistant && !showSinglePaneChat && !hasSettingsSubPage) { progressFlow ->
         try {
             progressFlow.collect { backEvent ->
-                groupAssistantBackEdge = backEvent.swipeEdge
-                groupAssistantBackProgress.snapTo(backEvent.progress)
+                groupAssistantBackState.updateDrag(backEvent.progress, backEvent.swipeEdge)
             }
-            showGroupAssistant = false
-        } catch (e: CancellationException) {
-            if (groupAssistantBackProgress.value != 0f) {
-                scope.launch {
-                    groupAssistantBackProgress.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 500f))
-                    groupAssistantBackProgress.snapTo(0f)
+            if (!groupAssistantBackState.isExiting) {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                groupAssistantBackState.finishExit(scope) {
+                    skipNextAssistantExitAnim = true
+                    showGroupAssistant = false
                 }
             }
+        } catch (e: CancellationException) {
+            groupAssistantBackState.cancelDrag(scope)
             throw e
         }
     }
@@ -421,7 +429,7 @@ fun MainScreen(store: AppStore) {
         if (showTwoPaneGroupAssistant) {
             twoPaneAssistantProgress.animateTo(1f, tween(240, easing = PanelEaseOutQuint))
         } else {
-            twoPaneAssistantProgress.animateTo(0f, tween(220, easing = PanelEaseOutQuint))
+            twoPaneAssistantProgress.animateTo(0f, tween(200, easing = PanelExitEasing))
         }
     }
     LaunchedEffect(showSinglePaneGroupAssistant) {
@@ -430,7 +438,7 @@ fun MainScreen(store: AppStore) {
         } else if (skipNextAssistantExitAnim) {
             groupAssistantOverlayProgress.snapTo(0f)
         } else {
-            groupAssistantOverlayProgress.animateTo(0f, tween(220, easing = PanelEaseOutQuint))
+            groupAssistantOverlayProgress.animateTo(0f, tween(200, easing = PanelExitEasing))
         }
     }
     LaunchedEffect(showSinglePaneChat) {
@@ -439,7 +447,7 @@ fun MainScreen(store: AppStore) {
         } else if (skipNextChatExitAnim) {
             chatOverlayProgress.snapTo(0f)
         } else {
-            chatOverlayProgress.animateTo(0f, tween(220, easing = PanelEaseOutQuint))
+            chatOverlayProgress.animateTo(0f, tween(200, easing = PanelExitEasing))
         }
     }
 
@@ -524,15 +532,17 @@ fun MainScreen(store: AppStore) {
                         overlayProgress = groupAssistantOverlayProgress.value,
                         isVisible = showSinglePaneGroupAssistant,
                         skipExitAnim = skipNextAssistantExitAnim,
-                        backProgress = groupAssistantBackProgress.value,
+                        backProgress = groupAssistantBackState.progress,
                         swipeProgress = groupAssistantSwipeState.progress,
+                        backExitProgress = groupAssistantBackState.exitProgress,
                     )
                     val chatP = computeOverlayParallaxProgress(
                         overlayProgress = chatOverlayProgress.value,
                         isVisible = showSinglePaneChat,
                         skipExitAnim = skipNextChatExitAnim,
-                        backProgress = chatBackProgress.value,
+                        backProgress = chatBackState.progress,
                         swipeProgress = chatSwipeState.progress,
+                        backExitProgress = chatBackState.exitProgress,
                     )
                     val p = maxOf(assistantP, chatP).coerceIn(0f, 1f)
                     translationX = -size.width * 0.16f * p
@@ -684,7 +694,7 @@ fun MainScreen(store: AppStore) {
                         androidx.compose.animation.AnimatedVisibility(
                             visible = showTwoPaneGroupAssistant,
                             enter = slideInHorizontally(animationSpec = tween(240, easing = PanelEaseOutQuint)) { it },
-                            exit = slideOutHorizontally(animationSpec = tween(220, easing = PanelEaseOutQuint)) { it },
+                            exit = slideOutHorizontally(animationSpec = tween(200, easing = PanelExitEasing)) { (it * 1.04f).toInt() },
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             Box(
@@ -804,11 +814,11 @@ fun MainScreen(store: AppStore) {
                         (showSinglePaneChat &&
                             chatOverlayProgress.value >= 0.999f &&
                             chatSwipeState.progress <= 0.001f &&
-                            chatBackProgress.value <= 0.001f) ||
+                            !chatBackState.isActive) ||
                             (showSinglePaneGroupAssistant &&
                                 groupAssistantOverlayProgress.value >= 0.999f &&
                                 groupAssistantSwipeState.progress <= 0.001f &&
-                                groupAssistantBackProgress.value <= 0.001f)
+                                !groupAssistantBackState.isActive)
                     }
                 }
                 val backdrop = if (blurSupported && !singlePaneRootOccluded) {
@@ -894,15 +904,17 @@ fun MainScreen(store: AppStore) {
                         overlayProgress = groupAssistantOverlayProgress.value,
                         isVisible = showSinglePaneGroupAssistant,
                         skipExitAnim = skipNextAssistantExitAnim,
-                        backProgress = groupAssistantBackProgress.value,
+                        backProgress = groupAssistantBackState.progress,
                         swipeProgress = groupAssistantSwipeState.progress,
+                        backExitProgress = groupAssistantBackState.exitProgress,
                     )
                     val chatP = computeOverlayParallaxProgress(
                         overlayProgress = chatOverlayProgress.value,
                         isVisible = showSinglePaneChat,
                         skipExitAnim = skipNextChatExitAnim,
-                        backProgress = chatBackProgress.value,
+                        backProgress = chatBackState.progress,
                         swipeProgress = chatSwipeState.progress,
+                        backExitProgress = chatBackState.exitProgress,
                     )
                     val p = maxOf(assistantP, chatP).coerceIn(0f, 1f)
                     if (p > 0.001f) {
@@ -934,12 +946,15 @@ fun MainScreen(store: AppStore) {
             exit = if (skipNextAssistantExitAnim) {
                 ExitTransition.None
             } else {
-                slideOutHorizontally(animationSpec = tween(220, easing = PanelEaseOutQuint)) { it }
+                slideOutHorizontally(animationSpec = tween(200, easing = PanelExitEasing)) { (it * 1.04f).toInt() }
             },
             modifier = Modifier.fillMaxSize(),
         ) {
             DisposableEffect(Unit) {
-                onDispose { groupAssistantSwipeState.reset() }
+                onDispose {
+                    groupAssistantSwipeState.reset()
+                    groupAssistantBackState.reset()
+                }
             }
             Box(
                 modifier = Modifier
@@ -950,7 +965,7 @@ fun MainScreen(store: AppStore) {
                             showSinglePaneGroupAssistant &&
                                 !showSinglePaneChat &&
                                 !hasSettingsSubPage &&
-                                groupAssistantBackProgress.value <= 0.001f
+                                !groupAssistantBackState.isActive
                         },
                         onBeginSlide = {
                             focusManager.clearFocus()
@@ -963,27 +978,32 @@ fun MainScreen(store: AppStore) {
                     )
                     .graphicsLayer {
                         val swipeP = groupAssistantSwipeState.progress.coerceIn(0f, 1f)
-                        val backP = groupAssistantBackProgress.value.coerceIn(0f, 1f)
                         val chatP = computeOverlayParallaxProgress(
                             overlayProgress = chatOverlayProgress.value,
                             isVisible = showSinglePaneChat,
                             skipExitAnim = skipNextChatExitAnim,
-                            backProgress = chatBackProgress.value,
+                            backProgress = chatBackState.progress,
                             swipeProgress = chatSwipeState.progress,
+                            backExitProgress = chatBackState.exitProgress,
                         )
                         if (swipeP > 0.001f) {
                             scaleX = 1f
                             scaleY = 1f
                             translationX = size.width * swipeP
                             clip = false
-                        } else if (backP > 0.001f) {
-                            val scale = 1f - 0.08f * backP
-                            val dir = if (groupAssistantBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = size.width * 0.12f * backP * dir
+                        } else if (groupAssistantBackState.isActive) {
+                            val t = computePredictiveBackCardTransform(
+                                widthPx = size.width,
+                                dragProgress = groupAssistantBackState.progress,
+                                isRightEdge = groupAssistantBackState.edge == BackEventCompat.EDGE_RIGHT,
+                                exitProgress = groupAssistantBackState.exitProgress,
+                                isExiting = groupAssistantBackState.isExiting,
+                            )
+                            scaleX = t.scale
+                            scaleY = t.scale
+                            translationX = t.translationX
                             shape = predictiveBackShape
-                            clip = true
+                            clip = t.clip
                         } else if (chatP > 0.001f) {
                             scaleX = 1f
                             scaleY = 1f
@@ -1008,7 +1028,7 @@ fun MainScreen(store: AppStore) {
                         showSinglePaneChat &&
                             chatOverlayProgress.value >= 0.999f &&
                             chatSwipeState.progress <= 0.001f &&
-                            chatBackProgress.value <= 0.001f
+                            !chatBackState.isActive
                     }
                 }
                 GroupAssistantScreen(
@@ -1027,8 +1047,9 @@ fun MainScreen(store: AppStore) {
                                 overlayProgress = chatOverlayProgress.value,
                                 isVisible = showSinglePaneChat,
                                 skipExitAnim = skipNextChatExitAnim,
-                                backProgress = chatBackProgress.value,
+                                backProgress = chatBackState.progress,
                                 swipeProgress = chatSwipeState.progress,
+                                backExitProgress = chatBackState.exitProgress,
                             )
                             if (chatP > 0.001f) {
                                 drawRect(Color.Black.copy(alpha = 0.24f * chatP))
@@ -1047,12 +1068,15 @@ fun MainScreen(store: AppStore) {
             exit = if (skipNextChatExitAnim) {
                 ExitTransition.None
             } else {
-                slideOutHorizontally(animationSpec = tween(220, easing = PanelEaseOutQuint)) { it }
+                slideOutHorizontally(animationSpec = tween(200, easing = PanelExitEasing)) { (it * 1.04f).toInt() }
             },
             modifier = Modifier.fillMaxSize(),
         ) {
             DisposableEffect(Unit) {
-                onDispose { chatSwipeState.reset() }
+                onDispose {
+                    chatSwipeState.reset()
+                    chatBackState.reset()
+                }
             }
             val roomToRender = selectedRoom ?: cachedSinglePaneRoomRef[0]
             if (roomToRender != null) {
@@ -1065,7 +1089,7 @@ fun MainScreen(store: AppStore) {
                                 showSinglePaneChat &&
                                     !hasSettingsSubPage &&
                                     chatSwipeBackEnabled &&
-                                    chatBackProgress.value <= 0.001f
+                                    !chatBackState.isActive
                             },
                             onBeginSlide = {
                                 focusManager.clearFocus()
@@ -1078,20 +1102,24 @@ fun MainScreen(store: AppStore) {
                         )
                         .graphicsLayer {
                             val swipeP = chatSwipeState.progress.coerceIn(0f, 1f)
-                            val p = chatBackProgress.value.coerceIn(0f, 1f)
                             if (swipeP > 0.001f) {
                                 scaleX = 1f
                                 scaleY = 1f
                                 translationX = size.width * swipeP
                                 clip = false
-                            } else if (p > 0.001f) {
-                                val scale = 1f - 0.08f * p
-                                val dir = if (chatBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-                                scaleX = scale
-                                scaleY = scale
-                                translationX = size.width * 0.12f * p * dir
+                            } else if (chatBackState.isActive) {
+                                val t = computePredictiveBackCardTransform(
+                                    widthPx = size.width,
+                                    dragProgress = chatBackState.progress,
+                                    isRightEdge = chatBackState.edge == BackEventCompat.EDGE_RIGHT,
+                                    exitProgress = chatBackState.exitProgress,
+                                    isExiting = chatBackState.isExiting,
+                                )
+                                scaleX = t.scale
+                                scaleY = t.scale
+                                translationX = t.translationX
                                 shape = predictiveBackShape
-                                clip = true
+                                clip = t.clip
                             } else {
                                 scaleX = 1f
                                 scaleY = 1f
@@ -1126,9 +1154,16 @@ fun MainScreen(store: AppStore) {
         AnimatedVisibility(
             visible = hasSettingsSubPage,
             enter = slideInHorizontally(animationSpec = tween(260, easing = FastOutSlowInEasing)) { it },
-            exit = slideOutHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { it },
+            exit = if (skipNextSettingsExitAnim) {
+                ExitTransition.None
+            } else {
+                slideOutHorizontally(animationSpec = tween(200, easing = PanelExitEasing)) { (it * 1.04f).toInt() }
+            },
             modifier = Modifier.fillMaxSize(),
         ) {
+            DisposableEffect(Unit) {
+                onDispose { settingsBackState.reset() }
+            }
             val destToRender = currentSettingsDest ?: cachedSettingsDestRef[0]
             if (destToRender != null) {
                 val popSettingsPage: () -> Unit = {
@@ -1140,15 +1175,19 @@ fun MainScreen(store: AppStore) {
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            val p = settingsBackProgress.value.coerceIn(0f, 1f)
-                            if (p > 0.001f) {
-                                val scale = 1f - 0.08f * p
-                                val dir = if (settingsBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-                                scaleX = scale
-                                scaleY = scale
-                                translationX = size.width * 0.12f * p * dir
+                            if (settingsBackState.isActive) {
+                                val t = computePredictiveBackCardTransform(
+                                    widthPx = size.width,
+                                    dragProgress = settingsBackState.progress,
+                                    isRightEdge = settingsBackState.edge == BackEventCompat.EDGE_RIGHT,
+                                    exitProgress = settingsBackState.exitProgress,
+                                    isExiting = settingsBackState.isExiting,
+                                )
+                                scaleX = t.scale
+                                scaleY = t.scale
+                                translationX = t.translationX
                                 shape = predictiveBackShape
-                                clip = true
+                                clip = t.clip
                             } else {
                                 scaleX = 1f
                                 scaleY = 1f

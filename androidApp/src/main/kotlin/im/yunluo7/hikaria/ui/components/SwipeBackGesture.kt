@@ -3,8 +3,10 @@
 
 package im.yunluo7.hikaria.ui.components
 
+import androidx.activity.BackEventCompat
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -12,11 +14,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +35,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -50,6 +55,8 @@ internal object SwipeBackDefaults {
 }
 
 private val SwipeBackDecelerateEasing = CubicBezierEasing(0f, 0f, 0.2f, 1f)
+private val SwipeBackDismissEasing = CubicBezierEasing(0f, 0f, 0.7f, 1f)
+private val PredictiveBackExitEasing = CubicBezierEasing(0.2f, 0f, 0.6f, 1f)
 
 internal fun shouldLockSwipeBack(
     totalDx: Float,
@@ -239,21 +246,27 @@ fun Modifier.swipeBackGesture(
                     )
                     val target = if (shouldDismiss) 1f else 0f
                     val durationMs = computeSwipeBackFinishDurationMs(offsetPx, widthPx, shouldDismiss)
+                    val easing = if (shouldDismiss) SwipeBackDismissEasing else SwipeBackDecelerateEasing
                     state.animJob?.cancel()
                     state.isAnimating = true
                     state.animJob = scope.launch {
                         try {
-                            animate(
-                                initialValue = state.progress,
-                                targetValue = target,
-                                animationSpec = tween(
-                                    durationMillis = durationMs,
-                                    easing = SwipeBackDecelerateEasing,
-                                ),
-                            ) { value, _ ->
-                                state.progress = value
+                            if (abs(target - state.progress) > 0.001f) {
+                                animate(
+                                    initialValue = state.progress,
+                                    targetValue = target,
+                                    animationSpec = tween(
+                                        durationMillis = durationMs,
+                                        easing = easing,
+                                    ),
+                                ) { value, _ ->
+                                    state.progress = value
+                                }
                             }
                             state.progress = target
+                            if (shouldDismiss) {
+                                withFrameNanos { }
+                            }
                             state.isAnimating = false
                             if (shouldDismiss) {
                                 currentOnDismissComplete()
@@ -285,12 +298,13 @@ fun Modifier.swipeBackGesture(
                                         targetValue = 1f,
                                         animationSpec = tween(
                                             durationMillis = SwipeBackDefaults.DismissFullDurationMs,
-                                            easing = SwipeBackDecelerateEasing,
+                                            easing = SwipeBackDismissEasing,
                                         ),
                                     ) { value, _ ->
                                         state.progress = value
                                     }
                                     state.progress = 1f
+                                    withFrameNanos { }
                                     state.isAnimating = false
                                     currentOnDismissComplete()
                                 } catch (t: Throwable) {
@@ -306,15 +320,147 @@ fun Modifier.swipeBackGesture(
     }
 }
 
+internal data class PredictiveBackCardTransform(
+    val scale: Float,
+    val translationX: Float,
+    val clip: Boolean,
+)
+
+internal fun computePredictiveBackCardTransform(
+    widthPx: Float,
+    dragProgress: Float,
+    isRightEdge: Boolean,
+    exitProgress: Float,
+    isExiting: Boolean,
+): PredictiveBackCardTransform {
+    val p = dragProgress.coerceIn(0f, 1f)
+    if (!isExiting && p <= 0.001f) {
+        return PredictiveBackCardTransform(scale = 1f, translationX = 0f, clip = false)
+    }
+    val scale = 1f - 0.08f * p
+    val dir = if (isRightEdge) -1f else 1f
+    val dragTranslationX = widthPx * 0.12f * p * dir
+    val clip = p > 0.001f
+    if (!isExiting) {
+        return PredictiveBackCardTransform(scale = scale, translationX = dragTranslationX, clip = clip)
+    }
+    val endTranslationX = widthPx * 1.02f
+    val tx = dragTranslationX + (endTranslationX - dragTranslationX) * exitProgress.coerceIn(0f, 1f)
+    return PredictiveBackCardTransform(scale = scale, translationX = tx, clip = clip)
+}
+
+internal fun computePredictiveBackExitDurationMs(
+    dragProgress: Float,
+    isRightEdge: Boolean,
+): Int {
+    val p = dragProgress.coerceIn(0f, 1f)
+    val startXFraction = 0.12f * p * (if (isRightEdge) -1f else 1f)
+    val travelFraction = (1.02f - startXFraction).coerceIn(0.6f, 1.2f)
+    return (180f * travelFraction).toInt().coerceIn(130, 210)
+}
+
+@Stable
+class PredictiveBackState {
+    var progress by mutableFloatStateOf(0f)
+        internal set
+    var edge by mutableIntStateOf(BackEventCompat.EDGE_LEFT)
+        internal set
+    var exitProgress by mutableFloatStateOf(0f)
+        internal set
+    var isExiting by mutableStateOf(false)
+        internal set
+    internal var animJob: Job? = null
+
+    val isActive: Boolean
+        get() = progress > 0.001f || isExiting || exitProgress > 0.001f
+
+    fun updateDrag(dragProgress: Float, swipeEdge: Int) {
+        if (isExiting) return
+        animJob?.cancel()
+        animJob = null
+        edge = swipeEdge
+        progress = dragProgress.coerceIn(0f, 1f)
+    }
+
+    fun cancelDrag(scope: CoroutineScope) {
+        if (isExiting || progress <= 0f) return
+        animJob?.cancel()
+        animJob = scope.launch {
+            try {
+                animate(
+                    initialValue = progress,
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
+                ) { value, _ ->
+                    progress = value
+                }
+                progress = 0f
+            } finally {
+                animJob = null
+            }
+        }
+    }
+
+    fun finishExit(
+        scope: CoroutineScope,
+        onDismissComplete: () -> Unit,
+    ) {
+        if (isExiting) return
+        animJob?.cancel()
+        isExiting = true
+        exitProgress = 0f
+        val durationMs = computePredictiveBackExitDurationMs(
+            dragProgress = progress,
+            isRightEdge = edge == BackEventCompat.EDGE_RIGHT,
+        )
+        animJob = scope.launch {
+            try {
+                animate(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = durationMs,
+                        easing = PredictiveBackExitEasing,
+                    ),
+                ) { value, _ ->
+                    exitProgress = value
+                }
+                exitProgress = 1f
+                withFrameNanos { }
+                onDismissComplete()
+            } catch (t: Throwable) {
+                isExiting = false
+                exitProgress = 0f
+                throw t
+            }
+        }
+    }
+
+    fun reset() {
+        animJob?.cancel()
+        animJob = null
+        isExiting = false
+        exitProgress = 0f
+        progress = 0f
+    }
+}
+
+@Composable
+fun rememberPredictiveBackState(): PredictiveBackState = remember { PredictiveBackState() }
+
 internal fun computeOverlayParallaxProgress(
     overlayProgress: Float,
     isVisible: Boolean,
     skipExitAnim: Boolean,
     backProgress: Float,
     swipeProgress: Float,
+    backExitProgress: Float = 0f,
 ): Float {
     val effectiveOverlay = if (!isVisible && skipExitAnim) 0f else overlayProgress.coerceIn(0f, 1f)
-    val dismissProgress = maxOf(backProgress, swipeProgress).coerceIn(0f, 1f)
+    val clampedBack = backProgress.coerceIn(0f, 1f)
+    val clampedExit = backExitProgress.coerceIn(0f, 1f)
+    val effectiveBack = (clampedBack + (1f - clampedBack) * clampedExit).coerceIn(0f, 1f)
+    val dismissProgress = maxOf(effectiveBack, swipeProgress.coerceIn(0f, 1f)).coerceIn(0f, 1f)
     return (effectiveOverlay * (1f - dismissProgress)).coerceIn(0f, 1f)
 }
 

@@ -4,6 +4,8 @@
 package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.ui.components.computeOverlayParallaxProgress
+import im.yunluo7.hikaria.ui.components.computePredictiveBackCardTransform
+import im.yunluo7.hikaria.ui.components.computePredictiveBackExitDurationMs
 import im.yunluo7.hikaria.ui.components.computeSwipeBackFinishDurationMs
 import im.yunluo7.hikaria.ui.components.shouldAbortSwipeBackBeforeLock
 import im.yunluo7.hikaria.ui.components.shouldDismissSwipeBack
@@ -162,5 +164,122 @@ class SwipeBackGestureTest {
             ),
             0.0001f,
         )
+    }
+
+    @Test
+    fun overlayParallaxSmoothlyDropsDuringPredictiveBackExit() {
+        assertEquals(
+            0.6f,
+            computeOverlayParallaxProgress(
+                overlayProgress = 1f,
+                isVisible = true,
+                skipExitAnim = false,
+                backProgress = 0.4f,
+                swipeProgress = 0f,
+                backExitProgress = 0f,
+            ),
+            0.0001f,
+        )
+        assertEquals(
+            0.3f,
+            computeOverlayParallaxProgress(
+                overlayProgress = 1f,
+                isVisible = true,
+                skipExitAnim = false,
+                backProgress = 0.4f,
+                swipeProgress = 0f,
+                backExitProgress = 0.5f,
+            ),
+            0.0001f,
+        )
+        assertEquals(
+            0f,
+            computeOverlayParallaxProgress(
+                overlayProgress = 1f,
+                isVisible = true,
+                skipExitAnim = false,
+                backProgress = 0.4f,
+                swipeProgress = 0f,
+                backExitProgress = 1f,
+            ),
+            0.0001f,
+        )
+    }
+
+    @Test
+    fun predictiveBackCardTransformClearsScreenOnCommitForBothEdges() {
+        val width = 1080f
+
+        val idle = computePredictiveBackCardTransform(
+            widthPx = width,
+            dragProgress = 0f,
+            isRightEdge = false,
+            exitProgress = 0f,
+            isExiting = false,
+        )
+        assertEquals(1f, idle.scale, 0.0001f)
+        assertEquals(0f, idle.translationX, 0.0001f)
+        assertFalse(idle.clip)
+
+        val leftDrag = computePredictiveBackCardTransform(
+            widthPx = width,
+            dragProgress = 0.5f,
+            isRightEdge = false,
+            exitProgress = 0f,
+            isExiting = false,
+        )
+        assertEquals(0.96f, leftDrag.scale, 0.0001f)
+        assertEquals(width * 0.06f, leftDrag.translationX, 0.001f)
+        assertTrue(leftDrag.clip)
+
+        val rightDrag = computePredictiveBackCardTransform(
+            widthPx = width,
+            dragProgress = 0.5f,
+            isRightEdge = true,
+            exitProgress = 0f,
+            isExiting = false,
+        )
+        assertEquals(0.96f, rightDrag.scale, 0.0001f)
+        assertEquals(-width * 0.06f, rightDrag.translationX, 0.001f)
+        assertTrue(rightDrag.clip)
+
+        val rightExitStart = computePredictiveBackCardTransform(
+            widthPx = width,
+            dragProgress = 0.5f,
+            isRightEdge = true,
+            exitProgress = 0f,
+            isExiting = true,
+        )
+        assertEquals(rightDrag.scale, rightExitStart.scale, 0.0001f)
+        assertEquals(rightDrag.translationX, rightExitStart.translationX, 0.001f)
+        assertTrue(rightExitStart.clip)
+
+        for (isRightEdge in listOf(false, true)) {
+            for (drag in listOf(0f, 0.5f, 1f)) {
+                val exitEnd = computePredictiveBackCardTransform(
+                    widthPx = width,
+                    dragProgress = drag,
+                    isRightEdge = isRightEdge,
+                    exitProgress = 1f,
+                    isExiting = true,
+                )
+                val visualLeftEdge = exitEnd.translationX + width * (1f - exitEnd.scale) * 0.5f
+                assertTrue(
+                    "Card must be fully off-screen for isRightEdge=$isRightEdge drag=$drag (leftEdge=$visualLeftEdge)",
+                    visualLeftEdge >= width,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun predictiveBackExitDurationIsBoundedAndAccountsForRightEdgeTravel() {
+        val leftDuration = computePredictiveBackExitDurationMs(dragProgress = 0.5f, isRightEdge = false)
+        val rightDuration = computePredictiveBackExitDurationMs(dragProgress = 0.5f, isRightEdge = true)
+        assertTrue(leftDuration in 130..210)
+        assertTrue(rightDuration in 130..210)
+        assertTrue(rightDuration > leftDuration)
+
+        assertEquals(183, computePredictiveBackExitDurationMs(dragProgress = 0f, isRightEdge = false))
     }
 }
