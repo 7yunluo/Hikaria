@@ -53,6 +53,8 @@ class MainActivity : ComponentActivity() {
                 liquidGlassEnabled = prefs.liquidGlassEnabled,
                 uiScale = prefs.uiScale,
                 chatFontSizeSp = prefs.chatFontSizeSp,
+                showMessageSeconds = prefs.showMessageSeconds,
+                chatTextDisplayOptions = prefs.chatTextDisplayOptions,
                 loadOriginalImagesByDefault = prefs.loadOriginalImagesByDefault,
             ) {
                 MainScreen(store = store)

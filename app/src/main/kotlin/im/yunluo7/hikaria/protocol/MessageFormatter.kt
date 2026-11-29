@@ -11,6 +11,10 @@ import im.yunluo7.hikaria.model.RichCardInfo
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 sealed interface FormattedSegment {
     data class Plain(val text: String) : FormattedSegment
@@ -70,6 +74,10 @@ object MessageFormatter {
     private val WHITESPACE_REGEX = Regex("""\s+""")
     private val SENTINEL_SPACE_REGEX = Regex("""\s*\u0000\s*""")
     private val XML_ENTITY_REGEX = Regex("""&(?:amp|lt|gt|quot|apos);""")
+    private val HMS_TIMESTAMP_REGEX = Regex("""^(\d{1,2}:\d{2}):\d{2}$""")
+    private val HM_TIMESTAMP_REGEX = Regex("""^\d{1,2}:\d{2}$""")
+    private val MESSAGE_TIME_HMS_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.getDefault())
+    private val MESSAGE_TIME_HM_FORMATTER = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
 
     fun encodeXmlEntities(value: String): String = buildString(value.length) {
         for (ch in value) {
@@ -840,6 +848,38 @@ object MessageFormatter {
             .trim()
         return SENTINEL_SPACE_REGEX.replace(collapsed, "\u0000")
     }
+
+    fun formatMessageTimestamp(
+        rawTimestamp: String,
+        timeMs: Long,
+        showSeconds: Boolean,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val trimmed = rawTimestamp.trim()
+        val epochMs = when {
+            timeMs <= 0L -> 0L
+            timeMs < 10_000_000_000L -> timeMs * 1000L
+            else -> timeMs
+        }
+        return if (showSeconds) {
+            when {
+                HMS_TIMESTAMP_REGEX.matches(trimmed) -> trimmed
+                epochMs > 0L -> Instant.ofEpochMilli(epochMs).atZone(zoneId).format(MESSAGE_TIME_HMS_FORMATTER)
+                else -> trimmed
+            }
+        } else {
+            val hmsMatch = HMS_TIMESTAMP_REGEX.matchEntire(trimmed)
+            when {
+                hmsMatch != null -> hmsMatch.groupValues[1]
+                HM_TIMESTAMP_REGEX.matches(trimmed) -> trimmed
+                epochMs > 0L -> Instant.ofEpochMilli(epochMs).atZone(zoneId).format(MESSAGE_TIME_HM_FORMATTER)
+                else -> trimmed
+            }
+        }
+    }
+
+    fun formatMessageTimestamp(message: Message, showSeconds: Boolean): String =
+        formatMessageTimestamp(message.timestamp, message.time, showSeconds)
 
     private fun unwrapCdata(value: String): String {
         val trimmed = value.trim()

@@ -33,8 +33,10 @@ import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -96,8 +98,12 @@ fun ForwardTargetDialog(
         else targets.filter { it.name.lowercase().contains(q) || it.roomId.toString().contains(q) }
     }
 
-    val previewText = remember(message.id, message.content, message.files, message.isMarkdown) {
-        val plain = MessageFormatter.toPlainPreviewText(message.content, message.code, isMarkdown = message.isMarkdown).trim()
+    val textOptions = LocalChatTextDisplayOptions.current
+    val previewText = remember(message.id, message.content, message.files, message.isMarkdown, textOptions) {
+        val plain = MessageTextPostProcessor.processPlainPreviewText(
+            MessageFormatter.toPlainPreviewText(message.content, message.code, isMarkdown = message.isMarkdown),
+            textOptions,
+        ).trim()
         when {
             plain.isNotBlank() -> plain.take(60)
             message.files.any { it.isImage } -> "[图片]"

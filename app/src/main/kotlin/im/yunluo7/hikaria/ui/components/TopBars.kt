@@ -190,7 +190,7 @@ fun CollapsibleTopBar(
     }
 }
 
-/** 聊天详情等单行紧凑顶栏，对齐 Telegram 三段悬浮液态玻璃胶囊与渐隐底板。 */
+/** 聊天详情等单行紧凑顶栏，三段悬浮液态玻璃胶囊与渐隐底板。 */
 @Composable
 fun CompactChatTopBar(
     insets: WindowInsets,
@@ -209,7 +209,7 @@ fun CompactChatTopBar(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .telegramEdgeFadeBackground(
+                .edgeFadeBackground(
                     wallpaperBackdrop = edgeFadeBackdrop,
                     edgeColor = edgeFadeColor,
                     fromTop = true,
@@ -235,7 +235,7 @@ fun CompactChatTopBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp)
-                    .telegramGlassPill(
+                    .glassPillSurface(
                         shape = pillShape,
                         backdrop = backdrop,
                     )
@@ -250,7 +250,7 @@ fun CompactChatTopBar(
                 Row(
                     modifier = Modifier
                         .height(44.dp)
-                        .telegramGlassPill(
+                        .glassPillSurface(
                             shape = pillShape,
                             backdrop = backdrop,
                         )
@@ -265,11 +265,11 @@ fun CompactChatTopBar(
     }
 }
 
-internal const val TELEGRAM_FROSTED_BLUR_DP = 18f
-internal const val TELEGRAM_FROSTED_TINT_ALPHA_DARK = 0.76f
-internal const val TELEGRAM_FROSTED_TINT_ALPHA_LIGHT = 0.78f
+internal const val GLASS_FROSTED_BLUR_DP = 18f
+internal const val GLASS_FROSTED_TINT_ALPHA_DARK = 0.76f
+internal const val GLASS_FROSTED_TINT_ALPHA_LIGHT = 0.78f
 
-internal fun telegramFrostedRimBrush(isDark: Boolean): Brush = if (isDark) {
+internal fun glassFrostedRimBrush(isDark: Boolean): Brush = if (isDark) {
     Brush.verticalGradient(
         listOf(
             Color.White.copy(alpha = 0.16f),
@@ -286,7 +286,7 @@ internal fun telegramFrostedRimBrush(isDark: Boolean): Brush = if (isDark) {
 }
 
 @Composable
-fun Modifier.telegramGlassPill(
+fun Modifier.glassPillSurface(
     shape: Shape,
     backdrop: LayerBackdrop?,
     accentTint: Color? = null,
@@ -345,21 +345,21 @@ fun Modifier.telegramGlassPill(
                 }
                 backdrop != null -> {
                     val frostedFill = accentTint
-                        ?: if (isDark) surfaceColor.copy(alpha = TELEGRAM_FROSTED_TINT_ALPHA_DARK)
-                        else Color.White.copy(alpha = TELEGRAM_FROSTED_TINT_ALPHA_LIGHT)
+                        ?: if (isDark) surfaceColor.copy(alpha = GLASS_FROSTED_TINT_ALPHA_DARK)
+                        else Color.White.copy(alpha = GLASS_FROSTED_TINT_ALPHA_LIGHT)
                     Modifier
                         .drawBackdrop(
                             backdrop = backdrop,
                             shape = { shape },
                             effects = {
                                 downscaleFactor = 4
-                                blur(TELEGRAM_FROSTED_BLUR_DP.dp.toPx(), TELEGRAM_FROSTED_BLUR_DP.dp.toPx())
+                                blur(GLASS_FROSTED_BLUR_DP.dp.toPx(), GLASS_FROSTED_BLUR_DP.dp.toPx())
                             },
                             onDrawSurface = { drawRect(frostedFill) },
                         )
                         .then(
                             if (accentTint == null) {
-                                Modifier.border(0.55.dp, telegramFrostedRimBrush(isDark), shape)
+                                Modifier.border(0.55.dp, glassFrostedRimBrush(isDark), shape)
                             } else {
                                 Modifier.border(
                                     0.55.dp,
@@ -386,14 +386,14 @@ fun Modifier.telegramGlassPill(
         )
 }
 
-private val TopTelegramEdgeFadeMaskBrush = Brush.verticalGradient(
+private val TopEdgeFadeMaskBrush = Brush.verticalGradient(
     0.00f to Color.Black.copy(alpha = 0.82f),
     0.33f to Color.Black.copy(alpha = 0.62f),
     0.67f to Color.Black.copy(alpha = 0.34f),
     1.00f to Color.Transparent,
 )
 
-private val BottomTelegramEdgeFadeMaskBrush = Brush.verticalGradient(
+private val BottomEdgeFadeMaskBrush = Brush.verticalGradient(
     0.00f to Color.Transparent,
     0.33f to Color.Black.copy(alpha = 0.34f),
     0.67f to Color.Black.copy(alpha = 0.62f),
@@ -401,13 +401,13 @@ private val BottomTelegramEdgeFadeMaskBrush = Brush.verticalGradient(
 )
 
 @Composable
-fun Modifier.telegramEdgeFadeBackground(
+fun Modifier.edgeFadeBackground(
     wallpaperBackdrop: LayerBackdrop?,
     edgeColor: Color,
     fromTop: Boolean,
 ): Modifier {
     if (wallpaperBackdrop != null) {
-        val maskBrush = if (fromTop) TopTelegramEdgeFadeMaskBrush else BottomTelegramEdgeFadeMaskBrush
+        val maskBrush = if (fromTop) TopEdgeFadeMaskBrush else BottomEdgeFadeMaskBrush
         return this
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {

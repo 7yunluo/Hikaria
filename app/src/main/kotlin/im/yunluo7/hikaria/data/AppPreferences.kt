@@ -8,6 +8,8 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.NotificationMode
+import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.PaletteSeeds
 import im.yunluo7.hikaria.ui.theme.ThemeMode
@@ -23,6 +25,8 @@ const val MAX_UI_SCALE = 1.20f
 const val DEFAULT_TWO_PANE_LEFT_RATIO = 0.425f
 const val MIN_TWO_PANE_LEFT_RATIO = 0.28f
 const val MAX_TWO_PANE_LEFT_RATIO = 0.52f
+const val DEFAULT_COMPOSER_PLACEHOLDER = "输入消息…"
+const val MAX_COMPOSER_PLACEHOLDER_LENGTH = 60
 
 fun sanitizeTwoPaneLeftRatio(ratio: Float): Float =
     if (ratio.isFinite()) ratio.coerceIn(MIN_TWO_PANE_LEFT_RATIO, MAX_TWO_PANE_LEFT_RATIO)
@@ -62,7 +66,20 @@ data class AppPreferencesState(
     val recentReactionKeys: List<String> = emptyList(),
     val twoPaneLeftRatio: Float = DEFAULT_TWO_PANE_LEFT_RATIO,
     val bridgeStickerSync: Boolean = false,
+    val showMessageSeconds: Boolean = true,
+    val composerPlaceholder: String = "",
+    val panguEnabled: Boolean = false,
+    val blockedWords: List<String> = emptyList(),
 ) {
+    val effectiveComposerPlaceholder: String
+        get() = composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
+
+    val chatTextDisplayOptions: ChatTextDisplayOptions
+        get() = ChatTextDisplayOptions(
+            panguEnabled = panguEnabled,
+            blockedWords = blockedWords,
+        )
+
     fun effectiveWallpaperFor(roomId: Long): ChatWallpaper =
         roomChatWallpapers[roomId] ?: globalChatWallpaper
 }
@@ -116,6 +133,10 @@ class AppPreferences(context: Context) {
             prefs.getFloat(KEY_TWO_PANE_LEFT_RATIO, DEFAULT_TWO_PANE_LEFT_RATIO),
         ),
         bridgeStickerSync = prefs.getBoolean(KEY_BRIDGE_STICKER_SYNC, false),
+        showMessageSeconds = prefs.getBoolean(KEY_SHOW_MESSAGE_SECONDS, true),
+        composerPlaceholder = sanitizeComposerPlaceholder(prefs.getString(KEY_COMPOSER_PLACEHOLDER, "") ?: ""),
+        panguEnabled = prefs.getBoolean(KEY_PANGU_ENABLED, false),
+        blockedWords = decodeBlockedWords(prefs.getString(KEY_BLOCKED_WORDS, null)),
     )
 
     fun save(state: AppPreferencesState) {
@@ -156,6 +177,10 @@ class AppPreferences(context: Context) {
             .putString(KEY_RECENT_REACTION_KEYS, encodeRecentReactionKeys(state.recentReactionKeys))
             .putFloat(KEY_TWO_PANE_LEFT_RATIO, sanitizeTwoPaneLeftRatio(state.twoPaneLeftRatio))
             .putBoolean(KEY_BRIDGE_STICKER_SYNC, state.bridgeStickerSync)
+            .putBoolean(KEY_SHOW_MESSAGE_SECONDS, state.showMessageSeconds)
+            .putString(KEY_COMPOSER_PLACEHOLDER, sanitizeComposerPlaceholder(state.composerPlaceholder))
+            .putBoolean(KEY_PANGU_ENABLED, state.panguEnabled)
+            .putString(KEY_BLOCKED_WORDS, encodeBlockedWords(state.blockedWords))
             .apply()
     }
 
@@ -213,6 +238,26 @@ class AppPreferences(context: Context) {
         return arr.toString()
     }
 
+    private fun sanitizeComposerPlaceholder(raw: String): String =
+        raw.replace("\r", "").replace("\n", "").take(MAX_COMPOSER_PLACEHOLDER_LENGTH)
+
+    private fun decodeBlockedWords(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                list.add(arr.optString(i, ""))
+            }
+            MessageTextPostProcessor.normalizeBlockedWords(list)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeBlockedWords(words: List<String>): String =
+        JSONArray().apply {
+            MessageTextPostProcessor.normalizeBlockedWords(words).forEach { put(it) }
+        }.toString()
+
     fun saveLastCacheCleanupMs(ts: Long) {
         prefs.edit().putLong(KEY_LAST_CACHE_CLEANUP_MS, ts).apply()
     }
@@ -252,5 +297,9 @@ class AppPreferences(context: Context) {
         const val KEY_RECENT_REACTION_KEYS = "recent_reaction_keys"
         const val KEY_TWO_PANE_LEFT_RATIO = "two_pane_left_ratio"
         const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
+        const val KEY_SHOW_MESSAGE_SECONDS = "show_message_seconds"
+        const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"
+        const val KEY_PANGU_ENABLED = "pangu_enabled"
+        const val KEY_BLOCKED_WORDS = "blocked_words"
     }
 }

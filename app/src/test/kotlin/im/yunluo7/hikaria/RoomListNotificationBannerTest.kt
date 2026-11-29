@@ -67,17 +67,44 @@ class RoomListNotificationBannerTest {
         assertEquals(3, banner.totalUnreadCount)
 
         val tie = listOf(
-            conv(room(1, unread = 1, utime = 500)),
-            conv(room(2, unread = 1, utime = 500, mention = MentionType.ME)),
-            conv(room(3, unread = 1, utime = 500)),
+            conv(room(-1, unread = 1, utime = 500)),
+            conv(room(-2, unread = 1, utime = 500, mention = MentionType.ME)),
+            conv(room(-3, unread = 1, utime = 500)),
         ) + readFiller(10, 4)
-        assertEquals("room_2", tracker.resolve(tie, prefs, 3..6, false)!!.targetEntryKey)
+        assertEquals("room_-2", tracker.resolve(tie, prefs, 3..6, false)!!.targetEntryKey)
 
         val tie2 = listOf(
-            conv(room(1, unread = 1, utime = 500)),
-            conv(room(3, unread = 1, utime = 500)),
+            conv(room(-1, unread = 1, utime = 500)),
+            conv(room(-3, unread = 1, utime = 500)),
         ) + readFiller(10, 4)
-        assertEquals("room_1", tracker.resolve(tie2, prefs, 2..5, false)!!.targetEntryKey)
+        assertEquals("room_-1", tracker.resolve(tie2, prefs, 2..5, false)!!.targetEntryKey)
+    }
+
+    @Test
+    fun privateChatMentionIsTreatedAsNormalMessage() {
+        val tracker = RoomListNotificationTracker()
+        val filler = readFiller(10, 4)
+        val dmWithAtFlag = listOf(
+            conv(room(1001L, "好友A", unread = 1, utime = 100, mention = MentionType.ME)),
+        ) + filler
+        val banner = tracker.resolve(dmWithAtFlag, prefs, 1..4, false)
+        assertNotNull(banner)
+        assertFalse(banner!!.hasMentionMe)
+        assertEquals("有新消息", formatRoomNotificationBannerText(banner))
+
+        val mutedDmWithAtFlag = listOf(
+            conv(
+                room(
+                    1002L,
+                    "好友B",
+                    unread = 1,
+                    utime = 100,
+                    mode = RoomNotifyMode.RECEIVE_NO_NOTIFY,
+                    mention = MentionType.ME,
+                ),
+            ),
+        ) + filler
+        assertNull(tracker.resolve(mutedDmWithAtFlag, prefs, 1..4, false))
     }
 
     @Test

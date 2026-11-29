@@ -44,8 +44,10 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.SearchTimeRange
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -286,8 +288,12 @@ internal fun GlobalSearchMessageRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val previewText = remember(msg.id, msg.content, msg.code, msg.isMarkdown) {
-        MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown).trim().ifBlank {
+    val textOptions = LocalChatTextDisplayOptions.current
+    val previewText = remember(msg.id, msg.content, msg.code, msg.isMarkdown, textOptions) {
+        MessageTextPostProcessor.processPlainPreviewText(
+            MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown),
+            textOptions,
+        ).trim().ifBlank {
             when {
                 msg.files.any { it.isImage } -> "[图片]"
                 msg.files.any { it.isAudio } -> "[语音]"

@@ -120,8 +120,9 @@ object BridgeNotificationManager {
         val isGroup = room?.isGroup ?: (message.roomId < 0L)
         val defaultPriority = if (isGroup) 2 else 4
         val priority = effectivePriority ?: room?.priority ?: defaultPriority
-        val mention = messageMention
-            ?: if (message.mention != MentionType.NONE) message.mention else (room?.mention ?: MentionType.NONE)
+        val rawMention = messageMention
+            ?: if (message.mention != MentionType.NONE) message.mention else (room?.effectiveMention ?: MentionType.NONE)
+        val mention = if (isGroup) rawMention else MentionType.NONE
         if (notificationMode == NotificationMode.PRIORITY) {
             return priority >= prefs.notifyPriority.coerceIn(1, 5) ||
                 mention == MentionType.ME ||
@@ -276,10 +277,11 @@ object BridgeNotificationManager {
         } else {
             rawTitle
         }
-        val mention = messageMention
-            ?: if (message.mention != MentionType.NONE) message.mention else (room?.mention ?: MentionType.NONE)
+        val rawMention = messageMention
+            ?: if (message.mention != MentionType.NONE) message.mention else (room?.effectiveMention ?: MentionType.NONE)
+        val mention = if (isGroup) rawMention else MentionType.NONE
         val channelId = selectChannelId(mention, prefs.disableAtAll)
-        val preview = buildNotificationBody(message)
+        val preview = buildNotificationBody(message, prefs.chatTextDisplayOptions)
         val senderName = if (!isGroup) cleanTitle else message.username.ifBlank { cleanTitle }
         val timestampMs = normalizeTimestamp(message.time)
 
@@ -355,7 +357,7 @@ object BridgeNotificationManager {
             timestamp = "",
             time = System.currentTimeMillis(),
             isSelf = event.isSelfMsg,
-            mention = event.mention,
+            mention = if (isGroup) event.mention else MentionType.NONE,
             roomName = event.title,
         )
         notifyIncomingMessage(
@@ -856,8 +858,14 @@ object BridgeNotificationManager {
         else -> rawTime
     }
 
-    private fun buildNotificationBody(message: Message): String {
-        val text = MessageFormatter.toPlainPreviewText(message.content, message.code, isMarkdown = message.isMarkdown)
+    internal fun buildNotificationBody(
+        message: Message,
+        textOptions: im.yunluo7.hikaria.protocol.ChatTextDisplayOptions = im.yunluo7.hikaria.protocol.ChatTextDisplayOptions(),
+    ): String {
+        val text = im.yunluo7.hikaria.protocol.MessageTextPostProcessor.processPlainPreviewText(
+            MessageFormatter.toPlainPreviewText(message.content, message.code, isMarkdown = message.isMarkdown),
+            textOptions,
+        )
         if (text.isNotBlank()) return text
         val firstFile = message.files.firstOrNull() ?: return "[新消息]"
         return when {

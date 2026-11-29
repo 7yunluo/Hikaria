@@ -70,9 +70,14 @@ object LocalCacheCodec {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val lastObj = obj.optJSONObject("lastMessage")
-                val mentionName = obj.optString("mention", MentionType.NONE.name)
-                val mention = runCatching { MentionType.valueOf(mentionName) }.getOrDefault(MentionType.NONE)
                 val roomId = obj.optLong("roomId", 0L)
+                val isGroup = roomId < 0L
+                val mentionName = obj.optString("mention", MentionType.NONE.name)
+                val mention = if (isGroup) {
+                    runCatching { MentionType.valueOf(mentionName) }.getOrDefault(MentionType.NONE)
+                } else {
+                    MentionType.NONE
+                }
                 val priority = obj.optInt("priority", 3).coerceIn(1, 5)
                 val rawNotifyMode = if (obj.has("notifyMode") && !obj.isNull("notifyMode")) obj.optInt("notifyMode") else null
                 add(
@@ -82,10 +87,10 @@ object LocalCacheCodec {
                         index = obj.optInt("index", 0),
                         unreadCount = obj.optInt("unreadCount", 0),
                         priority = priority,
-                        notifyMode = RoomNotifyMode.fromCode(rawNotifyMode, isGroup = roomId < 0L, fallbackPriority = priority),
+                        notifyMode = RoomNotifyMode.fromCode(rawNotifyMode, isGroup = isGroup, fallbackPriority = priority),
                         utime = obj.optLong("utime", 0L),
                         mention = mention,
-                        atMessageId = obj.optString("atMessageId", "").takeIf { it.isNotEmpty() },
+                        atMessageId = if (isGroup) obj.optString("atMessageId", "").takeIf { it.isNotEmpty() } else null,
                         lastMessage = LastMessage(
                             content = lastObj?.optString("content", "").orEmpty(),
                             timestamp = lastObj?.optString("timestamp", "").orEmpty(),
@@ -447,9 +452,10 @@ object LocalCacheCodec {
                 }
             }
         }
+        val roomId = obj.optLong("roomId", 0L)
         return Message(
             id = obj.optString("id", ""),
-            roomId = obj.optLong("roomId", 0L),
+            roomId = roomId,
             senderId = obj.optLong("senderId", 0L),
             username = obj.optString("username", ""),
             content = obj.optString("content", ""),
@@ -469,10 +475,14 @@ object LocalCacheCodec {
             buttonRows = buttonRows,
             isMarkdown = obj.optBoolean("isMarkdown", false),
             roomName = obj.optString("roomName", "").takeIf { it.isNotEmpty() },
-            mention = obj.optString("mention", "")
-                .takeIf { it.isNotEmpty() }
-                ?.let { raw -> runCatching { MentionType.valueOf(raw) }.getOrNull() }
-                ?: MentionType.NONE,
+            mention = if (roomId < 0L) {
+                obj.optString("mention", "")
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { raw -> runCatching { MentionType.valueOf(raw) }.getOrNull() }
+                    ?: MentionType.NONE
+            } else {
+                MentionType.NONE
+            },
         )
     }
 }

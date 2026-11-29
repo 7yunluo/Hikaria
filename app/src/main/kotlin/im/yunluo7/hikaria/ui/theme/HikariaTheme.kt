@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.Density
 import androidx.core.view.WindowCompat
 import im.yunluo7.hikaria.data.DEFAULT_CHAT_FONT_SIZE_SP
 import im.yunluo7.hikaria.data.DEFAULT_UI_SCALE
+import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.liquid.LocalDeviceTilt
 import top.yukonga.miuix.kmp.basic.SliderColors
 import top.yukonga.miuix.kmp.basic.SliderDefaults
@@ -44,6 +45,8 @@ val LocalBackdropBlurSupported = compositionLocalOf { false }
 
 /** 聊天消息正文与输入栏字号（sp）。 */
 val LocalChatFontSizeSp = compositionLocalOf { DEFAULT_CHAT_FONT_SIZE_SP }
+val LocalShowMessageSeconds = compositionLocalOf { true }
+val LocalChatTextDisplayOptions = compositionLocalOf { ChatTextDisplayOptions() }
 
 /** 列表与看图是否默认加载原图（Android 默认关闭，按需点击加载原图）。 */
 val LocalLoadOriginalImagesByDefault = compositionLocalOf { false }
@@ -164,6 +167,8 @@ fun HikariaTheme(
     liquidGlassEnabled: Boolean,
     uiScale: Float = DEFAULT_UI_SCALE,
     chatFontSizeSp: Float = DEFAULT_CHAT_FONT_SIZE_SP,
+    showMessageSeconds: Boolean = true,
+    chatTextDisplayOptions: ChatTextDisplayOptions = ChatTextDisplayOptions(),
     loadOriginalImagesByDefault: Boolean = false,
     content: @Composable () -> Unit,
 ) {
@@ -209,6 +214,8 @@ fun HikariaTheme(
                 LocalDeviceTilt provides deviceTilt,
                 LocalChatColors provides chatColors,
                 LocalChatFontSizeSp provides chatFontSizeSp,
+                LocalShowMessageSeconds provides showMessageSeconds,
+                LocalChatTextDisplayOptions provides chatTextDisplayOptions,
                 LocalLoadOriginalImagesByDefault provides loadOriginalImagesByDefault,
             ) {
                 content()

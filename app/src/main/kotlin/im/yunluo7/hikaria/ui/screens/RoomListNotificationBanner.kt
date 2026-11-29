@@ -46,7 +46,7 @@ internal fun isRoomNotifiableUnread(room: Room, prefs: AppPreferencesState): Boo
     return when (room.effectiveNotifyMode) {
         RoomNotifyMode.BLOCK -> false
         RoomNotifyMode.NOTIFY -> true
-        RoomNotifyMode.RECEIVE_NO_NOTIFY, RoomNotifyMode.GROUP_ASSISTANT -> when (room.mention) {
+        RoomNotifyMode.RECEIVE_NO_NOTIFY, RoomNotifyMode.GROUP_ASSISTANT -> when (room.effectiveMention) {
             MentionType.ME -> true
             MentionType.ALL -> !prefs.disableAtAll
             MentionType.NONE -> false
@@ -184,7 +184,7 @@ internal class RoomListNotificationTracker {
                             index = index,
                             roomId = room.roomId,
                             label = room.roomName.ifBlank { room.roomId.toString() },
-                            signature = RoomUnreadSignature(room.unreadCount, room.utime, room.mention),
+                            signature = RoomUnreadSignature(room.unreadCount, room.utime, room.effectiveMention),
                         )
                     }
                 }

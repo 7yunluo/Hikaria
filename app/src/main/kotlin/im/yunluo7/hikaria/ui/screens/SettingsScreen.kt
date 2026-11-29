@@ -131,6 +131,7 @@ fun SettingsScreen(
         append(" · 字号 ")
         append(prefs.chatFontSizeSp.roundToInt())
         append("sp")
+        if (prefs.showMessageSeconds) append(" · 时间显示秒")
         if (prefs.enterToSend) append(" · 回车发送")
     }
     val appearanceSummary = "${prefs.themeMode.label} · 缩放 ${(prefs.uiScale * 100f).roundToInt()}%"
@@ -294,7 +295,7 @@ fun SettingsScreen(
                     title = "Bridge 服务端",
                     summary = prefs.bridgeConfig.serverUrl,
                     startAction = {
-                        TelegramCategoryBadge(
+                        SettingsCategoryBadge(
                             icon = MiuixIcons.CloudFill,
                             color = Color(0xFF0088CC),
                         )
@@ -311,7 +312,7 @@ fun SettingsScreen(
                     title = "聊天设置",
                     summary = chatSummary,
                     startAction = {
-                        TelegramCategoryBadge(
+                        SettingsCategoryBadge(
                             icon = MiuixIcons.Messages,
                             color = Color(0xFF2AABEE),
                         )
@@ -323,7 +324,7 @@ fun SettingsScreen(
                     title = "外观与显示",
                     summary = appearanceSummary,
                     startAction = {
-                        TelegramCategoryBadge(
+                        SettingsCategoryBadge(
                             icon = MiuixIcons.Theme,
                             color = Color(0xFF8E5AF7),
                         )
@@ -335,7 +336,7 @@ fun SettingsScreen(
                     title = "通知与声音",
                     summary = notificationSummary,
                     startAction = {
-                        TelegramCategoryBadge(
+                        SettingsCategoryBadge(
                             icon = MiuixIcons.Tune,
                             color = Color(0xFFE53935),
                         )
@@ -347,7 +348,7 @@ fun SettingsScreen(
                     title = "功能与隐私",
                     summary = featureSummary,
                     startAction = {
-                        TelegramCategoryBadge(
+                        SettingsCategoryBadge(
                             icon = MiuixIcons.Undo,
                             color = Color(0xFF34A853),
                         )
@@ -359,7 +360,7 @@ fun SettingsScreen(
                     title = "数据与存储",
                     summary = "管理本地消息库与媒体文件缓存",
                     startAction = {
-                        TelegramCategoryBadge(
+                        SettingsCategoryBadge(
                             icon = MiuixIcons.File,
                             color = Color(0xFFFB8C00),
                         )
@@ -372,7 +373,7 @@ fun SettingsScreen(
                     title = "后台与保活",
                     summary = keepAliveSummary,
                     startAction = {
-                        TelegramCategoryBadge(
+                        SettingsCategoryBadge(
                             icon = MiuixIcons.CloudFill,
                             color = Color(0xFF00ACC1),
                         )
@@ -472,7 +473,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun TelegramCategoryBadge(
+private fun SettingsCategoryBadge(
     icon: ImageVector,
     color: Color,
 ) {

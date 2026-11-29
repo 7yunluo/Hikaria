@@ -120,6 +120,13 @@ class SettingsAndWallpaperTest {
         store.setEnterToSend(true)
         assertTrue(store.prefsState.enterToSend)
 
+        assertTrue(AppPreferencesState().showMessageSeconds)
+        assertTrue(store.prefsState.showMessageSeconds)
+        store.setShowMessageSeconds(false)
+        assertFalse(store.prefsState.showMessageSeconds)
+        store.setShowMessageSeconds(true)
+        assertTrue(store.prefsState.showMessageSeconds)
+
         assertFalse(AppPreferencesState().loadOriginalImagesByDefault)
         assertFalse(store.prefsState.loadOriginalImagesByDefault)
         store.setLoadOriginalImagesByDefault(true)

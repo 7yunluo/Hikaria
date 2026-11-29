@@ -46,11 +46,14 @@ import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
-import im.yunluo7.hikaria.ui.media.TelegramMediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
+import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -260,7 +263,7 @@ fun RoomMediaGalleryDialog(
                                 .then(if (isSticker) Modifier.padding(6.dp) else Modifier),
                         )
                         if (thumbLoading) {
-                            TelegramMediaLoadingSpinner(size = 28.dp, strokeWidth = 2.dp)
+                            MediaLoadingSpinner(size = 28.dp, strokeWidth = 2.dp)
                         }
                     }
                 }
@@ -352,6 +355,7 @@ fun SenderMessagesDialog(
                 modifier = Modifier.padding(vertical = 24.dp),
             )
         } else {
+            val textOptions = LocalChatTextDisplayOptions.current
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -359,7 +363,10 @@ fun SenderMessagesDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(messages, key = { it.id }) { msg ->
-                    val preview = MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown).trim().ifBlank {
+                    val preview = MessageTextPostProcessor.processPlainPreviewText(
+                        MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown),
+                        textOptions,
+                    ).trim().ifBlank {
                         when {
                             msg.files.any { it.isImage } -> "[图片]"
                             msg.files.any { it.isAudio } -> "[语音]"
@@ -378,19 +385,21 @@ fun SenderMessagesDialog(
                             }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {
+                        val showSeconds = LocalShowMessageSeconds.current
+                        val formattedTime = MessageFormatter.formatMessageTimestamp(msg, showSeconds)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = msg.date.ifBlank { msg.timestamp },
+                                text = msg.date.ifBlank { formattedTime },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MiuixTheme.colorScheme.primary,
                             )
                             Text(
-                                text = msg.timestamp,
+                                text = formattedTime,
                                 fontSize = 11.sp,
                                 color = MiuixTheme.colorScheme.onBackgroundVariant,
                             )

@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,7 +75,7 @@ import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
-import im.yunluo7.hikaria.ui.media.TelegramMediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.MaterialSchemes
 import im.yunluo7.hikaria.ui.theme.PaletteSeeds
@@ -99,7 +98,15 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
-private val ProfileMessageIcon: ImageVector by lazy {
+internal const val PROFILE_DIALOG_MAX_WIDTH_DP = 490
+
+internal fun resolveProfileDialogWidthDp(screenWidthDp: Int): Int {
+    val safeScreen = screenWidthDp.coerceAtLeast(300)
+    val phoneTarget = (safeScreen * 0.92f).toInt().coerceAtLeast(280)
+    return minOf(PROFILE_DIALOG_MAX_WIDTH_DP, phoneTarget)
+}
+
+internal val ProfileMessageIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "ProfileMessage",
         defaultWidth = 24.dp,
@@ -124,7 +131,7 @@ private val ProfileMessageIcon: ImageVector by lazy {
     }.build()
 }
 
-private val ProfileBellIcon: ImageVector by lazy {
+internal val ProfileBellIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "ProfileBell",
         defaultWidth = 24.dp,
@@ -157,7 +164,7 @@ private val ProfileBellIcon: ImageVector by lazy {
     }.build()
 }
 
-private val ProfileBellOffIcon: ImageVector by lazy {
+internal val ProfileBellOffIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "ProfileBellOff",
         defaultWidth = 24.dp,
@@ -231,7 +238,7 @@ private val ProfileAtIcon: ImageVector by lazy {
     }.build()
 }
 
-private val ProfilePokeIcon: ImageVector by lazy {
+internal val ProfilePokeIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "ProfilePoke",
         defaultWidth = 24.dp,
@@ -264,7 +271,7 @@ private val ProfilePokeIcon: ImageVector by lazy {
     }.build()
 }
 
-private val ProfileEditIcon: ImageVector by lazy {
+internal val ProfileEditIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "ProfileEdit",
         defaultWidth = 24.dp,
@@ -292,7 +299,7 @@ private val ProfileEditIcon: ImageVector by lazy {
     }.build()
 }
 
-private val ProfileMoreVertIcon: ImageVector by lazy {
+internal val ProfileMoreVertIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "ProfileMoreVert",
         defaultWidth = 24.dp,
@@ -317,7 +324,7 @@ private val ProfileMoreVertIcon: ImageVector by lazy {
     }.build()
 }
 
-private data class ProfileTileAction(
+internal data class ProfileTileAction(
     val label: String,
     val icon: ImageVector,
     val onClick: () -> Unit,
@@ -536,6 +543,7 @@ fun UserProfileDialog(
         }
     }.take(4)
 
+    val dialogWidthDp = resolveProfileDialogWidthDp(configuration.screenWidthDp).dp
     val maxHeightDp = (configuration.screenHeightDp * 0.86f).coerceAtLeast(360f).dp
 
     Dialog(
@@ -544,8 +552,7 @@ fun UserProfileDialog(
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 420.dp)
+                .width(dialogWidthDp)
                 .heightIn(max = maxHeightDp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(MiuixTheme.colorScheme.background),
@@ -555,7 +562,7 @@ fun UserProfileDialog(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
             ) {
-                // Telegram-style colored banner header
+                // 顶部渐变横幅头部
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1108,7 +1115,7 @@ fun UserProfileDialog(
 }
 
 @Composable
-private fun HeaderIconCircleButton(
+internal fun HeaderIconCircleButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
@@ -1131,7 +1138,7 @@ private fun HeaderIconCircleButton(
 }
 
 @Composable
-private fun ProfileHeaderActionTile(
+internal fun ProfileHeaderActionTile(
     label: String,
     icon: ImageVector,
     onClick: () -> Unit,
@@ -1166,7 +1173,7 @@ private fun ProfileHeaderActionTile(
 }
 
 @Composable
-private fun ProfileSectionCard(
+internal fun ProfileSectionCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
@@ -1179,7 +1186,7 @@ private fun ProfileSectionCard(
 }
 
 @Composable
-private fun ProfileInfoRow(
+internal fun ProfileInfoRow(
     value: String,
     label: String,
     singleLineValue: Boolean = true,
@@ -1225,7 +1232,7 @@ private fun ProfileInfoRow(
 }
 
 @Composable
-private fun FullScreenAvatarDialog(
+internal fun FullScreenAvatarDialog(
     userId: Long,
     displayName: String,
     originalUrl: String,
@@ -1274,7 +1281,7 @@ private fun FullScreenAvatarDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (avatarLoading) {
-                    TelegramMediaLoadingSpinner(size = 42.dp)
+                    MediaLoadingSpinner(size = 42.dp)
                 }
             }
             Box(
@@ -1298,12 +1305,12 @@ private fun FullScreenAvatarDialog(
     }
 }
 
-private fun formatProfileDate(epochMs: Long): String {
+internal fun formatProfileDate(epochMs: Long): String {
     if (epochMs <= 0L) return ""
     return SimpleDateFormat("yyyy年MM月dd日", Locale.CHINA).format(Date(epochMs))
 }
 
-private fun formatProfileDateTime(epochMs: Long): String {
+internal fun formatProfileDateTime(epochMs: Long): String {
     if (epochMs <= 0L) return ""
     return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(epochMs))
 }

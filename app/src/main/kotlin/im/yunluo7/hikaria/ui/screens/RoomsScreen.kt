@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.compositeOver
@@ -91,6 +92,7 @@ import im.yunluo7.hikaria.ui.components.GroupedListRowContainer
 import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -187,7 +189,7 @@ fun RoomsScreen(
                 .filterNot { it.isPinned }
                 .let { list ->
                     if (store.selectedFilter == "未读") {
-                        list.filter { it.unreadCount > 0 || it.mention != MentionType.NONE }
+                        list.filter { it.unreadCount > 0 || it.effectiveMention != MentionType.NONE }
                     } else {
                         list
                     }
@@ -685,7 +687,7 @@ fun RoomsScreen(
                 actionRoomId = null
             },
             onToggleRead = {
-                if (room.unreadCount > 0 || room.mention != MentionType.NONE) {
+                if (room.unreadCount > 0 || room.effectiveMention != MentionType.NONE) {
                     store.markRoomRead(room.roomId)
                 } else {
                     store.markRoomUnread(room.roomId)
@@ -817,7 +819,7 @@ fun GroupAssistantScreen(
 ) {
     val assistantRooms = remember(store.rooms) { store.groupAssistantRooms() }
     val hasUnread = remember(assistantRooms) {
-        assistantRooms.any { it.unreadCount > 0 || it.mention != MentionType.NONE }
+        assistantRooms.any { it.unreadCount > 0 || it.effectiveMention != MentionType.NONE }
     }
     var actionRoomId by remember { mutableStateOf<Long?>(null) }
     val actionRoom = remember(actionRoomId, store.rooms) {
@@ -825,7 +827,7 @@ fun GroupAssistantScreen(
     }
     val markAllRead: () -> Unit = {
         assistantRooms.forEach { room ->
-            if (room.unreadCount > 0 || room.mention != MentionType.NONE) {
+            if (room.unreadCount > 0 || room.effectiveMention != MentionType.NONE) {
                 store.markRoomRead(room.roomId)
             }
         }
@@ -976,7 +978,7 @@ fun GroupAssistantScreen(
                 actionRoomId = null
             },
             onToggleRead = {
-                if (room.unreadCount > 0 || room.mention != MentionType.NONE) {
+                if (room.unreadCount > 0 || room.effectiveMention != MentionType.NONE) {
                     store.markRoomRead(room.roomId)
                 } else {
                     store.markRoomUnread(room.roomId)
@@ -1072,7 +1074,8 @@ private fun GroupAssistantEntryRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val summary = remember(entry.rooms.size, hasMentionMe, hasMentionAll, latest, chatColors) {
+                val textOptions = LocalChatTextDisplayOptions.current
+                val summary = remember(entry.rooms.size, hasMentionMe, hasMentionAll, latest, chatColors, textOptions) {
                     buildAnnotatedString {
                         when {
                             hasMentionMe -> withStyle(
@@ -1088,7 +1091,12 @@ private fun GroupAssistantEntryRow(
                         }
                         if (latest != null) {
                             append("${latest.roomName}: ")
-                            append(MessageFormatter.toPlainPreviewText(latest.lastMessage.content))
+                            append(
+                                MessageTextPostProcessor.processPlainPreviewText(
+                                    MessageFormatter.toPlainPreviewText(latest.lastMessage.content),
+                                    textOptions,
+                                ),
+                            )
                         } else {
                             append("共 ${entry.rooms.size} 个折叠群聊")
                         }
@@ -1266,7 +1274,8 @@ private fun RoomRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val summary = remember(draftText, room.mention, room.isGroup, room.lastMessage, chatColors) {
+                val textOptions = LocalChatTextDisplayOptions.current
+                val summary = remember(draftText, room.effectiveMention, room.isGroup, room.lastMessage, chatColors, textOptions) {
                     buildAnnotatedString {
                         if (draftText.isNotBlank()) {
                             withStyle(SpanStyle(color = chatColors.mentionAccent, fontWeight = FontWeight.SemiBold)) {
@@ -1274,7 +1283,7 @@ private fun RoomRow(
                             }
                             append(MessageFormatter.toPlainPreviewText(draftText.trim()))
                         } else {
-                            when (room.mention) {
+                            when (room.effectiveMention) {
                                 MentionType.ME -> withStyle(SpanStyle(color = chatColors.mentionAccent, fontWeight = FontWeight.SemiBold)) {
                                     append("[有人@我] ")
                                 }
@@ -1286,7 +1295,12 @@ private fun RoomRow(
                             if (room.isGroup && room.lastMessage.username.isNotBlank()) {
                                 append("${MessageFormatter.localizeLastMessageUsername(room.lastMessage.username)}: ")
                             }
-                            append(MessageFormatter.toPlainPreviewText(room.lastMessage.content))
+                            append(
+                                MessageTextPostProcessor.processPlainPreviewText(
+                                    MessageFormatter.toPlainPreviewText(room.lastMessage.content),
+                                    textOptions,
+                                ),
+                            )
                         }
                     }
                 }
@@ -1496,7 +1510,7 @@ private fun RoomActionDialog(
         )
         GroupDivider()
         BasicComponent(
-            title = if (room.unreadCount > 0 || room.mention != MentionType.NONE) "标为已读" else "标为未读",
+            title = if (room.unreadCount > 0 || room.effectiveMention != MentionType.NONE) "标为已读" else "标为未读",
             onClick = onToggleRead,
         )
         GroupDivider()

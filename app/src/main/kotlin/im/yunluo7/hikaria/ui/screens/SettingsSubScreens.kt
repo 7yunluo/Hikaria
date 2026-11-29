@@ -59,15 +59,19 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
 import im.yunluo7.hikaria.data.DEFAULT_CHAT_FONT_SIZE_SP
+import im.yunluo7.hikaria.data.DEFAULT_COMPOSER_PLACEHOLDER
 import im.yunluo7.hikaria.data.DEFAULT_UI_SCALE
 import im.yunluo7.hikaria.data.MAX_CHAT_FONT_SIZE_SP
+import im.yunluo7.hikaria.data.MAX_COMPOSER_PLACEHOLDER_LENGTH
 import im.yunluo7.hikaria.data.MAX_UI_SCALE
 import im.yunluo7.hikaria.data.MIN_CHAT_FONT_SIZE_SP
 import im.yunluo7.hikaria.data.MIN_UI_SCALE
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ConnectionState
 import im.yunluo7.hikaria.model.NotificationMode
+import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.Ed25519Auth
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.service.BridgeForegroundService
 import im.yunluo7.hikaria.service.BridgeNotificationManager
 import im.yunluo7.hikaria.service.KeepAliveHelper
@@ -80,13 +84,15 @@ import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.SectionGroup
 import im.yunluo7.hikaria.ui.components.SettingIcon
 import im.yunluo7.hikaria.ui.components.TitleCollapse
-import im.yunluo7.hikaria.ui.components.TelegramBubbleShape
+import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.ValueText
 import im.yunluo7.hikaria.ui.components.rememberLocalNetworkAction
-import im.yunluo7.hikaria.ui.components.telegramSenderNameColor
+import im.yunluo7.hikaria.ui.components.chatSenderNameColor
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
+import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import im.yunluo7.hikaria.ui.theme.PaletteSeeds
 import im.yunluo7.hikaria.ui.theme.ThemeMode
 import im.yunluo7.hikaria.ui.theme.themeSliderColors
@@ -102,6 +108,7 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.CloudFill
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.Info
@@ -183,19 +190,21 @@ fun ChatPreviewCard(
     wallpaper: ChatWallpaper,
     fontSizeSp: Float,
     modifier: Modifier = Modifier,
+    showMessageSeconds: Boolean = LocalShowMessageSeconds.current,
+    textOptions: ChatTextDisplayOptions = LocalChatTextDisplayOptions.current,
 ) {
     val pageBg = MiuixTheme.colorScheme.background
     val chatColors = LocalChatColors.current
     val lineHeightSp = fontSizeSp * 1.4f
     val incomingShape = remember {
-        TelegramBubbleShape(isSelf = false, isTopNear = false, isBottomNear = false)
+        ChatBubbleShape(isSelf = false, isTopNear = false, isBottomNear = false)
     }
     val outgoingShape = remember {
-        TelegramBubbleShape(isSelf = true, isTopNear = false, isBottomNear = false)
+        ChatBubbleShape(isSelf = true, isTopNear = false, isBottomNear = false)
     }
     val hairlineBorderColor = if (!chatColors.isDark) Color.Black.copy(alpha = 0.06f) else null
     val previewSenderColor = remember(chatColors.isDark) {
-        telegramSenderNameColor(10001L, chatColors.isDark)
+        chatSenderNameColor(10001L, chatColors.isDark)
     }
     Box(
         modifier = modifier
@@ -241,13 +250,23 @@ fun ChatPreviewCard(
                     color = previewSenderColor,
                 )
                 Text(
-                    text = "你好，这套聊天外观看起来如何？",
+                    text = MessageTextPostProcessor.processPlainText(
+                        "你好，这套Hikaria2.0聊天外观看起来如何？",
+                        textOptions,
+                    ),
                     fontSize = fontSizeSp.sp,
                     lineHeight = lineHeightSp.sp,
                     color = chatColors.onOtherBubble,
                 )
+                Text(
+                    text = if (showMessageSeconds) "17:22:31" else "17:22",
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    color = chatColors.onOtherBubble.copy(alpha = 0.52f),
+                    modifier = Modifier.align(Alignment.End),
+                )
             }
-            Box(
+            Column(
                 modifier = Modifier
                     .align(Alignment.End)
                     .widthIn(max = 266.dp)
@@ -261,12 +280,23 @@ fun ChatPreviewCard(
                         },
                     )
                     .padding(start = 12.dp, end = 18.dp, top = 8.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
-                    text = "清晰又舒服，背景与字号正好！",
+                    text = MessageTextPostProcessor.processPlainText(
+                        "清晰又舒服，背景与字号正好！",
+                        textOptions,
+                    ),
                     fontSize = fontSizeSp.sp,
                     lineHeight = lineHeightSp.sp,
                     color = chatColors.onMyBubble,
+                )
+                Text(
+                    text = if (showMessageSeconds) "17:22:32" else "17:22",
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    color = chatColors.onMyBubble.copy(alpha = 0.52f),
+                    modifier = Modifier.align(Alignment.End),
                 )
             }
         }
@@ -497,6 +527,8 @@ fun ChatSettingsScreen(
                     ChatPreviewCard(
                         wallpaper = prefs.globalChatWallpaper,
                         fontSizeSp = prefs.chatFontSizeSp,
+                        showMessageSeconds = prefs.showMessageSeconds,
+                        textOptions = prefs.chatTextDisplayOptions,
                     )
                 }
             }
@@ -588,12 +620,167 @@ fun ChatSettingsScreen(
                 )
                 GroupDivider()
                 GlassSwitchPreference(
+                    title = "消息时间显示秒",
+                    summary = "开启后在聊天气泡与图片时间中显示秒数（如 17:22:32），关闭时仅显示时分（17:22）",
+                    startAction = { SettingIcon(MiuixIcons.Info) },
+                    checked = prefs.showMessageSeconds,
+                    onCheckedChange = store::setShowMessageSeconds,
+                )
+                GroupDivider()
+                GlassSwitchPreference(
                     title = "回车键发送消息",
                     summary = "开启后按输入法或键盘回车直接发送消息（Shift+Enter 仍可换行）",
                     startAction = { SettingIcon(MiuixIcons.Send) },
                     checked = prefs.enterToSend,
                     onCheckedChange = store::setEnterToSend,
                 )
+            }
+        }
+
+        item(key = "chat_input_and_text_processing") {
+            var newBlockedWord by remember { mutableStateOf("") }
+            SectionGroup(title = "输入与消息处理") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "输入框提示文本",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "自定义聊天输入框为空时显示的提示文字，留空则恢复默认“$DEFAULT_COMPOSER_PLACEHOLDER”",
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            )
+                        }
+                        if (prefs.composerPlaceholder.isNotEmpty()) {
+                            TextButton(
+                                text = "恢复默认",
+                                onClick = { store.setComposerPlaceholder("") },
+                            )
+                        }
+                    }
+                    TextField(
+                        value = prefs.composerPlaceholder,
+                        onValueChange = { store.setComposerPlaceholder(it.take(MAX_COMPOSER_PLACEHOLDER_LENGTH)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = DEFAULT_COMPOSER_PLACEHOLDER,
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                    )
+                }
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "消息 Pangu 化",
+                    summary = "按标准 Pangu 规则自动在中日韩文字与英文、数字及符号间补充空格（仅影响展示，默认关闭）",
+                    startAction = { SettingIcon(MiuixIcons.Tune) },
+                    checked = prefs.panguEnabled,
+                    onCheckedChange = store::setPanguEnabled,
+                )
+                GroupDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "屏蔽词",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "从聊天消息展示文字中直接削除已设置的词条（如屏蔽“可惜”后，“那真的很可惜了”会显示为“那真的很了”）",
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextField(
+                            value = newBlockedWord,
+                            onValueChange = { newBlockedWord = it },
+                            modifier = Modifier.weight(1f),
+                            label = "输入要屏蔽的词条",
+                            useLabelAsPlaceholder = true,
+                            singleLine = true,
+                        )
+                        TextButton(
+                            text = "添加",
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            onClick = {
+                                if (newBlockedWord.isNotBlank()) {
+                                    store.addBlockedWord(newBlockedWord)
+                                    newBlockedWord = ""
+                                }
+                            },
+                        )
+                    }
+                    if (prefs.blockedWords.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "已添加 ${prefs.blockedWords.size} 个屏蔽词",
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            )
+                            TextButton(
+                                text = "清空全部",
+                                onClick = store::clearBlockedWords,
+                            )
+                        }
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            prefs.blockedWords.forEach { word ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                        .border(0.75.dp, MiuixTheme.colorScheme.dividerLine, CircleShape)
+                                        .clickable { store.removeBlockedWord(word) }
+                                        .padding(start = 10.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = word,
+                                        fontSize = 12.sp,
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                    )
+                                    Icon(
+                                        imageVector = MiuixIcons.Close,
+                                        contentDescription = "删除屏蔽词 $word",
+                                        tint = MiuixTheme.colorScheme.onBackgroundVariant,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

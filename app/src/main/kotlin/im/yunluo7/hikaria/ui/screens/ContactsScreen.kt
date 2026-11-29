@@ -63,6 +63,7 @@ fun ContactsScreen(
     var tabIndex by rememberSaveable { mutableIntStateOf(0) } // 0: 好友, 1: 群聊
     var showRequestsDialog by remember { mutableStateOf(false) }
     var profileTarget by remember { mutableStateOf<UserProfileTarget?>(null) }
+    var groupProfileTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
     val pendingRequestCount = store.systemRequests.size
     val q = store.contactQuery.trim().lowercase()
     val filtered = remember(store.contacts, tabIndex, q) {
@@ -138,15 +139,21 @@ fun ContactsScreen(
                     ContactRow(
                         contact = contact,
                         onClick = { onOpenContact(contact) },
-                        onAvatarClick = if (!contact.isGroup && contact.id > 0L) {
-                            {
-                                profileTarget = UserProfileTarget(
-                                    userId = contact.id,
-                                    nameHint = contact.name,
-                                )
+                        onAvatarClick = when {
+                            !contact.isGroup && contact.id > 0L -> {
+                                {
+                                    profileTarget = UserProfileTarget(
+                                        userId = contact.id,
+                                        nameHint = contact.name,
+                                    )
+                                }
                             }
-                        } else {
-                            null
+                            contact.isGroup && contact.id < 0L -> {
+                                {
+                                    groupProfileTarget = contact.id to contact.name
+                                }
+                            }
+                            else -> null
                         },
                     )
                 }
@@ -186,6 +193,24 @@ fun ContactsScreen(
             onStartPrivateChat = { uid, displayName ->
                 profileTarget = null
                 store.openPrivateChat(uid, displayName)
+            },
+        )
+    }
+
+    groupProfileTarget?.let { (roomId, groupName) ->
+        GroupProfileDialog(
+            roomId = roomId,
+            nameHint = groupName,
+            store = store,
+            isAlreadyInGroupChat = false,
+            onDismiss = { groupProfileTarget = null },
+            onOpenGroupChat = { gid ->
+                groupProfileTarget = null
+                store.openRoom(gid)
+            },
+            onOpenUserProfile = { tgt ->
+                groupProfileTarget = null
+                profileTarget = tgt
             },
         )
     }

@@ -295,6 +295,16 @@ class NotificationAndKeepAliveTest {
                 isForegroundViewingRoom = false,
             ),
         )
+        // Private chat quoted reply (bridge sets at=true) must NOT bypass private chat DND
+        assertFalse(
+            BridgeNotificationManager.shouldNotifyIncomingMessage(
+                room = dmMuted,
+                message = msg.copy(roomId = 1002L, mention = MentionType.ME),
+                prefs = normalPrefs,
+                isForegroundViewingRoom = false,
+                messageMention = MentionType.ME,
+            ),
+        )
 
         assertEquals(
             BridgeNotificationManager.CHANNEL_MENTIONS,
@@ -497,5 +507,28 @@ class NotificationAndKeepAliveTest {
         assertTrue(systemReqId in 300_000 until 400_000)
         assertTrue(serverAlertId in 400_000 until 500_000)
         assertTrue(replyFailedId in 500_000 until 600_000)
+    }
+
+    @Test
+    fun notificationBodyAppliesBlockedWordsAndPangu() {
+        val msg = Message(
+            id = "m-body",
+            roomId = 1001L,
+            senderId = 1001L,
+            username = "Alice",
+            content = "今天Kotlin可惜真好用",
+            timestamp = "12:00",
+            time = 1000L,
+        )
+        assertEquals(
+            "今天 Kotlin 真好用",
+            BridgeNotificationManager.buildNotificationBody(
+                message = msg,
+                textOptions = im.yunluo7.hikaria.protocol.ChatTextDisplayOptions(
+                    panguEnabled = true,
+                    blockedWords = listOf("可惜"),
+                ),
+            ),
+        )
     }
 }

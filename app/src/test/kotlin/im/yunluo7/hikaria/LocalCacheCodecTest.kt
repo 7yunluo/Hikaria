@@ -17,6 +17,7 @@ import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.StickerItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -180,5 +181,38 @@ class LocalCacheCodecTest {
             val decoded = LocalCacheCodec.decodeMessage(LocalCacheCodec.encodeMessage(original))
             assertEquals(mention, decoded?.mention)
         }
+    }
+
+    @Test
+    fun stripsAtMentionMetadataForPrivateChatsOnDecode() {
+        val encodedDmRoom = LocalCacheCodec.encodeRooms(
+            listOf(
+                Room(
+                    roomId = 123456L,
+                    roomName = "好友",
+                    unreadCount = 1,
+                    mention = MentionType.ME,
+                    atMessageId = "m-1",
+                ),
+            ),
+        )
+        val decodedDmRoom = LocalCacheCodec.decodeRooms(encodedDmRoom).single()
+        assertEquals(MentionType.NONE, decodedDmRoom.mention)
+        assertNull(decodedDmRoom.atMessageId)
+
+        val encodedDmMsg = LocalCacheCodec.encodeMessage(
+            Message(
+                id = "m-dm",
+                roomId = 123456L,
+                senderId = 123456L,
+                username = "好友",
+                content = "回复",
+                timestamp = "12:00",
+                time = 1700000000L,
+                mention = MentionType.ME,
+            ),
+        )
+        val decodedDmMsg = LocalCacheCodec.decodeMessage(encodedDmMsg)!!
+        assertEquals(MentionType.NONE, decodedDmMsg.mention)
     }
 }

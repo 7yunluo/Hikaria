@@ -36,6 +36,7 @@ import im.yunluo7.hikaria.model.GroupEssencePage
 import im.yunluo7.hikaria.model.GroupHonorBoard
 import im.yunluo7.hikaria.model.GroupHonorCategory
 import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.GroupProfile
 import im.yunluo7.hikaria.model.IgnoredChat
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.MentionType
@@ -77,6 +78,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.GroupWebApiException
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.QqReactionCatalog
@@ -720,7 +722,14 @@ class AppStore(
                     hasReceivedLiveSnapshot = true
                     isInitialCacheLoading = false
                     val existingById = this@AppStore.rooms.associateBy { it.roomId }
-                    val enriched = rooms.map { r -> enrichRoomMemberCount(r, existingById[r.roomId]) }
+                    val enriched = rooms.map { r ->
+                        val normalized = if (!r.isGroup && (r.mention != MentionType.NONE || r.atMessageId != null)) {
+                            r.copy(mention = MentionType.NONE, atMessageId = null)
+                        } else {
+                            r
+                        }
+                        enrichRoomMemberCount(normalized, existingById[normalized.roomId])
+                    }
                     this@AppStore.rooms = enriched
                     persistRooms(enriched)
                     val topIds = buildList {
@@ -803,7 +812,11 @@ class AppStore(
                             }
                         }
                         val pendingNotify = consumePendingNotify(roomId)
-                        val effectiveMention = pendingNotify?.mention?.takeIf { it != MentionType.NONE } ?: message.mention
+                        val effectiveMention = if (roomId < 0L) {
+                            pendingNotify?.mention?.takeIf { it != MentionType.NONE } ?: message.mention
+                        } else {
+                            MentionType.NONE
+                        }
                         val roomObj = rooms.firstOrNull { it.roomId == roomId }
                         val effectivePriority = pendingNotify?.priority ?: roomObj?.priority
                         val effectiveNotifyMode = pendingNotify?.notifyMode ?: roomObj?.effectiveNotifyMode
@@ -1885,7 +1898,7 @@ class AppStore(
         return rooms.filterNot { it.isBlockedIn(mode) }.sumOf { it.unreadCount }
     }
 
-    /** 底部“聊天”标签未读气泡计数：对齐 Telegram，仅统计启用通知（亮色气泡）的未读会话数。 */
+    /** 底部“聊天”标签未读气泡计数：仅统计启用通知（亮色气泡）的未读会话数。 */
     fun notifyUnreadSessionCount(): Int {
         val mode = effectiveNotificationMode
         val threshold = prefsState.notifyPriority.coerceIn(1, 5)
@@ -2150,7 +2163,12 @@ class AppStore(
     internal fun applyRoomUpdate(room: Room, markRead: Boolean) {
         hasReceivedLiveSnapshot = true
         val idx = rooms.indexOfFirst { it.roomId == room.roomId }
-        var nextRoom = enrichRoomMemberCount(room, if (idx >= 0) rooms[idx] else null)
+        val normalizedRoom = if (!room.isGroup && (room.mention != MentionType.NONE || room.atMessageId != null)) {
+            room.copy(mention = MentionType.NONE, atMessageId = null)
+        } else {
+            room
+        }
+        var nextRoom = enrichRoomMemberCount(normalizedRoom, if (idx >= 0) rooms[idx] else null)
         if (markRead &&
             appForegroundState &&
             nextRoom.roomId == selectedRoomId &&
@@ -3252,21 +3270,21 @@ class AppStore(
         uris: List<Uri>,
         caption: String = "",
         mentions: List<AtMention> = emptyList(),
-        cleanupFiles: List<File> = emptyList(),
+        cleanupFiles: List<File?> = emptyList(),
         sendOriginal: Boolean = false,
     ) {
         if (uris.isEmpty()) {
-            cleanupFiles.forEach { it.delete() }
+            cleanupFiles.forEach { it?.delete() }
             return
         }
         if (!bridgeClient.isConnected) {
-            cleanupFiles.forEach { it.delete() }
+            cleanupFiles.forEach { it?.delete() }
             emitToast("Bridge 未连接，无法发送图片")
             return
         }
         val resolver = appContext?.contentResolver
         if (resolver == null) {
-            cleanupFiles.forEach { it.delete() }
+            cleanupFiles.forEach { it?.delete() }
             emitToast("无法访问系统图库")
             return
         }
@@ -5161,6 +5179,67 @@ class AppStore(
         return mergeUserProfile(initial, combinedFriendOrProfile, typedMember, typedSelf).copy(isLoading = false)
     }
 
+    fun buildInitialGroupProfile(roomId: Long, nameHint: String = ""): GroupProfile {
+        val normalizedRoomId = if (roomId > 0L) -roomId else roomId
+        val rawGroupId = kotlin.math.abs(normalizedRoomId)
+        val room = rooms.firstOrNull { it.roomId == normalizedRoomId }
+        val contact = contacts.firstOrNull { it.id == normalizedRoomId }
+        val members = groupMembersByRoom[normalizedRoomId].orEmpty()
+        val remark = contact?.remark?.takeIf { it.isNotBlank() }.orEmpty()
+        val groupName = room?.roomName?.takeIf { it.isNotBlank() }
+            ?: contact?.name?.takeIf { it.isNotBlank() }
+            ?: nameHint.trim()
+        val memberCount = maxOf(
+            room?.memberCount ?: 0,
+            contact?.memberCount ?: 0,
+            groupMemberCounts[normalizedRoomId] ?: 0,
+            members.size,
+        )
+        val ownerId = members.firstOrNull { it.role.equals("owner", ignoreCase = true) }?.userId ?: 0L
+        return GroupProfile(
+            roomId = normalizedRoomId,
+            groupId = rawGroupId,
+            groupName = groupName,
+            remark = remark,
+            memberCount = memberCount,
+            ownerId = ownerId,
+            isLoading = bridgeClient.isConnected,
+        )
+    }
+
+    suspend fun loadGroupProfileDetail(roomId: Long, nameHint: String = ""): GroupProfile {
+        val initial = buildInitialGroupProfile(roomId, nameHint)
+        scheduleAvatarRefresh(listOf(initial.roomId))
+        if (!bridgeClient.isConnected || initial.groupId <= 0L) {
+            return initial.copy(isLoading = false)
+        }
+        loadGroupMembersIfNeeded(initial.roomId)
+        val remote = withContext(Dispatchers.IO) {
+            runCatching { bridgeClient.fetchGroupProfile(initial.groupId) }.getOrNull()
+        }
+        val merged = GroupProfile(
+            roomId = initial.roomId,
+            groupId = initial.groupId,
+            groupName = remote?.groupName?.takeIf { it.isNotBlank() } ?: initial.groupName,
+            remark = remote?.remark?.takeIf { it.isNotBlank() } ?: initial.remark,
+            memberCount = maxOf(remote?.memberCount ?: 0, initial.memberCount),
+            maxMemberCount = maxOf(remote?.maxMemberCount ?: 0, initial.maxMemberCount),
+            activeMemberCount = maxOf(remote?.activeMemberCount ?: 0, initial.activeMemberCount),
+            ownerId = remote?.ownerId?.takeIf { it > 0L } ?: initial.ownerId,
+            grade = remote?.grade?.takeIf { it > 0 } ?: initial.grade,
+            createTime = remote?.createTime?.takeIf { it > 0L } ?: initial.createTime,
+            shutupTimeWhole = remote?.shutupTimeWhole ?: initial.shutupTimeWhole,
+            shutupTimeMe = remote?.shutupTimeMe ?: initial.shutupTimeMe,
+            isLoading = false,
+        )
+        onMain {
+            if (merged.memberCount > 0) {
+                groupMemberCounts[initial.roomId] = merged.memberCount
+            }
+        }
+        return merged
+    }
+
     fun loadSelfProfile() {
         val connected = sessionState as? BridgeSessionState.Connected ?: return
         if (!bridgeClient.isConnected || isLoadingSelfProfile) return
@@ -5439,6 +5518,34 @@ class AppStore(
     fun setDisableAtAll(disabled: Boolean) = updatePrefs { it.copy(disableAtAll = disabled) }
     fun setRemoveGroupEmotes(enabled: Boolean) = updatePrefs { it.copy(removeGroupEmotes = enabled) }
     fun setShowSelfAvatarInChat(enabled: Boolean) = updatePrefs { it.copy(showSelfAvatarInChat = enabled) }
+    fun setShowMessageSeconds(enabled: Boolean) = updatePrefs { it.copy(showMessageSeconds = enabled) }
+    fun setComposerPlaceholder(text: String) = updatePrefs {
+        it.copy(
+            composerPlaceholder = text
+                .replace("\r", "")
+                .replace("\n", "")
+                .take(MAX_COMPOSER_PLACEHOLDER_LENGTH),
+        )
+    }
+    fun setPanguEnabled(enabled: Boolean) = updatePrefs { it.copy(panguEnabled = enabled) }
+    fun addBlockedWord(rawWord: String): Boolean {
+        val clean = rawWord.replace("\r", "").replace("\n", "").trim()
+        if (clean.isEmpty()) return false
+        var added = false
+        updatePrefs { current ->
+            val next = MessageTextPostProcessor.normalizeBlockedWords(current.blockedWords + clean)
+            added = next.size > current.blockedWords.size
+            if (added) current.copy(blockedWords = next) else current
+        }
+        return added
+    }
+    fun removeBlockedWord(word: String) = updatePrefs { current ->
+        current.copy(blockedWords = current.blockedWords.filterNot { it.equals(word, ignoreCase = true) })
+    }
+    fun clearBlockedWords() = updatePrefs { it.copy(blockedWords = emptyList()) }
+    fun setBlockedWords(words: List<String>) = updatePrefs {
+        it.copy(blockedWords = MessageTextPostProcessor.normalizeBlockedWords(words))
+    }
     fun setAntiRecallEnabled(enabled: Boolean) = updatePrefs { it.copy(antiRecallEnabled = enabled) }
     fun setChatFontSizeSp(sizeSp: Float) = updatePrefs {
         it.copy(chatFontSizeSp = sizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP))
