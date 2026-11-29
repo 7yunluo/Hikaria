@@ -457,6 +457,12 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(showStickerPanel) {
+        if (showStickerPanel) {
+            store.refreshLocalStickers()
+        }
+    }
+
     BackHandler(enabled = showSearch) {
         exitSearchMode()
     }
@@ -3307,6 +3313,12 @@ fun ChatScreen(
                 },
                 onDismiss = { pendingMergedForwardMessages = null },
             )
+        }
+
+        LaunchedEffect(pendingSaveToStickerTarget != null) {
+            if (pendingSaveToStickerTarget != null) {
+                store.refreshLocalStickers()
+            }
         }
 
         pendingSaveToStickerTarget?.let { (targetMsg, targetFile) ->
