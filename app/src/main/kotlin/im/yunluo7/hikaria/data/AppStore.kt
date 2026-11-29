@@ -820,6 +820,7 @@ class AppStore(
                                 effectiveNotifyMode = effectiveNotifyMode,
                                 isAppForeground = appForegroundState,
                                 selfName = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                                selfUin = selfAccount?.uin ?: 0L,
                                 notificationMode = effectiveNotificationMode,
                             )
                         }
@@ -6261,6 +6262,7 @@ class AppStore(
                             isForegroundViewingRoom = viewingSameRoom,
                             isAppForeground = appForegroundState,
                             selfName = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                            selfUin = selfAccount?.uin ?: 0L,
                             notificationMode = effectiveNotificationMode,
                         )
                     }

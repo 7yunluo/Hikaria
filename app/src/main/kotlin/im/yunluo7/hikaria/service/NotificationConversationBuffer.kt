@@ -3,6 +3,12 @@
 
 package im.yunluo7.hikaria.service
 
+data class NotifiedImageAttachment(
+    val contentUri: String,
+    val mimeType: String,
+    val fallbackLabel: String,
+)
+
 data class NotifiedMessageEntry(
     val messageId: String,
     val roomId: Long,
@@ -11,6 +17,8 @@ data class NotifiedMessageEntry(
     val text: String,
     val timestampMs: Long,
     val isSelf: Boolean = false,
+    val captionText: String = "",
+    val images: List<NotifiedImageAttachment> = emptyList(),
 )
 
 class NotificationConversationBuffer(
@@ -33,6 +41,23 @@ class NotificationConversationBuffer(
             list.removeAt(0)
         }
         list.toList()
+    }
+
+    fun updateMessageImages(
+        roomId: Long,
+        messageId: String,
+        images: List<NotifiedImageAttachment>,
+    ): Boolean {
+        if (messageId.isBlank()) return false
+        return synchronized(lock) {
+            val list = entriesByRoom[roomId] ?: return false
+            val idx = list.indexOfFirst { it.messageId == messageId }
+            if (idx < 0) return false
+            val existing = list[idx]
+            if (existing.images == images) return false
+            list[idx] = existing.copy(images = images)
+            true
+        }
     }
 
     fun removeMessage(messageId: String): Set<Long> {
