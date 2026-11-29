@@ -1731,7 +1731,7 @@ private fun SessionSearchBar(
     }
 }
 
-private object MessageDayLabelFormatter {
+internal object MessageDayLabelFormatter {
     private const val MILLIS_PER_DAY = 86_400_000L
     private val sameYearFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.getDefault())
     private val otherYearFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.getDefault())

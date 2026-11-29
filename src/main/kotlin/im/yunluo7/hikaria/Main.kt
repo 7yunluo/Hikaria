@@ -1244,6 +1244,8 @@ fun main() = application {
                                 store = store,
                                 onOpenImageViewer = { urls, idx -> viewerState = urls to idx },
                                 onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                onOpenVideoViewer = { target -> videoViewerTarget = target },
+                                onOpenForwardTargets = { msgs -> forwardTargetsMessages = msgs },
                                 onDismiss = { forwardCardDialog = null },
                             )
                         }

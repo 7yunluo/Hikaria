@@ -287,6 +287,7 @@ internal fun DesktopTelegramMessageMenu(
     isGroup: Boolean,
     antiRecallEnabled: Boolean,
     canSetMessageReaction: Boolean = true,
+    readOnlyMode: Boolean = false,
     recentReactionKeys: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onReact: (Message, ReactionChoice) -> Unit,
@@ -435,7 +436,7 @@ internal fun DesktopTelegramMessageMenu(
     val canRecall = GroupManagementPolicy.canRecallMessage(isGroup, msg, selfRole, targetRole)
 
     val isSelf = msg.isSelf
-    val canReact = canShowDesktopMessageReactions(isGroup, msg, canSetMessageReaction)
+    val canReact = !readOnlyMode && canShowDesktopMessageReactions(isGroup, msg, canSetMessageReaction)
     LaunchedEffect(canReact) {
         if (!canReact) {
             reactionExpanded = false
@@ -754,7 +755,7 @@ internal fun DesktopTelegramMessageMenu(
                             }
                             .padding(vertical = 4.dp),
                     ) {
-                        if (!msg.deleted) {
+                        if (!readOnlyMode && !msg.deleted) {
                             DesktopContextMenuRow(
                                 icon = MiuixIcons.Reply,
                                 label = "回复",
@@ -763,7 +764,7 @@ internal fun DesktopTelegramMessageMenu(
                                 onClick = { if (anchor != null) onReply(msg) },
                             )
                         }
-                        if (canMentionMessageSender(isGroup, msg)) {
+                        if (!readOnlyMode && canMentionMessageSender(isGroup, msg)) {
                             DesktopContextMenuCustomRow(
                                 label = "@TA",
                                 textColor = liuli.onGlass,
@@ -777,7 +778,7 @@ internal fun DesktopTelegramMessageMenu(
                                 },
                             )
                         }
-                        if (canRepeat) {
+                        if (!readOnlyMode && canRepeat) {
                             DesktopContextMenuCustomRow(
                                 label = "复读",
                                 textColor = liuli.onGlass,
@@ -865,22 +866,24 @@ internal fun DesktopTelegramMessageMenu(
                                 hoverBg = liuli.hoverOverlay,
                                 onClick = { if (anchor != null) onForward(msg) },
                             )
-                            DesktopContextMenuRow(
-                                icon = MiuixIcons.SelectAll,
-                                label = "多选",
-                                textColor = liuli.onGlass,
-                                hoverBg = liuli.hoverOverlay,
-                                onClick = { if (anchor != null) onMultiSelect(msg) },
-                            )
-                            DesktopContextMenuRow(
-                                icon = MiuixIcons.Messages,
-                                label = "从此条标为未读",
-                                textColor = liuli.onGlass,
-                                hoverBg = liuli.hoverOverlay,
-                                onClick = { if (anchor != null) onMarkUnreadFrom(msg) },
-                            )
+                            if (!readOnlyMode) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.SelectAll,
+                                    label = "多选",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onMultiSelect(msg) },
+                                )
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.Messages,
+                                    label = "从此条标为未读",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onMarkUnreadFrom(msg) },
+                                )
+                            }
                         }
-                        if (isGroup && msg.senderId > 0L) {
+                        if (!readOnlyMode && isGroup && msg.senderId > 0L) {
                             DesktopContextMenuRow(
                                 icon = MiuixIcons.Filter,
                                 label = "只看TA的发言",
@@ -889,7 +892,7 @@ internal fun DesktopTelegramMessageMenu(
                                 onClick = { if (anchor != null) onFilterBySender(msg) },
                             )
                         }
-                        if (GroupManagementPolicy.canManageEssence(isGroup, msg, selfRole)) {
+                        if (!readOnlyMode && GroupManagementPolicy.canManageEssence(isGroup, msg, selfRole)) {
                             when (resolveEssenceState(msg)) {
                                 MessageEssenceState.ESSENCE -> {
                                     DesktopContextMenuRow(
@@ -936,7 +939,7 @@ internal fun DesktopTelegramMessageMenu(
                                 onClick = { if (anchor != null) onViewCardSource(msg) },
                             )
                         }
-                        if (!msg.deleted && CloudHistoryPolicy.isValidCloudAnchorMessageId(msg.id)) {
+                        if (!readOnlyMode && !msg.deleted && CloudHistoryPolicy.isValidCloudAnchorMessageId(msg.id)) {
                             DesktopContextMenuRow(
                                 icon = MiuixIcons.Refresh,
                                 label = "补拉云端历史",
@@ -945,10 +948,10 @@ internal fun DesktopTelegramMessageMenu(
                                 onClick = { if (anchor != null) onFetchHistoryFrom(msg) },
                             )
                         }
-                        if (isPendingFailed || canRecall) {
+                        if (!readOnlyMode && (isPendingFailed || canRecall)) {
                             DesktopContextMenuDivider(liuli.hairline)
                         }
-                        if (isPendingFailed) {
+                        if (!readOnlyMode && isPendingFailed) {
                             DesktopContextMenuRow(
                                 icon = MiuixIcons.Refresh,
                                 label = "重新发送",
@@ -964,7 +967,7 @@ internal fun DesktopTelegramMessageMenu(
                                 onClick = { if (anchor != null) onDeletePending(msg) },
                             )
                         }
-                        if (canRecall) {
+                        if (!readOnlyMode && canRecall) {
                             DesktopContextMenuRow(
                                 icon = MiuixIcons.Undo,
                                 label = "撤回",
