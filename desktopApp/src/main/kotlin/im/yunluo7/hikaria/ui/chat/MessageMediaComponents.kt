@@ -1931,10 +1931,11 @@ private fun DesktopMessageVisualContent(
                         cacheRevision = cacheRevision,
                         onViewSource = { if (selectionMode) onToggleSelect() else onViewCardSource() },
                         onClick = {
+                            val jumpUrl = richCard.jumpUrl?.takeIf { it.isNotBlank() }
                             if (selectionMode) {
                                 onToggleSelect()
-                            } else if (!richCard.jumpUrl.isNullOrBlank()) {
-                                onHandleActionUrl(richCard.jumpUrl)
+                            } else if (jumpUrl != null) {
+                                onHandleActionUrl(jumpUrl)
                             } else {
                                 onViewCardSource()
                             }
@@ -3181,7 +3182,8 @@ private fun VoiceAudioBar(
         if (existing != null && existing.waveform.isNotEmpty() && existing.durationMs > 0L) {
             return@LaunchedEffect
         }
-        val sizeLimitOk = file.size == null || file.size <= 3L * 1024L * 1024L
+        val fileSize = file.size
+        val sizeLimitOk = fileSize == null || fileSize <= 3L * 1024L * 1024L
         if (!sizeLimitOk) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             val localFile = store.ensureVoiceFileCached(message.roomId, message.id, file)
@@ -3572,18 +3574,19 @@ private fun RichAppCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!card.iconUrl.isNullOrBlank() && !iconFailed) {
+            val iconUrl = card.iconUrl?.takeIf { it.isNotBlank() }
+            if (iconUrl != null && !iconFailed) {
                 Box(
                     modifier = Modifier
                         .size(16.dp)
                         .clip(CardIconShape),
                 ) {
                     CachedMediaImage(
-                        cacheKey = MediaCacheKey.forUrl(card.iconUrl),
+                        cacheKey = MediaCacheKey.forUrl(iconUrl),
                         roomId = 0L,
                         messageId = "",
                         category = MediaCacheCategory.PHOTOS,
-                        url = card.iconUrl,
+                        url = iconUrl,
                         contentScale = ContentScale.Crop,
                         animated = false,
                         refreshToken = cacheRevision.toLong(),
@@ -3660,7 +3663,8 @@ private fun RichAppCard(
                     )
                 }
             }
-            if (!card.previewUrl.isNullOrBlank() && !thumbFailed) {
+            val previewUrl = card.previewUrl?.takeIf { it.isNotBlank() }
+            if (previewUrl != null && !thumbFailed) {
                 Spacer(modifier = Modifier.width(10.dp))
                 Box(
                     modifier = Modifier
@@ -3670,11 +3674,11 @@ private fun RichAppCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     CachedMediaImage(
-                        cacheKey = MediaCacheKey.forUrl(card.previewUrl),
+                        cacheKey = MediaCacheKey.forUrl(previewUrl),
                         roomId = 0L,
                         messageId = "",
                         category = MediaCacheCategory.PHOTOS,
-                        url = card.previewUrl,
+                        url = previewUrl,
                         contentDescription = card.title,
                         contentScale = ContentScale.Crop,
                         animated = false,
@@ -3715,8 +3719,9 @@ private fun BotButtonGrid(
                 row.forEachIndexed { bIdx, button ->
                     val key = "$rIdx:$bIdx"
                     val isVisited = visitedKeys[key] == true
-                    val label = if (isVisited && !button.visitedLabel.isNullOrBlank()) {
-                        button.visitedLabel
+                    val visitedLabel = button.visitedLabel?.takeIf { it.isNotBlank() }
+                    val label = if (isVisited && visitedLabel != null) {
+                        visitedLabel
                     } else {
                         button.label
                     }

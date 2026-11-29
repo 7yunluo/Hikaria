@@ -523,7 +523,8 @@ fun ForwardMessagesDialog(
                                                 if (existing != null && existing.waveform.isNotEmpty() && existing.durationMs > 0L) {
                                                     return@MessageRow
                                                 }
-                                                val sizeLimitOk = resolvedFile.size == null || resolvedFile.size <= 3L * 1024L * 1024L
+                                                val resolvedSize = resolvedFile.size
+                                                val sizeLimitOk = resolvedSize == null || resolvedSize <= 3L * 1024L * 1024L
                                                 if (!sizeLimitOk) return@MessageRow
                                                 scope.launch(Dispatchers.IO) {
                                                     val localFile = store.ensureVoiceFileCached(msg.roomId, msg.id, resolvedFile)

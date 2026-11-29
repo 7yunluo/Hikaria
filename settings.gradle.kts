@@ -44,6 +44,7 @@ gradle.extra["hikariaIncludeAndroid"] = includeAndroid
 
 rootProject.name = "Hikaria"
 
+include(":shared")
 include(":desktopApp")
 if (includeAndroid) {
     include(":androidApp")

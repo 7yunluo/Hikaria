@@ -1285,7 +1285,8 @@ fun ChatScreen(
                 if (existing != null && existing.waveform.isNotEmpty() && existing.durationMs > 0L) {
                     return@ChatRowCallbacks
                 }
-                val sizeLimitOk = resolvedFile.size == null || resolvedFile.size <= 3L * 1024L * 1024L
+                val resolvedSize = resolvedFile.size
+                val sizeLimitOk = resolvedSize == null || resolvedSize <= 3L * 1024L * 1024L
                 if (!sizeLimitOk) return@ChatRowCallbacks
                 scope.launch(Dispatchers.IO) {
                     val localFile = store.ensureVoiceFileCached(room.roomId, msg.id, resolvedFile)
@@ -5352,7 +5353,8 @@ private fun ChatComposer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (member.isAll || member.userId == null) {
+                        val memberUserId = member.userId
+                        if (member.isAll || memberUserId == null) {
                             Box(
                                 modifier = Modifier
                                     .size(32.dp)
@@ -5369,7 +5371,7 @@ private fun ChatComposer(
                             }
                         } else {
                             ChatAvatar(
-                                id = member.userId,
+                                id = memberUserId,
                                 name = candidate.displayName,
                                 isGroup = false,
                                 size = 32.dp,

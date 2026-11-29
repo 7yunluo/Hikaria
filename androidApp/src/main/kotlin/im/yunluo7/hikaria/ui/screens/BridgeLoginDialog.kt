@@ -217,8 +217,9 @@ fun BridgeLoginDialog(
                     onSelect = { idx -> protocols.getOrNull(idx)?.let { protocol = it.first } },
                 )
 
-                if (loginTabIndex == 0 && !state.qrCodeBase64.isNullOrBlank()) {
-                    val bitmap = remember(state.qrCodeBase64) { decodeDataUriBitmap(state.qrCodeBase64) }
+                val qrBase64 = state.qrCodeBase64?.takeIf { it.isNotBlank() }
+                if (loginTabIndex == 0 && qrBase64 != null) {
+                    val bitmap = remember(qrBase64) { decodeDataUriBitmap(qrBase64) }
                     if (bitmap != null) {
                         Spacer(modifier = Modifier.height(14.dp))
                         Column(
@@ -269,10 +270,11 @@ fun BridgeLoginDialog(
                 }
             }
 
-            if (!state.errorMessage.isNullOrBlank()) {
+            val errMsg = state.errorMessage?.takeIf { it.isNotBlank() }
+            if (errMsg != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = state.errorMessage,
+                    text = errMsg,
                     fontSize = 12.sp,
                     color = MiuixTheme.colorScheme.error,
                 )

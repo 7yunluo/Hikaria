@@ -47,6 +47,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":shared"))
     implementation(libs.miuix.ui.android)
     implementation(libs.miuix.icons.android)
     implementation(libs.miuix.preference.android)
@@ -59,11 +60,6 @@ dependencies {
     implementation(libs.androidx.window)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.okhttp)
-    implementation(libs.socketio.client) {
-        exclude(group = "org.json", module = "json")
-    }
-    implementation(libs.bouncycastle)
     implementation(libs.coil3.compose)
     implementation(libs.coil3.network.okhttp)
     implementation(libs.coil3.gif)

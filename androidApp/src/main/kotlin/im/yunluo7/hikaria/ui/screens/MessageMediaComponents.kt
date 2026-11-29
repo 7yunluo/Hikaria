@@ -1517,9 +1517,10 @@ internal fun MessageVisualContent(
                             bubbleFg = bubbleFg,
                             onClick = {
                                 if (!previewMode) {
+                                    val jumpUrl = richCard.jumpUrl?.takeIf { it.isNotBlank() }
                                     when {
                                         multiSelectMode -> onToggleSelect()
-                                        !richCard.jumpUrl.isNullOrBlank() -> onOpenCardUrl(richCard.jumpUrl)
+                                        jumpUrl != null -> onOpenCardUrl(jumpUrl)
                                         else -> onViewCardSource()
                                     }
                                 }
@@ -3118,8 +3119,9 @@ private fun MessageButtonsBlock(
                 row.forEachIndexed { bIdx, button ->
                     val key = "$rIdx:$bIdx"
                     val isVisited = visitedKeys[key] == true
-                    val label = if (isVisited && !button.visitedLabel.isNullOrBlank()) {
-                        button.visitedLabel
+                    val visitedLabel = button.visitedLabel?.takeIf { it.isNotBlank() }
+                    val label = if (isVisited && visitedLabel != null) {
+                        visitedLabel
                     } else {
                         button.label
                     }

@@ -43,6 +43,7 @@ val isLinuxHost = hostOs.contains("linux") || hostOs.contains("nix")
 val isMacHost = hostOs.contains("mac") || hostOs.contains("darwin")
 
 dependencies {
+    implementation(project(":shared"))
     implementation(compose.desktop.currentOs)
     implementation(libs.compose.foundation)
     implementation(libs.compose.ui)
@@ -56,14 +57,7 @@ dependencies {
     implementation(libs.coil3.compose)
     implementation(libs.coil3.network.okhttp)
 
-    implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.swing)
-    implementation(libs.okhttp)
-    implementation(libs.socketio.client) {
-        exclude(group = "org.json", module = "json")
-    }
-    implementation(libs.org.json)
-    implementation(libs.bouncycastle)
     implementation(libs.sqlite.jdbc)
     if (isLinuxHost) {
         implementation(libs.dbus.java.core)
