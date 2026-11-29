@@ -59,6 +59,7 @@ data class AppPreferencesState(
     val loadOriginalImagesByDefault: Boolean = false,
     val recentReactionKeys: List<String> = emptyList(),
     val twoPaneLeftRatio: Float = DEFAULT_TWO_PANE_LEFT_RATIO,
+    val bridgeStickerSync: Boolean = false,
 ) {
     fun effectiveWallpaperFor(roomId: Long): ChatWallpaper =
         roomChatWallpapers[roomId] ?: globalChatWallpaper
@@ -111,6 +112,7 @@ class AppPreferences(context: Context) {
         twoPaneLeftRatio = sanitizeTwoPaneLeftRatio(
             prefs.getFloat(KEY_TWO_PANE_LEFT_RATIO, DEFAULT_TWO_PANE_LEFT_RATIO),
         ),
+        bridgeStickerSync = prefs.getBoolean(KEY_BRIDGE_STICKER_SYNC, false),
     )
 
     fun save(state: AppPreferencesState) {
@@ -146,6 +148,7 @@ class AppPreferences(context: Context) {
             .putBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, state.loadOriginalImagesByDefault)
             .putString(KEY_RECENT_REACTION_KEYS, encodeRecentReactionKeys(state.recentReactionKeys))
             .putFloat(KEY_TWO_PANE_LEFT_RATIO, sanitizeTwoPaneLeftRatio(state.twoPaneLeftRatio))
+            .putBoolean(KEY_BRIDGE_STICKER_SYNC, state.bridgeStickerSync)
             .apply()
     }
 
@@ -240,5 +243,6 @@ class AppPreferences(context: Context) {
         const val KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT = "load_original_images_by_default"
         const val KEY_RECENT_REACTION_KEYS = "recent_reaction_keys"
         const val KEY_TWO_PANE_LEFT_RATIO = "two_pane_left_ratio"
+        const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
     }
 }
