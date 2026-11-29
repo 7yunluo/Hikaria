@@ -203,6 +203,7 @@ import im.yunluo7.hikaria.protocol.DecodedMediaMeta
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
+import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
@@ -2877,12 +2878,22 @@ fun ChatScreen(
         val chatMembersById = remember(room.isGroup, groupMembers) {
             if (room.isGroup) groupMembers.associateBy { it.userId } else emptyMap()
         }
+        val roomEssenceIndex = store.groupEssenceIndexByRoom[room.roomId]
+        LaunchedEffect(menuAnchor?.message?.id, room.roomId, chatSelfRole) {
+            val anchorMsg = menuAnchor?.message
+            if (anchorMsg != null && GroupManagementPolicy.canManageEssence(room.isGroup, anchorMsg, chatSelfRole)) {
+                store.ensureGroupEssenceIndexLoaded(room.roomId)
+            }
+        }
         TelegramMessageContextMenu(
             anchor = menuAnchor,
             isGroup = room.isGroup,
             recentReactionKeys = store.prefsState.recentReactionKeys,
             selfRole = chatSelfRole,
             groupMembersById = chatMembersById,
+            resolveEssenceState = { msg ->
+                GroupManagementPolicy.resolveMessageEssenceState(room.roomId, msg, roomEssenceIndex)
+            },
             onDismiss = { menuAnchor = null },
             onReact = { msg, choice ->
                 store.toggleReaction(room.roomId, msg.id, choice)

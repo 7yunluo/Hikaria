@@ -3,8 +3,11 @@
 
 package im.yunluo7.hikaria.protocol
 
+import im.yunluo7.hikaria.model.GroupEssenceMessage
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
+import java.util.Base64
+import kotlin.math.abs
 
 enum class GroupRoleRank(val rank: Int, val label: String) {
     MEMBER(0, "群成员"),
@@ -24,6 +27,28 @@ enum class GroupRoleRank(val rank: Int, val label: String) {
 data class MuteDurationPreset(
     val label: String,
     val durationSec: Int,
+)
+
+enum class MessageEssenceState {
+    ESSENCE,
+    NOT_ESSENCE,
+    UNKNOWN,
+}
+
+data class GroupEssenceIndex(
+    val msgSeqs: Set<Long> = emptySet(),
+    val messageIds: Set<String> = emptySet(),
+    val senderTimePairs: Set<Pair<Long, Long>> = emptySet(),
+    val explicitlyRemovedSeqs: Set<Long> = emptySet(),
+    val explicitlyRemovedIds: Set<String> = emptySet(),
+    val isComplete: Boolean = false,
+    val loadedAtMs: Long = 0L,
+    val failed: Boolean = false,
+)
+
+data class EssenceNoticeUpdate(
+    val msgSeq: Long,
+    val isSet: Boolean,
 )
 
 object GroupManagementPolicy {
@@ -124,6 +149,153 @@ object GroupManagementPolicy {
         val lower = trimmedId.lowercase()
         if (lower.startsWith("pending-")) return false
         return SYNTHETIC_NOTICE_PREFIXES.none { lower.startsWith(it) }
+    }
+
+    private val SYNTHETIC_ESSENCE_ID_REGEX = Regex("^\\d+_\\d+_\\d+_\\d+$")
+
+    private fun readUInt32BE(bytes: ByteArray, off: Int): Long =
+        ((bytes[off].toLong() and 0xFFL) shl 24) or
+            ((bytes[off + 1].toLong() and 0xFFL) shl 16) or
+            ((bytes[off + 2].toLong() and 0xFFL) shl 8) or
+            (bytes[off + 3].toLong() and 0xFFL)
+
+    fun extractGroupMessageSeq(messageId: String, roomId: Long? = null): Long? {
+        val trimmed = messageId.trim()
+        if (trimmed.isEmpty()) return null
+        val bytes = runCatching { Base64.getDecoder().decode(trimmed) }.getOrNull() ?: return null
+        if (bytes.size != 21) return null
+        val decodedGroupId = readUInt32BE(bytes, 0)
+        val msgSeq = readUInt32BE(bytes, 8)
+        if (roomId != null && roomId < 0L && decodedGroupId != (abs(roomId) and 0xFFFFFFFFL)) return null
+        return msgSeq.takeIf { it > 0L }
+    }
+
+    fun parseEssenceNoticeMessage(message: Message): EssenceNoticeUpdate? {
+        val id = message.id.trim()
+        if (!message.system || !id.startsWith("essence-", ignoreCase = true)) return null
+        val seq = id.substringAfterLast('-').toLongOrNull()?.takeIf { it > 0L } ?: return null
+        val text = message.content
+        val isSet = when {
+            text.contains("移出") || text.contains("移除") || text.contains("取消") -> false
+            text.contains("设为") || text.contains("设置") -> true
+            else -> return null
+        }
+        return EssenceNoticeUpdate(msgSeq = seq, isSet = isSet)
+    }
+
+    fun buildEssenceIndex(
+        items: List<GroupEssenceMessage>,
+        isComplete: Boolean,
+        loadedAtMs: Long = System.currentTimeMillis(),
+    ): GroupEssenceIndex {
+        val seqs = LinkedHashSet<Long>()
+        val ids = LinkedHashSet<String>()
+        val pairs = LinkedHashSet<Pair<Long, Long>>()
+        for (item in items) {
+            if (item.msgSeq > 0L) seqs.add(item.msgSeq)
+            item.rawMessageId.trim().takeIf { it.isNotEmpty() }?.let { ids.add(it) }
+            if (item.senderUin > 0L && item.senderTimeSec > 0L) {
+                pairs.add(item.senderUin to item.senderTimeSec)
+            }
+        }
+        return GroupEssenceIndex(
+            msgSeqs = seqs,
+            messageIds = ids,
+            senderTimePairs = pairs,
+            isComplete = isComplete,
+            loadedAtMs = loadedAtMs,
+            failed = false,
+        )
+    }
+
+    fun applyEssenceMutation(
+        existing: GroupEssenceIndex?,
+        roomId: Long,
+        messageId: String,
+        isSet: Boolean,
+        msgSeq: Long? = null,
+        senderId: Long? = null,
+        senderTimeSec: Long? = null,
+    ): GroupEssenceIndex {
+        val base = existing ?: GroupEssenceIndex()
+        val effectiveSeq = msgSeq?.takeIf { it > 0L } ?: extractGroupMessageSeq(messageId, roomId)
+        val trimmedId = messageId.trim()
+        val lowerId = trimmedId.lowercase()
+        val validId = trimmedId.takeIf {
+            it.isNotEmpty() &&
+                !lowerId.startsWith("pending-") &&
+                SYNTHETIC_NOTICE_PREFIXES.none { p -> lowerId.startsWith(p) } &&
+                !SYNTHETIC_ESSENCE_ID_REGEX.matches(it)
+        }
+        val pair = if (senderId != null && senderId > 0L && senderTimeSec != null && senderTimeSec > 0L) {
+            senderId to senderTimeSec
+        } else {
+            null
+        }
+        var seqs = base.msgSeqs
+        var ids = base.messageIds
+        var pairs = base.senderTimePairs
+        var removedSeqs = base.explicitlyRemovedSeqs
+        var removedIds = base.explicitlyRemovedIds
+        if (isSet) {
+            if (effectiveSeq != null) {
+                seqs = seqs + effectiveSeq
+                removedSeqs = removedSeqs - effectiveSeq
+            }
+            if (validId != null) {
+                ids = ids + validId
+                removedIds = removedIds - validId
+            }
+            if (pair != null) pairs = pairs + pair
+        } else {
+            if (effectiveSeq != null) {
+                seqs = seqs - effectiveSeq
+                removedSeqs = removedSeqs + effectiveSeq
+            }
+            if (validId != null) {
+                ids = ids - validId
+                removedIds = removedIds + validId
+            }
+            if (pair != null) pairs = pairs - pair
+        }
+        return base.copy(
+            msgSeqs = seqs,
+            messageIds = ids,
+            senderTimePairs = pairs,
+            explicitlyRemovedSeqs = removedSeqs,
+            explicitlyRemovedIds = removedIds,
+        )
+    }
+
+    fun resolveMessageEssenceState(
+        roomId: Long,
+        message: Message,
+        index: GroupEssenceIndex?,
+    ): MessageEssenceState {
+        if (roomId >= 0L) return MessageEssenceState.NOT_ESSENCE
+        if (index == null) return MessageEssenceState.UNKNOWN
+        val seq = extractGroupMessageSeq(message.id, roomId)
+        val trimmedId = message.id.trim()
+        val senderTime = if (message.senderId > 0L && message.time > 0L) {
+            message.senderId to (message.time / 1000L)
+        } else {
+            null
+        }
+        val positive = (seq != null && seq in index.msgSeqs) ||
+            (trimmedId.isNotEmpty() && trimmedId in index.messageIds) ||
+            (seq == null && index.messageIds.isEmpty() && senderTime != null && senderTime in index.senderTimePairs)
+        if (positive) return MessageEssenceState.ESSENCE
+        val removed = (seq != null && seq in index.explicitlyRemovedSeqs) ||
+            (trimmedId.isNotEmpty() && trimmedId in index.explicitlyRemovedIds)
+        if (removed) return MessageEssenceState.NOT_ESSENCE
+        if (index.isComplete && !index.failed) {
+            return if (seq != null || index.messageIds.isNotEmpty() || index.msgSeqs.isEmpty() || senderTime != null) {
+                MessageEssenceState.NOT_ESSENCE
+            } else {
+                MessageEssenceState.UNKNOWN
+            }
+        }
+        return MessageEssenceState.UNKNOWN
     }
 
     fun canRecallMessage(

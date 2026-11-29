@@ -72,6 +72,7 @@ import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.CloudHistoryPolicy
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
+import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
@@ -172,6 +173,7 @@ internal fun TelegramMessageContextMenu(
     onRecall: (Message) -> Unit,
     selfRole: GroupRoleRank = GroupRoleRank.MEMBER,
     groupMembersById: Map<Long, GroupMember> = emptyMap(),
+    resolveEssenceState: (Message) -> MessageEssenceState = { MessageEssenceState.UNKNOWN },
 ) {
     var displayedAnchor by remember { mutableStateOf<MessageMenuAnchor?>(null) }
     var reactionExpanded by remember { mutableStateOf(false) }
@@ -629,16 +631,34 @@ internal fun TelegramMessageContextMenu(
                             )
                         }
                         if (onSetEssence != null && GroupManagementPolicy.canManageEssence(isGroup, msg, selfRole)) {
-                            TelegramMenuRow(
-                                icon = MiuixIcons.Favorites,
-                                label = "设为精华",
-                                onClick = { if (anchor != null) onSetEssence(msg, true) },
-                            )
-                            TelegramMenuRow(
-                                icon = MiuixIcons.Unpin,
-                                label = "移出精华",
-                                onClick = { if (anchor != null) onSetEssence(msg, false) },
-                            )
+                            when (resolveEssenceState(msg)) {
+                                MessageEssenceState.ESSENCE -> {
+                                    TelegramMenuRow(
+                                        icon = MiuixIcons.Unpin,
+                                        label = "移出精华",
+                                        onClick = { if (anchor != null) onSetEssence(msg, false) },
+                                    )
+                                }
+                                MessageEssenceState.NOT_ESSENCE -> {
+                                    TelegramMenuRow(
+                                        icon = MiuixIcons.Favorites,
+                                        label = "设为精华",
+                                        onClick = { if (anchor != null) onSetEssence(msg, true) },
+                                    )
+                                }
+                                MessageEssenceState.UNKNOWN -> {
+                                    TelegramMenuRow(
+                                        icon = MiuixIcons.Favorites,
+                                        label = "设为精华",
+                                        onClick = { if (anchor != null) onSetEssence(msg, true) },
+                                    )
+                                    TelegramMenuRow(
+                                        icon = MiuixIcons.Unpin,
+                                        label = "移出精华",
+                                        onClick = { if (anchor != null) onSetEssence(msg, false) },
+                                    )
+                                }
+                            }
                         }
                         if (!msg.code.isNullOrBlank() && onViewCardSource != null) {
                             TelegramMenuRow(

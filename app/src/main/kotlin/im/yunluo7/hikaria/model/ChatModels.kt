@@ -225,6 +225,7 @@ data class GroupEssenceMessage(
     val addDigestTimeSec: Long = 0L,
     val segments: List<GroupEssenceSegment> = emptyList(),
     val canRemove: Boolean = false,
+    val rawMessageId: String = "",
 )
 
 @Immutable

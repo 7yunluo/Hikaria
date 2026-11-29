@@ -245,9 +245,10 @@ class GroupEssenceClient(
                 }
             }
 
-            val id = item.optString("msg_id", "")
+            val rawMessageId = item.optString("msg_id", "")
                 .ifBlank { item.optString("message_id", "") }
-                .ifBlank { "${msgSeq}_${msgRandom}_${senderTimeSec}_$index" }
+                .trim()
+            val id = rawMessageId.ifBlank { "${msgSeq}_${msgRandom}_${senderTimeSec}_$index" }
 
             return GroupEssenceMessage(
                 id = id,
@@ -261,6 +262,7 @@ class GroupEssenceClient(
                 addDigestTimeSec = addDigestTimeSec,
                 segments = segments,
                 canRemove = canRemove,
+                rawMessageId = rawMessageId,
             )
         }
 
