@@ -11,6 +11,22 @@ enum class MentionType {
     ALL,
 }
 
+enum class NotificationMode(
+    val id: String,
+    val label: String,
+) {
+    QQ_NATIVE("qq_native", "QQ 原生通知"),
+    PRIORITY("priority", "通知优先级"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): NotificationMode? {
+            val clean = id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull { it.id == clean }
+        }
+    }
+}
+
 enum class RoomNotifyMode(
     val code: Int,
     val label: String,
@@ -106,6 +122,15 @@ data class Room(
     val isMuted: Boolean get() = effectiveNotifyMode.isMuted
     val isInGroupAssistant: Boolean get() = isGroup && effectiveNotifyMode.isInGroupAssistant
     val isBlockedGroup: Boolean get() = isGroup && effectiveNotifyMode.isBlocked
+
+    fun isMutedIn(mode: NotificationMode, notifyPriority: Int): Boolean = when (mode) {
+        NotificationMode.QQ_NATIVE -> isMuted
+        NotificationMode.PRIORITY -> priority < notifyPriority.coerceIn(1, 5)
+    }
+
+    fun isBlockedIn(mode: NotificationMode): Boolean = mode == NotificationMode.QQ_NATIVE && isBlockedGroup
+
+    fun isInGroupAssistantIn(mode: NotificationMode): Boolean = mode == NotificationMode.QQ_NATIVE && isInGroupAssistant
 }
 
 @Immutable

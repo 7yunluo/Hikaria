@@ -16,6 +16,7 @@ import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.SystemRequest
@@ -45,6 +46,7 @@ object DesktopNotificationPolicy {
         effectivePriority: Int? = null,
         effectiveNotifyMode: RoomNotifyMode? = null,
         isAppForeground: Boolean = false,
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ): Boolean {
         if (!prefs.notificationsEnabled || message.isSelf || message.system || message.deleted || isForegroundViewingRoom) {
             return false
@@ -55,6 +57,13 @@ object DesktopNotificationPolicy {
         val isGroup = room?.isGroup ?: (message.roomId < 0L)
         val defaultPriority = if (isGroup) 2 else 4
         val priority = effectivePriority ?: room?.priority ?: defaultPriority
+        val mention = messageMention
+            ?: if (message.mention != MentionType.NONE) message.mention else (room?.mention ?: MentionType.NONE)
+        if (notificationMode == NotificationMode.PRIORITY) {
+            return priority >= prefs.notifyPriority.coerceIn(1, 5) ||
+                mention == MentionType.ME ||
+                (mention == MentionType.ALL && !prefs.disableAtAll)
+        }
         val notifyMode = (effectiveNotifyMode
             ?: room?.effectiveNotifyMode
             ?: RoomNotifyMode.fromCode(null, isGroup = isGroup, fallbackPriority = priority))
@@ -65,8 +74,6 @@ object DesktopNotificationPolicy {
         if (notifyMode == RoomNotifyMode.NOTIFY) {
             return true
         }
-        val mention = messageMention
-            ?: if (message.mention != MentionType.NONE) message.mention else (room?.mention ?: MentionType.NONE)
         return when (mention) {
             MentionType.ME -> true
             MentionType.ALL -> !prefs.disableAtAll
@@ -80,12 +87,18 @@ object DesktopNotificationPolicy {
         prefs: AppPreferencesState,
         isForegroundViewingRoom: Boolean,
         isAppForeground: Boolean = false,
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ): Boolean {
         if (!prefs.notificationsEnabled || event.isSelfMsg || isForegroundViewingRoom) {
             return false
         }
         if (isAppForeground && !prefs.notifyWhenAppForegroundOtherRoom) {
             return false
+        }
+        if (notificationMode == NotificationMode.PRIORITY) {
+            return event.priority >= prefs.notifyPriority.coerceIn(1, 5) ||
+                event.mention == MentionType.ME ||
+                (event.mention == MentionType.ALL && !prefs.disableAtAll)
         }
         val isGroup = room?.isGroup ?: (event.roomId < 0L)
         val notifyMode = (event.notifyMode
@@ -105,8 +118,17 @@ object DesktopNotificationPolicy {
         }
     }
 
-    fun shouldIncludeRoomInTray(room: Room, prefs: AppPreferencesState): Boolean {
+    fun shouldIncludeRoomInTray(
+        room: Room,
+        prefs: AppPreferencesState,
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
+    ): Boolean {
         if (room.unreadCount <= 0) return false
+        if (notificationMode == NotificationMode.PRIORITY) {
+            return room.priority >= prefs.notifyPriority.coerceIn(1, 5) ||
+                room.mention == MentionType.ME ||
+                (room.mention == MentionType.ALL && !prefs.disableAtAll)
+        }
         return when (room.effectiveNotifyMode) {
             RoomNotifyMode.BLOCK -> false
             RoomNotifyMode.NOTIFY -> true
@@ -444,6 +466,7 @@ class DesktopNotificationService(
         effectiveNotifyMode: RoomNotifyMode?,
         isAppForeground: Boolean,
         selfName: String,
+        notificationMode: NotificationMode,
     ) {
         val focused = isWindowFocusedProvider()
         val effectiveViewing = focused && isForegroundViewingRoom
@@ -456,6 +479,7 @@ class DesktopNotificationService(
                 effectivePriority = effectivePriority,
                 effectiveNotifyMode = effectiveNotifyMode,
                 isAppForeground = focused && isAppForeground,
+                notificationMode = notificationMode,
             )
         ) {
             return
@@ -493,6 +517,7 @@ class DesktopNotificationService(
         isForegroundViewingRoom: Boolean,
         isAppForeground: Boolean,
         selfName: String,
+        notificationMode: NotificationMode,
     ) {
         val focused = isWindowFocusedProvider()
         if (!DesktopNotificationPolicy.shouldNotifyBridgeEvent(
@@ -501,6 +526,7 @@ class DesktopNotificationService(
                 prefs = prefs,
                 isForegroundViewingRoom = focused && isForegroundViewingRoom,
                 isAppForeground = focused && isAppForeground,
+                notificationMode = notificationMode,
             )
         ) {
             return
