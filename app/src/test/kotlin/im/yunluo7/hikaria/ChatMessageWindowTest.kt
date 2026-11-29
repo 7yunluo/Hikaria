@@ -10,6 +10,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.util.Base64
 
 class ChatMessageWindowTest {
 
@@ -255,5 +257,41 @@ class ChatMessageWindowTest {
         assertTrue(stitched.targetFound)
         assertTrue(stitched.overlappedExisting)
         assertFalse(stitched.hasMoreNewer)
+    }
+
+    @Test
+    fun applyAroundWindowResolvesEquivalentMilkyReplyMessageId() {
+        fun encodeGroupId(groupId: Long, senderId: Long, seq: Long): String {
+            val buf = ByteBuffer.allocate(21)
+            buf.putInt(groupId.toInt())
+            buf.putInt(senderId.toInt())
+            buf.putInt(seq.toInt())
+            buf.putInt(0)
+            buf.putInt(0)
+            buf.put(1.toByte())
+            return Base64.getEncoder().encodeToString(buf.array())
+        }
+
+        val realTargetId = encodeGroupId(1001L, 2002L, 50L)
+        val replyTargetId = encodeGroupId(1001L, 0L, 50L)
+        val around = listOf(
+            fakeMsg(encodeGroupId(1001L, 2002L, 49L), time = 1000L),
+            fakeMsg(realTargetId, time = 2000L, content = "原消息"),
+            fakeMsg(encodeGroupId(1001L, 2002L, 51L), time = 3000L),
+        )
+
+        val result = MessageWindowReducer.applyAroundWindow(
+            current = listOf(fakeMsg(encodeGroupId(1001L, 2002L, 99L), time = 9000L)),
+            currentWindow = RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = false),
+            aroundPage = around,
+            targetMessageId = replyTargetId,
+            beforeRequested = 25,
+            afterRequested = 25,
+            knownLiveTailIds = emptySet(),
+            isAuthoritativeRemote = true,
+        )
+        assertTrue(result.targetFound)
+        assertEquals(realTargetId, result.resolvedTargetId)
+        assertEquals(3, result.messages.size)
     }
 }
