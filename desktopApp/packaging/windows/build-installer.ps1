@@ -6,11 +6,12 @@ param(
 $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$RootDir = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
-Set-Location $RootDir
+$DesktopDir = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
+$RepoRoot = (Resolve-Path (Join-Path $DesktopDir "..")).Path
+Set-Location $RepoRoot
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    $GradleText = Get-Content (Join-Path $RootDir "build.gradle.kts") -Raw -Encoding UTF8
+    $GradleText = Get-Content (Join-Path $DesktopDir "build.gradle.kts") -Raw -Encoding UTF8
     if ($GradleText -match 'version\s*=\s*"([^"]+)"') {
         $Version = $Matches[1]
     } else {
@@ -20,13 +21,13 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 
 if (-not $SkipGradle) {
     Write-Host "==> Building Hikaria distributable app-image..."
-    & (Join-Path $RootDir "gradlew.bat") createDistributable --no-daemon --console=plain
+    & (Join-Path $RepoRoot "gradlew.bat") :desktopApp:createDistributable -Phikaria.desktopOnly=true --no-daemon --console=plain
     if ($LASTEXITCODE -ne 0) {
-        throw "gradlew.bat createDistributable failed with exit code $LASTEXITCODE"
+        throw "gradlew.bat :desktopApp:createDistributable failed with exit code $LASTEXITCODE"
     }
 }
 
-$AppImageDir = Join-Path $RootDir "build\compose\binaries\main\app\Hikaria"
+$AppImageDir = Join-Path $DesktopDir "build\compose\binaries\main\app\Hikaria"
 $MainExe = Join-Path $AppImageDir "Hikaria.exe"
 if (-not (Test-Path $MainExe)) {
     throw "Expected Windows app-image executable at $MainExe"
@@ -43,7 +44,7 @@ $TargetRelease = Join-Path $ScriptDir "installer\target\release"
 $StubExe = Join-Path $TargetRelease "hikaria-installer.exe"
 $PackExe = Join-Path $TargetRelease "pack-installer.exe"
 
-$OutDir = Join-Path $RootDir "build\distributions"
+$OutDir = Join-Path $DesktopDir "build\distributions"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutputSetup = Join-Path $OutDir "Hikaria-$Version-Setup.exe"
 

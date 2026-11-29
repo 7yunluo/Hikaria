@@ -1,6 +1,6 @@
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.plugin.compose")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
 }
 
 android {
@@ -41,31 +41,31 @@ android {
 }
 
 dependencies {
-    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-blur-android:0.9.4")
-    implementation("androidx.compose.ui:ui:1.12.0")
-    implementation("androidx.compose.foundation:foundation:1.12.0")
-    implementation("androidx.compose.animation:animation:1.12.0")
-    implementation("androidx.activity:activity-compose:1.12.4")
-    implementation("androidx.core:core-ktx:1.17.0")
-    implementation("androidx.window:window:1.5.1")
-    implementation("androidx.work:work-runtime-ktx:2.10.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("io.socket:socket.io-client:2.1.2") {
+    implementation(libs.miuix.ui.android)
+    implementation(libs.miuix.icons.android)
+    implementation(libs.miuix.preference.android)
+    implementation(libs.miuix.blur.android)
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.animation)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.window)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.okhttp)
+    implementation(libs.socketio.client) {
         exclude(group = "org.json", module = "json")
     }
-    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
-    implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("io.coil-kt:coil-gif:2.7.0")
-    implementation("com.airbnb.android:lottie-compose:6.7.1")
-    implementation("androidx.media3:media3-exoplayer:1.11.1")
-    implementation("androidx.media3:media3-ui:1.11.1")
-    implementation("androidx.media3:media3-transformer:1.11.1")
-    implementation("androidx.media3:media3-effect:1.11.1")
+    implementation(libs.bouncycastle)
+    implementation(libs.coil2.compose)
+    implementation(libs.coil2.gif)
+    implementation(libs.lottie.compose)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.ui)
+    implementation(libs.media3.transformer)
+    implementation(libs.media3.effect)
 
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }

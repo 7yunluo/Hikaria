@@ -31,7 +31,7 @@ sha256sums=('SKIP' 'SKIP')
 package() {
   local app_dir="${HIKARIA_APP_IMAGE_DIR:-${startdir}/../../build/compose/binaries/main/app/Hikaria}"
   if [[ ! -d "${app_dir}" || ! -x "${app_dir}/bin/Hikaria" ]]; then
-    echo "Error: Hikaria app-image not found at ${app_dir}. Run ./gradlew createDistributable first." >&2
+    echo "Error: Hikaria app-image not found at ${app_dir}. Run ./gradlew :desktopApp:createDistributable first." >&2
     return 1
   fi
 

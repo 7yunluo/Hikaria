@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+DESKTOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+REPO_ROOT="$(cd "$DESKTOP_DIR/.." && pwd)"
 ARCH="$(uname -m)"
 VERSION=""
 
@@ -39,31 +40,31 @@ case "$ARCH" in
 esac
 
 if [[ -z "$VERSION" ]]; then
-  VERSION="$(sed -n 's/^[[:space:]]*packageVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT_DIR/build.gradle.kts" | head -n 1)"
+  VERSION="$(sed -n 's/^[[:space:]]*packageVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$DESKTOP_DIR/build.gradle.kts" | head -n 1)"
   VERSION="${VERSION:-0.1.0}"
 fi
 
-cd "$ROOT_DIR"
+cd "$REPO_ROOT"
 
 echo "==> Building native macOS bridge ($ARCH)..."
-bash "$ROOT_DIR/native/macos/build-dylib.sh" --arch "$ARCH"
+bash "$DESKTOP_DIR/native/macos/build-dylib.sh" --arch "$ARCH"
 
 echo "==> Building Hikaria.app distributable..."
-if ! ./gradlew createReleaseDistributable --no-daemon --console=plain; then
+if ! ./gradlew :desktopApp:createReleaseDistributable -Phikaria.desktopOnly=true --no-daemon --console=plain; then
   echo "createReleaseDistributable unavailable or failed, trying createDistributable..."
-  ./gradlew createDistributable --no-daemon --console=plain
+  ./gradlew :desktopApp:createDistributable -Phikaria.desktopOnly=true --no-daemon --console=plain
 fi
 
-APP_PATH="$(find "$ROOT_DIR/build/compose/binaries" -maxdepth 5 -type d -name "Hikaria.app" | head -n 1)"
+APP_PATH="$(find "$DESKTOP_DIR/build/compose/binaries" -maxdepth 5 -type d -name "Hikaria.app" | head -n 1)"
 if [[ -z "$APP_PATH" || ! -d "$APP_PATH" ]]; then
-  echo "Hikaria.app was not found under build/compose/binaries" >&2
+  echo "Hikaria.app was not found under desktopApp/build/compose/binaries" >&2
   exit 1
 fi
 echo "Found app bundle: $APP_PATH"
 
 SIGN_IDENTITY="${MACOS_SIGN_IDENTITY:-}"
-ENTITLEMENTS="$ROOT_DIR/packaging/macos/entitlements.plist"
-RUNTIME_ENTITLEMENTS="$ROOT_DIR/packaging/macos/runtime-entitlements.plist"
+ENTITLEMENTS="$DESKTOP_DIR/packaging/macos/entitlements.plist"
+RUNTIME_ENTITLEMENTS="$DESKTOP_DIR/packaging/macos/runtime-entitlements.plist"
 
 if [[ -n "$SIGN_IDENTITY" ]]; then
   echo "==> Code signing nested binaries and Hikaria.app with identity: $SIGN_IDENTITY"
@@ -75,7 +76,7 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
   codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 fi
 
-DIST_DIR="$ROOT_DIR/build/distributions"
+DIST_DIR="$DESKTOP_DIR/build/distributions"
 mkdir -p "$DIST_DIR"
 DMG_NAME="Hikaria-${VERSION}-macos-${ARCH}.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"

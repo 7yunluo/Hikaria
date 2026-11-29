@@ -1,9 +1,9 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
-    kotlin("jvm") version "2.4.21"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
-    id("org.jetbrains.compose") version "1.12.0"
+    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.jetbrains.compose)
 }
 
 group = "im.yunluo7.hikaria"
@@ -44,39 +44,39 @@ val isMacHost = hostOs.contains("mac") || hostOs.contains("darwin")
 
 dependencies {
     implementation(compose.desktop.currentOs)
-    implementation("org.jetbrains.compose.foundation:foundation:1.12.0")
-    implementation("org.jetbrains.compose.ui:ui:1.12.0")
-    implementation("org.jetbrains.compose.animation:animation:1.12.0")
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.animation)
 
-    implementation("top.yukonga.miuix.kmp:miuix-ui-desktop:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-blur-desktop:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-desktop:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-preference-desktop:0.9.4")
+    implementation(libs.miuix.ui.desktop)
+    implementation(libs.miuix.blur.desktop)
+    implementation(libs.miuix.icons.desktop)
+    implementation(libs.miuix.preference.desktop)
 
-    implementation("io.coil-kt.coil3:coil-compose:3.6.3")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
+    implementation(libs.coil3.compose)
+    implementation(libs.coil3.network.okhttp)
 
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("io.socket:socket.io-client:2.1.2") {
+    implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.kotlinx.coroutines.swing)
+    implementation(libs.okhttp)
+    implementation(libs.socketio.client) {
         exclude(group = "org.json", module = "json")
     }
-    implementation("org.json:json:20240303")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
-    implementation("org.xerial:sqlite-jdbc:3.49.1.0")
+    implementation(libs.org.json)
+    implementation(libs.bouncycastle)
+    implementation(libs.sqlite.jdbc)
     if (isLinuxHost) {
-        implementation("com.github.hypfvieh:dbus-java-core:5.1.1")
-        implementation("com.github.hypfvieh:dbus-java-transport-native-unixsocket:5.1.1")
+        implementation(libs.dbus.java.core)
+        implementation(libs.dbus.java.transport.unixsocket)
     } else {
-        compileOnly("com.github.hypfvieh:dbus-java-core:5.1.1")
-        testImplementation("com.github.hypfvieh:dbus-java-core:5.1.1")
+        compileOnly(libs.dbus.java.core)
+        testImplementation(libs.dbus.java.core)
     }
-    implementation("net.java.dev.jna:jna:5.19.1")
-    implementation("net.java.dev.jna:jna-platform:5.19.1")
-    implementation("org.slf4j:slf4j-nop:2.0.16")
+    implementation(libs.jna)
+    implementation(libs.jna.platform)
+    implementation(libs.slf4j.nop)
 
-    testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.junit)
 }
 
 val buildMacOsNativeBridge = tasks.register<Exec>("buildMacOsNativeBridge") {
