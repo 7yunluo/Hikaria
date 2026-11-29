@@ -45,6 +45,9 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
@@ -173,6 +176,10 @@ private fun buildPendingAttachmentFromFile(file: File): PendingAttachmentItem {
     )
 }
 
+// AWT 托盘菜单仅在 macOS 上支持单选菜单项
+private val awtTraySupportsRadioItems: Boolean =
+    System.getProperty("os.name").orEmpty().contains("mac", ignoreCase = true)
+
 @Composable
 private fun MenuScope.renderTrayMenuNodes(
     nodes: List<TrayMenuNode>,
@@ -196,12 +203,21 @@ private fun MenuScope.renderTrayMenuNodes(
                 )
             }
             is TrayMenuNode.Radio -> {
-                RadioButtonItem(
-                    text = node.label,
-                    selected = node.checked,
-                    enabled = node.enabled,
-                    onClick = { onAction(node.action) },
-                )
+                if (awtTraySupportsRadioItems) {
+                    RadioButtonItem(
+                        text = node.label,
+                        selected = node.checked,
+                        enabled = node.enabled,
+                        onClick = { onAction(node.action) },
+                    )
+                } else {
+                    CheckboxItem(
+                        text = node.label,
+                        checked = node.checked,
+                        enabled = node.enabled,
+                        onCheckedChange = { onAction(node.action) },
+                    )
+                }
             }
             is TrayMenuNode.Submenu -> {
                 Menu(
@@ -258,6 +274,7 @@ fun main() = application {
     val pendingAttachments = remember { mutableStateListOf<PendingAttachmentItem>() }
     var showSessionSearch by remember { mutableStateOf(false) }
     var showStickerPanel by remember { mutableStateOf(false) }
+    var stickerPanelPressInside by remember { mutableStateOf(false) }
     var externalMentionRequest by remember { mutableStateOf<Pair<Long, GroupMember>?>(null) }
     var mentionSeq by remember { mutableIntStateOf(0) }
     var focusComposerSeq by remember { mutableLongStateOf(0L) }
@@ -782,7 +799,34 @@ fun main() = application {
                     LocalDesktopImageLoader provides imageLoader,
                     LocalLoadOriginalImagesByDefault provides prefsState.loadOriginalImagesByDefault,
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            // 表情面板展开时，点击面板以外的区域收起面板
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    var pressStartedOutside = false
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Final)
+                                        when (event.type) {
+                                            PointerEventType.Press -> {
+                                                pressStartedOutside = showStickerPanel && !stickerPanelPressInside
+                                                stickerPanelPressInside = false
+                                            }
+
+                                            PointerEventType.Release -> {
+                                                if (pressStartedOutside && showStickerPanel) {
+                                                    showStickerPanel = false
+                                                }
+                                                pressStartedOutside = false
+                                            }
+
+                                            else -> Unit
+                                        }
+                                    }
+                                }
+                            },
+                    ) {
                         // 底层唯一壁纸采样层
                         WallpaperLayer(
                             wallpaper = activeWallpaper,
@@ -895,6 +939,7 @@ fun main() = application {
                                                 }
                                             },
                                             onClose = onClose,
+                                            onPanelPress = { stickerPanelPressInside = true },
                                         )
                                     }
                                 },

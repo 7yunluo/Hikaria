@@ -212,6 +212,7 @@ fun StickerPanel(
     onBackspace: () -> Unit = {},
     onSendSuperEmoji: (Int) -> Unit = {},
     onClose: () -> Unit,
+    onPanelPress: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -491,7 +492,9 @@ fun StickerPanel(
     GlassPanel(
         elevated = true,
         shape = RoundedCornerShape(16.dp),
-        modifier = modifier.size(width = 420.dp, height = 368.dp),
+        modifier = modifier
+            .size(width = 420.dp, height = 368.dp)
+            .onPointerEvent(PointerEventType.Press, PointerEventPass.Main) { onPanelPress() },
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             HorizontalPager(

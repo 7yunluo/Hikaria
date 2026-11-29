@@ -53,8 +53,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1069,14 +1071,30 @@ fun WindowScope.ChatPane(
                     .align(Alignment.BottomStart)
                     .padding(start = 10.dp, bottom = 6.dp),
             ) {
-                stickerPanelContent(
-                    { faceToken ->
-                        insertSeq += 1
-                        insertFaceRequest = insertSeq.toLong() to faceToken
+                Box(
+                    modifier = if (showStickerPanel) {
+                        Modifier
+                    } else {
+                        // 面板退场动画期间拦截指针事件，避免误触正在淡出的面板
+                        Modifier.pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
                     },
-                    { backspaceSeq += 1 },
-                    { onSetShowStickerPanel(false) },
-                )
+                ) {
+                    stickerPanelContent(
+                        { faceToken ->
+                            insertSeq += 1
+                            insertFaceRequest = insertSeq.toLong() to faceToken
+                        },
+                        { backspaceSeq += 1 },
+                        { onSetShowStickerPanel(false) },
+                    )
+                }
             }
         }
 
