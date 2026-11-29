@@ -176,10 +176,6 @@ private fun buildPendingAttachmentFromFile(file: File): PendingAttachmentItem {
     )
 }
 
-// AWT 托盘菜单仅在 macOS 上支持单选菜单项
-private val awtTraySupportsRadioItems: Boolean =
-    System.getProperty("os.name").orEmpty().contains("mac", ignoreCase = true)
-
 @Composable
 private fun MenuScope.renderTrayMenuNodes(
     nodes: List<TrayMenuNode>,
@@ -203,21 +199,13 @@ private fun MenuScope.renderTrayMenuNodes(
                 )
             }
             is TrayMenuNode.Radio -> {
-                if (awtTraySupportsRadioItems) {
-                    RadioButtonItem(
-                        text = node.label,
-                        selected = node.checked,
-                        enabled = node.enabled,
-                        onClick = { onAction(node.action) },
-                    )
-                } else {
-                    CheckboxItem(
-                        text = node.label,
-                        checked = node.checked,
-                        enabled = node.enabled,
-                        onCheckedChange = { onAction(node.action) },
-                    )
-                }
+                // Compose Desktop 的 Tray 在所有平台均基于 AwtMenuScope (java.awt.PopupMenu)，不支持 RadioButtonItem
+                CheckboxItem(
+                    text = node.label,
+                    checked = node.checked,
+                    enabled = node.enabled,
+                    onCheckedChange = { onAction(node.action) },
+                )
             }
             is TrayMenuNode.Submenu -> {
                 Menu(
@@ -240,9 +228,12 @@ fun main() = application {
     val imageLoader = remember { DesktopImageLoaderHolder.getOrCreate(paths.cacheDir) }
 
     val awtTraySupported = remember { runCatching { SystemTray.isSupported() }.getOrDefault(false) }
+    val isLinuxOs = remember { LinuxStatusNotifierTray.isLinuxOs() }
     val linuxTray = remember { LinuxStatusNotifierTray() }
     var linuxTrayActive by remember { mutableStateOf(false) }
-    val isTrayActive = linuxTrayActive || awtTraySupported
+    var linuxTrayChecked by remember { mutableStateOf(!isLinuxOs) }
+    val useAwtTray = linuxTrayChecked && !linuxTrayActive && awtTraySupported
+    val isTrayActive = linuxTrayActive || useAwtTray
     val trayState = rememberTrayState()
     var isWindowFocused by remember { mutableStateOf(true) }
     var isWindowVisible by remember { mutableStateOf(true) }
@@ -250,7 +241,13 @@ fun main() = application {
 
     val notificationService = remember {
         DesktopNotificationService(
-            trayStateProvider = { if (awtTraySupported) trayState else null },
+            trayStateProvider = {
+                if (linuxTrayChecked && !linuxTrayActive && awtTraySupported) {
+                    trayState
+                } else {
+                    null
+                }
+            },
             isWindowFocusedProvider = { isWindowVisible && isWindowFocused },
         )
     }
@@ -454,8 +451,14 @@ fun main() = application {
     )
 
     DisposableEffect(Unit) {
-        linuxTrayActive = linuxTray.start(traySnapshot) { action ->
-            dispatchTrayAction(action)
+        if (isLinuxOs) {
+            try {
+                linuxTrayActive = linuxTray.start(traySnapshot) { action ->
+                    dispatchTrayAction(action)
+                }
+            } finally {
+                linuxTrayChecked = true
+            }
         }
         onDispose {
             linuxTrayActive = false
@@ -469,7 +472,7 @@ fun main() = application {
         }
     }
 
-    if (!linuxTrayActive && awtTraySupported) {
+    if (useAwtTray) {
         val hasUnread = traySnapshot.totalUnread > 0
         val awtTrayPainter = remember(hasUnread) {
             BitmapPainter(TrayIconRenderer.renderIcon(size = 32, hasUnread = hasUnread).toComposeImageBitmap())
