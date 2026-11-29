@@ -3,11 +3,17 @@
 
 package im.yunluo7.hikaria.ui.chat
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -24,12 +30,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -37,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
@@ -85,6 +96,8 @@ import top.yukonga.miuix.kmp.icon.extended.Unpin
 import top.yukonga.miuix.kmp.icon.extended.VolumeOff
 import top.yukonga.miuix.kmp.icon.extended.VolumeUp
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val TelegramEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
@@ -107,6 +120,60 @@ fun RoomsPane(
     }
     val entries = remember(filteredRooms, assistantRooms) {
         buildRoomListEntries(filteredRooms, assistantRooms)
+    }
+
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val visibleIndexRange by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val items = info.visibleItemsInfo
+            if (items.isEmpty()) {
+                IntRange.EMPTY
+            } else {
+                val vpStart = info.viewportStartOffset
+                val vpEnd = info.viewportEndOffset
+                val mostlyVisible = items.filter { item ->
+                    val top = maxOf(item.offset, vpStart)
+                    val bottom = minOf(item.offset + item.size, vpEnd)
+                    item.size > 0 && (bottom - top) * 3 >= item.size
+                }
+                if (mostlyVisible.isEmpty()) {
+                    items.first().index..items.last().index
+                } else {
+                    mostlyVisible.first().index..mostlyVisible.last().index
+                }
+            }
+        }
+    }
+    val notificationTracker = remember(store.selectedFilter) { RoomListNotificationTracker() }
+    var trackerRevision by remember(store.selectedFilter) { mutableStateOf(0) }
+    LaunchedEffect(entries, store.prefsState, visibleIndexRange, store.roomQuery, notificationTracker) {
+        if (notificationTracker.observe(entries, store.prefsState, visibleIndexRange, store.roomQuery.isNotBlank())) {
+            trackerRevision += 1
+        }
+    }
+    val notificationBanner = remember(
+        entries,
+        store.prefsState,
+        visibleIndexRange,
+        store.roomQuery,
+        trackerRevision,
+        notificationTracker,
+    ) {
+        notificationTracker.resolve(entries, store.prefsState, visibleIndexRange, store.roomQuery.isNotBlank())
+    }
+    var lastRenderedBanner by remember { mutableStateOf<RoomListNotificationBanner?>(null) }
+    LaunchedEffect(notificationBanner) {
+        if (notificationBanner != null) lastRenderedBanner = notificationBanner
+    }
+    var highlightedEntryKey by remember { mutableStateOf<String?>(null) }
+    var highlightSeq by remember { mutableStateOf(0) }
+    LaunchedEffect(highlightSeq) {
+        if (highlightSeq > 0) {
+            delay(1400L)
+            highlightedEntryKey = null
+        }
     }
 
     var remarkTargetRoom by remember { mutableStateOf<Room?>(null) }
@@ -219,11 +286,42 @@ fun RoomsPane(
                 }
             }
 
+            AnimatedVisibility(
+                visible = notificationBanner != null,
+                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+            ) {
+                val shownBanner = notificationBanner ?: lastRenderedBanner
+                if (shownBanner != null) {
+                    Column {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        RoomNotificationJumpBanner(
+                            banner = shownBanner,
+                            onJump = {
+                                if (entries.isNotEmpty()) {
+                                    val idx = entries.indexOfFirst { it.key == shownBanner.targetEntryKey }
+                                        .takeIf { it >= 0 } ?: shownBanner.targetIndex
+                                    highlightedEntryKey = shownBanner.targetEntryKey
+                                    highlightSeq += 1
+                                    coroutineScope.launch {
+                                        listState.animateScrollToItem(idx.coerceIn(0, entries.lastIndex))
+                                    }
+                                }
+                            },
+                            onDismiss = {
+                                notificationTracker.dismiss(shownBanner)
+                                trackerRevision += 1
+                            },
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(6.dp))
 
             if (entries.isEmpty()) {
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
@@ -252,7 +350,8 @@ fun RoomsPane(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     items(entries, key = { it.key }) { entry ->
@@ -263,6 +362,7 @@ fun RoomsPane(
                                     room = room,
                                     store = store,
                                     selected = store.selectedRoomId == room.roomId,
+                                    highlighted = highlightedEntryKey == entry.key,
                                     onSelect = { store.openRoom(room.roomId) },
                                     onEditRemark = { remarkTargetRoom = room },
                                     onOpenGroupManager = onOpenGroupManager,
@@ -272,6 +372,7 @@ fun RoomsPane(
                             is RoomListEntry.GroupAssistant -> {
                                 GroupAssistantEntryRow(
                                     entry = entry,
+                                    highlighted = highlightedEntryKey == entry.key,
                                     onClick = onOpenGroupAssistant,
                                 )
                             }
@@ -441,6 +542,7 @@ private fun RoomContextMenuRow(
     store: AppStore,
     selected: Boolean,
     indented: Boolean = false,
+    highlighted: Boolean = false,
     onSelect: () -> Unit,
     onEditRemark: () -> Unit,
     onOpenGroupManager: () -> Unit,
@@ -525,6 +627,7 @@ private fun RoomContextMenuRow(
             room = room,
             selected = selected,
             indented = indented,
+            highlighted = highlighted,
             onClick = onSelect,
         )
     }
@@ -536,11 +639,17 @@ private fun RoomItemRow(
     room: Room,
     selected: Boolean,
     indented: Boolean = false,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
     var hovered by remember { mutableStateOf(false) }
+    val highlightAlpha by animateFloatAsState(
+        targetValue = if (highlighted) 1f else 0f,
+        animationSpec = tween(durationMillis = if (highlighted) 180 else 550),
+        label = "room_row_highlight",
+    )
 
     val rowBg = when {
         selected -> liuli.selectedContainer
@@ -556,6 +665,7 @@ private fun RoomItemRow(
             .padding(start = if (indented) 14.dp else 0.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(rowBg)
+            .roomRowHighlight(highlightAlpha, liuli.brand, selected)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
             .clickable(onClick = onClick)
@@ -781,11 +891,17 @@ private fun GroupAssistantPaneContent(
 @Composable
 private fun GroupAssistantEntryRow(
     entry: RoomListEntry.GroupAssistant,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
     var hovered by remember { mutableStateOf(false) }
+    val highlightAlpha by animateFloatAsState(
+        targetValue = if (highlighted) 1f else 0f,
+        animationSpec = tween(durationMillis = if (highlighted) 180 else 550),
+        label = "assistant_row_highlight",
+    )
     val latest = entry.latestRoom
     val totalUnread = entry.totalUnread
     val hasMentionMe = entry.hasMentionMe
@@ -796,6 +912,7 @@ private fun GroupAssistantEntryRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (hovered) liuli.brand.copy(alpha = 0.08f) else Color.Transparent)
+            .roomRowHighlight(highlightAlpha, liuli.brand, selected = false)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
             .clickable(onClick = onClick)
@@ -893,6 +1010,111 @@ private fun GroupAssistantEntryRow(
                     )
                 }
             }
+        }
+    }
+}
+
+private fun Modifier.roomRowHighlight(
+    highlightAlpha: Float,
+    brand: Color,
+    selected: Boolean,
+): Modifier {
+    if (highlightAlpha <= 0.01f) return this
+    val shape = RoundedCornerShape(12.dp)
+    return this
+        .then(
+            if (selected) {
+                Modifier
+            } else {
+                Modifier.background(brand.copy(alpha = 0.12f * highlightAlpha), shape)
+            },
+        )
+        .border(1.5.dp, brand.copy(alpha = 0.72f * highlightAlpha), shape)
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun RoomNotificationJumpBanner(
+    banner: RoomListNotificationBanner,
+    onJump: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val chatColors = LocalChatColors.current
+    var hovered by remember { mutableStateOf(false) }
+    var closeHovered by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    val accent = if (banner.hasMentionMe) liuli.mentionAtMeFg else liuli.brand
+    // 单层玻璃铁律：外层 GlassPanel 已采样背景，这里仅用合成实色，不再挂 drawBackdrop
+    val bg = if (banner.hasMentionMe) {
+        liuli.mentionAtMeBg
+    } else {
+        liuli.brand
+            .copy(alpha = if (hovered) 0.26f else 0.18f)
+            .compositeOver(liuli.acrylicElevated.copy(alpha = 0.72f))
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, accent.copy(alpha = if (hovered) 0.55f else 0.35f), shape)
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .clickable(onClick = onJump)
+            .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(accent),
+        )
+        Text(
+            text = formatRoomNotificationBannerText(banner),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (banner.hasMentionMe) liuli.mentionAtMeFg else liuli.onGlass,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (banner.totalUnreadCount > 0) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (banner.hasMentionMe) chatColors.mentionAccent else liuli.brand)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (banner.totalUnreadCount > 99) "99+" else banner.totalUnreadCount.toString(),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (banner.hasMentionMe) Color.White else liuli.onBrand,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(if (closeHovered) liuli.onGlass.copy(alpha = 0.12f) else Color.Transparent)
+                .onPointerEvent(PointerEventType.Enter) { closeHovered = true }
+                .onPointerEvent(PointerEventType.Exit) { closeHovered = false }
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = MiuixIcons.Close,
+                contentDescription = "忽略提示",
+                tint = if (closeHovered) liuli.onGlass else liuli.onGlassSecondary,
+                modifier = Modifier.size(12.dp),
+            )
         }
     }
 }
