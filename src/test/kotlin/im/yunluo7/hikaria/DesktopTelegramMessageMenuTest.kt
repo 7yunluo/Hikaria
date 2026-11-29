@@ -6,10 +6,12 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.ui.chat.computeDesktopExpandedReactionBounds
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.ui.chat.DesktopAvatarMenuAction
 import im.yunluo7.hikaria.ui.chat.canMentionMessageSender
+import im.yunluo7.hikaria.ui.chat.canShowDesktopMessageReactions
 import im.yunluo7.hikaria.ui.chat.computeDesktopMenuPlacement
 import im.yunluo7.hikaria.ui.chat.resolveDesktopAvatarMenuActions
 import im.yunluo7.hikaria.ui.chat.resolveMentionTargetFromMessage
@@ -460,5 +462,27 @@ class DesktopTelegramMessageMenuTest {
         )
         assertEquals(listOf("禁言…", "解除禁言"), mutedTopItems.map { it.label })
         assertEquals(expectedLabels, mutedTopItems.first().children.map { it.label })
+    }
+
+    @Test
+    fun canShowDesktopMessageReactionsRequiresGroupSupportedAndSentNormalMessage() {
+        val baseMsg = Message(
+            id = "m-react",
+            roomId = -1101652058L,
+            senderId = 10001L,
+            username = "Alice",
+            content = "hi",
+            timestamp = "15:40",
+            time = 1000L,
+            sendStatus = SendStatus.SENT,
+        )
+
+        assertTrue(canShowDesktopMessageReactions(isGroup = true, message = baseMsg, canSetMessageReaction = true))
+        assertFalse(canShowDesktopMessageReactions(isGroup = false, message = baseMsg, canSetMessageReaction = true))
+        assertFalse(canShowDesktopMessageReactions(isGroup = true, message = baseMsg, canSetMessageReaction = false))
+        assertFalse(canShowDesktopMessageReactions(isGroup = true, message = baseMsg.copy(deleted = true), canSetMessageReaction = true))
+        assertFalse(canShowDesktopMessageReactions(isGroup = true, message = baseMsg.copy(system = true), canSetMessageReaction = true))
+        assertFalse(canShowDesktopMessageReactions(isGroup = true, message = baseMsg.copy(sendStatus = SendStatus.SENDING), canSetMessageReaction = true))
+        assertFalse(canShowDesktopMessageReactions(isGroup = true, message = baseMsg.copy(sendStatus = SendStatus.FAILED), canSetMessageReaction = true))
     }
 }

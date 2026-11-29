@@ -1184,6 +1184,7 @@ fun WindowScope.ChatPane(
             anchor = menuAnchor,
             isGroup = room.isGroup,
             antiRecallEnabled = store.prefsState.antiRecallEnabled,
+            canSetMessageReaction = store.canSetMessageReaction,
             recentReactionKeys = store.prefsState.recentReactionKeys,
             selfRole = selfGroupRole,
             groupMembersById = groupMembersById,

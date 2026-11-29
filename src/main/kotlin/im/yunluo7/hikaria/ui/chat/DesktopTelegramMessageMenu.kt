@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.data.canReactToMessage
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.SendStatus
@@ -269,12 +270,23 @@ internal fun computeDesktopExpandedReactionBounds(
     return DesktopExpandedReactionBounds(x = x, y = y, width = w, height = h)
 }
 
+internal fun canShowDesktopMessageReactions(
+    isGroup: Boolean,
+    message: Message,
+    canSetMessageReaction: Boolean = true,
+): Boolean = canReactToMessage(
+    isGroup = isGroup,
+    message = message,
+    canSetMessageReaction = canSetMessageReaction,
+)
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun DesktopTelegramMessageMenu(
     anchor: DesktopMessageMenuAnchor?,
     isGroup: Boolean,
     antiRecallEnabled: Boolean,
+    canSetMessageReaction: Boolean = true,
     recentReactionKeys: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onReact: (Message, ReactionChoice) -> Unit,
@@ -423,6 +435,12 @@ internal fun DesktopTelegramMessageMenu(
     val canRecall = GroupManagementPolicy.canRecallMessage(isGroup, msg, selfRole, targetRole)
 
     val isSelf = msg.isSelf
+    val canReact = canShowDesktopMessageReactions(isGroup, msg, canSetMessageReaction)
+    LaunchedEffect(canReact) {
+        if (!canReact) {
+            reactionExpanded = false
+        }
+    }
     val reactionPivotX = if (isSelf) 0.88f else 0.12f
 
     val dir = remember(msg.id) {
@@ -480,7 +498,7 @@ internal fun DesktopTelegramMessageMenu(
             Layout(
                 modifier = Modifier.fillMaxSize(),
                 content = {
-                    if (msg.deleted) {
+                    if (!canReact) {
                         Box(modifier = Modifier.size(0.dp))
                     } else if (reactionExpanded) {
                         val expandedShape = RoundedCornerShape(18.dp)

@@ -1103,6 +1103,11 @@ fun DesktopMessageRow(
             if (message.reactions.isNotEmpty()) {
                 ReactionBar(
                     reactions = message.reactions,
+                    interactive = selectionMode || canShowDesktopMessageReactions(
+                        isGroup = isGroup,
+                        message = message,
+                        canSetMessageReaction = store.canSetMessageReaction,
+                    ),
                     onToggle = { r ->
                         if (selectionMode) onToggleSelect() else store.toggleReaction(message.roomId, message.id, r)
                     },
@@ -3679,6 +3684,7 @@ private fun ReactionBar(
     reactions: List<MessageReaction>,
     onToggle: (MessageReaction) -> Unit,
     modifier: Modifier = Modifier,
+    interactive: Boolean = true,
 ) {
     val liuli = LocalLiuliPalette.current
     FlowRow(
@@ -3698,7 +3704,7 @@ private fun ReactionBar(
                     .clip(CircleShape)
                     .background(bg)
                     .border(1.dp, border, CircleShape)
-                    .clickable { onToggle(reaction) }
+                    .then(if (interactive) Modifier.clickable { onToggle(reaction) } else Modifier)
                     .padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
