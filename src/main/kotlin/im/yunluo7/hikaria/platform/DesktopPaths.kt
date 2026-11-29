@@ -16,6 +16,7 @@ class DesktopPaths(
     val mediaCacheDir: File get() = File(cacheDir, "media_cache")
     val wallpapersDir: File get() = File(dataDir, "wallpapers")
     val stickersDir: File get() = File(dataDir, "local_stickers")
+    val stickerStateFile: File get() = File(dataDir, "local_sticker_state.json")
 
     fun ensureDirectories() {
         configDir.mkdirs()
@@ -23,7 +24,10 @@ class DesktopPaths(
         cacheDir.mkdirs()
         mediaCacheDir.mkdirs()
         wallpapersDir.mkdirs()
-        stickersDir.mkdirs()
+        // 兼容用户将 stickersDir 软链接到 Icalingua 等外部目录，已存在时不覆盖或重建
+        if (!stickersDir.exists()) {
+            stickersDir.mkdirs()
+        }
     }
 
     companion object {

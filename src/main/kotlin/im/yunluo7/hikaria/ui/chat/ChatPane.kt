@@ -1426,6 +1426,12 @@ fun WindowScope.ChatPane(
             )
         }
 
+        LaunchedEffect(pendingSaveStickerTarget != null) {
+            if (pendingSaveStickerTarget != null) {
+                store.refreshLocalStickers()
+            }
+        }
+
         pendingSaveStickerTarget?.let { (url, fileNameHint, cachedFile) ->
             DesktopSaveToStickerPackDialog(
                 packs = store.localStickerIndex.packs,
