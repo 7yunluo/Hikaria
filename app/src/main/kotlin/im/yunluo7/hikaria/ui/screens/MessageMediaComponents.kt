@@ -1,0 +1,3212 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.screens
+
+import android.graphics.drawable.Animatable
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Scale
+import im.yunluo7.hikaria.HikariaApplication
+import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.model.ForwardCardInfo
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageButton
+import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.model.RichCardInfo
+import im.yunluo7.hikaria.model.SendStatus
+import im.yunluo7.hikaria.model.SenderBadge
+import im.yunluo7.hikaria.protocol.DecodedMediaMeta
+import im.yunluo7.hikaria.protocol.FormattedSegment
+import im.yunluo7.hikaria.protocol.ImageVisualKind
+import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
+import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import im.yunluo7.hikaria.protocol.QqFaceCatalog
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
+import im.yunluo7.hikaria.protocol.ReplyDisplayInfo
+import im.yunluo7.hikaria.protocol.ReplyMediaKind
+import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
+import im.yunluo7.hikaria.protocol.StandaloneFaceContent
+import im.yunluo7.hikaria.protocol.VoiceMetadataCache
+import im.yunluo7.hikaria.ui.components.LocalChatWallpaperStyle
+import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
+import im.yunluo7.hikaria.ui.components.TELEGRAM_BUBBLE_TAIL_WIDTH_DP
+import im.yunluo7.hikaria.ui.components.TelegramBubbleShape
+import im.yunluo7.hikaria.ui.components.telegramPhotoShape
+import im.yunluo7.hikaria.ui.components.telegramSenderNameColor
+import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.QqSuperEmojiLottie
+import im.yunluo7.hikaria.ui.media.TelegramMediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.VideoPosterManager
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.File
+import top.yukonga.miuix.kmp.icon.extended.Image
+import top.yukonga.miuix.kmp.icon.extended.Info
+import top.yukonga.miuix.kmp.icon.extended.Messages
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.net.URI
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+
+internal data class InlineTimestampLayoutSpec(
+    val width: Int,
+    val height: Int,
+    val timeY: Int,
+    val isInline: Boolean,
+)
+
+internal fun computeInlineTimestampLayout(
+    textWidth: Int,
+    textHeight: Int,
+    lineCount: Int,
+    lastLineWidth: Int,
+    lastLineTop: Int,
+    lastLineBottom: Int,
+    timeWidth: Int,
+    timeHeight: Int,
+    maxWidth: Int,
+    inlineGapPx: Int,
+    wrapGapPx: Int,
+    baselineOffsetPx: Int,
+): InlineTimestampLayoutSpec {
+    if (lineCount <= 0) {
+        val width = maxOf(textWidth, timeWidth).coerceAtMost(maxWidth)
+        val timeY = textHeight + wrapGapPx
+        return InlineTimestampLayoutSpec(
+            width = width,
+            height = timeY + timeHeight,
+            timeY = timeY,
+            isInline = false,
+        )
+    }
+    val clampedLastLineW = lastLineWidth.coerceIn(0, textWidth)
+    val inlineNeededWidth = clampedLastLineW + inlineGapPx + timeWidth
+    return if (inlineNeededWidth <= maxWidth) {
+        val width = maxOf(textWidth, inlineNeededWidth).coerceAtMost(maxWidth)
+        val rawTimeY = (lastLineBottom - timeHeight + baselineOffsetPx).coerceAtLeast(lastLineTop)
+        InlineTimestampLayoutSpec(
+            width = width,
+            height = maxOf(textHeight, rawTimeY + timeHeight),
+            timeY = rawTimeY,
+            isInline = true,
+        )
+    } else {
+        val width = maxOf(textWidth, timeWidth).coerceAtMost(maxWidth)
+        val timeY = textHeight + wrapGapPx
+        InlineTimestampLayoutSpec(
+            width = width,
+            height = timeY + timeHeight,
+            timeY = timeY,
+            isInline = false,
+        )
+    }
+}
+
+@Composable
+private fun BubbleContentWithInlineTimestamp(
+    hasAboveContent: Boolean,
+    aboveContent: @Composable () -> Unit = {},
+    textContent: @Composable (onTextLayout: (TextLayoutResult) -> Unit) -> Unit,
+    timestampContent: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val layoutRef = remember { arrayOfNulls<TextLayoutResult>(1) }
+    val density = LocalDensity.current
+    val inlineGapPx = with(density) { 8.dp.roundToPx() }
+    val wrapGapPx = with(density) { 2.dp.roundToPx() }
+    val baselineOffsetPx = with(density) { 1.dp.roundToPx() }
+
+    Layout(
+        content = {
+            if (hasAboveContent) {
+                Column {
+                    aboveContent()
+                }
+            }
+            textContent { layoutRef[0] = it }
+            timestampContent()
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val abovePlaceable = if (hasAboveContent) measurables[0].measure(looseConstraints) else null
+        val textIndex = if (hasAboveContent) 1 else 0
+        val timeIndex = textIndex + 1
+
+        val textPlaceable = measurables[textIndex].measure(looseConstraints)
+        val timePlaceable = measurables[timeIndex].measure(looseConstraints)
+
+        val textLayout = layoutRef[0]
+        val lineCount = textLayout?.lineCount ?: 1
+        val lastLine = (lineCount - 1).coerceAtLeast(0)
+        val lastLineWidth = if (textLayout != null && lineCount > 0) {
+            ceil(textLayout.getLineRight(lastLine) - textLayout.getLineLeft(lastLine)).toInt()
+        } else {
+            textPlaceable.width
+        }
+        val lastLineTop = if (textLayout != null && lineCount > 0) {
+            textLayout.getLineTop(lastLine).roundToInt()
+        } else {
+            0
+        }
+        val lastLineBottom = if (textLayout != null && lineCount > 0) {
+            ceil(textLayout.getLineBottom(lastLine)).toInt()
+        } else {
+            textPlaceable.height
+        }
+
+        val spec = computeInlineTimestampLayout(
+            textWidth = textPlaceable.width,
+            textHeight = textPlaceable.height,
+            lineCount = lineCount,
+            lastLineWidth = lastLineWidth,
+            lastLineTop = lastLineTop,
+            lastLineBottom = lastLineBottom,
+            timeWidth = timePlaceable.width,
+            timeHeight = timePlaceable.height,
+            maxWidth = constraints.maxWidth,
+            inlineGapPx = inlineGapPx,
+            wrapGapPx = wrapGapPx,
+            baselineOffsetPx = baselineOffsetPx,
+        )
+
+        val aboveW = abovePlaceable?.width ?: 0
+        val aboveH = abovePlaceable?.height ?: 0
+        val finalWidth = maxOf(aboveW, spec.width, constraints.minWidth).coerceAtMost(constraints.maxWidth)
+        val finalHeight = (aboveH + spec.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+        val timeX = (finalWidth - timePlaceable.width).coerceAtLeast(0)
+
+        layout(finalWidth, finalHeight) {
+            abovePlaceable?.placeRelative(0, 0)
+            textPlaceable.placeRelative(0, aboveH)
+            timePlaceable.placeRelative(timeX, aboveH + spec.timeY)
+        }
+    }
+}
+
+internal enum class MessageVisualMode {
+    FRAMELESS_STICKER,
+    FRAMELESS_PHOTO,
+    FRAMELESS_VIDEO,
+    MEDIA_WITH_CAPTION,
+    STANDARD_BUBBLE,
+}
+
+@Immutable
+internal data class BubbleSenderHeader(
+    val name: String,
+    val senderId: Long,
+    val badge: SenderBadge? = null,
+    val isMarkdown: Boolean = false,
+)
+
+private val HighlightStickerShape = RoundedCornerShape(14.dp)
+private val ReplyCardShape = RoundedCornerShape(12.dp)
+private val BubbleReplyShape = RoundedCornerShape(8.dp)
+private val ReplyThumbShape = RoundedCornerShape(6.dp)
+private val AttachmentCardShape = RoundedCornerShape(12.dp)
+private val StickerClipShape = RoundedCornerShape(6.dp)
+private val InlinePhotoClipShape = RoundedCornerShape(10.dp)
+private val CardThumbShape = RoundedCornerShape(10.dp)
+private val CardIconShape = RoundedCornerShape(4.dp)
+private val BotButtonShape = RoundedCornerShape(10.dp)
+private val FailedRetryShape = RoundedCornerShape(6.dp)
+
+private fun Modifier.dashedOutlineBorder(
+    width: Dp,
+    color: Color,
+    shape: Shape,
+    dashLength: Dp = 6.dp,
+    gapLength: Dp = 4.dp,
+): Modifier = this.drawWithCache {
+    val strokePx = width.toPx()
+    val dashPx = dashLength.toPx()
+    val gapPx = gapLength.toPx()
+    val insetSize = Size(
+        width = (size.width - strokePx).coerceAtLeast(0f),
+        height = (size.height - strokePx).coerceAtLeast(0f),
+    )
+    val outline = shape.createOutline(insetSize, layoutDirection, this)
+    val stroke = Stroke(
+        width = strokePx,
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashPx, gapPx), 0f),
+    )
+    onDrawWithContent {
+        drawContent()
+        translate(left = strokePx / 2f, top = strokePx / 2f) {
+            drawOutline(
+                outline = outline,
+                color = color,
+                style = stroke,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun MessageVisualContent(
+    message: Message,
+    forwardCard: ForwardCardInfo?,
+    richCard: RichCardInfo? = null,
+    displayBody: String,
+    resolvedReplyTo: ReplyPreview? = message.replyTo,
+    isHighlighted: Boolean,
+    isRecalled: Boolean = false,
+    isSearchActive: Boolean,
+    multiSelectMode: Boolean,
+    isVoicePreparing: Boolean,
+    isVoicePlaying: Boolean,
+    isVoicePaused: Boolean = false,
+    voiceProgress: Float = 0f,
+    voicePositionMs: Long = 0L,
+    isVoicePlayed: Boolean = true,
+    cacheRevision: Int,
+    fileDownloadProgressFor: (String) -> Float? = { null },
+    videoStageProgress: Pair<String, Float>? = null,
+    onResolveFileUrl: (MessageFile, (String) -> Unit) -> Unit = { _, _ -> },
+    isFileCached: (MessageFile) -> Boolean,
+    onToggleSelect: () -> Unit,
+    onLocateInContext: () -> Unit,
+    onToggleVoice: (MessageFile) -> Unit,
+    onSeekVoice: (MessageFile, Float) -> Unit = { _, _ -> },
+    onPrefetchVoice: (MessageFile) -> Unit = {},
+    onPreviewImage: (MessageFile, Boolean) -> Unit,
+    onOpenFile: (MessageFile) -> Unit,
+    onOpenForward: (ForwardCardInfo) -> Unit,
+    onOpenCardUrl: (String) -> Unit = {},
+    onViewCardSource: () -> Unit = {},
+    onButtonClick: (MessageButton) -> Unit = {},
+    onMarkdownLinkClick: (String) -> Unit = {},
+    onAutoRenewImage: () -> Unit,
+    onAutoRenewReplyImage: () -> Unit = {},
+    onJumpToReply: (String) -> Unit,
+    onRetryPending: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    previewMode: Boolean = false,
+    grouping: MessageBubbleGrouping = MessageBubbleGrouping(),
+    senderHeader: BubbleSenderHeader? = null,
+) {
+    val chatColors = LocalChatColors.current
+    val bubbleShape = remember(message.isSelf, grouping) {
+        TelegramBubbleShape(
+            isSelf = message.isSelf,
+            isTopNear = grouping.isTopNear,
+            isBottomNear = grouping.isBottomNear,
+        )
+    }
+    val tailInsetStart = if (message.isSelf) 0.dp else TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp
+    val tailInsetEnd = if (message.isSelf) TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
+    val bubbleBg = if (message.isSelf) chatColors.myBubble else chatColors.otherBubble
+    val effectiveBubbleBg = if (isRecalled) {
+        bubbleBg.copy(alpha = if (chatColors.isDark) 0.78f else 0.86f)
+    } else {
+        bubbleBg
+    }
+    val bubbleFg = if (message.isSelf) chatColors.onMyBubble else chatColors.onOtherBubble
+    val recallBorderColor = chatColors.mentionAccent.copy(alpha = if (chatColors.isDark) 0.78f else 0.72f)
+    val subtleHairlineColor = if (!chatColors.isDark && !isHighlighted && !isRecalled) {
+        Color.Black.copy(alpha = 0.06f)
+    } else {
+        null
+    }
+
+    val detectedStickerFlags = remember(message.id) { mutableStateMapOf<Int, Boolean>() }
+    val detectedAnimatedFlags = remember(message.id) { mutableStateMapOf<Int, Boolean>() }
+    val detectedRatios = remember(message.id) { mutableStateMapOf<Int, Float>() }
+
+    val standaloneFace = remember(displayBody, message.files.size, forwardCard) {
+        if (message.files.isEmpty() && forwardCard == null) {
+            MessageFormatter.parseStandaloneFaceContent(displayBody)
+        } else {
+            null
+        }
+    }
+
+    val rememberedFileKeys = remember(message.roomId, message.id, message.files) {
+        message.files.map { MediaCacheKey.forMessageFile(message.roomId, message.id, it) }
+    }
+
+    fun cachedMetaFor(index: Int, file: MessageFile): DecodedMediaMeta? =
+        MediaVisualMetaCache.get(
+            cacheKey = rememberedFileKeys.getOrNull(index) ?: MediaCacheKey.forMessageFile(message.roomId, message.id, file),
+            url = file.url,
+        )
+
+    fun isEffectiveSticker(index: Int, file: MessageFile): Boolean =
+        detectedStickerFlags[index]
+            ?: if (MessageVisualClassifier.isDeclaredSticker(file)) {
+                true
+            } else {
+                cachedMetaFor(index, file)?.isSticker ?: false
+            }
+
+    fun effectiveRatio(index: Int, file: MessageFile): Float? =
+        detectedRatios[index]
+            ?: if ((file.width ?: 0) > 0 && (file.height ?: 0) > 0) {
+                file.width!!.toFloat() / file.height!!.toFloat()
+            } else {
+                cachedMetaFor(index, file)?.let { m ->
+                    if (m.width > 0 && m.height > 0) m.width.toFloat() / m.height.toFloat() else null
+                }
+            }
+
+    fun effectiveAnimated(index: Int, file: MessageFile): Boolean =
+        detectedAnimatedFlags[index]
+            ?: cachedMetaFor(index, file)?.isAnimated
+            ?: false
+
+    val allImages = message.files.isNotEmpty() && message.files.all { it.isImage }
+    val allVideos = message.files.isNotEmpty() && message.files.all { it.isVideo }
+    val isRedundantVideoCaption = remember(displayBody, message.files) {
+        OutgoingMediaPolicy.isRedundantVideoFileNameContent(displayBody, message.files)
+    }
+    val allEffectiveStickers = allImages && message.files.indices.all { idx ->
+        isEffectiveSticker(idx, message.files[idx])
+    }
+
+    val hasSpecialBubbleContent = forwardCard != null || richCard != null || message.buttonRows.isNotEmpty() || message.isMarkdown
+    val mode = when {
+        (displayBody.isBlank() && !hasSpecialBubbleContent && allEffectiveStickers) ||
+            (standaloneFace != null && !hasSpecialBubbleContent) ->
+            MessageVisualMode.FRAMELESS_STICKER
+        displayBody.isBlank() && !hasSpecialBubbleContent && allImages ->
+            MessageVisualMode.FRAMELESS_PHOTO
+        allVideos && !hasSpecialBubbleContent && (displayBody.isBlank() || isRedundantVideoCaption) ->
+            MessageVisualMode.FRAMELESS_VIDEO
+        displayBody.isNotBlank() && !hasSpecialBubbleContent && (allImages || allVideos) ->
+            MessageVisualMode.MEDIA_WITH_CAPTION
+        else -> MessageVisualMode.STANDARD_BUBBLE
+    }
+
+    val onPassiveClick: () -> Unit = {
+        if (!previewMode) {
+            when {
+                multiSelectMode -> onToggleSelect()
+                isSearchActive -> onLocateInContext()
+            }
+        }
+    }
+    val onLongPressAction: () -> Unit = {
+        if (!previewMode && !multiSelectMode) onLongClick()
+    }
+
+    fun onMediaDecoded(index: Int, file: MessageFile, width: Int, height: Int, animated: Boolean) {
+        val cacheKey = MediaCacheKey.forMessageFile(message.roomId, message.id, file)
+        val existingMeta = MediaVisualMetaCache.get(cacheKey, file.url)
+        if (width > 0 && height > 0) {
+            val newRatio = width.toFloat() / height.toFloat()
+            val oldRatio = effectiveRatio(index, file)
+            if (oldRatio == null || kotlin.math.abs(newRatio - oldRatio) > 0.01f) {
+                detectedRatios[index] = newRatio
+            }
+        }
+        if (animated != effectiveAnimated(index, file)) {
+            detectedAnimatedFlags[index] = animated
+        }
+        val kind = MessageVisualClassifier.classifyMessageFile(file, width, height, animated)
+        val isSticker = kind == ImageVisualKind.STICKER
+        if (isSticker != isEffectiveSticker(index, file)) {
+            detectedStickerFlags[index] = isSticker
+        }
+        if (width > 0 && height > 0 &&
+            (existingMeta == null ||
+                existingMeta.width != width ||
+                existingMeta.height != height ||
+                existingMeta.isAnimated != animated ||
+                existingMeta.isSticker != isSticker)
+        ) {
+            MediaVisualMetaCache.put(
+                cacheKey = cacheKey,
+                url = file.url,
+                meta = DecodedMediaMeta(
+                    width = width,
+                    height = height,
+                    isAnimated = animated,
+                    isSticker = isSticker,
+                ),
+            )
+        }
+    }
+
+    when (mode) {
+        MessageVisualMode.FRAMELESS_STICKER -> {
+            NonInlineSection {
+                Column(
+                    modifier = modifier.padding(start = tailInsetStart, end = tailInsetEnd),
+                    horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
+                ) {
+                    senderHeader?.let { header ->
+                        FramelessSenderHeader(
+                            header = header,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                    resolvedReplyTo?.let { reply ->
+                        StandaloneReplyCard(
+                            roomId = message.roomId,
+                            reply = reply,
+                            isSelf = message.isSelf,
+                            cacheRevision = cacheRevision,
+                            onAutoRenewReplyImage = { if (!previewMode) onAutoRenewReplyImage() },
+                            onClick = { if (!previewMode) onJumpToReply(reply.messageId) },
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                when {
+                                    isHighlighted && !previewMode -> Modifier
+                                        .clip(HighlightStickerShape)
+                                        .border(2.dp, MiuixTheme.colorScheme.primary, HighlightStickerShape)
+                                        .padding(2.dp)
+                                    isRecalled -> Modifier
+                                        .dashedOutlineBorder(1.5.dp, recallBorderColor, HighlightStickerShape)
+                                        .padding(4.dp)
+                                    else -> Modifier
+                                },
+                            ),
+                    ) {
+                        val context = LocalContext.current
+                        val density = LocalDensity.current
+                        when (standaloneFace) {
+                            is StandaloneFaceContent.SuperEmoji -> {
+                                var replayToken by remember(message.id, standaloneFace.faceId, standaloneFace.resultId) {
+                                    mutableIntStateOf(0)
+                                }
+                                val resultLabel = remember(standaloneFace.faceId, standaloneFace.resultId) {
+                                    QqFaceCatalog.formatSuperEmojiResultLabel(
+                                        standaloneFace.faceId,
+                                        standaloneFace.resultId,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(132.dp)
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (!previewMode && !multiSelectMode && !isSearchActive) {
+                                                    replayToken += 1
+                                                } else {
+                                                    onPassiveClick()
+                                                }
+                                            },
+                                            onLongClick = onLongPressAction,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    QqSuperEmojiLottie(
+                                        faceId = standaloneFace.faceId,
+                                        resultId = standaloneFace.resultId,
+                                        label = standaloneFace.label,
+                                        replayToken = replayToken,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    if (resultLabel != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = 2.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.56f))
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = resultLabel,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            is StandaloneFaceContent.Faces -> {
+                                val size = if (standaloneFace.faces.size == 1) 88.dp else 48.dp
+                                val sizePx = with(density) { size.roundToPx().coerceAtLeast(1) }
+                                Row(
+                                    modifier = Modifier.combinedClickable(
+                                        onClick = onPassiveClick,
+                                        onLongClick = onLongPressAction,
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    standaloneFace.faces.forEach { face ->
+                                        val uri = QqFaceCatalog.assetUri(face.id)
+                                        val faceReq = remember(context, uri, sizePx) {
+                                            uri?.let {
+                                                ImageRequest.Builder(context)
+                                                    .data(it)
+                                                    .size(sizePx, sizePx)
+                                                    .crossfade(false)
+                                                    .build()
+                                            }
+                                        }
+                                        if (faceReq != null) {
+                                            AsyncImage(
+                                                model = faceReq,
+                                                contentDescription = face.label,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier.size(size),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            null -> {
+                                val maxStickerDim = if (message.files.size == 1) 148f else 112f
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    message.files.forEachIndexed { idx, file ->
+                                        ChatStickerItem(
+                                            roomId = message.roomId,
+                                            messageId = message.id,
+                                            cacheRevision = cacheRevision,
+                                            file = file,
+                                            ratio = effectiveRatio(idx, file),
+                                            maxDimDp = maxStickerDim,
+                                            onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
+                                            onClick = {
+                                                if (previewMode) return@ChatStickerItem
+                                                when {
+                                                    multiSelectMode -> onToggleSelect()
+                                                    isSearchActive -> onLocateInContext()
+                                                    else -> onPreviewImage(file, true)
+                                                }
+                                            },
+                                            onErrorRetry = { if (!previewMode) onAutoRenewImage() },
+                                            onLongClick = onLongPressAction,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    TelegramTimestampPill(
+                        message = message,
+                        containerAlpha = 0.40f,
+                        onRetryPending = { if (!previewMode) onRetryPending() },
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .padding(top = 3.dp),
+                    )
+                }
+            }
+        }
+
+        MessageVisualMode.FRAMELESS_PHOTO -> {
+            NonInlineSection {
+                Column(
+                    modifier = modifier.padding(start = tailInsetStart, end = tailInsetEnd),
+                    horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
+                ) {
+                    senderHeader?.let { header ->
+                        FramelessSenderHeader(
+                            header = header,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                    resolvedReplyTo?.let { reply ->
+                        StandaloneReplyCard(
+                            roomId = message.roomId,
+                            reply = reply,
+                            isSelf = message.isSelf,
+                            cacheRevision = cacheRevision,
+                            onAutoRenewReplyImage = { if (!previewMode) onAutoRenewReplyImage() },
+                            onClick = { if (!previewMode) onJumpToReply(reply.messageId) },
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+
+                    val mediaShape = remember(message.isSelf, grouping) {
+                        telegramPhotoShape(
+                            isSelf = message.isSelf,
+                            isTopNear = grouping.isTopNear,
+                            isBottomNear = grouping.isBottomNear,
+                        )
+                    }
+                    val showHighlight = isHighlighted && !previewMode
+
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                if (!showHighlight && isRecalled) {
+                                    Modifier.dashedOutlineBorder(1.5.dp, recallBorderColor, mediaShape)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clip(mediaShape)
+                            .then(
+                                when {
+                                    showHighlight -> Modifier.border(2.dp, MiuixTheme.colorScheme.primary, mediaShape)
+                                    !isRecalled -> Modifier.border(
+                                        0.5.dp,
+                                        MiuixTheme.colorScheme.outline.copy(alpha = 0.16f),
+                                        mediaShape,
+                                    )
+                                    else -> Modifier
+                                },
+                            ),
+                    ) {
+                        if (message.files.size == 1) {
+                            val file = message.files[0]
+                            val ratio = effectiveRatio(0, file)
+                            val displaySize = remember(ratio) { MessageVisualClassifier.computePhotoDisplaySize(ratio) }
+                            ChatPhotoItem(
+                                roomId = message.roomId,
+                                messageId = message.id,
+                                cacheRevision = cacheRevision,
+                                file = file,
+                                targetWidthDp = displaySize.widthDp,
+                                targetHeightDp = displaySize.heightDp,
+                                isLongImage = displaySize.isLongImage,
+                                isAnimated = effectiveAnimated(0, file),
+                                onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
+                                onClick = {
+                                    if (previewMode) return@ChatPhotoItem
+                                    when {
+                                        multiSelectMode -> onToggleSelect()
+                                        isSearchActive -> onLocateInContext()
+                                        else -> onPreviewImage(file, isEffectiveSticker(0, file))
+                                    }
+                                },
+                                onErrorRetry = { if (!previewMode) onAutoRenewImage() },
+                                onLongClick = onLongPressAction,
+                                modifier = Modifier.size(displaySize.widthDp.dp, displaySize.heightDp.dp),
+                            )
+                        } else {
+                            TelegramPhotoAlbumGrid(
+                                roomId = message.roomId,
+                                messageId = message.id,
+                                files = message.files,
+                                cacheRevision = cacheRevision,
+                                animatedFlags = detectedAnimatedFlags,
+                                onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
+                                onClickFile = { idx, f ->
+                                    if (previewMode) return@TelegramPhotoAlbumGrid
+                                    when {
+                                        multiSelectMode -> onToggleSelect()
+                                        isSearchActive -> onLocateInContext()
+                                        else -> onPreviewImage(f, isEffectiveSticker(idx, f))
+                                    }
+                                },
+                                onErrorRetry = { if (!previewMode) onAutoRenewImage() },
+                                onLongClick = onLongPressAction,
+                            )
+                        }
+
+                        TelegramTimestampPill(
+                            message = message,
+                            containerAlpha = 0.50f,
+                            onRetryPending = { if (!previewMode) onRetryPending() },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 6.dp, bottom = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        MessageVisualMode.FRAMELESS_VIDEO -> {
+            NonInlineSection {
+                Column(
+                    modifier = modifier.padding(start = tailInsetStart, end = tailInsetEnd),
+                    horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
+                ) {
+                    senderHeader?.let { header ->
+                        FramelessSenderHeader(
+                            header = header,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                    resolvedReplyTo?.let { reply ->
+                        StandaloneReplyCard(
+                            roomId = message.roomId,
+                            reply = reply,
+                            isSelf = message.isSelf,
+                            cacheRevision = cacheRevision,
+                            onAutoRenewReplyImage = { if (!previewMode) onAutoRenewReplyImage() },
+                            onClick = { if (!previewMode) onJumpToReply(reply.messageId) },
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+
+                    val mediaShape = remember(message.isSelf, grouping) {
+                        telegramPhotoShape(
+                            isSelf = message.isSelf,
+                            isTopNear = grouping.isTopNear,
+                            isBottomNear = grouping.isBottomNear,
+                        )
+                    }
+                    val showHighlight = isHighlighted && !previewMode
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
+                    ) {
+                        message.files.forEachIndexed { idx, file ->
+                            val ratio = effectiveRatio(idx, file)
+                            val fileKey = remember(message.roomId, message.id, file.fid, file.order, file.url) {
+                                MediaCacheKey.forMessageFile(message.roomId, message.id, file)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .then(
+                                        if (!showHighlight && isRecalled) {
+                                            Modifier.dashedOutlineBorder(1.5.dp, recallBorderColor, mediaShape)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clip(mediaShape)
+                                    .then(
+                                        when {
+                                            showHighlight -> Modifier.border(2.dp, MiuixTheme.colorScheme.primary, mediaShape)
+                                            !isRecalled -> Modifier.border(
+                                                0.5.dp,
+                                                MiuixTheme.colorScheme.outline.copy(alpha = 0.16f),
+                                                mediaShape,
+                                            )
+                                            else -> Modifier
+                                        },
+                                    ),
+                            ) {
+                                ChatVideoItem(
+                                    roomId = message.roomId,
+                                    messageId = message.id,
+                                    cacheRevision = cacheRevision,
+                                    file = file,
+                                    initialRatio = ratio,
+                                    downloadProgress = fileDownloadProgressFor(fileKey),
+                                    stageProgress = if (idx == 0) videoStageProgress else null,
+                                    onResolveFileUrl = onResolveFileUrl,
+                                    onDecodedMeta = { w, h, durMs ->
+                                        onMediaDecoded(idx, file, w, h, false)
+                                        if (durMs > 0L && w > 0 && h > 0) {
+                                            MediaVisualMetaCache.put(
+                                                cacheKey = fileKey,
+                                                url = file.url,
+                                                meta = DecodedMediaMeta(w, h, isAnimated = false, isSticker = false, durationMs = durMs),
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        if (previewMode) return@ChatVideoItem
+                                        when {
+                                            multiSelectMode -> onToggleSelect()
+                                            isSearchActive -> onLocateInContext()
+                                            else -> onOpenFile(file)
+                                        }
+                                    },
+                                    onLongClick = onLongPressAction,
+                                )
+                                if (idx == message.files.lastIndex) {
+                                    TelegramTimestampPill(
+                                        message = message,
+                                        containerAlpha = 0.50f,
+                                        onRetryPending = { if (!previewMode) onRetryPending() },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(end = 6.dp, bottom = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        MessageVisualMode.MEDIA_WITH_CAPTION -> {
+            NonInlineSection {
+                val showHighlight = isHighlighted && !previewMode
+                Box(
+                    modifier = modifier
+                        .then(
+                            if (isRecalled && !showHighlight) {
+                                Modifier.dashedOutlineBorder(1.5.dp, recallBorderColor, bubbleShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clip(bubbleShape)
+                        .background(effectiveBubbleBg)
+                        .then(
+                            when {
+                                showHighlight -> Modifier.border(1.5.dp, MiuixTheme.colorScheme.primary, bubbleShape)
+                                subtleHairlineColor != null -> Modifier.border(0.6.dp, subtleHairlineColor, bubbleShape)
+                                else -> Modifier
+                            },
+                        )
+                        .combinedClickable(
+                            onClick = onPassiveClick,
+                            onLongClick = onLongPressAction,
+                        ),
+                ) {
+                Layout(
+                    modifier = Modifier.padding(start = tailInsetStart, end = tailInsetEnd),
+                    content = {
+                        Column {
+                            senderHeader?.let { header ->
+                                InlineBubbleSenderHeader(
+                                    header = header,
+                                    isDarkBubble = chatColors.isDark,
+                                    modifier = Modifier.padding(start = 11.dp, end = 11.dp, top = 7.dp, bottom = 5.dp),
+                                )
+                            }
+                            resolvedReplyTo?.let { reply ->
+                                Box(modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp)) {
+                                    BubbleReplyBlock(
+                                        roomId = message.roomId,
+                                        reply = reply,
+                                        bubbleFg = bubbleFg,
+                                        cacheRevision = cacheRevision,
+                                        onAutoRenewReplyImage = { if (!previewMode) onAutoRenewReplyImage() },
+                                        onClick = { if (!previewMode) onJumpToReply(reply.messageId) },
+                                    )
+                                }
+                            }
+
+                            val hasSticker = message.files.indices.any { idx -> isEffectiveSticker(idx, message.files[idx]) }
+                            if (hasSticker) {
+                                Column(
+                                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    message.files.forEachIndexed { idx, file ->
+                                        val isSticker = isEffectiveSticker(idx, file)
+                                        val ratio = effectiveRatio(idx, file)
+                                        if (isSticker) {
+                                            ChatStickerItem(
+                                                roomId = message.roomId,
+                                                messageId = message.id,
+                                                cacheRevision = cacheRevision,
+                                                file = file,
+                                                ratio = ratio,
+                                                maxDimDp = 136f,
+                                                onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
+                                                onClick = {
+                                                    if (previewMode) return@ChatStickerItem
+                                                    when {
+                                                        multiSelectMode -> onToggleSelect()
+                                                        isSearchActive -> onLocateInContext()
+                                                        else -> onPreviewImage(file, true)
+                                                    }
+                                                },
+                                                onErrorRetry = { if (!previewMode) onAutoRenewImage() },
+                                                onLongClick = onLongPressAction,
+                                            )
+                                        } else {
+                                            val displaySize = remember(ratio) {
+                                                MessageVisualClassifier.computePhotoDisplaySize(ratio, maxWidthDp = 240f, maxHeightDp = 260f)
+                                            }
+                                            ChatPhotoItem(
+                                                roomId = message.roomId,
+                                                messageId = message.id,
+                                                cacheRevision = cacheRevision,
+                                                file = file,
+                                                targetWidthDp = displaySize.widthDp,
+                                                targetHeightDp = displaySize.heightDp,
+                                                isLongImage = displaySize.isLongImage,
+                                                isAnimated = detectedAnimatedFlags[idx] == true,
+                                                onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
+                                                onClick = {
+                                                    if (previewMode) return@ChatPhotoItem
+                                                    when {
+                                                        multiSelectMode -> onToggleSelect()
+                                                        isSearchActive -> onLocateInContext()
+                                                        else -> onPreviewImage(file, false)
+                                                    }
+                                                },
+                                                onErrorRetry = { if (!previewMode) onAutoRenewImage() },
+                                                onLongClick = onLongPressAction,
+                                                modifier = Modifier
+                                                    .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+                                                    .clip(InlinePhotoClipShape),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (message.files.size == 1 && message.files[0].isVideo) {
+                                val file = message.files[0]
+                                val ratio = effectiveRatio(0, file)
+                                val fileKey = remember(message.roomId, message.id, file.fid, file.order, file.url) {
+                                    MediaCacheKey.forMessageFile(message.roomId, message.id, file)
+                                }
+                                ChatVideoItem(
+                                    roomId = message.roomId,
+                                    messageId = message.id,
+                                    cacheRevision = cacheRevision,
+                                    file = file,
+                                    initialRatio = ratio,
+                                    downloadProgress = fileDownloadProgressFor(fileKey),
+                                    stageProgress = videoStageProgress,
+                                    onResolveFileUrl = onResolveFileUrl,
+                                    onDecodedMeta = { w, h, durMs ->
+                                        onMediaDecoded(0, file, w, h, false)
+                                        if (durMs > 0L && w > 0 && h > 0) {
+                                            MediaVisualMetaCache.put(
+                                                cacheKey = fileKey,
+                                                url = file.url,
+                                                meta = DecodedMediaMeta(w, h, isAnimated = false, isSticker = false, durationMs = durMs),
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        if (previewMode) return@ChatVideoItem
+                                        when {
+                                            multiSelectMode -> onToggleSelect()
+                                            isSearchActive -> onLocateInContext()
+                                            else -> onOpenFile(file)
+                                        }
+                                    },
+                                    onLongClick = onLongPressAction,
+                                )
+                            } else if (message.files.size == 1) {
+                                val file = message.files[0]
+                                val ratio = effectiveRatio(0, file)
+                                val displaySize = remember(ratio) { MessageVisualClassifier.computePhotoDisplaySize(ratio) }
+                                ChatPhotoItem(
+                                    roomId = message.roomId,
+                                    messageId = message.id,
+                                    cacheRevision = cacheRevision,
+                                    file = file,
+                                    targetWidthDp = displaySize.widthDp,
+                                    targetHeightDp = displaySize.heightDp,
+                                    isLongImage = displaySize.isLongImage,
+                                    isAnimated = detectedAnimatedFlags[0] == true,
+                                    onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
+                                    onClick = {
+                                        if (previewMode) return@ChatPhotoItem
+                                        when {
+                                            multiSelectMode -> onToggleSelect()
+                                            isSearchActive -> onLocateInContext()
+                                            else -> onPreviewImage(file, false)
+                                        }
+                                    },
+                                    onErrorRetry = { if (!previewMode) onAutoRenewImage() },
+                                    onLongClick = onLongPressAction,
+                                    modifier = Modifier.size(displaySize.widthDp.dp, displaySize.heightDp.dp),
+                                )
+                            } else if (allVideos) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    message.files.forEachIndexed { idx, file ->
+                                        val ratio = effectiveRatio(idx, file)
+                                        val fileKey = remember(message.roomId, message.id, file.fid, file.order, file.url) {
+                                            MediaCacheKey.forMessageFile(message.roomId, message.id, file)
+                                        }
+                                        ChatVideoItem(
+                                            roomId = message.roomId,
+                                            messageId = message.id,
+                                            cacheRevision = cacheRevision,
+                                            file = file,
+                                            initialRatio = ratio,
+                                            downloadProgress = fileDownloadProgressFor(fileKey),
+                                            stageProgress = if (idx == 0) videoStageProgress else null,
+                                            onResolveFileUrl = onResolveFileUrl,
+                                            onDecodedMeta = { w, h, durMs ->
+                                                onMediaDecoded(idx, file, w, h, false)
+                                                if (durMs > 0L && w > 0 && h > 0) {
+                                                    MediaVisualMetaCache.put(
+                                                        cacheKey = fileKey,
+                                                        url = file.url,
+                                                        meta = DecodedMediaMeta(w, h, isAnimated = false, isSticker = false, durationMs = durMs),
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                if (previewMode) return@ChatVideoItem
+                                                when {
+                                                    multiSelectMode -> onToggleSelect()
+                                                    isSearchActive -> onLocateInContext()
+                                                    else -> onOpenFile(file)
+                                                }
+                                            },
+                                            onLongClick = onLongPressAction,
+                                        )
+                                    }
+                                }
+                            } else {
+                                TelegramPhotoAlbumGrid(
+                                    roomId = message.roomId,
+                                    messageId = message.id,
+                                    files = message.files,
+                                    cacheRevision = cacheRevision,
+                                    animatedFlags = detectedAnimatedFlags,
+                                    onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
+                                    onClickFile = { idx, f ->
+                                        if (previewMode) return@TelegramPhotoAlbumGrid
+                                        when {
+                                            multiSelectMode -> onToggleSelect()
+                                            isSearchActive -> onLocateInContext()
+                                            else -> onPreviewImage(f, isEffectiveSticker(idx, f))
+                                        }
+                                    },
+                                    onErrorRetry = { if (!previewMode) onAutoRenewImage() },
+                                    onLongClick = onLongPressAction,
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        ) {
+                            BubbleContentWithInlineTimestamp(
+                                hasAboveContent = false,
+                                textContent = { onTextLayout ->
+                                    RichMessageText(
+                                        displayBody = displayBody,
+                                        textColor = bubbleFg,
+                                        onTextLayout = onTextLayout,
+                                    )
+                                },
+                                timestampContent = {
+                                    BubbleTimestampRow(
+                                        message = message,
+                                        bubbleFg = bubbleFg,
+                                        onRetryPending = { if (!previewMode) onRetryPending() },
+                                    )
+                                },
+                            )
+                        }
+                    },
+                ) { measurables, constraints ->
+                    val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+                    val mediaPlaceable = measurables[0].measure(looseConstraints)
+                    val captionMinWidth = mediaPlaceable.width.coerceIn(0, constraints.maxWidth)
+                    val captionPlaceable = measurables[1].measure(
+                        constraints.copy(minWidth = captionMinWidth, minHeight = 0),
+                    )
+                    val totalWidth = maxOf(mediaPlaceable.width, captionPlaceable.width, constraints.minWidth)
+                        .coerceAtMost(constraints.maxWidth)
+                    val totalHeight = (mediaPlaceable.height + captionPlaceable.height)
+                        .coerceIn(constraints.minHeight, constraints.maxHeight)
+                    layout(totalWidth, totalHeight) {
+                        mediaPlaceable.placeRelative(0, 0)
+                        captionPlaceable.placeRelative(0, mediaPlaceable.height)
+                    }
+                }
+                }
+            }
+        }
+
+        MessageVisualMode.STANDARD_BUBBLE -> {
+            NonInlineSection {
+                val showHighlight = isHighlighted && !previewMode
+                val showTextBody = displayBody.isNotBlank() &&
+                    (richCard == null || !MessageFormatter.isRedundantCardContent(displayBody, richCard, message.code))
+                val indexedVisibleFiles = remember(message.files, richCard) {
+                    val visible = MessageFormatter.filterRedundantCardFiles(message.files, richCard)
+                    if (visible.size == message.files.size) {
+                        message.files.mapIndexed { idx, file -> idx to file }
+                    } else {
+                        val visibleSet = visible.toSet()
+                        message.files.mapIndexedNotNull { idx, file ->
+                            if (file in visibleSet) idx to file else null
+                        }
+                    }
+                }
+                val hasVisibleButtons = message.buttonRows.isNotEmpty() && !message.deleted
+                val useInlineTimestamp = showTextBody && !message.isMarkdown && !hasVisibleButtons
+                val isPureVoiceMessage = !showTextBody &&
+                    indexedVisibleFiles.size == 1 &&
+                    indexedVisibleFiles[0].second.isAudio &&
+                    forwardCard == null &&
+                    richCard == null &&
+                    !hasVisibleButtons &&
+                    !isRecalled
+                val hasAboveContent = senderHeader != null ||
+                    resolvedReplyTo != null ||
+                    indexedVisibleFiles.isNotEmpty() ||
+                    forwardCard != null ||
+                    richCard != null
+
+                val aboveContentBlock: @Composable () -> Unit = {
+                    senderHeader?.let { header ->
+                        InlineBubbleSenderHeader(
+                            header = header,
+                            isDarkBubble = chatColors.isDark,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                    resolvedReplyTo?.let { reply ->
+                        Box(modifier = Modifier.padding(bottom = 6.dp)) {
+                            BubbleReplyBlock(
+                                roomId = message.roomId,
+                                reply = reply,
+                                bubbleFg = bubbleFg,
+                                cacheRevision = cacheRevision,
+                                onAutoRenewReplyImage = { if (!previewMode) onAutoRenewReplyImage() },
+                                onClick = { if (!previewMode) onJumpToReply(reply.messageId) },
+                            )
+                        }
+                    }
+
+                    indexedVisibleFiles.forEachIndexed { visiblePos, (idx, file) ->
+                        val bottomGap = if (showTextBody || richCard != null || visiblePos < indexedVisibleFiles.lastIndex) 6.dp else 0.dp
+                        when {
+                            file.isImage -> {
+                                val isSticker = isEffectiveSticker(idx, file)
+                                val ratio = effectiveRatio(idx, file)
+                                if (isSticker) {
+                                    ChatStickerItem(
+                                        roomId = message.roomId,
+                                        messageId = message.id,
+                                        cacheRevision = cacheRevision,
+                                        file = file,
+                                        ratio = ratio,
+                                        maxDimDp = 136f,
+                                        onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
+                                        onClick = {
+                                            if (previewMode) return@ChatStickerItem
+                                            when {
+                                                multiSelectMode -> onToggleSelect()
+                                                isSearchActive -> onLocateInContext()
+                                                else -> onPreviewImage(file, true)
+                                            }
+                                        },
+                                        onErrorRetry = { if (!previewMode) onAutoRenewImage() },
+                                        onLongClick = onLongPressAction,
+                                        modifier = Modifier.padding(bottom = bottomGap),
+                                    )
+                                } else {
+                                    val displaySize = remember(ratio) {
+                                        MessageVisualClassifier.computePhotoDisplaySize(ratio, maxWidthDp = 232f, maxHeightDp = 280f)
+                                    }
+                                    ChatPhotoItem(
+                                        roomId = message.roomId,
+                                        messageId = message.id,
+                                        cacheRevision = cacheRevision,
+                                        file = file,
+                                        targetWidthDp = displaySize.widthDp,
+                                        targetHeightDp = displaySize.heightDp,
+                                        isLongImage = displaySize.isLongImage,
+                                        isAnimated = detectedAnimatedFlags[idx] == true,
+                                        onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
+                                        onClick = {
+                                            if (previewMode) return@ChatPhotoItem
+                                            when {
+                                                multiSelectMode -> onToggleSelect()
+                                                isSearchActive -> onLocateInContext()
+                                                else -> onPreviewImage(file, false)
+                                            }
+                                        },
+                                        onErrorRetry = { if (!previewMode) onAutoRenewImage() },
+                                        onLongClick = onLongPressAction,
+                                        modifier = Modifier
+                                            .padding(bottom = bottomGap)
+                                            .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+                                            .clip(AttachmentCardShape),
+                                    )
+                                }
+                            }
+
+                            file.isAudio -> {
+                                val fileKey = remember(message.roomId, message.id, file.fid, file.order, file.url) {
+                                    MediaCacheKey.forMessageFile(message.roomId, message.id, file)
+                                }
+                                val dlProgress = fileDownloadProgressFor(fileKey)
+                                val metaRev = VoiceMetadataCache.revision
+                                val cachedVoiceMeta = remember(fileKey, file.url, metaRev) {
+                                    VoiceMetadataCache.get(fileKey, file.url)
+                                }
+                                LaunchedEffect(fileKey, file.url, previewMode) {
+                                    if (!previewMode) {
+                                        onPrefetchVoice(file)
+                                    }
+                                }
+                                TelegramVoiceMessageContent(
+                                    message = message,
+                                    file = file,
+                                    waveform = cachedVoiceMeta?.waveform ?: file.waveform,
+                                    durationMs = cachedVoiceMeta?.durationMs ?: 0L,
+                                    isPreparing = isVoicePreparing,
+                                    isPlaying = isVoicePlaying,
+                                    isPaused = isVoicePaused,
+                                    progress = voiceProgress,
+                                    currentPositionMs = voicePositionMs,
+                                    isPlayed = isVoicePlayed,
+                                    bubbleBg = effectiveBubbleBg,
+                                    fgColor = bubbleFg,
+                                    accentColor = MiuixTheme.colorScheme.primary,
+                                    downloadProgress = dlProgress,
+                                    showInlineTimestamp = isPureVoiceMessage,
+                                    inlineTimestampContent = if (isPureVoiceMessage) {
+                                        {
+                                            BubbleTimestampRow(
+                                                message = message,
+                                                bubbleFg = bubbleFg,
+                                                onRetryPending = { if (!previewMode) onRetryPending() },
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onTogglePlay = {
+                                        if (!previewMode) {
+                                            if (multiSelectMode) onToggleSelect() else onToggleVoice(file)
+                                        }
+                                    },
+                                    onSeek = { frac ->
+                                        if (!previewMode) {
+                                            if (multiSelectMode) onToggleSelect() else onSeekVoice(file, frac)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .padding(bottom = bottomGap, top = 2.dp),
+                                )
+                            }
+
+                            file.isVideo -> {
+                                val ratio = effectiveRatio(idx, file)
+                                val fileKey = remember(message.roomId, message.id, file.fid, file.order, file.url) {
+                                    MediaCacheKey.forMessageFile(message.roomId, message.id, file)
+                                }
+                                Box(modifier = Modifier.padding(bottom = bottomGap)) {
+                                    ChatVideoItem(
+                                        roomId = message.roomId,
+                                        messageId = message.id,
+                                        cacheRevision = cacheRevision,
+                                        file = file,
+                                        initialRatio = ratio,
+                                        maxWidthDp = 240f,
+                                        maxHeightDp = 280f,
+                                        downloadProgress = fileDownloadProgressFor(fileKey),
+                                        stageProgress = if (idx == 0) videoStageProgress else null,
+                                        onResolveFileUrl = onResolveFileUrl,
+                                        onDecodedMeta = { w, h, durMs ->
+                                            onMediaDecoded(idx, file, w, h, false)
+                                            if (durMs > 0L && w > 0 && h > 0) {
+                                                MediaVisualMetaCache.put(
+                                                    cacheKey = fileKey,
+                                                    url = file.url,
+                                                    meta = DecodedMediaMeta(w, h, isAnimated = false, isSticker = false, durationMs = durMs),
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            if (!previewMode) {
+                                                if (multiSelectMode) onToggleSelect() else onOpenFile(file)
+                                            }
+                                        },
+                                        onLongClick = onLongPressAction,
+                                        modifier = Modifier.clip(AttachmentCardShape),
+                                    )
+                                }
+                            }
+
+                            else -> {
+                                val fileKey = remember(message.roomId, message.id, file.fid, file.order, file.url) {
+                                    MediaCacheKey.forMessageFile(message.roomId, message.id, file)
+                                }
+                                val dlProgress = fileDownloadProgressFor(fileKey)
+                                val cached = remember(fileKey, cacheRevision) { isFileCached(file) }
+                                val subText = when {
+                                    dlProgress != null -> "下载中 ${(dlProgress * 100).toInt()}%"
+                                    cached -> listOfNotNull(file.size?.let(::formatMediaBytes), "已缓存").joinToString(" · ")
+                                    else -> listOfNotNull(file.size?.let(::formatMediaBytes), "点击下载").joinToString(" · ")
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = if (message.content.isNotBlank()) 6.dp else 0.dp)
+                                        .clip(AttachmentCardShape)
+                                        .background(bubbleFg.copy(alpha = 0.08f))
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (!previewMode) {
+                                                    if (multiSelectMode) onToggleSelect() else onOpenFile(file)
+                                                }
+                                            },
+                                            onLongClick = onLongPressAction,
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = MiuixIcons.File,
+                                        contentDescription = null,
+                                        tint = MiuixTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = file.name ?: "未知文件",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = bubbleFg,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = subText,
+                                            fontSize = 11.sp,
+                                            color = bubbleFg.copy(alpha = 0.68f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (forwardCard != null) {
+                        val previewLines = remember(forwardCard.previewLines) {
+                            forwardCard.previewLines.map { MessageFormatter.toPlainPreviewText(it) }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp)
+                                .clip(AttachmentCardShape)
+                                .background(bubbleFg.copy(alpha = 0.08f))
+                                .combinedClickable(
+                                    onClick = {
+                                        if (!previewMode) {
+                                            if (multiSelectMode) onToggleSelect() else onOpenForward(forwardCard)
+                                        }
+                                    },
+                                    onLongClick = onLongPressAction,
+                                )
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = forwardCard.title,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = bubbleFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (previewLines.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                previewLines.forEach { plainLine ->
+                                    Text(
+                                        text = plainLine,
+                                        fontSize = 12.sp,
+                                        color = bubbleFg.copy(alpha = 0.76f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.5.dp)
+                                    .background(bubbleFg.copy(alpha = 0.16f)),
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = forwardCard.footer,
+                                fontSize = 11.sp,
+                                color = MiuixTheme.colorScheme.primary,
+                            )
+                        }
+                    } else if (richCard != null) {
+                        RichCardBlock(
+                            card = richCard,
+                            bubbleFg = bubbleFg,
+                            onClick = {
+                                if (!previewMode) {
+                                    when {
+                                        multiSelectMode -> onToggleSelect()
+                                        !richCard.jumpUrl.isNullOrBlank() -> onOpenCardUrl(richCard.jumpUrl)
+                                        else -> onViewCardSource()
+                                    }
+                                }
+                            },
+                            onLongClick = onLongPressAction,
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = modifier
+                        .then(
+                            if (isRecalled && !showHighlight) {
+                                Modifier.dashedOutlineBorder(1.5.dp, recallBorderColor, bubbleShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clip(bubbleShape)
+                        .background(effectiveBubbleBg)
+                        .then(
+                            when {
+                                showHighlight -> Modifier.border(1.5.dp, MiuixTheme.colorScheme.primary, bubbleShape)
+                                subtleHairlineColor != null -> Modifier.border(0.6.dp, subtleHairlineColor, bubbleShape)
+                                else -> Modifier
+                            },
+                        )
+                        .combinedClickable(
+                            onClick = onPassiveClick,
+                            onLongClick = onLongPressAction,
+                        )
+                        .padding(
+                            start = if (message.isSelf) 11.dp else 17.dp,
+                            end = if (message.isSelf) 17.dp else 11.dp,
+                            top = 7.dp,
+                            bottom = 7.dp,
+                        ),
+                ) {
+                    if (useInlineTimestamp) {
+                        BubbleContentWithInlineTimestamp(
+                            hasAboveContent = hasAboveContent,
+                            aboveContent = aboveContentBlock,
+                            textContent = { onTextLayout ->
+                                RichMessageText(
+                                    displayBody = displayBody,
+                                    textColor = bubbleFg,
+                                    onTextLayout = onTextLayout,
+                                )
+                            },
+                            timestampContent = {
+                                BubbleTimestampRow(
+                                    message = message,
+                                    bubbleFg = bubbleFg,
+                                    onRetryPending = { if (!previewMode) onRetryPending() },
+                                )
+                            },
+                        )
+                    } else {
+                        if (hasAboveContent) {
+                            aboveContentBlock()
+                        }
+
+                        if (showTextBody) {
+                            if (message.isMarkdown) {
+                                MarkdownMessageContent(
+                                    content = displayBody,
+                                    textColor = bubbleFg,
+                                    previewMode = previewMode,
+                                    onLinkClick = { url ->
+                                        if (!previewMode) {
+                                            if (multiSelectMode) onToggleSelect() else onMarkdownLinkClick(url)
+                                        }
+                                    },
+                                    onImageClick = { url, alt ->
+                                        if (!previewMode) {
+                                            when {
+                                                multiSelectMode -> onToggleSelect()
+                                                isSearchActive -> onLocateInContext()
+                                                else -> onPreviewImage(
+                                                    MessageFile(
+                                                        type = "image/png",
+                                                        url = url,
+                                                        name = alt.ifBlank { null },
+                                                    ),
+                                                    false,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onLongClick = onLongPressAction,
+                                )
+                            } else {
+                                RichMessageText(
+                                    displayBody = displayBody,
+                                    textColor = bubbleFg,
+                                )
+                            }
+                        }
+
+                        if (hasVisibleButtons) {
+                            MessageButtonsBlock(
+                                messageId = message.id,
+                                rows = message.buttonRows,
+                                bubbleFg = bubbleFg,
+                                previewMode = previewMode,
+                                onButtonClick = { btn ->
+                                    if (!previewMode) {
+                                        if (multiSelectMode) onToggleSelect() else onButtonClick(btn)
+                                    }
+                                },
+                            )
+                        }
+
+                        if (!isPureVoiceMessage) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            BubbleTimestampRow(
+                                message = message,
+                                bubbleFg = bubbleFg,
+                                onRetryPending = { if (!previewMode) onRetryPending() },
+                                modifier = Modifier.align(Alignment.End),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StandaloneReplyCard(
+    roomId: Long,
+    reply: ReplyPreview,
+    isSelf: Boolean,
+    cacheRevision: Int,
+    onAutoRenewReplyImage: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val chatColors = LocalChatColors.current
+    val cardBg = if (isSelf) chatColors.myBubble.copy(alpha = 0.88f) else chatColors.otherBubble.copy(alpha = 0.88f)
+    val fg = if (isSelf) chatColors.onMyBubble else chatColors.onOtherBubble
+    val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+    Row(
+        modifier = modifier
+            .widthIn(min = 120.dp, max = 260.dp)
+            .clip(ReplyCardShape)
+            .background(cardBg)
+            .clickable(enabled = reply.messageId.isNotBlank(), onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(chatColors.replyBar),
+        )
+        if (displayInfo.hasThumbnail) {
+            Spacer(modifier = Modifier.width(8.dp))
+            ReplyThumbnailBox(
+                roomId = roomId,
+                replyMessageId = reply.messageId,
+                displayInfo = displayInfo,
+                cacheRevision = cacheRevision,
+                tintColor = fg,
+                containerColor = fg.copy(alpha = 0.12f),
+                onAutoRenewReplyImage = onAutoRenewReplyImage,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = displayInfo.username,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MiuixTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = displayInfo.text,
+                fontSize = 12.sp,
+                color = fg.copy(alpha = 0.82f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BubbleReplyBlock(
+    roomId: Long,
+    reply: ReplyPreview,
+    bubbleFg: Color,
+    cacheRevision: Int,
+    onAutoRenewReplyImage: () -> Unit,
+    onClick: () -> Unit,
+) {
+    val chatColors = LocalChatColors.current
+    val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+    Row(
+        modifier = Modifier
+            .clip(BubbleReplyShape)
+            .background(bubbleFg.copy(alpha = 0.08f))
+            .clickable(enabled = reply.messageId.isNotBlank(), onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(chatColors.replyBar),
+        )
+        if (displayInfo.hasThumbnail) {
+            Spacer(modifier = Modifier.width(8.dp))
+            ReplyThumbnailBox(
+                roomId = roomId,
+                replyMessageId = reply.messageId,
+                displayInfo = displayInfo,
+                cacheRevision = cacheRevision,
+                tintColor = bubbleFg,
+                containerColor = bubbleFg.copy(alpha = 0.12f),
+                onAutoRenewReplyImage = onAutoRenewReplyImage,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = displayInfo.username,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MiuixTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = displayInfo.text,
+                fontSize = 12.sp,
+                color = bubbleFg.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ReplyThumbnailBox(
+    roomId: Long,
+    replyMessageId: String,
+    displayInfo: ReplyDisplayInfo,
+    cacheRevision: Int,
+    tintColor: Color,
+    containerColor: Color,
+    onAutoRenewReplyImage: () -> Unit = {},
+    size: Dp = 36.dp,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val sizePx = with(density) { size.roundToPx().coerceAtLeast(1) }
+    val primaryColor = MiuixTheme.colorScheme.primary
+
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(ReplyThumbShape)
+            .background(containerColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (displayInfo.mediaKind) {
+            ReplyMediaKind.IMAGE,
+            ReplyMediaKind.STICKER,
+            -> {
+                val file = displayInfo.thumbnailFile
+                if (file != null) {
+                    val cacheKey = remember(roomId, replyMessageId, file.fid, file.order, file.url) {
+                        MediaCacheKey.forMessageFile(roomId, replyMessageId, file)
+                    }
+                    var loadFailed by remember(cacheKey, file.url, cacheRevision) { mutableStateOf(false) }
+                    var isLoading by remember(cacheKey, file.url, cacheRevision) { mutableStateOf(false) }
+                    val isLocalUri = file.url.startsWith("content://") || file.url.startsWith("file://")
+                    val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+                    if (!loadFailed && file.url.isNotBlank()) {
+                        val requestData: Any = remember(cacheKey, roomId, replyMessageId, file, isLocalUri, loadOriginalByDefault) {
+                            if (isLocalUri) {
+                                file.url
+                            } else {
+                                CachedMediaImage(
+                                    cacheKey = cacheKey,
+                                    roomId = roomId,
+                                    messageId = replyMessageId,
+                                    category = MediaCacheKey.categoryForFile(file),
+                                    url = file.url,
+                                    fileName = file.name,
+                                    mimeType = file.type,
+                                    preferThumbnail = !loadOriginalByDefault,
+                                )
+                            }
+                        }
+                        val imageRequest = remember(context, requestData, sizePx) {
+                            ImageRequest.Builder(context)
+                                .data(requestData)
+                                .size(sizePx, sizePx)
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = imageRequest,
+                            contentDescription = displayInfo.text,
+                            contentScale = if (displayInfo.isStickerThumbnail) ContentScale.Fit else ContentScale.Crop,
+                            onLoading = { isLoading = true },
+                            onSuccess = { isLoading = false },
+                            onError = {
+                                isLoading = false
+                                loadFailed = true
+                                onAutoRenewReplyImage()
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (isLoading) {
+                            TelegramMediaLoadingSpinner(
+                                size = 18.dp,
+                                strokeWidth = 2.dp,
+                                showBackdrop = false,
+                                ringColor = tintColor,
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = MiuixIcons.Image,
+                            contentDescription = null,
+                            tint = tintColor.copy(alpha = 0.72f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = MiuixIcons.Image,
+                        contentDescription = null,
+                        tint = tintColor.copy(alpha = 0.72f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            ReplyMediaKind.FACE -> {
+                val thumbUrl = displayInfo.thumbnailUrl
+                var loadFailed by remember(thumbUrl, cacheRevision) { mutableStateOf(false) }
+                var isLoading by remember(thumbUrl, cacheRevision) { mutableStateOf(false) }
+                if (!loadFailed && !thumbUrl.isNullOrBlank()) {
+                    val imageRequest = remember(context, thumbUrl, sizePx) {
+                        ImageRequest.Builder(context)
+                            .data(thumbUrl)
+                            .size(sizePx, sizePx)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = imageRequest,
+                        contentDescription = displayInfo.text,
+                        contentScale = ContentScale.Fit,
+                        onLoading = { isLoading = true },
+                        onSuccess = { isLoading = false },
+                        onError = {
+                            isLoading = false
+                            loadFailed = true
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(3.dp),
+                    )
+                    if (isLoading) {
+                        TelegramMediaLoadingSpinner(
+                            size = 18.dp,
+                            strokeWidth = 2.dp,
+                            showBackdrop = false,
+                            ringColor = tintColor,
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = MiuixIcons.Image,
+                        contentDescription = null,
+                        tint = tintColor.copy(alpha = 0.72f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            ReplyMediaKind.CARD -> {
+                val thumbUrl = displayInfo.thumbnailUrl
+                var loadFailed by remember(thumbUrl, cacheRevision) { mutableStateOf(false) }
+                var isLoading by remember(thumbUrl, cacheRevision) { mutableStateOf(false) }
+                if (!loadFailed && !thumbUrl.isNullOrBlank()) {
+                    val imageRequest = remember(context, thumbUrl, sizePx) {
+                        ImageRequest.Builder(context)
+                            .data(thumbUrl)
+                            .size(sizePx, sizePx)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = imageRequest,
+                        contentDescription = displayInfo.text,
+                        contentScale = ContentScale.Crop,
+                        onLoading = { isLoading = true },
+                        onSuccess = { isLoading = false },
+                        onError = {
+                            isLoading = false
+                            loadFailed = true
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (isLoading) {
+                        TelegramMediaLoadingSpinner(
+                            size = 18.dp,
+                            strokeWidth = 2.dp,
+                            showBackdrop = false,
+                            ringColor = tintColor,
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = MiuixIcons.Info,
+                        contentDescription = null,
+                        tint = primaryColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            ReplyMediaKind.VIDEO -> {
+                val videoFile = displayInfo.thumbnailFile
+                val mediaCache = remember(context) {
+                    (context.applicationContext as? HikariaApplication)?.mediaCacheManager
+                }
+                var posterFile by remember(roomId, replyMessageId, videoFile?.fid, videoFile?.url, cacheRevision) {
+                    mutableStateOf(
+                        if (videoFile != null) {
+                            VideoPosterManager.getCachedPosterIfPresent(roomId, replyMessageId, videoFile, mediaCache)?.posterFile
+                        } else {
+                            null
+                        },
+                    )
+                }
+                LaunchedEffect(roomId, replyMessageId, videoFile?.fid, videoFile?.url, cacheRevision) {
+                    if (videoFile != null && posterFile == null) {
+                        posterFile = VideoPosterManager.ensurePoster(
+                            context = context,
+                            roomId = roomId,
+                            messageId = replyMessageId,
+                            file = videoFile,
+                            mediaCache = mediaCache,
+                        )?.posterFile
+                    }
+                }
+                val activePoster = posterFile
+                if (activePoster != null && activePoster.exists()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(activePoster)
+                            .size(sizePx, sizePx)
+                            .crossfade(false)
+                            .build(),
+                        contentDescription = displayInfo.text,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(modifier = Modifier.size(10.dp)) {
+                            val path = Path().apply {
+                                moveTo(this@Canvas.size.width * 0.28f, this@Canvas.size.height * 0.16f)
+                                lineTo(this@Canvas.size.width * 0.84f, this@Canvas.size.height * 0.5f)
+                                lineTo(this@Canvas.size.width * 0.28f, this@Canvas.size.height * 0.84f)
+                                close()
+                            }
+                            drawPath(path = path, color = Color.White)
+                        }
+                    }
+                } else {
+                    val playTint = tintColor.copy(alpha = 0.88f)
+                    Canvas(modifier = Modifier.size(18.dp)) {
+                        val left = this.size.width * 0.28f
+                        val right = this.size.width * 0.82f
+                        val top = this.size.height * 0.18f
+                        val bottom = this.size.height * 0.82f
+                        val path = Path().apply {
+                            moveTo(left, top)
+                            lineTo(right, this@Canvas.size.height * 0.5f)
+                            lineTo(left, bottom)
+                            close()
+                        }
+                        drawPath(path = path, color = playTint)
+                    }
+                }
+            }
+
+            ReplyMediaKind.AUDIO -> {
+                Canvas(modifier = Modifier.size(18.dp)) {
+                    val barWidth = this.size.width * 0.14f
+                    val gap = (this.size.width - barWidth * 4f) / 3f
+                    val heights = floatArrayOf(0.38f, 0.78f, 0.56f, 0.88f)
+                    val radius = CornerRadius(barWidth * 0.5f, barWidth * 0.5f)
+                    for (i in heights.indices) {
+                        val h = this.size.height * heights[i]
+                        val x = i * (barWidth + gap)
+                        val y = (this.size.height - h) * 0.5f
+                        drawRoundRect(
+                            color = primaryColor,
+                            topLeft = Offset(x, y),
+                            size = Size(barWidth, h),
+                            cornerRadius = radius,
+                        )
+                    }
+                }
+            }
+
+            ReplyMediaKind.FILE -> {
+                Icon(
+                    imageVector = MiuixIcons.File,
+                    contentDescription = null,
+                    tint = primaryColor,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            ReplyMediaKind.FORWARD -> {
+                Icon(
+                    imageVector = MiuixIcons.Messages,
+                    contentDescription = null,
+                    tint = primaryColor,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            ReplyMediaKind.NONE -> Unit
+        }
+    }
+}
+
+@Composable
+private fun TelegramTimestampPill(
+    message: Message,
+    containerAlpha: Float,
+    onRetryPending: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = containerAlpha))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (message.isSelf && message.sendStatus == SendStatus.SENDING) {
+            Text(
+                text = "发送中…",
+                fontSize = 10.sp,
+                color = Color.White.copy(alpha = 0.90f),
+            )
+        } else if (message.isSelf && message.sendStatus == SendStatus.FAILED) {
+            Text(
+                text = "! 重试",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFFFCDD2),
+                modifier = Modifier.clickable(onClick = onRetryPending),
+            )
+        }
+        Text(
+            text = message.timestamp,
+            fontSize = 10.sp,
+            color = Color.White.copy(alpha = 0.94f),
+        )
+    }
+}
+
+@Composable
+private fun BubbleTimestampRow(
+    message: Message,
+    bubbleFg: Color,
+    onRetryPending: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (message.isSelf && message.sendStatus == SendStatus.SENDING) {
+            Text(
+                text = "发送中…",
+                fontSize = 10.sp,
+                color = bubbleFg.copy(alpha = 0.65f),
+            )
+        } else if (message.isSelf && message.sendStatus == SendStatus.FAILED) {
+            Box(
+                modifier = Modifier
+                    .clip(FailedRetryShape)
+                    .background(Color(0xFFE53935).copy(alpha = 0.18f))
+                    .clickable(onClick = onRetryPending)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = "! 点击重试",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFFFFCDD2),
+                )
+            }
+        }
+        Text(
+            text = message.timestamp,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            color = bubbleFg.copy(alpha = 0.52f),
+        )
+    }
+}
+
+@Composable
+private fun RichMessageText(
+    displayBody: String,
+    textColor: Color,
+    onTextLayout: (TextLayoutResult) -> Unit = {},
+) {
+    val primaryAccent = MiuixTheme.colorScheme.primary
+    val segments = remember(displayBody) { MessageFormatter.tokenizeRichText(displayBody) }
+    val richText = remember(segments, primaryAccent) {
+        buildAnnotatedString {
+            segments.forEach { seg ->
+                when (seg) {
+                    is FormattedSegment.Plain -> append(seg.text)
+                    is FormattedSegment.Mention -> withStyle(
+                        SpanStyle(color = primaryAccent, fontWeight = FontWeight.Medium),
+                    ) {
+                        append(seg.display)
+                    }
+                    is FormattedSegment.Face -> {
+                        if (QqFaceCatalog.assetUri(seg.id) != null) {
+                            appendInlineContent("face_${seg.id}", "[${seg.label}]")
+                        } else {
+                            append("[${seg.label}]")
+                        }
+                    }
+                    is FormattedSegment.Link -> withLink(
+                        LinkAnnotation.Url(
+                            url = seg.url,
+                            styles = TextLinkStyles(
+                                SpanStyle(
+                                    color = primaryAccent,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                            ),
+                        ),
+                    ) {
+                        append(seg.url)
+                    }
+                }
+            }
+        }
+    }
+    val context = LocalContext.current
+    val chatFontSizeSp = LocalChatFontSizeSp.current
+    val lineHeightSp = chatFontSizeSp * 1.4f
+    val faceSizeSp = lineHeightSp
+    val facePx = with(LocalDensity.current) { faceSizeSp.sp.roundToPx().coerceAtLeast(1) }
+    val inlineFaces = remember(segments, context, facePx) {
+        buildMap {
+            segments.filterIsInstance<FormattedSegment.Face>().forEach { face ->
+                val uri = QqFaceCatalog.assetUri(face.id) ?: return@forEach
+                val key = "face_${face.id}"
+                if (!containsKey(key)) {
+                    val req = ImageRequest.Builder(context)
+                        .data(uri)
+                        .size(facePx, facePx)
+                        .crossfade(false)
+                        .build()
+                    put(
+                        key,
+                        InlineTextContent(
+                            Placeholder(
+                                width = faceSizeSp.sp,
+                                height = faceSizeSp.sp,
+                                placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
+                            ),
+                        ) {
+                            AsyncImage(
+                                model = req,
+                                contentDescription = face.label,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+    BasicText(
+        text = richText,
+        style = TextStyle(
+            color = textColor,
+            fontSize = chatFontSizeSp.sp,
+            lineHeight = lineHeightSp.sp,
+        ),
+        inlineContent = inlineFaces,
+        onTextLayout = onTextLayout,
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatStickerItem(
+    roomId: Long,
+    messageId: String,
+    cacheRevision: Int,
+    file: MessageFile,
+    ratio: Float?,
+    maxDimDp: Float,
+    onDecoded: (width: Int, height: Int, isAnimated: Boolean) -> Unit,
+    onClick: () -> Unit,
+    onErrorRetry: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cacheKey = remember(roomId, messageId, file.fid, file.order, file.url) {
+        MediaCacheKey.forMessageFile(roomId, messageId, file)
+    }
+    var loadFailed by remember(cacheKey, file.url) { mutableStateOf(false) }
+    var hasDecoded by remember(cacheKey, file.url) { mutableStateOf(false) }
+    var isLoading by remember(cacheKey, file.url) { mutableStateOf(false) }
+    var manualRetryNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
+    LaunchedEffect(cacheRevision) {
+        if (loadFailed) {
+            loadFailed = false
+            manualRetryNonce += 1
+        }
+    }
+    val retryGen = maxOf(if (loadFailed) cacheRevision else 0, manualRetryNonce)
+    val displaySize = remember(ratio, maxDimDp) {
+        MessageVisualClassifier.computeStickerDisplaySize(ratio, maxDimDp = maxDimDp)
+    }
+    val context = LocalContext.current
+    val mediaCache = remember(context) {
+        (context.applicationContext as? HikariaApplication)?.mediaCacheManager
+    }
+    val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+    val useThumbnail = remember(file.url, file.type, file.name, file.isFace, loadOriginalByDefault) {
+        QqImageUrlPolicy.shouldUseThumbnail(
+            url = file.url,
+            category = MediaCacheKey.categoryForFile(file),
+            mimeType = file.type,
+            fileName = file.name,
+            loadOriginalByDefault = loadOriginalByDefault,
+        )
+    }
+    val downloadProgress by if (isLoading && !loadFailed && mediaCache != null) {
+        remember(mediaCache, cacheKey, useThumbnail, retryGen) {
+            val progressKey = if (useThumbnail && !mediaCache.hasCachedOriginal(cacheKey, file.url)) {
+                MediaCacheKey.thumbnailKeyFor(cacheKey)
+            } else {
+                cacheKey
+            }
+            mediaCache.observeDownloadProgress(progressKey)
+        }.collectAsState(initial = null)
+    } else {
+        remember { mutableStateOf<Float?>(null) }
+    }
+
+    Box(
+        modifier = modifier
+            .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+            .clip(StickerClipShape)
+            .background(
+                if (loadFailed || file.url.isBlank() || (isLoading && !hasDecoded)) {
+                    MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (loadFailed || file.url.isBlank()) 0.55f else 0.35f)
+                } else {
+                    Color.Transparent
+                },
+            )
+            .combinedClickable(
+                onClick = {
+                    if (loadFailed) {
+                        loadFailed = false
+                        isLoading = true
+                        manualRetryNonce += 1
+                        onErrorRetry()
+                    } else {
+                        onClick()
+                    }
+                },
+                onLongClick = onLongClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!loadFailed && file.url.isNotBlank()) {
+            val density = LocalDensity.current
+            val maxDimPx = with(density) { maxDimDp.dp.roundToPx().coerceAtLeast(1) }
+            val isLocalUri = file.url.startsWith("content://") || file.url.startsWith("file://")
+            val hasKnownMeta = remember(cacheKey, file.url, file.width, file.height) {
+                ((file.width ?: 0) > 0 && (file.height ?: 0) > 0) ||
+                    MediaVisualMetaCache.get(cacheKey, file.url) != null
+            }
+            val requestData: Any = remember(cacheKey, roomId, messageId, file.url, file.name, file.type, isLocalUri, useThumbnail) {
+                if (isLocalUri) {
+                    file.url
+                } else {
+                    CachedMediaImage(
+                        cacheKey = cacheKey,
+                        roomId = roomId,
+                        messageId = messageId,
+                        category = MediaCacheKey.categoryForFile(file),
+                        url = file.url,
+                        fileName = file.name,
+                        mimeType = file.type,
+                        preferThumbnail = useThumbnail,
+                    )
+                }
+            }
+            val imageRequest = remember(context, requestData, maxDimPx, isLocalUri, hasKnownMeta, retryGen) {
+                ImageRequest.Builder(context)
+                    .data(requestData)
+                    .size(maxDimPx, maxDimPx)
+                    .scale(Scale.FIT)
+                    .crossfade(!isLocalUri && !hasKnownMeta && !hasDecoded)
+                    .apply {
+                        if (retryGen > 0) {
+                            setParameter("retry", retryGen)
+                        }
+                    }
+                    .build()
+            }
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = file.name ?: "表情",
+                contentScale = ContentScale.Fit,
+                onLoading = { isLoading = true },
+                onSuccess = { state ->
+                    isLoading = false
+                    hasDecoded = true
+                    val d = state.result.drawable
+                    onDecoded(d.intrinsicWidth, d.intrinsicHeight, d is Animatable)
+                },
+                onError = {
+                    isLoading = false
+                    loadFailed = true
+                    onErrorRetry()
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (isLoading && !hasDecoded) {
+                TelegramMediaLoadingSpinner(
+                    progress = downloadProgress,
+                    size = 30.dp,
+                )
+            }
+        } else {
+            MediaErrorPlaceholder(
+                label = if (loadFailed) "刷新表情" else "表情",
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatPhotoItem(
+    roomId: Long,
+    messageId: String,
+    cacheRevision: Int,
+    file: MessageFile,
+    targetWidthDp: Float = 248f,
+    targetHeightDp: Float = 320f,
+    isLongImage: Boolean,
+    isAnimated: Boolean,
+    contentScale: ContentScale = ContentScale.Fit,
+    onDecoded: (width: Int, height: Int, isAnimated: Boolean) -> Unit,
+    onClick: () -> Unit,
+    onErrorRetry: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cacheKey = remember(roomId, messageId, file.fid, file.order, file.url) {
+        MediaCacheKey.forMessageFile(roomId, messageId, file)
+    }
+    var loadFailed by remember(cacheKey, file.url) { mutableStateOf(false) }
+    var hasDecoded by remember(cacheKey, file.url) { mutableStateOf(false) }
+    var isLoading by remember(cacheKey, file.url) { mutableStateOf(false) }
+    var manualRetryNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
+    LaunchedEffect(cacheRevision) {
+        if (loadFailed) {
+            loadFailed = false
+            manualRetryNonce += 1
+        }
+    }
+    val retryGen = maxOf(if (loadFailed) cacheRevision else 0, manualRetryNonce)
+    val context = LocalContext.current
+    val mediaCache = remember(context) {
+        (context.applicationContext as? HikariaApplication)?.mediaCacheManager
+    }
+    val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+    val useThumbnail = remember(file.url, file.type, file.name, file.isFace, loadOriginalByDefault) {
+        QqImageUrlPolicy.shouldUseThumbnail(
+            url = file.url,
+            category = MediaCacheKey.categoryForFile(file),
+            mimeType = file.type,
+            fileName = file.name,
+            loadOriginalByDefault = loadOriginalByDefault,
+        )
+    }
+    val downloadProgress by if (isLoading && !loadFailed && mediaCache != null) {
+        remember(mediaCache, cacheKey, useThumbnail, retryGen) {
+            val progressKey = if (useThumbnail && !mediaCache.hasCachedOriginal(cacheKey, file.url)) {
+                MediaCacheKey.thumbnailKeyFor(cacheKey)
+            } else {
+                cacheKey
+            }
+            mediaCache.observeDownloadProgress(progressKey)
+        }.collectAsState(initial = null)
+    } else {
+        remember { mutableStateOf<Float?>(null) }
+    }
+
+    Box(
+        modifier = modifier
+            .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f))
+            .combinedClickable(
+                onClick = {
+                    if (loadFailed) {
+                        loadFailed = false
+                        isLoading = true
+                        manualRetryNonce += 1
+                        onErrorRetry()
+                    } else {
+                        onClick()
+                    }
+                },
+                onLongClick = onLongClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!loadFailed && file.url.isNotBlank()) {
+            val density = LocalDensity.current
+            val decodeWidthDp = if (contentScale == ContentScale.Fit) maxOf(targetWidthDp, 260f) else targetWidthDp
+            val decodeHeightDp = if (contentScale == ContentScale.Fit) maxOf(targetHeightDp, 310f) else targetHeightDp
+            val widthPx = with(density) { decodeWidthDp.dp.roundToPx().coerceAtLeast(1) }
+            val heightPx = with(density) { decodeHeightDp.dp.roundToPx().coerceAtLeast(1) }
+            val isLocalUri = file.url.startsWith("content://") || file.url.startsWith("file://")
+            val hasKnownMeta = remember(cacheKey, file.url, file.width, file.height) {
+                ((file.width ?: 0) > 0 && (file.height ?: 0) > 0) ||
+                    MediaVisualMetaCache.get(cacheKey, file.url) != null
+            }
+            val requestData: Any = remember(cacheKey, roomId, messageId, file.url, file.name, file.type, isLocalUri, useThumbnail) {
+                if (isLocalUri) {
+                    file.url
+                } else {
+                    CachedMediaImage(
+                        cacheKey = cacheKey,
+                        roomId = roomId,
+                        messageId = messageId,
+                        category = MediaCacheKey.categoryForFile(file),
+                        url = file.url,
+                        fileName = file.name,
+                        mimeType = file.type,
+                        preferThumbnail = useThumbnail,
+                    )
+                }
+            }
+            val imageRequest = remember(context, requestData, widthPx, heightPx, isLocalUri, hasKnownMeta, contentScale, retryGen) {
+                ImageRequest.Builder(context)
+                    .data(requestData)
+                    .size(widthPx, heightPx)
+                    .scale(if (contentScale == ContentScale.Fit) Scale.FIT else Scale.FILL)
+                    .crossfade(!isLocalUri && !hasKnownMeta && !hasDecoded)
+                    .apply {
+                        if (retryGen > 0) {
+                            setParameter("retry", retryGen)
+                        }
+                    }
+                    .build()
+            }
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = file.name ?: "图片",
+                contentScale = contentScale,
+                onLoading = { isLoading = true },
+                onSuccess = { state ->
+                    isLoading = false
+                    hasDecoded = true
+                    val d = state.result.drawable
+                    onDecoded(d.intrinsicWidth, d.intrinsicHeight, d is Animatable)
+                },
+                onError = {
+                    isLoading = false
+                    loadFailed = true
+                    onErrorRetry()
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (isLoading && !hasDecoded) {
+                TelegramMediaLoadingSpinner(
+                    progress = downloadProgress,
+                    size = if (contentScale == ContentScale.Crop) 32.dp else 42.dp,
+                )
+            }
+            val badgeText = when {
+                isLongImage && contentScale != ContentScale.Fit -> "长图"
+                isAnimated || file.type.equals("image/gif", ignoreCase = true) -> "GIF"
+                else -> null
+            }
+            if (badgeText != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.50f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = badgeText,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                    )
+                }
+            }
+        } else {
+            MediaErrorPlaceholder(
+                label = if (loadFailed) "点击刷新图片" else (file.name ?: "图片"),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatVideoItem(
+    roomId: Long,
+    messageId: String,
+    cacheRevision: Int,
+    file: MessageFile,
+    initialRatio: Float?,
+    maxWidthDp: Float = 260f,
+    maxHeightDp: Float = 320f,
+    downloadProgress: Float? = null,
+    stageProgress: Pair<String, Float>? = null,
+    onResolveFileUrl: (MessageFile, (String) -> Unit) -> Unit = { _, _ -> },
+    onDecodedMeta: (width: Int, height: Int, durationMs: Long) -> Unit = { _, _, _ -> },
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val mediaCache = remember(context) {
+        (context.applicationContext as? HikariaApplication)?.mediaCacheManager
+    }
+    val cacheKey = remember(roomId, messageId, file.fid, file.order, file.url) {
+        MediaCacheKey.forMessageFile(roomId, messageId, file)
+    }
+    val initialCached = remember(cacheKey, cacheRevision) {
+        VideoPosterManager.getCachedPosterIfPresent(roomId, messageId, file, mediaCache)
+    }
+    var posterFile by remember(cacheKey, file.url, cacheRevision) {
+        mutableStateOf(initialCached?.posterFile)
+    }
+    var probedWidth by remember(cacheKey, file.url, cacheRevision) {
+        mutableIntStateOf(initialCached?.width ?: (file.width ?: 0))
+    }
+    var probedHeight by remember(cacheKey, file.url, cacheRevision) {
+        mutableIntStateOf(initialCached?.height ?: (file.height ?: 0))
+    }
+    var probedDurationMs by remember(cacheKey, file.url, cacheRevision) {
+        mutableStateOf(
+            initialCached?.durationMs?.takeIf { it > 0L }
+                ?: ((file.durationSec ?: 0) * 1000L).coerceAtLeast(0L),
+        )
+    }
+
+    LaunchedEffect(cacheKey, file.url, cacheRevision) {
+        if (posterFile == null || probedWidth <= 0 || probedHeight <= 0) {
+            val meta = VideoPosterManager.ensurePoster(
+                context = context,
+                roomId = roomId,
+                messageId = messageId,
+                file = file,
+                mediaCache = mediaCache,
+                resolveRemoteUrl = {
+                    if (file.url.isNotBlank()) {
+                        file.url
+                    } else {
+                        suspendCancellableCoroutine<String?> { cont ->
+                            onResolveFileUrl(file) { resolved ->
+                                if (cont.isActive) cont.resume(resolved.takeIf { it.isNotBlank() })
+                            }
+                        }
+                    }
+                },
+            )
+            if (meta != null) {
+                if (meta.posterFile != null) posterFile = meta.posterFile
+                if (meta.width > 0 && meta.height > 0) {
+                    probedWidth = meta.width
+                    probedHeight = meta.height
+                }
+                if (meta.durationMs > 0L) {
+                    probedDurationMs = meta.durationMs
+                }
+                if (meta.width > 0 && meta.height > 0) {
+                    onDecodedMeta(meta.width, meta.height, meta.durationMs)
+                }
+            }
+        }
+    }
+
+    val effectiveRatio = remember(initialRatio, probedWidth, probedHeight) {
+        when {
+            probedWidth > 0 && probedHeight > 0 -> probedWidth.toFloat() / probedHeight.toFloat()
+            initialRatio != null && initialRatio > 0f -> initialRatio
+            else -> null
+        }
+    }
+    val displaySize = remember(effectiveRatio, maxWidthDp, maxHeightDp) {
+        MessageVisualClassifier.computeVideoDisplaySize(
+            aspectRatio = effectiveRatio,
+            maxWidthDp = maxWidthDp,
+            maxHeightDp = maxHeightDp,
+        )
+    }
+
+    val activePoster = posterFile
+    val activeProgress = stageProgress?.second ?: downloadProgress
+    val badgeText = remember(stageProgress, downloadProgress, probedDurationMs, file.size) {
+        when {
+            stageProgress != null -> "${stageProgress.first} ${(stageProgress.second * 100).toInt().coerceIn(0, 100)}%"
+            downloadProgress != null -> "下载中 ${(downloadProgress * 100).toInt().coerceIn(0, 100)}%"
+            else -> buildList {
+                if (probedDurationMs > 0L) add(OutgoingMediaPolicy.formatDurationClock(probedDurationMs))
+                file.size?.takeIf { it > 0L }?.let { add(formatMediaBytes(it)) }
+            }.joinToString(" · ").ifBlank { "视频" }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF1B2230), Color(0xFF10141D)),
+                ),
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (activePoster != null && activePoster.exists()) {
+            val density = LocalDensity.current
+            val wPx = with(density) { displaySize.widthDp.dp.roundToPx().coerceAtLeast(1) }
+            val hPx = with(density) { displaySize.heightDp.dp.roundToPx().coerceAtLeast(1) }
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(activePoster)
+                    .size(wPx, hPx)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = file.name ?: "视频",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // Top-left Telegram duration / size / progress badge
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(7.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.56f))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = badgeText,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White,
+                maxLines = 1,
+            )
+        }
+
+        // Center play button or loading spinner
+        if (activeProgress != null) {
+            TelegramMediaLoadingSpinner(
+                progress = activeProgress,
+                size = 48.dp,
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.48f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.size(20.dp)) {
+                    val left = size.width * 0.28f
+                    val right = size.width * 0.84f
+                    val top = size.height * 0.16f
+                    val bottom = size.height * 0.84f
+                    val path = Path().apply {
+                        moveTo(left, top)
+                        lineTo(right, size.height * 0.50f)
+                        lineTo(left, bottom)
+                        close()
+                    }
+                    drawPath(path = path, color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelegramPhotoAlbumGrid(
+    roomId: Long,
+    messageId: String,
+    files: List<MessageFile>,
+    cacheRevision: Int,
+    animatedFlags: Map<Int, Boolean>,
+    onDecoded: (index: Int, file: MessageFile, width: Int, height: Int, isAnimated: Boolean) -> Unit,
+    onClickFile: (index: Int, file: MessageFile) -> Unit,
+    onErrorRetry: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.width(260.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (files.size == 2) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(160.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                files.forEachIndexed { idx, file ->
+                    ChatPhotoItem(
+                        roomId = roomId,
+                        messageId = messageId,
+                        cacheRevision = cacheRevision,
+                        file = file,
+                        targetWidthDp = 130f,
+                        targetHeightDp = 160f,
+                        isLongImage = false,
+                        isAnimated = animatedFlags[idx] == true,
+                        contentScale = ContentScale.Crop,
+                        onDecoded = { w, h, anim -> onDecoded(idx, file, w, h, anim) },
+                        onClick = { onClickFile(idx, file) },
+                        onErrorRetry = onErrorRetry,
+                        onLongClick = onLongClick,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                }
+            }
+        } else {
+            val hasFullTopRow = files.size % 2 == 1
+            var startIndex = 0
+            if (hasFullTopRow) {
+                val topFile = files[0]
+                ChatPhotoItem(
+                    roomId = roomId,
+                    messageId = messageId,
+                    cacheRevision = cacheRevision,
+                    file = topFile,
+                    targetWidthDp = 260f,
+                    targetHeightDp = 148f,
+                    isLongImage = false,
+                    isAnimated = animatedFlags[0] == true,
+                    contentScale = ContentScale.Crop,
+                    onDecoded = { w, h, anim -> onDecoded(0, topFile, w, h, anim) },
+                    onClick = { onClickFile(0, topFile) },
+                    onErrorRetry = onErrorRetry,
+                    onLongClick = onLongClick,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(148.dp),
+                )
+                startIndex = 1
+            }
+            var rowCursor = startIndex
+            while (rowCursor < files.size) {
+                val leftIdx = rowCursor
+                val rightIdx = rowCursor + 1
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(129.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val leftFile = files[leftIdx]
+                    ChatPhotoItem(
+                        roomId = roomId,
+                        messageId = messageId,
+                        cacheRevision = cacheRevision,
+                        file = leftFile,
+                        targetWidthDp = 130f,
+                        targetHeightDp = 129f,
+                        isLongImage = false,
+                        isAnimated = animatedFlags[leftIdx] == true,
+                        contentScale = ContentScale.Crop,
+                        onDecoded = { w, h, anim -> onDecoded(leftIdx, leftFile, w, h, anim) },
+                        onClick = { onClickFile(leftIdx, leftFile) },
+                        onErrorRetry = onErrorRetry,
+                        onLongClick = onLongClick,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                    if (rightIdx < files.size) {
+                        val rightFile = files[rightIdx]
+                        ChatPhotoItem(
+                            roomId = roomId,
+                            messageId = messageId,
+                            cacheRevision = cacheRevision,
+                            file = rightFile,
+                            targetWidthDp = 130f,
+                            targetHeightDp = 129f,
+                            isLongImage = false,
+                            isAnimated = animatedFlags[rightIdx] == true,
+                            contentScale = ContentScale.Crop,
+                            onDecoded = { w, h, anim -> onDecoded(rightIdx, rightFile, w, h, anim) },
+                            onClick = { onClickFile(rightIdx, rightFile) },
+                            onErrorRetry = onErrorRetry,
+                            onLongClick = onLongClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        )
+                    }
+                }
+                rowCursor += 2
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaErrorPlaceholder(label: String) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.padding(10.dp),
+    ) {
+        Icon(
+            imageVector = MiuixIcons.Image,
+            contentDescription = null,
+            tint = MiuixTheme.colorScheme.primary,
+            modifier = Modifier.size(28.dp),
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = MiuixTheme.colorScheme.onBackgroundVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun formatMediaBytes(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+    else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RichCardBlock(
+    card: RichCardInfo,
+    bubbleFg: Color,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val iconPx = with(density) { 16.dp.roundToPx().coerceAtLeast(1) }
+    val previewPx = with(density) { 60.dp.roundToPx().coerceAtLeast(1) }
+    var thumbFailed by remember(card.previewUrl) { mutableStateOf(false) }
+    var iconFailed by remember(card.iconUrl) { mutableStateOf(false) }
+    val hostHint = remember(card.jumpUrl) {
+        card.jumpUrl?.let { raw ->
+            runCatching { URI(raw).host?.removePrefix("www.")?.takeIf { it.isNotBlank() } }.getOrNull()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(min = 210.dp)
+            .padding(bottom = 4.dp)
+            .clip(AttachmentCardShape)
+            .background(bubbleFg.copy(alpha = 0.08f))
+            .border(0.5.dp, bubbleFg.copy(alpha = 0.10f), AttachmentCardShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!card.iconUrl.isNullOrBlank() && !iconFailed) {
+                val iconReq = remember(context, card.iconUrl, iconPx) {
+                    ImageRequest.Builder(context)
+                        .data(card.iconUrl)
+                        .size(iconPx, iconPx)
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = iconReq,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    onError = { iconFailed = true },
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CardIconShape),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(
+                text = card.sourceTag ?: card.appLabel,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (!card.jumpUrl.isNullOrBlank()) "打开 ↗" else "详情",
+                fontSize = 11.sp,
+                color = bubbleFg.copy(alpha = 0.6f),
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(bubbleFg.copy(alpha = 0.08f)),
+        )
+        Spacer(modifier = Modifier.height(7.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = card.title,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = bubbleFg,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (card.desc.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = card.desc,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = bubbleFg.copy(alpha = 0.76f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!hostHint.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = hostHint,
+                        fontSize = 11.sp,
+                        color = bubbleFg.copy(alpha = 0.52f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (!card.previewUrl.isNullOrBlank() && !thumbFailed) {
+                val previewReq = remember(context, card.previewUrl, previewPx) {
+                    ImageRequest.Builder(context)
+                        .data(card.previewUrl)
+                        .size(previewPx, previewPx)
+                        .crossfade(false)
+                        .build()
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                var thumbLoading by remember(card.previewUrl) { mutableStateOf(false) }
+                Box(
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(CardThumbShape)
+                        .background(bubbleFg.copy(alpha = 0.08f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AsyncImage(
+                        model = previewReq,
+                        contentDescription = card.title,
+                        contentScale = ContentScale.Crop,
+                        onLoading = { thumbLoading = true },
+                        onSuccess = { thumbLoading = false },
+                        onError = {
+                            thumbLoading = false
+                            thumbFailed = true
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (thumbLoading) {
+                        TelegramMediaLoadingSpinner(size = 24.dp, strokeWidth = 2.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageButtonsBlock(
+    messageId: String,
+    rows: List<List<MessageButton>>,
+    bubbleFg: Color,
+    previewMode: Boolean,
+    onButtonClick: (MessageButton) -> Unit,
+) {
+    val visitedKeys = remember(messageId) { mutableStateMapOf<String, Boolean>() }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        rows.forEachIndexed { rIdx, row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                row.forEachIndexed { bIdx, button ->
+                    val key = "$rIdx:$bIdx"
+                    val isVisited = visitedKeys[key] == true
+                    val label = if (isVisited && !button.visitedLabel.isNullOrBlank()) {
+                        button.visitedLabel
+                    } else {
+                        button.label
+                    }
+                    val isExternal = MessageFormatter.isExternalHttpUrl(button.url)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(BotButtonShape)
+                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .border(
+                                width = 0.75.dp,
+                                color = MiuixTheme.colorScheme.primary.copy(alpha = 0.34f),
+                                shape = BotButtonShape,
+                            )
+                            .clickable(enabled = !previewMode && button.url.isNotBlank()) {
+                                visitedKeys[key] = true
+                                onButtonClick(button)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (isExternal) "$label ↗" else label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (bubbleFg == MiuixTheme.colorScheme.onPrimary) {
+                                bubbleFg
+                            } else {
+                                MiuixTheme.colorScheme.primary
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineBubbleSenderHeader(
+    header: BubbleSenderHeader,
+    isDarkBubble: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val nameColor = remember(header.senderId, isDarkBubble) {
+        telegramSenderNameColor(header.senderId, isDarkBubble)
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier,
+    ) {
+        Text(
+            text = header.name,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = nameColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (header.badge != null) {
+            Spacer(modifier = Modifier.width(5.dp))
+            SenderBadgePill(badge = header.badge, onDarkSurface = isDarkBubble)
+        }
+        if (header.isMarkdown) {
+            Spacer(modifier = Modifier.width(5.dp))
+            MarkdownBadgePill(
+                backgroundColor = if (isDarkBubble) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.07f),
+                textColor = if (isDarkBubble) Color.White.copy(alpha = 0.80f) else Color.Black.copy(alpha = 0.65f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FramelessSenderHeader(
+    header: BubbleSenderHeader,
+    modifier: Modifier = Modifier,
+) {
+    val wallpaperStyle = LocalChatWallpaperStyle.current
+    val headerScrimColor = wallpaperStyle?.senderHeaderScrimColor ?: Color.Transparent
+    val hasHeaderScrim = headerScrimColor.alpha > 0f
+    val onDarkSurface = wallpaperStyle?.isDarkBackdrop ?: LocalChatColors.current.isDark
+    val senderNameColor = wallpaperStyle?.senderNameColor ?: MiuixTheme.colorScheme.onBackgroundVariant
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.then(
+            if (hasHeaderScrim) {
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(headerScrimColor)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            } else {
+                Modifier
+            },
+        ),
+    ) {
+        if (header.badge != null) {
+            SenderBadgePill(badge = header.badge, onDarkSurface = onDarkSurface)
+            Spacer(modifier = Modifier.width(5.dp))
+        }
+        Text(
+            text = header.name,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = senderNameColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (header.isMarkdown) {
+            Spacer(modifier = Modifier.width(5.dp))
+            MarkdownBadgePill(
+                backgroundColor = wallpaperStyle?.markdownBadgeBackground
+                    ?: MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.12f),
+                textColor = wallpaperStyle?.markdownBadgeTextColor
+                    ?: MiuixTheme.colorScheme.onBackgroundVariant,
+            )
+        }
+    }
+}

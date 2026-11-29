@@ -1,0 +1,298 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria
+
+import androidx.compose.ui.graphics.Color
+import im.yunluo7.hikaria.data.AppPreferencesState
+import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.ChatWallpaper
+import im.yunluo7.hikaria.data.ChatWallpaperPresets
+import im.yunluo7.hikaria.data.ChatWallpaperType
+import im.yunluo7.hikaria.data.ComposerDraftResult
+import im.yunluo7.hikaria.data.DEFAULT_TWO_PANE_LEFT_RATIO
+import im.yunluo7.hikaria.data.MAX_TWO_PANE_LEFT_RATIO
+import im.yunluo7.hikaria.data.MIN_TWO_PANE_LEFT_RATIO
+import im.yunluo7.hikaria.data.MAX_CHAT_FONT_SIZE_SP
+import im.yunluo7.hikaria.data.MAX_UI_SCALE
+import im.yunluo7.hikaria.data.MIN_CHAT_FONT_SIZE_SP
+import im.yunluo7.hikaria.data.MIN_UI_SCALE
+import im.yunluo7.hikaria.data.argbLuminance
+import im.yunluo7.hikaria.data.effectiveImageLuminance
+import im.yunluo7.hikaria.data.handleComposerDraftChange
+import im.yunluo7.hikaria.data.resolveWallpaperIsDark
+import im.yunluo7.hikaria.data.shouldShowServerNotice
+import im.yunluo7.hikaria.ui.components.resolveWallpaperEdgeFadeColors
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SettingsAndWallpaperTest {
+
+    @Test
+    fun chatWallpaperJsonRoundTripPreservesAllFields() {
+        val cases = listOf(
+            ChatWallpaper(),
+            ChatWallpaper(
+                type = ChatWallpaperType.SOLID,
+                presetId = "tg_paper",
+                primaryColor = 0xFFF6F1E7.toInt(),
+            ),
+            ChatWallpaper(
+                type = ChatWallpaperType.GRADIENT,
+                presetId = "tg_sky_blue",
+                primaryColor = 0xFFD6EAF8.toInt(),
+                secondaryColor = 0xFFAED6F1.toInt(),
+            ),
+            ChatWallpaper(
+                type = ChatWallpaperType.IMAGE,
+                imagePath = "/data/user/0/im.yunluo7.hikaria/files/wallpapers/wp_123.jpg",
+                dimAlpha = 0.35f,
+                blurDp = 8f,
+            ),
+        )
+
+        cases.forEach { original ->
+            val decoded = ChatWallpaper.fromJson(original.toJson())
+            assertEquals(original.type, decoded.type)
+            assertEquals(original.presetId, decoded.presetId)
+            assertEquals(original.primaryColor, decoded.primaryColor)
+            assertEquals(original.secondaryColor, decoded.secondaryColor)
+            assertEquals(original.imagePath, decoded.imagePath)
+            assertEquals(original.dimAlpha, decoded.dimAlpha, 0.001f)
+            assertEquals(original.blurDp, decoded.blurDp, 0.001f)
+        }
+    }
+
+    @Test
+    fun roomWallpaperMapRoundTripAndEffectiveLookupWork() {
+        val globalWp = ChatWallpaperPresets.all.first { it.id == "tg_classic_green" }.wallpaper
+        val roomWp = ChatWallpaperPresets.all.first { it.id == "tg_midnight" }.wallpaper
+        val map = mapOf(
+            10001L to roomWp,
+            -98241021L to ChatWallpaper(type = ChatWallpaperType.IMAGE, imagePath = "/tmp/bg.jpg", dimAlpha = 0.2f, blurDp = 4f),
+        )
+
+        val encoded = ChatWallpaper.encodeRoomMap(map)
+        val decoded = ChatWallpaper.decodeRoomMap(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals(roomWp.presetId, decoded[10001L]?.presetId)
+        assertEquals("/tmp/bg.jpg", decoded[-98241021L]?.imagePath)
+
+        val prefs = AppPreferencesState(
+            globalChatWallpaper = globalWp,
+            roomChatWallpapers = decoded,
+        )
+        assertEquals(roomWp, prefs.effectiveWallpaperFor(10001L))
+        assertEquals(globalWp, prefs.effectiveWallpaperFor(999999L))
+    }
+
+    @Test
+    fun appStoreClampsFontSizeAndUiScaleAndManagesWallpapers() {
+        val store = AppStore()
+
+        store.setChatFontSizeSp(40f)
+        assertEquals(MAX_CHAT_FONT_SIZE_SP, store.prefsState.chatFontSizeSp, 0.01f)
+        store.setChatFontSizeSp(4f)
+        assertEquals(MIN_CHAT_FONT_SIZE_SP, store.prefsState.chatFontSizeSp, 0.01f)
+        store.setChatFontSizeSp(18f)
+        assertEquals(18f, store.prefsState.chatFontSizeSp, 0.01f)
+
+        store.setUiScale(2.5f)
+        assertEquals(MAX_UI_SCALE, store.prefsState.uiScale, 0.01f)
+        store.setUiScale(0.2f)
+        assertEquals(MIN_UI_SCALE, store.prefsState.uiScale, 0.01f)
+        store.setUiScale(1.1f)
+        assertEquals(1.1f, store.prefsState.uiScale, 0.01f)
+
+        store.setTwoPaneLeftRatio(0.99f)
+        assertEquals(MAX_TWO_PANE_LEFT_RATIO, store.prefsState.twoPaneLeftRatio, 0.001f)
+        store.setTwoPaneLeftRatio(0.01f)
+        assertEquals(MIN_TWO_PANE_LEFT_RATIO, store.prefsState.twoPaneLeftRatio, 0.001f)
+        store.setTwoPaneLeftRatio(Float.NaN)
+        assertEquals(DEFAULT_TWO_PANE_LEFT_RATIO, store.prefsState.twoPaneLeftRatio, 0.001f)
+        store.setTwoPaneLeftRatio(0.35f)
+        assertEquals(0.35f, store.prefsState.twoPaneLeftRatio, 0.001f)
+
+        assertFalse(store.prefsState.enterToSend)
+        store.setEnterToSend(true)
+        assertTrue(store.prefsState.enterToSend)
+
+        assertFalse(AppPreferencesState().loadOriginalImagesByDefault)
+        assertFalse(store.prefsState.loadOriginalImagesByDefault)
+        store.setLoadOriginalImagesByDefault(true)
+        assertTrue(store.prefsState.loadOriginalImagesByDefault)
+        store.setLoadOriginalImagesByDefault(false)
+        assertFalse(store.prefsState.loadOriginalImagesByDefault)
+
+        val globalWp = ChatWallpaperPresets.all.first { it.id == "tg_sky_blue" }.wallpaper
+        val roomWp = ChatWallpaperPresets.all.first { it.id == "tg_sunset" }.wallpaper
+        store.setGlobalChatWallpaper(globalWp)
+        store.setRoomChatWallpaper(101L, roomWp)
+        assertEquals(roomWp, store.prefsState.effectiveWallpaperFor(101L))
+        assertEquals(globalWp, store.prefsState.effectiveWallpaperFor(202L))
+
+        store.setRoomChatWallpaper(101L, null)
+        assertNull(store.prefsState.roomChatWallpapers[101L])
+        assertEquals(globalWp, store.prefsState.effectiveWallpaperFor(101L))
+
+        store.setRoomChatWallpaper(101L, roomWp)
+        store.setGlobalChatWallpaper(globalWp, clearRoomOverrides = true)
+        assertTrue(store.prefsState.roomChatWallpapers.isEmpty())
+    }
+
+    @Test
+    fun handleComposerDraftChangeRespectsEnterToSend() {
+        assertEquals(
+            ComposerDraftResult.Update("hello\n"),
+            handleComposerDraftChange("hello", "hello\n", enterToSend = false),
+        )
+        assertEquals(
+            ComposerDraftResult.Send,
+            handleComposerDraftChange("hello", "hello\n", enterToSend = true),
+        )
+        assertEquals(
+            ComposerDraftResult.Send,
+            handleComposerDraftChange("hello world", "hello\n world", enterToSend = true),
+        )
+        assertEquals(
+            ComposerDraftResult.Ignore,
+            handleComposerDraftChange("   ", "   \n", enterToSend = true),
+        )
+        assertEquals(
+            ComposerDraftResult.Update("line1\nline2"),
+            handleComposerDraftChange("", "line1\nline2", enterToSend = true),
+        )
+        assertEquals(
+            ComposerDraftResult.Update("hell"),
+            handleComposerDraftChange("hello", "hell", enterToSend = true),
+        )
+    }
+
+    @Test
+    fun fetchMessageToastPreferenceDefaultsFalseAndGatesServerNotices() {
+        val store = AppStore()
+        assertFalse(store.prefsState.showFetchMessageToast)
+
+        val startNotice = "开始拉取消息"
+        val paddedStartNotice = " 开始拉取消息 "
+        val groupNotice = "火窝音游交流群(1059364484) 已拉取 20 条消息"
+        val plainNotice = "已拉取 20 条消息"
+        val otherNotice = "操作成功"
+
+        assertFalse(shouldShowServerNotice(startNotice, isError = false, showFetchMessageToast = false))
+        assertFalse(shouldShowServerNotice(paddedStartNotice, isError = false, showFetchMessageToast = false))
+        assertFalse(shouldShowServerNotice(groupNotice, isError = false, showFetchMessageToast = false))
+        assertFalse(shouldShowServerNotice(plainNotice, isError = false, showFetchMessageToast = false))
+        assertTrue(shouldShowServerNotice(startNotice, isError = true, showFetchMessageToast = false))
+        assertTrue(shouldShowServerNotice(groupNotice, isError = true, showFetchMessageToast = false))
+        assertTrue(shouldShowServerNotice(otherNotice, isError = false, showFetchMessageToast = false))
+
+        store.setShowFetchMessageToast(true)
+        assertTrue(store.prefsState.showFetchMessageToast)
+        assertTrue(shouldShowServerNotice(startNotice, isError = false, showFetchMessageToast = true))
+        assertTrue(shouldShowServerNotice(paddedStartNotice, isError = false, showFetchMessageToast = true))
+        assertTrue(shouldShowServerNotice(groupNotice, isError = false, showFetchMessageToast = true))
+        assertTrue(shouldShowServerNotice(plainNotice, isError = false, showFetchMessageToast = true))
+    }
+
+    @Test
+    fun wallpaperLuminanceAndDarkResolutionAdaptToWallpaperTypes() {
+        assertEquals(0f, argbLuminance(0xFF000000.toInt()), 0.001f)
+        assertEquals(1f, argbLuminance(0xFFFFFFFF.toInt()), 0.001f)
+        assertTrue(argbLuminance(0xFF0F172A.toInt()) < 0.2f)
+        assertTrue(argbLuminance(0xFFF6F1E7.toInt()) > 0.9f)
+
+        assertEquals(0.8f, effectiveImageLuminance(1.0f, 0.2f), 0.001f)
+        assertEquals(0.3f, effectiveImageLuminance(1.0f, 0.9f), 0.001f)
+        assertEquals(0f, effectiveImageLuminance(-0.5f, 0.2f), 0.001f)
+
+        val defaultWp = ChatWallpaper(type = ChatWallpaperType.DEFAULT)
+        assertFalse(resolveWallpaperIsDark(defaultWp, fallbackIsDark = false))
+        assertTrue(resolveWallpaperIsDark(defaultWp, fallbackIsDark = true))
+
+        val darkPresetIds = setOf("tg_midnight", "tg_forest_dark", "tg_obsidian")
+        ChatWallpaperPresets.all
+            .filter { it.wallpaper.type != ChatWallpaperType.DEFAULT }
+            .forEach { preset ->
+                val expectedDark = preset.id in darkPresetIds
+                assertEquals(
+                    "Preset ${preset.id} should resolve isDark=$expectedDark",
+                    expectedDark,
+                    resolveWallpaperIsDark(preset.wallpaper, fallbackIsDark = !expectedDark),
+                )
+            }
+
+        val brightImageWp = ChatWallpaper(
+            type = ChatWallpaperType.IMAGE,
+            imagePath = "/tmp/bright.jpg",
+            dimAlpha = 0.1f,
+        )
+        assertFalse(resolveWallpaperIsDark(brightImageWp, fallbackIsDark = true, rawImageLuminance = 0.9f))
+        assertTrue(resolveWallpaperIsDark(brightImageWp.copy(dimAlpha = 0.5f), fallbackIsDark = false, rawImageLuminance = 0.9f))
+
+        val darkImageWp = ChatWallpaper(
+            type = ChatWallpaperType.IMAGE,
+            imagePath = "/tmp/dark.jpg",
+            dimAlpha = 0.1f,
+        )
+        assertTrue(resolveWallpaperIsDark(darkImageWp, fallbackIsDark = false, rawImageLuminance = 0.2f))
+        assertTrue(resolveWallpaperIsDark(darkImageWp.copy(dimAlpha = 0.3f), fallbackIsDark = false, rawImageLuminance = null))
+        assertFalse(resolveWallpaperIsDark(darkImageWp.copy(dimAlpha = 0.1f), fallbackIsDark = false, rawImageLuminance = null))
+    }
+
+    @Test
+    fun resolveWallpaperEdgeFadeColorsMatchesWallpaperTypesAndDimming() {
+        val fallback = Color(0xFFF4F6F9)
+
+        assertEquals(
+            fallback to fallback,
+            resolveWallpaperEdgeFadeColors(
+                wallpaper = ChatWallpaper(type = ChatWallpaperType.DEFAULT),
+                fallbackColor = fallback,
+            ),
+        )
+
+        val solidColor = 0xFF335577.toInt()
+        assertEquals(
+            Color(solidColor) to Color(solidColor),
+            resolveWallpaperEdgeFadeColors(
+                wallpaper = ChatWallpaper(type = ChatWallpaperType.SOLID, primaryColor = solidColor),
+                fallbackColor = fallback,
+            ),
+        )
+
+        val gradStart = 0xFFD6EAF8.toInt()
+        val gradEnd = 0xFFAED6F1.toInt()
+        assertEquals(
+            Color(gradStart) to Color(gradEnd),
+            resolveWallpaperEdgeFadeColors(
+                wallpaper = ChatWallpaper(
+                    type = ChatWallpaperType.GRADIENT,
+                    primaryColor = gradStart,
+                    secondaryColor = gradEnd,
+                ),
+                fallbackColor = fallback,
+            ),
+        )
+
+        val (imgTop, imgBottom) = resolveWallpaperEdgeFadeColors(
+            wallpaper = ChatWallpaper(
+                type = ChatWallpaperType.IMAGE,
+                imagePath = "/tmp/wp.jpg",
+                dimAlpha = 0.2f,
+            ),
+            fallbackColor = fallback,
+            sampledTopArgb = 0xFFC86432.toInt(),
+            sampledBottomArgb = 0xFF3264C8.toInt(),
+        )
+        assertEquals((200f / 255f) * 0.8f, imgTop.red, 0.005f)
+        assertEquals((100f / 255f) * 0.8f, imgTop.green, 0.005f)
+        assertEquals((50f / 255f) * 0.8f, imgTop.blue, 0.005f)
+        assertEquals((50f / 255f) * 0.8f, imgBottom.red, 0.005f)
+        assertEquals((100f / 255f) * 0.8f, imgBottom.green, 0.005f)
+        assertEquals((200f / 255f) * 0.8f, imgBottom.blue, 0.005f)
+    }
+}

@@ -1,0 +1,2118 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.protocol
+
+import android.util.Base64
+import im.yunluo7.hikaria.data.BridgeHealthClient
+import im.yunluo7.hikaria.model.AtMention
+import im.yunluo7.hikaria.model.BridgeConfig
+import im.yunluo7.hikaria.model.BridgeLoginForm
+import im.yunluo7.hikaria.model.BridgeNotifyEvent
+import im.yunluo7.hikaria.model.ChatGroup
+import im.yunluo7.hikaria.model.ContactItem
+import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.IgnoredChat
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageSearchCursor
+import im.yunluo7.hikaria.model.OnlineAccountInfo
+import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.SelfProfile
+import im.yunluo7.hikaria.model.StickerItem
+import im.yunluo7.hikaria.model.SystemRequest
+import im.yunluo7.hikaria.model.UserProfile
+import io.socket.client.Ack
+import io.socket.client.IO
+import io.socket.client.Manager
+import io.socket.client.Socket
+import io.socket.emitter.Emitter
+import io.socket.engineio.client.transports.WebSocket
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.net.Proxy
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+
+data class HandleRequestAck(
+    val ok: Boolean,
+    val error: String? = null,
+)
+
+interface BridgeCallbacks {
+    fun onConnecting()
+    fun onAuthenticating(protocolVersion: String)
+    fun onNeedSetup(savedForm: BridgeLoginForm)
+    fun onQrCodeReceived(dataUri: String)
+    fun onSliderCaptcha(url: String)
+    fun onDeviceVerify(url: String, deviceJson: String)
+    fun onSmsVerifyRequired(phone: String, url: String)
+    fun onLoginError(message: String)
+    fun onOnlineData(
+        account: OnlineAccountInfo,
+        bridgeVersion: String,
+        protocolVersion: String,
+        searchCursor: Boolean,
+        historyCursor: Boolean,
+    )
+    fun onSetAllRooms(rooms: List<Room>)
+    fun onUpdateRoom(room: Room, markRead: Boolean)
+    fun onSetAllChatGroups(groups: List<ChatGroup>)
+    fun onAddMessage(roomId: Long, message: Message)
+    fun onSetMessages(roomId: Long, messages: List<Message>)
+    fun onDeleteMessage(messageId: String)
+    fun onRenewMessage(roomId: Long, messageId: String, partialObj: JSONObject)
+    fun onRenewMessageUrl(messageId: String, url: String)
+    fun onSyncRead(roomId: Long)
+    fun onOnlineStateChanged(online: Boolean, offlineReason: String?)
+    fun onServerNotice(text: String, isError: Boolean)
+    fun onSystemRequestReceived(request: SystemRequest) = Unit
+    fun onNotifyEvent(event: BridgeNotifyEvent) = Unit
+    fun onNotifyMessage(title: String, message: String) = Unit
+    fun onReconnecting(attempt: Int) = Unit
+    fun onAuthFailed(reason: String)
+    fun onConnectionError(reason: String)
+    fun onDisconnected()
+}
+
+class BridgeClient(
+    private val callbacks: BridgeCallbacks,
+) {
+    private val baseHttpClient: OkHttpClient = OkHttpClient.Builder().build()
+
+    private val httpClient: OkHttpClient = buildSocketHttpClient(noProxy = false)
+    private val localHttpClient: OkHttpClient = buildSocketHttpClient(noProxy = true)
+
+    private val uploadHttpClient: OkHttpClient = buildUploadHttpClient(noProxy = false)
+    private val localUploadHttpClient: OkHttpClient = buildUploadHttpClient(noProxy = true)
+
+    private fun buildSocketHttpClient(noProxy: Boolean): OkHttpClient = baseHttpClient.newBuilder()
+        .apply { if (noProxy) proxy(Proxy.NO_PROXY) }
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
+    private fun buildUploadHttpClient(noProxy: Boolean): OkHttpClient = baseHttpClient.newBuilder()
+        .apply { if (noProxy) proxy(Proxy.NO_PROXY) }
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    private val socketLock = Any()
+
+    @Volatile
+    private var socket: Socket? = null
+
+    @Volatile
+    private var reconnectAttemptListener: Emitter.Listener? = null
+
+    @Volatile
+    private var baseUrl: String = ""
+
+    @Volatile
+    private var selfUin: Long = 0L
+
+    @Volatile
+    private var bridgeVersion: String = ""
+
+    @Volatile
+    var messageSanitizer: ((Message) -> Message)? = null
+
+    private fun sanitizeIncoming(message: Message): Message =
+        messageSanitizer?.invoke(message) ?: message
+
+    private fun sanitizeIncoming(messages: List<Message>): List<Message> {
+        val sanitizer = messageSanitizer ?: return messages
+        return if (messages.isEmpty()) messages else messages.map(sanitizer)
+    }
+
+    @Volatile
+    private var protocolVersion: String = BridgeConfig.PROTOCOL_VERSION
+
+    @Volatile
+    private var searchCursor: Boolean = false
+
+    @Volatile
+    private var historyCursor: Boolean = false
+
+    val currentBaseUrl: String get() = baseUrl
+    val currentSelfUin: Long get() = selfUin
+    val isConnected: Boolean get() = socket?.connected() == true
+    val hasActiveSocket: Boolean get() = socket != null
+
+    fun reconnectIfDisconnected() {
+        val current = socket ?: return
+        if (!current.connected()) {
+            current.connect()
+        }
+    }
+
+    fun connect(rawServerUrl: String, privateKeyHex: String) {
+        val normalized = BridgeHealthClient.normalizeServerUrl(rawServerUrl)
+        if (normalized == null) {
+            disconnect()
+            callbacks.onConnectionError("服务器地址无效")
+            return
+        }
+        val cleanKey = privateKeyHex.trim()
+        if (!Ed25519Auth.isValidPrivateKeyHex(cleanKey)) {
+            disconnect()
+            callbacks.onAuthFailed("Ed25519 私钥格式无效（需要 64 位 hex）")
+            return
+        }
+
+        val activeSocket: Socket
+        synchronized(socketLock) {
+            disconnectLocked()
+            baseUrl = normalized
+            val activeHttp = if (BridgeHealthClient.isLocalAddress(normalized)) localHttpClient else httpClient
+            val options = IO.Options().apply {
+                transports = arrayOf(WebSocket.NAME)
+                forceNew = true
+                reconnection = true
+                reconnectionAttempts = Int.MAX_VALUE
+                reconnectionDelay = 1200L
+                reconnectionDelayMax = 10000L
+                timeout = 10000L
+                callFactory = activeHttp
+                webSocketFactory = activeHttp
+            }
+
+            val s = IO.socket(normalized, options)
+            socket = s
+            registerSocketListeners(s, cleanKey)
+            activeSocket = s
+        }
+        callbacks.onConnecting()
+        activeSocket.connect()
+    }
+
+    fun disconnect() {
+        synchronized(socketLock) {
+            disconnectLocked()
+        }
+    }
+
+    private fun disconnectLocked() {
+        val current = socket
+        val listener = reconnectAttemptListener
+        socket = null
+        reconnectAttemptListener = null
+        selfUin = 0L
+        if (current != null && listener != null) {
+            current.io()?.off(Manager.EVENT_RECONNECT_ATTEMPT, listener)
+        }
+        current?.off()
+        current?.disconnect()
+    }
+
+    private fun registerSocketListeners(s: Socket, privateKeyHex: String) {
+        val attemptListener = Emitter.Listener { args ->
+            if (socket !== s) return@Listener
+            val attempt = (args.firstOrNull() as? Number)?.toInt() ?: 1
+            callbacks.onReconnecting(attempt)
+        }
+        reconnectAttemptListener = attemptListener
+        s.io()?.on(Manager.EVENT_RECONNECT_ATTEMPT, attemptListener)
+
+        s.on(Socket.EVENT_CONNECT_ERROR) { args ->
+            if (socket !== s) return@on
+            val reason = args.firstOrNull()?.toString() ?: "无法连接到 Bridge"
+            callbacks.onConnectionError(reason)
+        }
+
+        s.on(Socket.EVENT_DISCONNECT) {
+            if (socket !== s) return@on
+            callbacks.onDisconnected()
+        }
+
+        s.on("requireAuth") { args ->
+            if (socket !== s) return@on
+            val salt = args.getOrNull(0)?.toString().orEmpty()
+            val verObj = args.getOrNull(1) as? JSONObject
+            bridgeVersion = verObj?.optString("version", "").orEmpty()
+            protocolVersion = verObj?.optString("protocolVersion", BridgeConfig.PROTOCOL_VERSION)
+                .orEmpty()
+                .ifBlank { BridgeConfig.PROTOCOL_VERSION }
+            callbacks.onAuthenticating(protocolVersion)
+
+            runCatching {
+                Ed25519Auth.signChallengeHex(salt, privateKeyHex)
+            }.onSuccess { signatureHex ->
+                if (socket === s) {
+                    s.emit("auth", signatureHex, "main", true)
+                }
+            }.onFailure { err ->
+                synchronized(socketLock) {
+                    if (socket === s) disconnectLocked()
+                }
+                callbacks.onAuthFailed(err.message ?: "挑战签名失败")
+            }
+        }
+
+        s.on("authSucceed") { args ->
+            if (socket !== s) return@on
+            val cap = args.firstOrNull() as? JSONObject
+            searchCursor = cap?.optBoolean("searchCursor", false) == true
+            historyCursor = cap?.optBoolean("historyCursor", false) == true
+        }
+
+        s.on("authFailed") {
+            if (socket !== s) return@on
+            synchronized(socketLock) {
+                if (socket === s) disconnectLocked()
+            }
+            callbacks.onAuthFailed("Ed25519 鉴权失败，请检查私钥与服务端公钥是否匹配")
+        }
+
+        s.on("requestSetup") { args ->
+            if (socket !== s) return@on
+            val accountObj = args.firstOrNull() as? JSONObject
+            callbacks.onNeedSetup(BridgeJsonMapper.parseSetupAccount(accountObj))
+        }
+
+        s.on("login-qrcodeLogin") { args ->
+            if (socket !== s) return@on
+            val url = args.firstOrNull()?.toString().orEmpty()
+            if (url.isNotBlank()) callbacks.onQrCodeReceived(url)
+        }
+
+        s.on("login-smsCodeVerify") { args ->
+            if (socket !== s) return@on
+            val dev = args.firstOrNull() as? JSONObject
+            val phone = dev?.optString("phone", "").orEmpty()
+            val url = dev?.optString("url", "").orEmpty()
+            callbacks.onSmsVerifyRequired(phone, url)
+        }
+
+        s.on("login-error") { args ->
+            if (socket !== s) return@on
+            val msg = args.firstOrNull()?.toString().orEmpty().ifBlank { "登录失败" }
+            callbacks.onLoginError(msg)
+        }
+
+        s.on("login-slider") { args ->
+            if (socket !== s) return@on
+            val url = args.firstOrNull()?.toString().orEmpty()
+            if (url.isNotBlank()) callbacks.onSliderCaptcha(url)
+        }
+
+        s.on("login-verify") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject
+            val url = obj?.optString("url", "").orEmpty()
+            val deviceJson = obj?.optJSONObject("device")?.toString() ?: "{}"
+            if (url.isNotBlank()) callbacks.onDeviceVerify(url, deviceJson)
+        }
+
+        s.on("onlineData") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val account = BridgeJsonMapper.parseOnlineData(obj)
+            selfUin = account.uin
+            callbacks.onOnlineData(
+                account = account,
+                bridgeVersion = bridgeVersion,
+                protocolVersion = protocolVersion,
+                searchCursor = searchCursor,
+                historyCursor = historyCursor,
+            )
+        }
+
+        s.on("setAllRooms") { args ->
+            if (socket !== s) return@on
+            val arr = args.firstOrNull() as? JSONArray
+            callbacks.onSetAllRooms(BridgeJsonMapper.parseRoomsArray(arr))
+        }
+
+        s.on("updateRoom") { args ->
+            if (socket !== s) return@on
+            val obj = args.getOrNull(0) as? JSONObject ?: return@on
+            val markRead = args.getOrNull(1) as? Boolean ?: true
+            callbacks.onUpdateRoom(BridgeJsonMapper.parseRoom(obj), markRead)
+        }
+
+        s.on("setAllChatGroups") { args ->
+            if (socket !== s) return@on
+            val arr = args.firstOrNull() as? JSONArray
+            callbacks.onSetAllChatGroups(BridgeJsonMapper.parseChatGroupsArray(arr))
+        }
+
+        s.on("addMessage") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val roomId = obj.optLong("roomId", 0L)
+            val msgObj = obj.optJSONObject("message") ?: return@on
+            val message = sanitizeIncoming(BridgeJsonMapper.parseMessage(msgObj, roomId, selfUin, baseUrl))
+            callbacks.onAddMessage(roomId, message)
+        }
+
+        s.on("setMessages") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val roomId = obj.optLong("roomId", 0L)
+            val arr = obj.optJSONArray("messages")
+            val messages = sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl))
+            callbacks.onSetMessages(roomId, messages)
+        }
+
+        s.on("deleteMessage") { args ->
+            if (socket !== s) return@on
+            val msgId = args.firstOrNull()?.takeUnless { it == JSONObject.NULL }?.toString() ?: return@on
+            callbacks.onDeleteMessage(msgId)
+        }
+
+        s.on("renewMessage") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val roomId = obj.optLong("roomId", 0L)
+            val rawId = obj.opt("messageId")
+            val msgId = if (rawId == null || rawId == JSONObject.NULL) return@on else rawId.toString()
+            val partial = obj.optJSONObject("message") ?: return@on
+            callbacks.onRenewMessage(roomId, msgId, partial)
+        }
+
+        s.on("renewMessageURL") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val rawId = obj.opt("messageId")
+            val msgId = if (rawId == null || rawId == JSONObject.NULL) return@on else rawId.toString()
+            val rawUrl = if (!obj.has("URL") || obj.isNull("URL")) "" else obj.optString("URL", "")
+            val url = BridgeJsonMapper.resolveBridgeAssetUrl(rawUrl, baseUrl)
+            if (url.isNotBlank()) callbacks.onRenewMessageUrl(msgId, url)
+        }
+
+        s.on("syncRead") { args ->
+            if (socket !== s) return@on
+            val roomId = (args.firstOrNull() as? Number)?.toLong()
+                ?: args.firstOrNull()?.toString()?.toLongOrNull()
+                ?: return@on
+            callbacks.onSyncRead(roomId)
+        }
+
+        s.on("setOnline") {
+            if (socket !== s) return@on
+            callbacks.onOnlineStateChanged(true, null)
+        }
+
+        s.on("setOffline") { args ->
+            if (socket !== s) return@on
+            val reason = args.firstOrNull()?.takeUnless { it == JSONObject.NULL }?.toString()
+            callbacks.onOnlineStateChanged(false, reason)
+        }
+
+        s.on("message") { args ->
+            if (socket !== s) return@on
+            args.firstOrNull()?.takeUnless { it == JSONObject.NULL }?.toString()?.takeIf { it.isNotBlank() }?.let {
+                callbacks.onServerNotice(it, isError = false)
+            }
+        }
+
+        s.on("messageSuccess") { args ->
+            if (socket !== s) return@on
+            args.firstOrNull()?.takeUnless { it == JSONObject.NULL }?.toString()?.takeIf { it.isNotBlank() }?.let {
+                callbacks.onServerNotice(it, isError = false)
+            }
+        }
+
+        s.on("messageError") { args ->
+            if (socket !== s) return@on
+            args.firstOrNull()?.takeUnless { it == JSONObject.NULL }?.toString()?.takeIf { it.isNotBlank() }?.let {
+                callbacks.onServerNotice(it, isError = true)
+            }
+        }
+
+        s.on("notifyError") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject
+            val msg = obj?.let { if (!it.has("message") || it.isNull("message")) "" else it.optString("message", "") }
+                .orEmpty()
+                .ifBlank { args.firstOrNull()?.takeUnless { it == JSONObject.NULL }?.toString().orEmpty() }
+            if (msg.isNotBlank()) callbacks.onServerNotice(msg, isError = true)
+        }
+
+        s.on("notify") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val event = BridgeJsonMapper.parseNotifyEvent(obj, baseUrl) ?: return@on
+            callbacks.onNotifyEvent(event)
+        }
+
+        s.on("notifyMessage") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val title = (if (!obj.has("title") || obj.isNull("title")) "" else obj.optString("title", ""))
+                .ifBlank { "" }
+            val message = if (!obj.has("message") || obj.isNull("message")) "" else obj.optString("message", "")
+            if (message.isNotBlank()) callbacks.onNotifyMessage(title, message)
+        }
+
+        s.on("fatal") { args ->
+            if (socket !== s) return@on
+            val msg = args.firstOrNull()?.takeUnless { it == JSONObject.NULL }?.toString()
+                .orEmpty()
+                .ifBlank { "服务端发生致命错误" }
+            callbacks.onConnectionError(msg)
+        }
+
+        s.on("sendAddRequest") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val req = BridgeJsonMapper.parseSystemRequest(obj)
+            if (req.flag.isNotBlank()) {
+                callbacks.onSystemRequestReceived(req)
+            }
+        }
+    }
+
+    suspend fun fetchMessages(
+        roomId: Long,
+        beforeTime: Long? = null,
+        beforeId: String? = null,
+        afterTime: Long? = null,
+        afterId: String? = null,
+    ): Result<List<Message>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val options = JSONObject().apply {
+            if (beforeTime != null && !beforeId.isNullOrBlank()) {
+                put(
+                    "before",
+                    JSONObject().apply {
+                        put("time", beforeTime)
+                        put("id", beforeId)
+                    },
+                )
+            } else if (afterTime != null && !afterId.isNullOrBlank()) {
+                put(
+                    "after",
+                    JSONObject().apply {
+                        put("time", afterTime)
+                        put("id", afterId)
+                    },
+                )
+            }
+        }
+        val ackArgs = withTimeoutOrNull(20_000L) {
+            suspendCancellableCoroutine<Array<Any?>> { cont ->
+                s.emit(
+                    "fetchMessages",
+                    roomId,
+                    options,
+                    Ack { args ->
+                        if (cont.isActive) {
+                            cont.resume(args)
+                        }
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("拉取消息超时"))
+        val response = ackArgs.firstOrNull() as? JSONArray
+            ?: return Result.failure(IllegalStateException("拉取消息失败：Bridge 返回数据无效"))
+
+        return Result.success(sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(response, roomId, selfUin, baseUrl)))
+    }
+
+    suspend fun fetchFriends(): List<ContactItem> {
+        val s = socket?.takeIf { it.connected() } ?: return emptyList()
+        val arr = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<JSONArray?> { cont ->
+                s.emit(
+                    "getFriendsFallback",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
+                    },
+                )
+            }
+        } ?: return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { add(BridgeJsonMapper.parseFriend(it)) }
+            }
+        }
+    }
+
+    suspend fun fetchGroups(): List<ContactItem> {
+        val s = socket?.takeIf { it.connected() } ?: return emptyList()
+        val arr = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<JSONArray?> { cont ->
+                s.emit(
+                    "getGroups",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
+                    },
+                )
+            }
+        } ?: return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { add(BridgeJsonMapper.parseGroup(it)) }
+            }
+        }
+    }
+
+    fun sendTextMessage(
+        roomId: Long,
+        content: String,
+        replyTo: Message?,
+        atMentions: List<AtMention> = emptyList(),
+    ): Boolean {
+        val s = socket?.takeIf { it.connected() } ?: return false
+        val payload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = roomId,
+            content = content,
+            replyTo = replyTo,
+            atMentions = atMentions,
+        )
+        s.emit("sendMessage", payload)
+        return true
+    }
+
+    suspend fun sendImageMessage(
+        roomId: Long,
+        imageBytes: ByteArray,
+        mimeType: String,
+        caption: String,
+        replyTo: Message?,
+        atMentions: List<AtMention> = emptyList(),
+        sticker: Boolean = false,
+    ): Result<Unit> = sendMediaViaHttp(
+        roomId = roomId,
+        bytes = imageBytes,
+        mimeType = mimeType,
+        caption = caption,
+        replyTo = replyTo,
+        atMentions = atMentions,
+        sticker = sticker,
+        tooLargeMessage = if (sticker) "表情过大，无法发送" else "图片过大，无法发送",
+        timeoutMessage = if (sticker) "获取表情上传 Token 超时" else "获取图片上传 Token 超时",
+    )
+
+    suspend fun sendAudioMessage(
+        roomId: Long,
+        audioBytes: ByteArray,
+        mimeType: String,
+        replyTo: Message?,
+    ): Result<Unit> = sendMediaViaHttp(
+        roomId = roomId,
+        bytes = audioBytes,
+        mimeType = mimeType,
+        caption = "",
+        replyTo = replyTo,
+        atMentions = emptyList(),
+        sticker = false,
+        tooLargeMessage = "语音过大，无法发送",
+        timeoutMessage = "获取语音上传 Token 超时",
+    )
+
+    private suspend fun sendMediaViaHttp(
+        roomId: Long,
+        bytes: ByteArray,
+        mimeType: String,
+        caption: String,
+        replyTo: Message?,
+        atMentions: List<AtMention>,
+        sticker: Boolean = false,
+        tooLargeMessage: String,
+        timeoutMessage: String,
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val token = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                s.emit(
+                    "requestToken",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull()?.toString())
+                    },
+                )
+            }
+        }?.takeIf { it.isNotBlank() } ?: return Result.failure(IllegalStateException(timeoutMessage))
+
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                val dataUri = "data:$mimeType;base64,$b64"
+                val payload = BridgeJsonMapper.buildSendMessagePayload(
+                    roomId = roomId,
+                    content = caption,
+                    replyTo = replyTo,
+                    mediaBase64 = listOf(dataUri to mimeType),
+                    sticker = sticker,
+                    atMentions = atMentions,
+                    audioFileMeta = if (mimeType.startsWith("audio/", ignoreCase = true)) {
+                        mimeType to bytes.size.toLong()
+                    } else {
+                        null
+                    },
+                )
+                val request = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/api/$token/sendMessage")
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                val activeUpload = if (BridgeHealthClient.isLocalAddress(baseUrl)) localUploadHttpClient else uploadHttpClient
+                activeUpload.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val msg = if (response.code == 413) tooLargeMessage else "HTTP ${response.code}"
+                        throw IllegalStateException(msg)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun waitForSocketConnected(maxWaitMs: Long = 15_000L): Socket? {
+        socket?.takeIf { it.connected() }?.let { return it }
+        if (socket == null) return null
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            val current = socket ?: return null
+            if (current.connected()) return current
+            delay(250L)
+        }
+        return socket?.takeIf { it.connected() }
+    }
+
+    private suspend fun requestUploadInit(
+        s: Socket,
+        fileName: String,
+        fileHash: String,
+        totalSize: Long,
+    ): Pair<Boolean, Set<Long>>? {
+        val initResp = withTimeoutOrNull(20_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "requestUpload",
+                    fileName,
+                    fileHash,
+                    totalSize,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return null
+        val allSuccess = initResp.optBoolean("allSuccess", false)
+        val uploadedOffsets = HashSet<Long>()
+        initResp.optJSONArray("uploaded")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                uploadedOffsets.add(arr.optLong(i))
+            }
+        }
+        return allSuccess to uploadedOffsets
+    }
+
+    private suspend fun computeFileSha256Hex(file: File): String = withContext(Dispatchers.IO) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read > 0) digest.update(buffer, 0, read)
+            }
+        }
+        val bytes = digest.digest()
+        val chars = "0123456789abcdef"
+        val hex = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            hex.append(chars[v ushr 4])
+            hex.append(chars[v and 0x0F])
+        }
+        hex.toString()
+    }
+
+    private suspend fun uploadFileToBridge(
+        fileName: String,
+        file: File,
+        onProgress: (Float) -> Unit,
+    ): Result<String> {
+        if (!file.exists() || !file.isFile) {
+            return Result.failure(IllegalStateException("待上传文件不存在"))
+        }
+        val totalSize = file.length()
+        if (totalSize <= 0L) {
+            return Result.failure(IllegalStateException("待上传文件为空"))
+        }
+        val initialSocket = waitForSocketConnected(10_000L)
+            ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val fileHash = computeFileSha256Hex(file)
+        val chunkSize = 512 * 1024
+
+        val initialInit = requestUploadInit(initialSocket, fileName, fileHash, totalSize)
+            ?: return Result.failure(IllegalStateException("请求文件上传超时"))
+
+        var allSuccess = initialInit.first
+        val uploadedOffsets = HashSet(initialInit.second)
+        if (!allSuccess) {
+            val retryBackoffsMs = longArrayOf(600L, 1500L, 3000L, 5000L)
+            var offset = 0L
+            while (offset < totalSize) {
+                val end = minOf(offset + chunkSize.toLong(), totalSize)
+                val len = (end - offset).toInt()
+                if (offset !in uploadedOffsets) {
+                    val (chunk, chunkHash) = withContext(Dispatchers.IO) {
+                        val buf = ByteArray(len)
+                        RandomAccessFile(file, "r").use { raf ->
+                            raf.seek(offset)
+                            raf.readFully(buf)
+                        }
+                        buf to BridgeJsonMapper.sha256LowerHex(buf)
+                    }
+                    var uploaded = false
+                    var needReinit = false
+                    for (attempt in 0..4) {
+                        val activeSocket = waitForSocketConnected(15_000L)
+                            ?: return Result.failure(IllegalStateException("上传中断：Bridge 连接已断开"))
+                        if (needReinit) {
+                            val refreshed = requestUploadInit(activeSocket, fileName, fileHash, totalSize)
+                            if (refreshed != null) {
+                                allSuccess = refreshed.first
+                                uploadedOffsets.addAll(refreshed.second)
+                                if (allSuccess || offset in uploadedOffsets) {
+                                    uploaded = true
+                                    break
+                                }
+                            }
+                        }
+                        val ackOk = withTimeoutOrNull(45_000L) {
+                            suspendCancellableCoroutine<Boolean> { cont ->
+                                activeSocket.emit(
+                                    "uploadFile",
+                                    fileHash,
+                                    offset,
+                                    chunk,
+                                    chunkHash,
+                                    Ack { ackArgs ->
+                                        val ok = ackArgs.firstOrNull() as? Boolean ?: false
+                                        if (cont.isActive) cont.resume(ok)
+                                    },
+                                )
+                            }
+                        } == true
+                        if (ackOk) {
+                            uploadedOffsets.add(offset)
+                            uploaded = true
+                            break
+                        }
+                        needReinit = true
+                        if (attempt < retryBackoffsMs.size) {
+                            delay(retryBackoffsMs[attempt])
+                        }
+                    }
+                    if (allSuccess) {
+                        onProgress(1f)
+                        break
+                    }
+                    if (!uploaded) {
+                        return Result.failure(IllegalStateException("分片上传失败（offset=$offset）"))
+                    }
+                }
+                onProgress(end.toFloat() / totalSize.toFloat())
+                offset = end
+            }
+        } else {
+            onProgress(1f)
+        }
+        return Result.success(fileHash)
+    }
+
+    suspend fun sendChunkedFileMessage(
+        roomId: Long,
+        fileName: String,
+        file: File,
+        mimeType: String = "application/octet-stream",
+        onProgress: (Float) -> Unit,
+    ): Result<Unit> {
+        val totalSize = file.length()
+        val fileHash = uploadFileToBridge(fileName, file, onProgress).getOrElse {
+            return Result.failure(it)
+        }
+        val activeSocket = waitForSocketConnected(10_000L)
+            ?: return Result.failure(IllegalStateException("Bridge 连接已断开"))
+        val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
+        val payload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = roomId,
+            content = "",
+            uploadedFile = Triple(fileHash, effectiveMime, totalSize),
+        )
+        activeSocket.emit("sendMessage", payload)
+        return Result.success(Unit)
+    }
+
+    private suspend fun uploadBytesToBridge(
+        fileName: String,
+        fileBytes: ByteArray,
+        onProgress: (Float) -> Unit,
+    ): Result<String> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val totalSize = fileBytes.size.toLong()
+        val fileHash = withContext(Dispatchers.Default) { BridgeJsonMapper.sha256LowerHex(fileBytes) }
+        val chunkSize = 512 * 1024
+
+        val initResp = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "requestUpload",
+                    fileName,
+                    fileHash,
+                    totalSize,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("请求文件上传超时"))
+
+        val allSuccess = initResp.optBoolean("allSuccess", false)
+        if (!allSuccess && fileBytes.isNotEmpty()) {
+            val uploadedOffsets = HashSet<Int>()
+            initResp.optJSONArray("uploaded")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    uploadedOffsets.add(arr.optInt(i))
+                }
+            }
+
+            var offset = 0
+            while (offset < fileBytes.size) {
+                val end = minOf(offset + chunkSize, fileBytes.size)
+                if (offset !in uploadedOffsets) {
+                    val (chunk, chunkHash) = withContext(Dispatchers.Default) {
+                        val slice = fileBytes.copyOfRange(offset, end)
+                        slice to BridgeJsonMapper.sha256LowerHex(slice)
+                    }
+                    var uploaded = false
+                    for (attempt in 0..2) {
+                        val activeSocket = socket?.takeIf { it.connected() }
+                            ?: return Result.failure(IllegalStateException("上传中断：Bridge 连接已断开"))
+                        val ackOk = withTimeoutOrNull(20_000L) {
+                            suspendCancellableCoroutine<Boolean> { cont ->
+                                activeSocket.emit(
+                                    "uploadFile",
+                                    fileHash,
+                                    offset,
+                                    chunk,
+                                    chunkHash,
+                                    Ack { ackArgs ->
+                                        val ok = ackArgs.firstOrNull() as? Boolean ?: false
+                                        if (cont.isActive) cont.resume(ok)
+                                    },
+                                )
+                            }
+                        } == true
+                        if (ackOk) {
+                            uploaded = true
+                            break
+                        }
+                    }
+                    if (!uploaded) {
+                        return Result.failure(IllegalStateException("分片上传失败（offset=$offset）"))
+                    }
+                }
+                onProgress(end.toFloat() / fileBytes.size.toFloat())
+                offset = end
+            }
+        } else {
+            onProgress(1f)
+        }
+        return Result.success(fileHash)
+    }
+
+    suspend fun sendChunkedFileMessage(
+        roomId: Long,
+        fileName: String,
+        fileBytes: ByteArray,
+        mimeType: String = "application/octet-stream",
+        onProgress: (Float) -> Unit,
+    ): Result<Unit> {
+        val totalSize = fileBytes.size.toLong()
+        val fileHash = uploadBytesToBridge(fileName, fileBytes, onProgress).getOrElse {
+            return Result.failure(it)
+        }
+        val activeSocket = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 连接已断开"))
+        val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
+        val payload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = roomId,
+            content = "",
+            uploadedFile = Triple(fileHash, effectiveMime, totalSize),
+        )
+        activeSocket.emit("sendMessage", payload)
+        return Result.success(Unit)
+    }
+
+    suspend fun requestGfsToken(groupId: Long): Result<String> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val token = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                s.emit(
+                    "requestGfsToken",
+                    groupId,
+                    Ack { ackArgs ->
+                        val raw = ackArgs.firstOrNull()
+                        val str = if (raw == null || raw == JSONObject.NULL) "" else raw.toString()
+                        if (cont.isActive) cont.resume(str)
+                    },
+                )
+            }
+        }?.trim().orEmpty()
+        if (token.isBlank()) {
+            return Result.failure(IllegalStateException("获取群文件鉴权 Token 超时或失败"))
+        }
+        return Result.success(token)
+    }
+
+    suspend fun uploadGroupFile(
+        groupId: Long,
+        pid: String,
+        fileName: String,
+        fileBytes: ByteArray,
+        onProgress: (Float) -> Unit,
+    ): Result<Unit> {
+        val fileHash = uploadBytesToBridge(fileName, fileBytes, onProgress).getOrElse {
+            return Result.failure(it)
+        }
+        val activeSocket = socket?.takeIf { it.connected() }
+            ?: return Result.failure(IllegalStateException("Bridge 连接已断开"))
+        val targetPid = pid.ifBlank { "/" }
+        val resp = withTimeoutOrNull(120_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                activeSocket.emit(
+                    "uploadGroupFile",
+                    fileHash,
+                    groupId,
+                    targetPid,
+                    fileName,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("群文件上传超时"))
+        if (resp.optBoolean("ok", false)) {
+            return Result.success(Unit)
+        }
+        val err = resp.optString("error", "").takeIf { it.isNotBlank() && it != "null" } ?: "群文件上传失败"
+        return Result.failure(IllegalStateException(err))
+    }
+
+    suspend fun fetchGroupMembers(groupId: Long): List<GroupMember> {
+        val s = socket?.takeIf { it.connected() } ?: return emptyList()
+        val arr = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<JSONArray?> { cont ->
+                s.emit(
+                    "getGroupMembers",
+                    groupId,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
+                    },
+                )
+            }
+        } ?: return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { add(BridgeJsonMapper.parseGroupMember(it)) }
+            }
+        }
+    }
+
+    suspend fun fetchGroupFileUrl(groupId: Long, fid: String): Result<String> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val resp = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getGroupFileMeta",
+                    groupId,
+                    fid,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取群文件地址超时"))
+        val url = BridgeJsonMapper.resolveBridgeAssetUrl(resp.optString("url", ""), baseUrl)
+        if (url.isBlank() || url == "error") {
+            val errName = resp.optString("name", "").ifBlank { "获取群文件下载链接失败" }
+            return Result.failure(IllegalStateException(errName))
+        }
+        return Result.success(url)
+    }
+
+    suspend fun fetchPrivateFileUrl(fileId: String): Result<String> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val cleanId = fileId.trim()
+        if (cleanId.isEmpty()) return Result.failure(IllegalArgumentException("私聊文件 ID 为空"))
+        val rawUrl = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                s.emit(
+                    "getPrivateFileUrl",
+                    cleanId,
+                    Ack { ackArgs ->
+                        val raw = ackArgs.firstOrNull()
+                        val resolved = when (raw) {
+                            is JSONObject -> raw.optString("url", "")
+                            null, JSONObject.NULL -> ""
+                            else -> raw.toString()
+                        }
+                        if (cont.isActive) cont.resume(resolved)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取私聊文件地址超时"))
+        val url = BridgeJsonMapper.resolveBridgeAssetUrl(rawUrl.trim(), baseUrl)
+        if (url.isBlank() || url == "error" || url == "null") {
+            return Result.failure(IllegalStateException("获取私聊文件下载链接失败"))
+        }
+        return Result.success(url)
+    }
+
+    suspend fun fetchMsgNewUrl(messageId: String): Result<String> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val cleanId = messageId.trim()
+        if (cleanId.isEmpty()) return Result.failure(IllegalArgumentException("消息 ID 为空"))
+        val rawUrl = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                s.emit(
+                    "getMsgNewURL",
+                    cleanId,
+                    Ack { ackArgs ->
+                        val raw = ackArgs.firstOrNull()
+                        val value = if (raw == null || raw == JSONObject.NULL) "" else raw.toString()
+                        if (cont.isActive) cont.resume(value)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("刷新消息直链超时"))
+        val url = BridgeJsonMapper.resolveBridgeAssetUrl(rawUrl.trim(), baseUrl)
+        if (url.isBlank() || url == "error" || url == "null") {
+            return Result.failure(IllegalStateException("未获取到有效直链"))
+        }
+        return Result.success(url)
+    }
+
+    suspend fun fetchNtPicUrl(fileId: String, appid: String = "1407"): Result<String> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val cleanId = fileId.trim()
+        if (cleanId.isEmpty()) return Result.failure(IllegalArgumentException("NT fileId 为空"))
+        val effectiveAppId = appid.trim().ifBlank { "1407" }
+        val rawUrl = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                s.emit(
+                    "getNTPicURLbyFileid",
+                    cleanId,
+                    effectiveAppId,
+                    Ack { ackArgs ->
+                        val raw = ackArgs.firstOrNull()
+                        val value = if (raw == null || raw == JSONObject.NULL) "" else raw.toString()
+                        if (cont.isActive) cont.resume(value)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("刷新 NT 图片直链超时"))
+        val url = BridgeJsonMapper.resolveBridgeAssetUrl(rawUrl.trim(), baseUrl)
+        if (url.isBlank() || url == "error" || url == "null") {
+            return Result.failure(IllegalStateException("未获取到有效 NT 图片链接"))
+        }
+        return Result.success(url)
+    }
+
+    suspend fun searchMessagesRemote(
+        roomId: Long,
+        keyword: String,
+        cursor: MessageSearchCursor? = null,
+        offset: Int = 0,
+        senderId: Long? = null,
+        startTime: Long? = null,
+        endTime: Long? = null,
+    ): Result<List<Message>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val paginationArg: Any = if (cursor != null && cursor.time != 0L && cursor.roomId != 0L) {
+            JSONObject().apply {
+                put("time", cursor.time)
+                put("id", cursor.id)
+                put("roomId", cursor.roomId)
+                put("offset", cursor.offset)
+            }
+        } else {
+            offset.coerceAtLeast(0)
+        }
+        val arr = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONArray?> { cont ->
+                s.emit(
+                    "searchMessages",
+                    roomId,
+                    keyword,
+                    paginationArg,
+                    senderId ?: JSONObject.NULL,
+                    startTime ?: JSONObject.NULL,
+                    endTime ?: JSONObject.NULL,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("云端搜索超时"))
+        return Result.success(sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl)))
+    }
+
+    fun requestRenewMessage(roomId: Long, message: Message) {
+        val s = socket?.takeIf { it.connected() } ?: return
+        s.emit("renewMessage", roomId, message.id, BridgeJsonMapper.buildRenewMessagePayload(message))
+    }
+
+    suspend fun fetchForwardMessages(resId: String, fileName: String = "MultiMsg"): Result<List<Message>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val cleanName = fileName.ifBlank { "MultiMsg" }
+        val arr = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONArray?> { cont ->
+                s.emit(
+                    "getForwardMsg",
+                    resId,
+                    cleanName,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("拉取合并转发消息超时"))
+        return Result.success(sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, 0L, selfUin, baseUrl)))
+    }
+
+    suspend fun fetchRoamingStamps(noCache: Boolean = false): Result<List<StickerItem>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val arr = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONArray?> { cont ->
+                s.emit(
+                    "getRoamingStamp",
+                    noCache,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("拉取收藏表情超时"))
+        return Result.success(BridgeJsonMapper.parseRoamingStamps(arr))
+    }
+
+    suspend fun searchEmoticons(keyword: String, cursor: String = ""): Result<Pair<List<StickerItem>, String>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val resp = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "searchEmoticons",
+                    keyword,
+                    cursor,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("搜索表情超时"))
+        return BridgeJsonMapper.parseEmoticonSearchPage(resp)
+    }
+
+    fun sendStickerMessage(roomId: Long, stickerUrl: String, replyTo: Message?): Boolean {
+        val s = socket?.takeIf { it.connected() } ?: return false
+        val payload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = roomId,
+            content = "",
+            replyTo = replyTo,
+            mediaUrls = listOf(stickerUrl to "image/png"),
+            sticker = true,
+        )
+        s.emit("sendMessage", payload)
+        return true
+    }
+
+    fun reportRead(messageId: String) {
+        if (messageId.isBlank()) return
+        socket?.takeIf { it.connected() }?.emit("reportRead", messageId)
+    }
+
+    fun clearRoomUnread(roomId: Long) {
+        val s = socket?.takeIf { it.connected() } ?: return
+        val changes = JSONObject().apply {
+            put("unreadCount", 0)
+            put("at", false)
+            put("atMessageId", JSONObject.NULL)
+        }
+        s.emit("updateRoom", roomId, changes)
+    }
+
+    fun markRoomUnread(roomId: Long, unreadCount: Int) {
+        val s = socket?.takeIf { it.connected() } ?: return
+        val changes = JSONObject().apply {
+            put("unreadCount", unreadCount.coerceAtLeast(1))
+            put("at", false)
+            put("atMessageId", JSONObject.NULL)
+        }
+        s.emit("updateRoom", roomId, changes)
+    }
+
+    fun pinRoom(roomId: Long, pin: Boolean) {
+        socket?.takeIf { it.connected() }?.emit("pinRoom", roomId, pin)
+    }
+
+    fun setRoomPriority(roomId: Long, priority: Int) {
+        socket?.takeIf { it.connected() }?.emit("setRoomPriority", roomId, priority.coerceIn(1, 5))
+    }
+
+    fun setRoomNotifyMode(roomId: Long, mode: im.yunluo7.hikaria.model.RoomNotifyMode) {
+        val normalized = mode.normalizeForRoom(roomId < 0L)
+        socket?.takeIf { it.connected() }?.emit("setRoomNotifyMode", roomId, normalized.code)
+    }
+
+    suspend fun syncNotificationSettings(): Result<Int> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "syncNotificationSettings",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("同步 QQ 通知设置超时"))
+        return if (obj.optBoolean("ok", false)) {
+            Result.success(obj.optInt("syncedGroups", 0))
+        } else {
+            Result.failure(IllegalStateException(obj.optString("error").ifBlank { "同步 QQ 通知设置失败" }))
+        }
+    }
+
+    fun sendGroupPoke(groupId: Long, userId: Long) {
+        socket?.takeIf { it.connected() }?.emit("sendGroupPoke", groupId, userId)
+    }
+
+    fun sendButtonCallback(groupId: Long, msgSeq: Long, appid: Long, id: String, data: String) {
+        socket?.takeIf { it.connected() }?.emit("sendButtonCallback", groupId, msgSeq, appid, id, data)
+    }
+
+    fun sendGroupSign(groupId: Long) {
+        socket?.takeIf { it.connected() }?.emit("sendGroupSign", groupId)
+    }
+
+    fun setGroupNick(groupId: Long, nick: String) {
+        socket?.takeIf { it.connected() }?.emit("setGroupNick", groupId, nick)
+    }
+
+    fun removeChat(roomId: Long) {
+        socket?.takeIf { it.connected() }?.emit("removeChat", roomId)
+    }
+
+    suspend fun fetchGroupMemberCount(groupId: Long): Int? {
+        val s = socket?.takeIf { it.connected() } ?: return null
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getGroup",
+                    groupId,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        }
+        return BridgeJsonMapper.parseGroupMemberCount(obj).takeIf { it > 0 }
+    }
+
+    suspend fun fetchFriendInfo(userId: Long): ContactItem? {
+        val s = socket?.takeIf { it.connected() } ?: return null
+        if (userId <= 0L) return null
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getFriend",
+                    userId,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return null
+        val parsed = BridgeJsonMapper.parseFriend(obj)
+        return parsed.takeIf { it.id != 0L }
+    }
+
+    suspend fun fetchFriendProfile(userId: Long): UserProfile? {
+        val s = socket?.takeIf { it.connected() } ?: return null
+        if (userId <= 0L) return null
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getFriend",
+                    userId,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return null
+        return BridgeJsonMapper.parseFriendProfile(obj)
+    }
+
+    suspend fun fetchUserProfile(userId: Long): UserProfile? {
+        val s = socket?.takeIf { it.connected() } ?: return null
+        if (userId <= 0L) return null
+        val obj = withTimeoutOrNull(6_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getUserProfile",
+                    userId,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return null
+        return BridgeJsonMapper.parseUserProfile(obj)
+    }
+
+    suspend fun fetchGroupMemberInfo(
+        groupId: Long,
+        userId: Long,
+        noCache: Boolean = false,
+    ): GroupMember? {
+        val s = socket?.takeIf { it.connected() } ?: return null
+        val gid = kotlin.math.abs(groupId)
+        if (gid == 0L || userId <= 0L) return null
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getGroupMemberInfo",
+                    gid,
+                    userId,
+                    noCache,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return null
+        val parsed = BridgeJsonMapper.parseGroupMember(obj)
+        return parsed.takeIf { it.userId > 0L }
+    }
+
+    suspend fun fetchGroupInfo(groupId: Long): ContactItem? {
+        val s = socket?.takeIf { it.connected() } ?: return null
+        val gid = kotlin.math.abs(groupId)
+        if (gid == 0L) return null
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getGroup",
+                    gid,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return null
+        val parsed = BridgeJsonMapper.parseGroup(obj)
+        return parsed.takeIf { it.id != 0L }
+    }
+
+    fun fetch7DaysHistory() {
+        socket?.takeIf { it.connected() }?.emit("fetch7DaysHistory")
+    }
+
+    fun fetchHistory(messageId: String, roomId: Long, currentLoadedMessagesCount: Int): Boolean {
+        val s = socket?.takeIf { it.connected() } ?: return false
+        if (roomId == 0L || messageId.isBlank()) return false
+        s.emit("fetchHistory", messageId, roomId, currentLoadedMessagesCount.coerceAtLeast(0))
+        return true
+    }
+
+    suspend fun fetchMessagesAround(
+        roomId: Long,
+        messageId: String,
+        before: Int = 25,
+        after: Int = 25,
+    ): Result<List<Message>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val arr = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONArray?> { cont ->
+                s.emit(
+                    "fetchMessagesAround",
+                    roomId,
+                    messageId,
+                    before,
+                    after,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("定位云端上下文超时"))
+        return Result.success(sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl)))
+    }
+
+    suspend fun fetchRoom(roomId: Long): Room? {
+        val s = socket?.takeIf { it.connected() } ?: return null
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getRoom",
+                    roomId,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return null
+        return BridgeJsonMapper.parseRoom(obj)
+    }
+
+    suspend fun fetchSystemRequests(): Result<List<SystemRequest>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val obj = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getSystemMsg",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取验证消息超时"))
+        return Result.success(BridgeJsonMapper.parseSystemRequestsMap(obj))
+    }
+
+    suspend fun handleSystemRequest(requestType: String, flag: String, accept: Boolean): HandleRequestAck? {
+        val s = socket?.takeIf { it.connected() } ?: return HandleRequestAck(ok = false, error = "Bridge 未连接")
+        return withTimeoutOrNull(3_000L) {
+            suspendCancellableCoroutine<HandleRequestAck?> { cont ->
+                s.emit(
+                    "handleRequest",
+                    requestType,
+                    flag,
+                    accept,
+                    Ack { ackArgs ->
+                        val obj = ackArgs.firstOrNull() as? JSONObject
+                        val parsed = if (obj != null) {
+                            HandleRequestAck(
+                                ok = obj.optBoolean("ok", true),
+                                error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" },
+                            )
+                        } else {
+                            null
+                        }
+                        if (cont.isActive) cont.resume(parsed)
+                    },
+                )
+            }
+        }
+    }
+
+    fun setOnlineStatus(statusCode: Int) {
+        socket?.takeIf { it.connected() }?.emit("setOnlineStatus", statusCode)
+    }
+
+    fun addChatGroup(group: ChatGroup) {
+        socket?.takeIf { it.connected() }?.emit("addChatGroup", BridgeJsonMapper.buildChatGroupObject(group))
+    }
+
+    fun updateChatGroup(originalName: String, group: ChatGroup) {
+        socket?.takeIf { it.connected() }?.emit("updateChatGroup", originalName, BridgeJsonMapper.buildChatGroupObject(group))
+    }
+
+    fun removeChatGroup(name: String) {
+        socket?.takeIf { it.connected() }?.emit("removeChatGroup", name)
+    }
+
+    fun sendForwardCopy(
+        targetRoomId: Long,
+        content: String,
+        mediaUrls: List<Pair<String, String>> = emptyList(),
+    ): Boolean {
+        val s = socket?.takeIf { it.connected() } ?: return false
+        val payload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = targetRoomId,
+            content = content,
+            replyTo = null,
+            mediaUrls = mediaUrls,
+            sticker = false,
+        )
+        s.emit("sendMessage", payload)
+        return true
+    }
+
+    fun sendPlusOneMessage(roomId: Long, message: Message): Boolean {
+        val s = socket?.takeIf { it.connected() } ?: return false
+        val payload = BridgeJsonMapper.buildPlusOnePayload(roomId, message)
+        s.emit("sendMessage", payload)
+        return true
+    }
+
+    suspend fun resolveUnreadTargetMessageId(roomId: Long, unreadCount: Int): String? {
+        val s = socket?.takeIf { it.connected() } ?: return null
+        return withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                s.emit(
+                    "resolveUnreadTargetMessageId",
+                    roomId,
+                    unreadCount,
+                    Ack { ackArgs ->
+                        val raw = ackArgs.firstOrNull()
+                        val msgId = if (raw == null || raw == JSONObject.NULL) null else raw.toString().takeIf { it.isNotBlank() }
+                        if (cont.isActive) cont.resume(msgId)
+                    },
+                )
+            }
+        }
+    }
+
+    suspend fun markMessageUnread(roomId: Long, messageId: String): Int {
+        val s = socket?.takeIf { it.connected() } ?: return 0
+        return withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<Int> { cont ->
+                s.emit(
+                    "markMessageUnread",
+                    roomId,
+                    messageId,
+                    Ack { ackArgs ->
+                        val raw = ackArgs.firstOrNull()
+                        val count = when {
+                            raw is Number -> raw.toInt()
+                            raw is String -> raw.toIntOrNull() ?: 0
+                            else -> 0
+                        }.coerceAtLeast(0)
+                        if (cont.isActive) cont.resume(count)
+                    },
+                )
+            }
+        } ?: 0
+    }
+
+    fun makeForward(
+        messages: List<Message>,
+        isTargetDm: Boolean,
+        originGroupId: Long?,
+        targetRoomId: Long,
+    ): Boolean {
+        val s = socket?.takeIf { it.connected() } ?: return false
+        val fakes = BridgeJsonMapper.buildFakeMessagesArray(messages)
+        s.emit("makeForward", fakes, isTargetDm, originGroupId ?: JSONObject.NULL, targetRoomId)
+        return true
+    }
+
+    suspend fun fetchImageMessages(roomId: Long, offset: Int = 0): Result<List<Message>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val arr = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONArray?> { cont ->
+                s.emit(
+                    "fetchImageMessages",
+                    roomId,
+                    offset,
+                    JSONObject.NULL,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("加载会话图片超时"))
+        return Result.success(sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl)))
+    }
+
+    suspend fun fetchMessagesBySender(
+        roomId: Long,
+        senderId: Long,
+        offset: Int = 0,
+    ): Result<List<Message>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val arr = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONArray?> { cont ->
+                s.emit(
+                    "fetchMessagesBySender",
+                    roomId,
+                    senderId,
+                    offset,
+                    JSONObject.NULL,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("按发送者查询超时"))
+        return Result.success(sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl)))
+    }
+
+    fun setFriendRemark(uin: Long, remark: String) {
+        socket?.takeIf { it.connected() }?.emit("setFriendRemark", uin, remark)
+    }
+
+    fun setGroupRemark(groupId: Long, remark: String) {
+        socket?.takeIf { it.connected() }?.emit("setGroupRemark", groupId, remark)
+    }
+
+    fun setGroupBan(groupId: Long, userId: Long, durationSec: Int) {
+        socket?.takeIf { it.connected() }?.emit("setGroupBan", groupId, userId, durationSec)
+    }
+
+    fun setGroupKick(groupId: Long, userId: Long) {
+        socket?.takeIf { it.connected() }?.emit("setGroupKick", groupId, userId)
+    }
+
+    fun setGroupLeave(groupId: Long) {
+        socket?.takeIf { it.connected() }?.emit("setGroupLeave", groupId)
+    }
+
+    private fun parseActionAck(raw: Any?, fallbackError: String): Result<Unit> {
+        if (raw is JSONObject) {
+            if (raw.optBoolean("ok", true)) {
+                return Result.success(Unit)
+            }
+            val err = raw.optString("error", "").takeIf { it.isNotBlank() && it != "null" } ?: fallbackError
+            return Result.failure(IllegalStateException(err))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun setGroupBanAsync(groupId: Long, userId: Long, durationSec: Int): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val ack = withTimeoutOrNull(3_500L) {
+            suspendCancellableCoroutine<Any?> { cont ->
+                s.emit(
+                    "setGroupBan",
+                    groupId,
+                    userId,
+                    durationSec,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull())
+                    },
+                )
+            }
+        } ?: return Result.success(Unit)
+        return parseActionAck(ack, if (durationSec <= 0) "解除禁言失败" else "禁言操作失败")
+    }
+
+    suspend fun setGroupKickAsync(
+        groupId: Long,
+        userId: Long,
+        rejectAddRequest: Boolean = false,
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val ack = withTimeoutOrNull(3_500L) {
+            suspendCancellableCoroutine<Any?> { cont ->
+                s.emit(
+                    "setGroupKick",
+                    groupId,
+                    userId,
+                    rejectAddRequest,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull())
+                    },
+                )
+            }
+        } ?: return Result.success(Unit)
+        return parseActionAck(ack, "移出群成员失败")
+    }
+
+    suspend fun setGroupLeaveAsync(groupId: Long, isDismiss: Boolean = false): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val ack = withTimeoutOrNull(3_500L) {
+            suspendCancellableCoroutine<Any?> { cont ->
+                s.emit(
+                    "setGroupLeave",
+                    groupId,
+                    isDismiss,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull())
+                    },
+                )
+            }
+        } ?: return Result.success(Unit)
+        return parseActionAck(ack, if (isDismiss) "解散群聊失败" else "退出群聊失败")
+    }
+
+    suspend fun setGroupCard(groupId: Long, userId: Long, card: String): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val ack = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<Any?> { cont ->
+                s.emit(
+                    "setGroupCard",
+                    groupId,
+                    userId,
+                    card,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull())
+                    },
+                )
+            }
+        }
+        if (ack == null) {
+            if (userId == selfUin) {
+                setGroupNick(groupId, card)
+                return Result.success(Unit)
+            }
+            return Result.failure(IllegalStateException("Bridge 未响应修改群名片请求，请确认已更新 Bridge"))
+        }
+        return parseActionAck(ack, "修改群名片失败")
+    }
+
+    suspend fun setGroupAdmin(groupId: Long, userId: Long, enable: Boolean): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val ack = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<Any?> { cont ->
+                s.emit(
+                    "setGroupAdmin",
+                    groupId,
+                    userId,
+                    enable,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull())
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("Bridge 未响应设置管理员请求，请确认已更新 Bridge"))
+        return parseActionAck(ack, if (enable) "设为管理员失败" else "取消管理员失败")
+    }
+
+    suspend fun setGroupSpecialTitle(
+        groupId: Long,
+        userId: Long,
+        title: String,
+        duration: Int = -1,
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val ack = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<Any?> { cont ->
+                s.emit(
+                    "setGroupSpecialTitle",
+                    groupId,
+                    userId,
+                    title,
+                    duration,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull())
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("Bridge 未响应设置专属头衔请求，请确认已更新 Bridge"))
+        return parseActionAck(ack, "设置专属头衔失败")
+    }
+
+    suspend fun setGroupName(groupId: Long, name: String): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val ack = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<Any?> { cont ->
+                s.emit(
+                    "setGroupName",
+                    groupId,
+                    name,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull())
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("Bridge 未响应修改群名称请求，请确认已更新 Bridge"))
+        return parseActionAck(ack, "修改群名称失败")
+    }
+
+    fun ignoreChat(id: Long, name: String) {
+        val payload = JSONObject().apply {
+            put("id", id)
+            put("name", name)
+        }
+        socket?.takeIf { it.connected() }?.emit("ignoreChat", payload)
+    }
+
+    suspend fun fetchIgnoredChats(): Result<List<IgnoredChat>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val arr = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<JSONArray?> { cont ->
+                s.emit(
+                    "getIgnoredChats",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取忽略名单超时"))
+        return Result.success(BridgeJsonMapper.parseIgnoredChatsArray(arr))
+    }
+
+    fun removeIgnoredChat(roomId: Long) {
+        socket?.takeIf { it.connected() }?.emit("removeIgnoredChat", roomId)
+    }
+
+    fun deleteMessage(roomId: Long, messageId: String) {
+        socket?.takeIf { it.connected() }?.emit("deleteMessage", roomId, messageId)
+    }
+
+    fun addRoom(room: Room) {
+        socket?.takeIf { it.connected() }?.emit("addRoom", BridgeJsonMapper.buildRoomObject(room))
+    }
+
+    private class AckResult<T>(val value: T)
+
+    suspend fun setMessageReaction(
+        roomId: Long,
+        messageId: String,
+        reactionId: String,
+        reactionType: Int,
+        set: Boolean,
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val payload = JSONObject().apply {
+            put("roomId", roomId)
+            put("messageId", messageId)
+            put("id", reactionId)
+            put("type", reactionType)
+            put("set", set)
+        }
+        val ack = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<AckResult<String?>> { cont ->
+                s.emit(
+                    "setMessageReaction",
+                    payload,
+                    Ack { ackArgs ->
+                        val raw = ackArgs.firstOrNull()
+                        val msg = if (raw == null || raw == JSONObject.NULL) null else raw.toString()
+                        if (cont.isActive) cont.resume(AckResult(msg))
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("操作超时"))
+        return if (ack.value == null) Result.success(Unit) else Result.failure(IllegalStateException(ack.value))
+    }
+
+    fun submitLogin(form: BridgeLoginForm) {
+        socket?.takeIf { it.connected() }?.emit("login", BridgeJsonMapper.buildLoginPayload(form))
+    }
+
+    fun submitSliderTicket(ticket: String) {
+        socket?.takeIf { it.connected() }?.emit("login-slider-ticket", ticket.trim())
+    }
+
+    fun submitVerifyReLogin() {
+        socket?.takeIf { it.connected() }?.emit("login-verify-reLogin")
+    }
+
+    fun requestSmsCode() {
+        socket?.takeIf { it.connected() }?.emit("submitSmsCode", "sendSmsCode")
+    }
+
+    fun submitSmsCode(code: String) {
+        socket?.takeIf { it.connected() }?.emit("submitSmsCode", code.trim())
+    }
+
+    fun randomDevice(uin: Long) {
+        socket?.takeIf { it.connected() }?.emit("randomDevice", uin)
+    }
+
+    fun reLogin() {
+        socket?.takeIf { it.connected() }?.emit("reLogin")
+    }
+
+    suspend fun fetchSelfProfile(): Result<SelfProfile> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getSelfProfile",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取个人资料超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "获取个人资料失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        val profileObj = obj.optJSONObject("profile")
+            ?: return Result.failure(IllegalStateException("Bridge 返回资料格式无效"))
+        return Result.success(
+            SelfProfile(
+                uin = profileObj.optLong("uin", selfUin),
+                nickname = profileObj.optString("nickname", ""),
+                signature = profileObj.optString("signature", ""),
+            ),
+        )
+    }
+
+    private suspend fun emitSelfProfileAction(
+        event: String,
+        arg: String,
+        timeoutMs: Long,
+        timeoutMessage: String,
+        fallbackError: String,
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val obj = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    event,
+                    arg,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException(timeoutMessage))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { fallbackError }
+            return Result.failure(IllegalStateException(err))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun setSelfNickname(nickname: String): Result<Unit> = emitSelfProfileAction(
+        event = "setSelfNickname",
+        arg = nickname,
+        timeoutMs = 15_000L,
+        timeoutMessage = "修改昵称超时",
+        fallbackError = "修改昵称失败",
+    )
+
+    suspend fun setSelfSignature(signature: String): Result<Unit> = emitSelfProfileAction(
+        event = "setSelfSignature",
+        arg = signature,
+        timeoutMs = 15_000L,
+        timeoutMessage = "修改个性签名超时",
+        fallbackError = "修改个性签名失败",
+    )
+
+    suspend fun fetchCookies(domain: String = "qun.qq.com"): Result<String> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val rawCookies = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                s.emit(
+                    "getCookies",
+                    domain,
+                    Ack { ackArgs ->
+                        val raw = ackArgs.firstOrNull()
+                        val str = when (raw) {
+                            is JSONObject -> raw.optString("cookies", "")
+                            null, JSONObject.NULL -> ""
+                            else -> raw.toString()
+                        }
+                        if (cont.isActive) cont.resume(str)
+                    },
+                )
+            }
+        }?.trim().orEmpty()
+        if (rawCookies.isBlank()) {
+            return Result.failure(IllegalStateException("未能获取 $domain 登录凭证，请确认协议端在线"))
+        }
+        return Result.success(rawCookies)
+    }
+
+    suspend fun setSelfAvatar(
+        fileName: String,
+        imageBytes: ByteArray,
+        onProgress: (Float) -> Unit = {},
+    ): Result<Unit> {
+        val fileHash = uploadBytesToBridge(fileName, imageBytes, onProgress).getOrElse {
+            return Result.failure(it)
+        }
+        return emitSelfProfileAction(
+            event = "setSelfAvatar",
+            arg = fileHash,
+            timeoutMs = 30_000L,
+            timeoutMessage = "设置头像超时",
+            fallbackError = "设置头像失败",
+        )
+    }
+
+    suspend fun setGroupEssence(
+        groupId: Long,
+        messageId: String,
+        isSet: Boolean,
+        msgSeq: Long? = null,
+        msgRandom: Long? = null,
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val rawGroupId = kotlin.math.abs(groupId)
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                val ack = Ack { ackArgs ->
+                    if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                }
+                if (msgSeq != null && msgSeq > 0L) {
+                    s.emit("setGroupEssence", rawGroupId, messageId, isSet, msgSeq, msgRandom ?: 0L, ack)
+                } else {
+                    s.emit("setGroupEssence", rawGroupId, messageId, isSet, ack)
+                }
+            }
+        } ?: return Result.failure(IllegalStateException("操作精华消息超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank {
+                if (isSet) "设置精华消息失败" else "移出精华消息失败"
+            }
+            return Result.failure(IllegalStateException(err))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun fetchGroupEssenceMessages(
+        groupId: Long,
+        pageIndex: Int = 0,
+        pageSize: Int = 20,
+    ): Result<Pair<JSONArray, Boolean>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val rawGroupId = kotlin.math.abs(groupId)
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getGroupEssenceMessages",
+                    rawGroupId,
+                    pageIndex,
+                    pageSize,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取群精华消息超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "获取群精华消息失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        val messages = obj.optJSONArray("messages") ?: JSONArray()
+        val isEnd = obj.optBoolean("isEnd", true)
+        return Result.success(messages to isEnd)
+    }
+
+    suspend fun fetchGroupHonorInfo(
+        groupId: Long,
+        type: String = "all",
+    ): Result<JSONObject> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val rawGroupId = kotlin.math.abs(groupId)
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getGroupHonorInfo",
+                    rawGroupId,
+                    type,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取群荣誉信息超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "获取群荣誉信息失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        val data = obj.optJSONObject("data")
+            ?: return Result.failure(IllegalStateException("群荣誉返回数据无效"))
+        return Result.success(data)
+    }
+}

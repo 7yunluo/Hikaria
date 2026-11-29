@@ -1,0 +1,1340 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import im.yunluo7.hikaria.protocol.MessageFormatter
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.model.ChatGroup
+import im.yunluo7.hikaria.model.ConnectionState
+import im.yunluo7.hikaria.model.MentionType
+import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.RoomNotifyMode
+import im.yunluo7.hikaria.model.SearchTimeRange
+import im.yunluo7.hikaria.ui.components.BackButton
+import im.yunluo7.hikaria.ui.components.CenteredDialog
+import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.CollapsibleTopBar
+import im.yunluo7.hikaria.ui.components.GlassCard
+import im.yunluo7.hikaria.ui.components.GlassSearchField
+import im.yunluo7.hikaria.ui.components.GlassSwitch
+import im.yunluo7.hikaria.ui.components.GroupDivider
+import im.yunluo7.hikaria.ui.components.GroupedListRowContainer
+import im.yunluo7.hikaria.ui.components.TitleCollapse
+import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.PullToRefresh
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Messages
+import top.yukonga.miuix.kmp.icon.extended.Ok
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+internal sealed interface RoomListEntry {
+    val sortPinned: Boolean
+    val sortUtime: Long
+    val key: String
+
+    data class Conversation(val room: Room) : RoomListEntry {
+        override val sortPinned: Boolean get() = room.isPinned
+        override val sortUtime: Long get() = room.utime
+        override val key: String get() = "room_${room.roomId}"
+    }
+
+    data class GroupAssistant(
+        val rooms: List<Room>,
+        val latestRoom: Room?,
+        val totalUnread: Int,
+        val hasMentionMe: Boolean,
+        val hasMentionAll: Boolean,
+    ) : RoomListEntry {
+        override val sortPinned: Boolean get() = false
+        override val sortUtime: Long get() = latestRoom?.utime ?: 0L
+        override val key: String get() = "group_assistant_entry"
+    }
+}
+
+internal fun buildRoomListEntries(
+    rooms: List<Room>,
+    assistantRooms: List<Room>,
+): List<RoomListEntry> {
+    val entries = ArrayList<RoomListEntry>(rooms.size + if (assistantRooms.isNotEmpty()) 1 else 0)
+    rooms.forEach { entries.add(RoomListEntry.Conversation(it)) }
+    if (assistantRooms.isNotEmpty()) {
+        val latest = assistantRooms.maxByOrNull { it.utime }
+        val totalUnread = assistantRooms.sumOf { it.unreadCount }
+        val hasMentionMe = assistantRooms.any { it.mention == MentionType.ME }
+        val hasMentionAll = !hasMentionMe && assistantRooms.any { it.mention == MentionType.ALL }
+        entries.add(
+            RoomListEntry.GroupAssistant(
+                rooms = assistantRooms,
+                latestRoom = latest,
+                totalUnread = totalUnread,
+                hasMentionMe = hasMentionMe,
+                hasMentionAll = hasMentionAll,
+            ),
+        )
+    }
+    return entries.sortedWith(
+        compareByDescending<RoomListEntry> { it.sortPinned }
+            .thenByDescending { it.sortUtime },
+    )
+}
+
+@Composable
+fun RoomsScreen(
+    store: AppStore,
+    topPadding: Dp,
+    bottomSpacer: Dp,
+    collapse: TitleCollapse,
+    selectedRoomId: Long?,
+    onOpenRoom: (Long) -> Unit,
+    onOpenGroupAssistant: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val rooms = remember(store.rooms, store.selectedFilter, store.roomQuery, store.chatGroups) {
+        store.filteredRooms()
+    }
+    val assistantRooms = remember(store.rooms, store.selectedFilter, store.roomQuery) {
+        if (store.roomQuery.isBlank() && (store.selectedFilter == "全部" || store.selectedFilter == "未读")) {
+            store.groupAssistantRooms()
+                .filterNot { it.isPinned }
+                .let { list ->
+                    if (store.selectedFilter == "未读") {
+                        list.filter { it.unreadCount > 0 || it.mention != MentionType.NONE }
+                    } else {
+                        list
+                    }
+                }
+        } else {
+            emptyList()
+        }
+    }
+    val entries = remember(rooms, assistantRooms) {
+        buildRoomListEntries(rooms, assistantRooms)
+    }
+    val filters = remember(store.chatGroups) {
+        listOf("全部", "未读", "群聊") + store.chatGroups.map { it.name }
+    }
+    var actionRoomId by remember { mutableStateOf<Long?>(null) }
+    val actionRoom = remember(actionRoomId, store.rooms) {
+        actionRoomId?.let { id -> store.rooms.firstOrNull { it.roomId == id } }
+    }
+    var showGroupManager by remember { mutableStateOf(false) }
+    var selectedSearchRange by remember { mutableStateOf(SearchTimeRange.ALL) }
+    var showSenderFilter by remember { mutableStateOf(false) }
+    var searchSenderQq by remember { mutableStateOf("") }
+    var searchTriggerSeq by remember { mutableIntStateOf(0) }
+    var lastImmediateSeq by remember { mutableIntStateOf(0) }
+
+    val isSearchMode = store.roomQuery.isNotBlank() ||
+        selectedSearchRange != SearchTimeRange.ALL ||
+        searchSenderQq.isNotBlank()
+
+    LaunchedEffect(store.roomQuery, selectedSearchRange, searchSenderQq, searchTriggerSeq) {
+        val kw = store.roomQuery.trim()
+        val senderId = searchSenderQq.trim().toLongOrNull()?.takeIf { it > 0L }
+        val (startTime, endTime) = selectedSearchRange.computeBounds()
+        if (kw.isEmpty() && senderId == null && startTime == null) {
+            store.clearGlobalSearch()
+            return@LaunchedEffect
+        }
+        val isImmediate = searchTriggerSeq != lastImmediateSeq
+        lastImmediateSeq = searchTriggerSeq
+        if (!isImmediate) {
+            delay(300L)
+        }
+        store.searchMessagesGlobal(
+            keyword = kw,
+            roomId = 0L,
+            senderId = senderId,
+            startTime = startTime,
+            endTime = endTime,
+            loadMore = false,
+            silentEmptyToast = true,
+        )
+    }
+
+    PullToRefresh(
+        isRefreshing = store.isRefreshingRooms,
+        onRefresh = { store.syncRoomsAndHistory() },
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = topPadding),
+        color = MiuixTheme.colorScheme.onBackgroundVariant,
+        refreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成"),
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(collapse.connection),
+            contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomSpacer),
+        ) {
+        item(key = "search") {
+            GlassSearchField(
+                query = store.roomQuery,
+                onQueryChange = { next ->
+                    store.updateRoomQuery(next)
+                    if (next.isEmpty() && (selectedSearchRange != SearchTimeRange.ALL || searchSenderQq.isNotEmpty() || showSenderFilter)) {
+                        selectedSearchRange = SearchTimeRange.ALL
+                        searchSenderQq = ""
+                        showSenderFilter = false
+                    }
+                },
+                onSearch = { searchTriggerSeq++ },
+                label = "搜索会话或聊天记录",
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+        }
+
+        val connectedSession = store.sessionState as? BridgeSessionState.Connected
+        if (connectedSession != null && !connectedSession.account.online) {
+            item(key = "qq_offline_banner") {
+                GlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFE67E22)),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Bridge 上的 QQ 号已掉线",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = store.qqOfflineReason ?: "当前无法收发消息，点击右侧尝试重新登录",
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(
+                            text = if (store.isReLoggingInQq) "重登中…" else "重登 QQ",
+                            enabled = !store.isReLoggingInQq,
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            onClick = { store.reLoginQq() },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!isSearchMode) {
+            item(key = "filters") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    filters.forEach { label ->
+                        FilterChipPill(
+                            label = label,
+                            selected = store.selectedFilter == label,
+                            onClick = { store.selectFilter(label) },
+                        )
+                    }
+                    FilterChipPill(
+                        label = "+ 分组",
+                        selected = false,
+                        onClick = { showGroupManager = true },
+                    )
+                }
+            }
+        } else {
+            item(key = "search_filters") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SearchTimeRange.entries.forEach { range ->
+                            FilterChipPill(
+                                label = range.label,
+                                selected = selectedSearchRange == range,
+                                onClick = { selectedSearchRange = range },
+                            )
+                        }
+                        FilterChipPill(
+                            label = if (searchSenderQq.isNotBlank()) "发信人: $searchSenderQq" else "按 QQ 筛选",
+                            selected = showSenderFilter || searchSenderQq.isNotBlank(),
+                            onClick = { showSenderFilter = !showSenderFilter },
+                        )
+                        if (selectedSearchRange != SearchTimeRange.ALL || searchSenderQq.isNotBlank()) {
+                            FilterChipPill(
+                                label = "重置筛选",
+                                selected = false,
+                                onClick = {
+                                    selectedSearchRange = SearchTimeRange.ALL
+                                    searchSenderQq = ""
+                                    showSenderFilter = false
+                                },
+                            )
+                        }
+                    }
+                    if (showSenderFilter) {
+                        TextField(
+                            value = searchSenderQq,
+                            onValueChange = { next -> searchSenderQq = next.filter { it.isDigit() } },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            label = "发送人 QQ 号（可选）",
+                            useLabelAsPlaceholder = true,
+                            singleLine = true,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (entries.isNotEmpty()) {
+            if (isSearchMode) {
+                item(key = "rooms_title", contentType = "section_header") {
+                    SmallTitle(text = "相关会话")
+                }
+            } else {
+                item(key = "rooms_top_spacer", contentType = "spacer") {
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+            }
+            itemsIndexed(
+                items = entries,
+                key = { _, entry -> entry.key },
+                contentType = { _, entry ->
+                    when (entry) {
+                        is RoomListEntry.Conversation -> "room_row"
+                        is RoomListEntry.GroupAssistant -> "group_assistant_row"
+                    }
+                },
+            ) { index, entry ->
+                GroupedListRowContainer(
+                    isFirst = index == 0,
+                    isLast = index == entries.lastIndex,
+                ) {
+                    when (entry) {
+                        is RoomListEntry.Conversation -> {
+                            val room = entry.room
+                            val draftText by remember(room.roomId) {
+                                derivedStateOf { store.draftFor(room.roomId) }
+                            }
+                            RoomRow(
+                                room = room,
+                                draftText = draftText,
+                                selected = room.roomId == selectedRoomId,
+                                onClick = { onOpenRoom(room.roomId) },
+                                onLongClick = { actionRoomId = room.roomId },
+                            )
+                        }
+                        is RoomListEntry.GroupAssistant -> {
+                            GroupAssistantEntryRow(
+                                entry = entry,
+                                onClick = onOpenGroupAssistant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isSearchMode) {
+            val searchResults = store.globalSearchResults
+            val activeKw = store.roomQuery.trim()
+            item(key = "search_messages_title", contentType = "section_header") {
+                SmallTitle(
+                    text = if (searchResults.isNotEmpty()) "聊天记录 (${searchResults.size})" else "聊天记录",
+                )
+            }
+            when {
+                store.isGlobalSearching && searchResults.isEmpty() -> {
+                    item(key = "search_messages_loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "正在检索聊天记录…",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            )
+                        }
+                    }
+                }
+                searchResults.isEmpty() -> {
+                    item(key = "search_messages_empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "未找到匹配的历史消息",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    itemsIndexed(
+                        items = searchResults,
+                        key = { _, msg -> "search_msg_${msg.roomId}_${msg.id}" },
+                        contentType = { _, _ -> "search_message_row" },
+                    ) { index, msg ->
+                        val roomLabel = remember(msg.roomId, msg.roomName, store.rooms, store.contacts) {
+                            resolveSearchRoomLabel(msg, store.rooms, store.contacts)
+                        }
+                        GroupedListRowContainer(
+                            isFirst = index == 0,
+                            isLast = index == searchResults.lastIndex && !store.globalSearchHasMore,
+                        ) {
+                            GlobalSearchMessageRow(
+                                msg = msg,
+                                roomLabel = roomLabel,
+                                activeKeyword = activeKw,
+                                onClick = {
+                                    store.openRoomAndJumpToMessage(msg.roomId, msg.id, msg.roomName ?: roomLabel)
+                                },
+                            )
+                        }
+                    }
+                    if (store.globalSearchHasMore) {
+                        item(key = "search_messages_load_more") {
+                            GroupedListRowContainer(isFirst = false, isLast = true) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    TextButton(
+                                        text = if (store.isGlobalSearching) "加载中…" else "加载更多结果",
+                                        enabled = !store.isGlobalSearching,
+                                        onClick = {
+                                            val senderId = searchSenderQq.trim().toLongOrNull()?.takeIf { it > 0L }
+                                            val (startTime, endTime) = selectedSearchRange.computeBounds()
+                                            store.searchMessagesGlobal(
+                                                keyword = activeKw,
+                                                roomId = 0L,
+                                                senderId = senderId,
+                                                startTime = startTime,
+                                                endTime = endTime,
+                                                loadMore = true,
+                                                silentEmptyToast = true,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (entries.isEmpty() && !store.isInitialCacheLoading) {
+            val isFiltering = store.selectedFilter != "全部"
+            item(key = "empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 64.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (isFiltering) "没有匹配的会话" else "暂无会话，请先连接 Bridge",
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    )
+                }
+            }
+        }
+        }
+    }
+
+    actionRoom?.let { room ->
+        RoomActionDialog(
+            room = room,
+            chatGroups = store.chatGroups,
+            onDismiss = { actionRoomId = null },
+            onTogglePin = {
+                store.togglePinRoom(room.roomId)
+                actionRoomId = null
+            },
+            onToggleRead = {
+                if (room.unreadCount > 0 || room.mention != MentionType.NONE) {
+                    store.markRoomRead(room.roomId)
+                } else {
+                    store.markRoomUnread(room.roomId)
+                }
+                actionRoomId = null
+            },
+            onSetNotifyMode = { mode ->
+                store.setRoomNotifyMode(room.roomId, mode)
+            },
+            onToggleGroup = { groupName ->
+                store.toggleRoomInChatGroup(groupName, room.roomId)
+            },
+            onIgnoreRoom = {
+                store.ignoreRoom(room.roomId)
+                actionRoomId = null
+            },
+        )
+    }
+
+    if (showGroupManager) {
+        ChatGroupManagerDialog(
+            store = store,
+            onDismiss = { showGroupManager = false },
+        )
+    }
+}
+
+@Composable
+fun BridgeStatusPill(
+    sessionState: BridgeSessionState,
+    connectionState: ConnectionState,
+    onClick: () -> Unit,
+) {
+    val chatColors = LocalChatColors.current
+    val (dotColor, label) = when (sessionState) {
+        is BridgeSessionState.Connected -> {
+            if (sessionState.account.online) {
+                val nick = sessionState.account.nick.take(8)
+                chatColors.onlineGreen to (if (nick.isNotBlank()) nick else "在线")
+            } else {
+                Color(0xFFE67E22) to "QQ 已掉线"
+            }
+        }
+        BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> {
+            MiuixTheme.colorScheme.primary to "连接中"
+        }
+        is BridgeSessionState.NeedSetup -> {
+            Color(0xFFE67E22) to "待登录 QQ"
+        }
+        is BridgeSessionState.AuthFailed, is BridgeSessionState.Error -> {
+            chatColors.mentionAccent to "连接异常"
+        }
+        BridgeSessionState.Disconnected -> when (connectionState) {
+            ConnectionState.Idle -> chatColors.offlineGray to "未连接"
+            ConnectionState.Testing -> MiuixTheme.colorScheme.primary to "连接中"
+            is ConnectionState.Reachable -> chatColors.onlineGreen to if (connectionState.latencyMs > 0) "${connectionState.latencyMs}ms" else "已连接"
+            is ConnectionState.Unreachable -> chatColors.mentionAccent to "离线"
+        }
+    }
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(MiuixTheme.colorScheme.surfaceContainer)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun FilterChipPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val bg = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceContainer
+    val fg = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = fg,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun GroupAssistantScreen(
+    store: AppStore,
+    insets: WindowInsets,
+    selectedRoomId: Long?,
+    onBack: () -> Unit,
+    onOpenRoom: (Long) -> Unit,
+    embedded: Boolean = false,
+    topPadding: Dp = 0.dp,
+    bottomSpacer: Dp = 24.dp,
+    compactTopBar: Boolean = false,
+    backdropOverride: LayerBackdrop? = null,
+    blurActive: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val assistantRooms = remember(store.rooms) { store.groupAssistantRooms() }
+    val hasUnread = remember(assistantRooms) {
+        assistantRooms.any { it.unreadCount > 0 || it.mention != MentionType.NONE }
+    }
+    var actionRoomId by remember { mutableStateOf<Long?>(null) }
+    val actionRoom = remember(actionRoomId, store.rooms) {
+        actionRoomId?.let { id -> store.rooms.firstOrNull { it.roomId == id } }
+    }
+    val markAllRead: () -> Unit = {
+        assistantRooms.forEach { room ->
+            if (room.unreadCount > 0 || room.mention != MentionType.NONE) {
+                store.markRoomRead(room.roomId)
+            }
+        }
+    }
+
+    val listContent: @Composable (PaddingValues, TitleCollapse?) -> Unit = { innerPadding, collapse ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (!embedded) Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal)) else Modifier)
+                .then(if (collapse != null) Modifier.nestedScroll(collapse.connection) else Modifier),
+            contentPadding = innerPadding,
+        ) {
+            if (assistantRooms.isNotEmpty()) {
+                item(key = "assistant_count_title", contentType = "section_header") {
+                    SmallTitle(text = "共 ${assistantRooms.size} 个群聊")
+                }
+                itemsIndexed(
+                    items = assistantRooms,
+                    key = { _, room -> "assistant_page_${room.roomId}" },
+                    contentType = { _, _ -> "room_row" },
+                ) { index, room ->
+                    GroupedListRowContainer(
+                        isFirst = index == 0,
+                        isLast = index == assistantRooms.lastIndex,
+                    ) {
+                        val draftText by remember(room.roomId) {
+                            derivedStateOf { store.draftFor(room.roomId) }
+                        }
+                        RoomRow(
+                            room = room,
+                            draftText = draftText,
+                            selected = room.roomId == selectedRoomId,
+                            onClick = { onOpenRoom(room.roomId) },
+                            onLongClick = { actionRoomId = room.roomId },
+                        )
+                    }
+                }
+            } else {
+                item(key = "assistant_empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 64.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "暂无折叠到群助手的群聊",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (embedded) {
+        Column(modifier = modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = topPadding + 4.dp, start = 12.dp, end = 12.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BackButton(onClick = onBack)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "群助手",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MiuixTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hasUnread) {
+                    TextButton(
+                        text = "全部已读",
+                        onClick = markAllRead,
+                    )
+                }
+            }
+            listContent(PaddingValues(bottom = bottomSpacer), null)
+        }
+    } else {
+        val pageBg = MiuixTheme.colorScheme.background
+        val blurSupported = LocalBackdropBlurSupported.current
+        val effectiveBackdrop = backdropOverride ?: if (blurSupported && blurActive) {
+            rememberLayerBackdrop {
+                drawRect(pageBg)
+                drawContent()
+            }
+        } else {
+            null
+        }
+        val titleCollapse = remember { TitleCollapse() }
+        val bottomInset = insets.only(WindowInsetsSides.Bottom).asPaddingValues().calculateBottomPadding()
+        Scaffold(
+            modifier = modifier.fillMaxSize(),
+            contentWindowInsets = insets,
+            topBar = {
+                CollapsibleTopBar(
+                    insets = insets,
+                    title = "群助手",
+                    collapse = titleCollapse,
+                    backdrop = effectiveBackdrop,
+                    compact = compactTopBar,
+                    navigationIcon = { BackButton(onClick = onBack, backdrop = effectiveBackdrop) },
+                    actions = if (hasUnread) {
+                        {
+                            TextButton(
+                                text = "全部已读",
+                                onClick = markAllRead,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+            },
+            containerColor = pageBg,
+        ) { scaffoldPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (effectiveBackdrop != null) Modifier.layerBackdrop(effectiveBackdrop) else Modifier),
+            ) {
+                listContent(
+                    PaddingValues(
+                        top = scaffoldPadding.calculateTopPadding() + 6.dp,
+                        bottom = maxOf(bottomSpacer, bottomInset + 24.dp),
+                    ),
+                    titleCollapse,
+                )
+            }
+        }
+    }
+
+    actionRoom?.let { room ->
+        RoomActionDialog(
+            room = room,
+            chatGroups = store.chatGroups,
+            onDismiss = { actionRoomId = null },
+            onTogglePin = {
+                store.togglePinRoom(room.roomId)
+                actionRoomId = null
+            },
+            onToggleRead = {
+                if (room.unreadCount > 0 || room.mention != MentionType.NONE) {
+                    store.markRoomRead(room.roomId)
+                } else {
+                    store.markRoomUnread(room.roomId)
+                }
+                actionRoomId = null
+            },
+            onSetNotifyMode = { mode ->
+                store.setRoomNotifyMode(room.roomId, mode)
+            },
+            onToggleGroup = { groupName ->
+                store.toggleRoomInChatGroup(groupName, room.roomId)
+            },
+            onIgnoreRoom = {
+                store.ignoreRoom(room.roomId)
+                actionRoomId = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun GroupAssistantEntryRow(
+    entry: RoomListEntry.GroupAssistant,
+    onClick: () -> Unit,
+) {
+    val chatColors = LocalChatColors.current
+    val latest = entry.latestRoom
+    val totalUnread = entry.totalUnread
+    val hasMentionMe = entry.hasMentionMe
+    val hasMentionAll = entry.hasMentionAll
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(MiuixTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = MiuixIcons.Messages,
+                contentDescription = "群助手",
+                tint = MiuixTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "群助手",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (latest != null && latest.lastMessage.timestamp.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = latest.lastMessage.timestamp,
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val summary = remember(entry.rooms.size, hasMentionMe, hasMentionAll, latest, chatColors) {
+                    buildAnnotatedString {
+                        when {
+                            hasMentionMe -> withStyle(
+                                SpanStyle(color = chatColors.mentionAccent, fontWeight = FontWeight.SemiBold),
+                            ) {
+                                append("[有人@我] ")
+                            }
+                            hasMentionAll -> withStyle(
+                                SpanStyle(color = chatColors.mentionAccent, fontWeight = FontWeight.SemiBold),
+                            ) {
+                                append("[@全体成员] ")
+                            }
+                        }
+                        if (latest != null) {
+                            append("${latest.roomName}: ")
+                            append(MessageFormatter.toPlainPreviewText(latest.lastMessage.content))
+                        } else {
+                            append("共 ${entry.rooms.size} 个折叠群聊")
+                        }
+                    }
+                }
+                Text(
+                    text = summary,
+                    fontSize = 13.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (totalUnread > 0) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    val badgeBg = if (hasMentionMe) {
+                        chatColors.unreadBadge
+                    } else {
+                        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+                    }
+                    val badgeFg = if (hasMentionMe) {
+                        chatColors.onUnreadBadge
+                    } else {
+                        MiuixTheme.colorScheme.surface
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(badgeBg)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (totalUnread > 99) "99+" else totalUnread.toString(),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeFg,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinnedPushpinIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(14.dp)) {
+        val sx = size.width / 24f
+        val sy = size.height / 24f
+        withTransform({
+            rotate(degrees = 45f, pivot = Offset(size.width / 2f, size.height / 2f))
+        }) {
+            val path = Path().apply {
+                moveTo(7.5f * sx, 3.5f * sy)
+                lineTo(16.5f * sx, 3.5f * sy)
+                lineTo(16.5f * sx, 6.0f * sy)
+                lineTo(14.8f * sx, 6.0f * sy)
+                lineTo(14.8f * sx, 11.5f * sy)
+                lineTo(18.0f * sx, 14.5f * sy)
+                lineTo(18.0f * sx, 16.2f * sy)
+                lineTo(13.0f * sx, 16.2f * sy)
+                lineTo(12.0f * sx, 22.0f * sy)
+                lineTo(11.0f * sx, 16.2f * sy)
+                lineTo(6.0f * sx, 16.2f * sy)
+                lineTo(6.0f * sx, 14.5f * sy)
+                lineTo(9.2f * sx, 11.5f * sy)
+                lineTo(9.2f * sx, 6.0f * sy)
+                lineTo(7.5f * sx, 6.0f * sy)
+                close()
+            }
+            drawPath(path = path, color = tint)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RoomRow(
+    room: Room,
+    draftText: String = "",
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val chatColors = LocalChatColors.current
+    val rowBg = if (selected) {
+        MiuixTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+    } else {
+        Color.Transparent
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(rowBg)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChatAvatar(
+            id = room.roomId,
+            name = room.roomName,
+            isGroup = room.isGroup,
+            size = 48.dp,
+            online = room.online,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = room.roomName,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (room.isBlockedGroup) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = room.effectiveNotifyMode.shortLabel,
+                            fontSize = 10.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                val hasBrightUnread = room.unreadCount > 0 && !room.isMuted && !room.isBlockedGroup
+                Text(
+                    text = room.lastMessage.timestamp,
+                    fontSize = 12.sp,
+                    color = if (hasBrightUnread) {
+                        chatColors.unreadBadge
+                    } else {
+                        MiuixTheme.colorScheme.onBackgroundVariant
+                    },
+                    maxLines = 1,
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val summary = remember(draftText, room.mention, room.isGroup, room.lastMessage, chatColors) {
+                    buildAnnotatedString {
+                        if (draftText.isNotBlank()) {
+                            withStyle(SpanStyle(color = chatColors.mentionAccent, fontWeight = FontWeight.SemiBold)) {
+                                append("[草稿] ")
+                            }
+                            append(MessageFormatter.toPlainPreviewText(draftText.trim()))
+                        } else {
+                            when (room.mention) {
+                                MentionType.ME -> withStyle(SpanStyle(color = chatColors.mentionAccent, fontWeight = FontWeight.SemiBold)) {
+                                    append("[有人@我] ")
+                                }
+                                MentionType.ALL -> withStyle(SpanStyle(color = chatColors.mentionAccent, fontWeight = FontWeight.SemiBold)) {
+                                    append("[@全体成员] ")
+                                }
+                                MentionType.NONE -> Unit
+                            }
+                            if (room.isGroup && room.lastMessage.username.isNotBlank()) {
+                                append("${MessageFormatter.localizeLastMessageUsername(room.lastMessage.username)}: ")
+                            }
+                            append(MessageFormatter.toPlainPreviewText(room.lastMessage.content))
+                        }
+                    }
+                }
+                Text(
+                    text = summary,
+                    fontSize = 13.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (room.isPinned) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    PinnedPushpinIcon(
+                        tint = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.75f),
+                    )
+                }
+                if (room.unreadCount > 0 && !room.isBlockedGroup) {
+                    Spacer(modifier = Modifier.width(if (room.isPinned) 6.dp else 8.dp))
+                    val badgeBg = if (room.isMuted) {
+                        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+                    } else {
+                        chatColors.unreadBadge
+                    }
+                    val badgeFg = if (room.isMuted) {
+                        MiuixTheme.colorScheme.surface
+                    } else {
+                        chatColors.onUnreadBadge
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(badgeBg)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (room.unreadCount > 99) "99+" else room.unreadCount.toString(),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeFg,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RoomNotifyModeSection(
+    room: Room,
+    onSelectMode: (RoomNotifyMode) -> Unit,
+) {
+    val activeMode = room.effectiveNotifyMode
+    if (room.isGroup) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "群消息设置",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+            )
+            RoomNotifyMode.optionsFor(isGroup = true).forEach { mode ->
+                val selected = activeMode == mode
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (selected) MiuixTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            else MiuixTheme.colorScheme.surfaceContainerHigh,
+                        )
+                        .clickable { onSelectMode(mode) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = mode.label,
+                        fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (selected) {
+                        Icon(
+                            imageVector = MiuixIcons.Ok,
+                            contentDescription = "已选中",
+                            tint = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "消息免打扰",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "开启后接收消息但不弹出提醒",
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            GlassSwitch(
+                checked = room.isMuted,
+                onCheckedChange = { muted ->
+                    onSelectMode(if (muted) RoomNotifyMode.RECEIVE_NO_NOTIFY else RoomNotifyMode.NOTIFY)
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RoomActionDialog(
+    room: Room,
+    chatGroups: List<ChatGroup>,
+    onDismiss: () -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleRead: () -> Unit,
+    onSetNotifyMode: (RoomNotifyMode) -> Unit,
+    onToggleGroup: (String) -> Unit,
+    onIgnoreRoom: () -> Unit,
+) {
+    CenteredDialog(
+        show = true,
+        title = room.roomName,
+        summary = "当前通知：${room.effectiveNotifyMode.label}",
+        onDismissRequest = onDismiss,
+    ) {
+        BasicComponent(
+            title = if (room.isPinned) "取消置顶" else "置顶该会话",
+            onClick = onTogglePin,
+        )
+        GroupDivider()
+        BasicComponent(
+            title = if (room.unreadCount > 0 || room.mention != MentionType.NONE) "标为已读" else "标为未读",
+            onClick = onToggleRead,
+        )
+        GroupDivider()
+        RoomNotifyModeSection(
+            room = room,
+            onSelectMode = onSetNotifyMode,
+        )
+        if (chatGroups.isNotEmpty()) {
+            GroupDivider()
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Text(
+                    text = "加入/移出分组",
+                    fontSize = 14.sp,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    chatGroups.forEach { group ->
+                        val inGroup = room.roomId in group.rooms
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (inGroup) MiuixTheme.colorScheme.primary
+                                    else MiuixTheme.colorScheme.surfaceContainerHigh,
+                                )
+                                .clickable { onToggleGroup(group.name) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = group.name,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (inGroup) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        GroupDivider()
+        BasicComponent(
+            title = "忽略该会话",
+            onClick = onIgnoreRoom,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(
+                text = "关闭",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = onDismiss,
+            )
+        }
+    }
+}

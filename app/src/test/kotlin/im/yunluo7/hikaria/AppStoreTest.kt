@@ -1,0 +1,1100 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria
+
+import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.AppTab
+import im.yunluo7.hikaria.data.mergeUserProfile
+import im.yunluo7.hikaria.model.AtMention
+import im.yunluo7.hikaria.model.ContactItem
+import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.LastMessage
+import im.yunluo7.hikaria.model.MentionType
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.model.MessageReaction
+import im.yunluo7.hikaria.model.OnlineAccountInfo
+import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.RoomNotifyMode
+import im.yunluo7.hikaria.model.SelfProfile
+import im.yunluo7.hikaria.model.SendStatus
+import im.yunluo7.hikaria.model.UserProfile
+import im.yunluo7.hikaria.model.UserProfileTarget
+import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
+import im.yunluo7.hikaria.protocol.ReactionChoice
+import im.yunluo7.hikaria.ui.components.AvatarRefreshState
+import im.yunluo7.hikaria.ui.liquid.formatNavUnreadBadge
+import im.yunluo7.hikaria.ui.screens.RoomListEntry
+import im.yunluo7.hikaria.ui.screens.buildRoomListEntries
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppStoreTest {
+
+    private fun createSeededStore(): AppStore {
+        val store = AppStore()
+        val groupRoomId = -98241021L
+        val unreadGroupId = -77319044L
+        val silentGroupId = -55102938L
+        val assistantGroupId = -44910283L
+        val dmRoomId = 104857601L
+        val dmRoom2Id = 208819204L
+
+        val rooms = listOf(
+            Room(
+                roomId = groupRoomId,
+                roomName = "Icalingua++ 移动端开发群",
+                index = 1,
+                unreadCount = 4,
+                priority = 4,
+                utime = 1_795_748_200_000L,
+                mention = MentionType.ME,
+                memberCount = 128,
+                lastMessage = LastMessage("测试最后一条", "10:52", "林澈", dmRoomId),
+            ),
+            Room(
+                roomId = unreadGroupId,
+                roomName = "晢珖输入法内测交流",
+                index = 1,
+                unreadCount = 12,
+                priority = 3,
+                utime = 1_795_747_900_000L,
+                memberCount = 342,
+                lastMessage = LastMessage("图片消息", "10:47", "暮雨", dmRoom2Id),
+            ),
+            Room(
+                roomId = dmRoomId,
+                roomName = "林澈",
+                unreadCount = 1,
+                priority = 5,
+                utime = 1_795_746_800_000L,
+                online = true,
+                lastMessage = LastMessage("待会测试", "10:33", "林澈", dmRoomId),
+            ),
+            Room(
+                roomId = silentGroupId,
+                roomName = "Homelab & Docker 折腾组",
+                priority = 2,
+                notifyMode = RoomNotifyMode.RECEIVE_NO_NOTIFY,
+                utime = 1_795_741_000_000L,
+                memberCount = 64,
+                lastMessage = LastMessage("Node 24", "09:15", "ServerBot", 80001234L),
+            ),
+            Room(
+                roomId = dmRoom2Id,
+                roomName = "暮雨",
+                priority = 3,
+                utime = 1_795_734_000_000L,
+                online = true,
+                lastMessage = LastMessage("语音", "昨天", "暮雨", dmRoom2Id),
+            ),
+            Room(
+                roomId = assistantGroupId,
+                roomName = "Kotlin Compose 摸鱼茶室",
+                unreadCount = 3,
+                priority = 1,
+                notifyMode = RoomNotifyMode.GROUP_ASSISTANT,
+                utime = 1_795_710_000_000L,
+                memberCount = 88,
+                lastMessage = LastMessage("群助手消息", "周三", "阿哲", 412908112L),
+            ),
+        )
+        val messagesByRoom = mapOf(
+            groupRoomId to listOf(
+                Message(
+                    id = "m-1",
+                    roomId = groupRoomId,
+                    senderId = dmRoomId,
+                    username = "林澈",
+                    content = "Bridge 连接测试消息",
+                    timestamp = "10:50",
+                    time = 1_795_748_100_000L,
+                ),
+                Message(
+                    id = "m-2",
+                    roomId = groupRoomId,
+                    senderId = dmRoom2Id,
+                    username = "暮雨",
+                    content = "第二条测试消息",
+                    timestamp = "10:51",
+                    time = 1_795_748_150_000L,
+                ),
+                Message(
+                    id = "m-3",
+                    roomId = groupRoomId,
+                    senderId = dmRoomId,
+                    username = "林澈",
+                    content = "第三条测试消息",
+                    timestamp = "10:52",
+                    time = 1_795_748_200_000L,
+                ),
+            ),
+            dmRoomId to listOf(
+                Message(
+                    id = "dm-1",
+                    roomId = dmRoomId,
+                    senderId = dmRoomId,
+                    username = "林澈",
+                    content = "私聊消息",
+                    timestamp = "10:33",
+                    time = 1_795_746_800_000L,
+                ),
+            ),
+        )
+        store.seedStateForTest(
+            rooms = rooms,
+            messagesByRoom = messagesByRoom,
+            lastKnownAccount = OnlineAccountInfo(uin = 296112343L, nick = "7yunluo"),
+        )
+        return store
+    }
+
+    @Test
+    fun sendReplyReactionAndRecallFlow() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+
+        store.openRoom(roomId)
+        val roomAfterOpen = store.rooms.first { it.roomId == roomId }
+        assertEquals(0, roomAfterOpen.unreadCount)
+        assertEquals(MentionType.NONE, roomAfterOpen.mention)
+
+        val target = store.messagesFor(roomId).first { !it.system }
+        store.startReply(target)
+        assertTrue(store.sendMessage(roomId, "测试回复消息"))
+        assertNull(store.replyingTo)
+
+        val sent = store.messagesFor(roomId).last()
+        assertEquals("测试回复消息", sent.content)
+        assertEquals(target.id, sent.replyTo?.messageId)
+        assertEquals(SendStatus.FAILED, sent.sendStatus)
+
+        store.toggleReaction(roomId, sent.id, "👍")
+        assertEquals(1, store.messagesFor(roomId).last().reactions.first { it.emoji == "👍" }.count)
+        store.toggleReaction(roomId, sent.id, "👍")
+        assertTrue(store.messagesFor(roomId).last().reactions.isEmpty())
+
+        store.recallMessage(roomId, sent.id)
+        assertTrue(store.messagesFor(roomId).last().deleted)
+    }
+
+    @Test
+    fun pinAndUnreadTogglesUpdateRoom() {
+        val store = createSeededStore()
+        val roomId = 104857601L
+        val beforePin = store.rooms.first { it.roomId == roomId }.isPinned
+        store.togglePinRoom(roomId)
+        assertEquals(!beforePin, store.rooms.first { it.roomId == roomId }.isPinned)
+
+        store.markRoomUnread(roomId)
+        assertTrue(store.rooms.first { it.roomId == roomId }.unreadCount >= 1)
+        store.markRoomRead(roomId)
+        assertEquals(0, store.rooms.first { it.roomId == roomId }.unreadCount)
+        assertFalse(store.sendMessage(roomId, "   "))
+    }
+
+    @Test
+    fun draftPersistenceChatGroupsAndDisconnectedForwardGuardWork() {
+        val store = createSeededStore()
+        val groupRoomId = -98241021L
+        val dmRoomId = 104857601L
+
+        store.updateDraft(groupRoomId, "草稿内容 @某人 ")
+        assertEquals("草稿内容 @某人 ", store.draftFor(groupRoomId))
+        assertTrue(store.sendMessage(groupRoomId, store.draftFor(groupRoomId)))
+        assertEquals("", store.draftFor(groupRoomId))
+
+        assertTrue(store.createChatGroup("自建分组", includeAllPersonal = true, roomIds = listOf(groupRoomId)))
+        store.selectFilter("自建分组")
+        val filteredIds = store.filteredRooms().map { it.roomId }.toSet()
+        assertTrue(groupRoomId in filteredIds)
+        assertTrue(dmRoomId in filteredIds)
+
+        store.toggleRoomInChatGroup("自建分组", groupRoomId)
+        assertFalse(groupRoomId in store.chatGroups.first { it.name == "自建分组" }.rooms)
+
+        assertTrue(
+            store.updateChatGroup(
+                originalName = "自建分组",
+                newName = "更名分组",
+                includeAllPersonal = false,
+                roomIds = listOf(dmRoomId),
+            ),
+        )
+        assertEquals("更名分组", store.selectedFilter)
+
+        store.deleteChatGroup("更名分组")
+        assertEquals("全部", store.selectedFilter)
+
+        val msgToForward = store.messagesFor(groupRoomId).last { !it.system }
+        assertFalse(store.forwardMessageToRoom(msgToForward, dmRoomId))
+    }
+
+    @Test
+    fun unreadBannerAndDisconnectedMergedForwardGuardWork() {
+        val store = createSeededStore()
+        val groupRoomId = -98241021L
+        val dmRoomId = 104857601L
+
+        val initialUnread = store.rooms.first { it.roomId == groupRoomId }.unreadCount
+        assertTrue(initialUnread > 0)
+        store.openRoom(groupRoomId)
+        assertEquals(initialUnread, store.roomEntryUnreadByRoom[groupRoomId]?.first)
+        store.dismissRoomUnreadBanner(groupRoomId)
+        assertNull(store.roomEntryUnreadByRoom[groupRoomId])
+
+        val messages = store.messagesFor(groupRoomId)
+        assertFalse(store.forwardMessagesMerged(messages.takeLast(2), groupRoomId, dmRoomId))
+    }
+
+    @Test
+    fun remarkIgnoreUnignoreAndLeaveGroupWork() {
+        val store = createSeededStore()
+        val dmRoomId = 104857601L
+        val groupRoomId = -98241021L
+
+        store.setRoomRemark(dmRoomId, "好友备注名")
+        assertEquals("好友备注名", store.rooms.first { it.roomId == dmRoomId }.roomName)
+
+        store.openRoom(dmRoomId)
+        store.ignoreRoom(dmRoomId)
+        assertNull(store.rooms.firstOrNull { it.roomId == dmRoomId })
+        assertNull(store.selectedRoomId)
+        assertTrue(store.ignoredChats.any { it.id == dmRoomId })
+
+        store.unignoreChat(dmRoomId)
+        assertFalse(store.ignoredChats.any { it.id == dmRoomId })
+
+        store.openRoom(groupRoomId)
+        store.leaveGroup(groupRoomId)
+        assertNull(store.rooms.firstOrNull { it.roomId == groupRoomId })
+        assertNull(store.selectedRoomId)
+    }
+
+    @Test
+    fun messageDefaultSendStatusAndPendingDeleteWork() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+        val last = store.messagesFor(roomId).last()
+        assertEquals(SendStatus.SENT, last.sendStatus)
+        val countBefore = store.messagesFor(roomId).size
+        store.deletePendingMessage(roomId, last.id)
+        assertEquals(countBefore - 1, store.messagesFor(roomId).size)
+    }
+
+    @Test
+    fun reconcileAndMergePendingMentionMessagesPreventDuplicates() {
+        val store = AppStore()
+        val roomId = -98241021L
+
+        val pendingAlice = Message(
+            id = "pending-2001",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "<IcaAt qq=123456>@北原李依</IcaAt>",
+            timestamp = "14:41",
+            time = 1700000001000L,
+            isSelf = true,
+            sendStatus = SendStatus.SENDING,
+        )
+        val pendingBob = Message(
+            id = "pending-2002",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "<IcaAt qq=654321>@Bob</IcaAt> 在吗",
+            timestamp = "14:41",
+            time = 1700000002000L,
+            isSelf = true,
+            sendStatus = SendStatus.SENDING,
+        )
+
+        val incomingAlice = Message(
+            id = "srv-msg-1",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "<IcaAt qq=123456>小依</IcaAt>",
+            timestamp = "14:41:20",
+            time = 1700000003000L,
+            isSelf = true,
+            sendStatus = SendStatus.SENT,
+        )
+
+        val afterReconcile = store.reconcileIncomingMessage(
+            roomId = roomId,
+            existing = listOf(pendingAlice, pendingBob),
+            message = incomingAlice,
+        )
+        assertEquals(listOf("pending-2002", "srv-msg-1"), afterReconcile.map { it.id })
+
+        val fetchedBob = Message(
+            id = "srv-msg-2",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "<IcaAt qq=654321>Bob</IcaAt> 在吗",
+            timestamp = "14:41:25",
+            time = 1700000004000L,
+            isSelf = true,
+            sendStatus = SendStatus.SENT,
+        )
+        val pendingUnmatched = Message(
+            id = "pending-2003",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "<IcaAt qq=999>@Charlie</IcaAt>",
+            timestamp = "14:41",
+            time = 1700000005000L,
+            isSelf = true,
+            sendStatus = SendStatus.SENDING,
+        )
+
+        val merged = store.mergeFetchedInitialMessages(
+            roomId = roomId,
+            existing = afterReconcile + pendingUnmatched,
+            fetched = listOf(incomingAlice, fetchedBob),
+        )
+        assertEquals(listOf("srv-msg-1", "srv-msg-2", "pending-2003"), merged.map { it.id })
+    }
+
+    @Test
+    fun sendMessageFormatsOptimisticMentions() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+        val mentions = listOf(AtMention(userId = 123456L, text = "@北原李依", isAll = false))
+
+        assertTrue(store.sendMessage(roomId, "@北原李依 你好", mentions))
+        val sent = store.messagesFor(roomId).last()
+        assertEquals("<IcaAt qq=123456>@北原李依</IcaAt> 你好", sent.content)
+        assertEquals(SendStatus.FAILED, sent.sendStatus)
+    }
+
+    @Test
+    fun reconcileMatchesPendingImageStickerAndCaptionedImageWithoutCrossMatchingText() {
+        val store = AppStore()
+        val roomId = -98241021L
+
+        val pendingSticker = Message(
+            id = "pending-img-1",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "",
+            timestamp = "14:50",
+            time = 1700000010000L,
+            isSelf = true,
+            files = listOf(MessageFile(type = "image/png", url = "https://example.com/sticker.png", isFace = true)),
+            sendStatus = SendStatus.SENDING,
+        )
+        val pendingCaptionedPhoto = Message(
+            id = "pending-img-2",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "看这张图",
+            timestamp = "14:50",
+            time = 1700000011000L,
+            isSelf = true,
+            files = listOf(MessageFile(type = "image/jpeg", url = "file:///tmp/photo.jpg")),
+            sendStatus = SendStatus.SENDING,
+        )
+
+        val incomingTextOnly = Message(
+            id = "srv-text-1",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "",
+            timestamp = "14:50:05",
+            time = 1700000012000L,
+            isSelf = true,
+            files = emptyList(),
+        )
+        val afterText = store.reconcileIncomingMessage(
+            roomId = roomId,
+            existing = listOf(pendingSticker, pendingCaptionedPhoto),
+            message = incomingTextOnly,
+        )
+        assertEquals(listOf("pending-img-1", "pending-img-2", "srv-text-1"), afterText.map { it.id })
+
+        val incomingStickerEcho = Message(
+            id = "srv-sticker-1",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "",
+            timestamp = "14:50:06",
+            time = 1700000013000L,
+            isSelf = true,
+            files = listOf(MessageFile(type = "image/jpeg", url = "https://gchat.qpic.cn/sticker.png", isFace = false, width = null, height = null)),
+        )
+        val pendingStickerWithDims = pendingSticker.copy(
+            files = listOf(MessageFile(type = "image/png", url = "https://example.com/sticker.png", width = 320, height = 240, isFace = true)),
+        )
+        val afterSticker = store.reconcileIncomingMessage(roomId, listOf(pendingStickerWithDims, pendingCaptionedPhoto), incomingStickerEcho)
+        assertEquals(listOf("pending-img-2", "srv-sticker-1"), afterSticker.map { it.id })
+        val reconciledSticker = afterSticker.last()
+        assertTrue(reconciledSticker.files[0].isFace)
+        assertEquals(320, reconciledSticker.files[0].width)
+        assertEquals(240, reconciledSticker.files[0].height)
+
+        val pendingCaptionedWithDims = pendingCaptionedPhoto.copy(
+            files = listOf(MessageFile(type = "image/jpeg", url = "file:///tmp/photo.jpg", width = 1080, height = 1920)),
+        )
+        val incomingCaptionedEcho = Message(
+            id = "srv-photo-2",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "看这张图",
+            timestamp = "14:50:08",
+            time = 1700000014000L,
+            isSelf = true,
+            files = listOf(MessageFile(type = "image/jpeg", url = "https://gchat.qpic.cn/photo.jpg")),
+        )
+        val merged = store.mergeFetchedInitialMessages(
+            roomId = roomId,
+            existing = listOf(pendingCaptionedWithDims, reconciledSticker),
+            fetched = listOf(incomingTextOnly, incomingStickerEcho, incomingCaptionedEcho),
+        )
+        assertEquals(listOf("srv-text-1", "srv-sticker-1", "srv-photo-2"), merged.map { it.id })
+        val mergedPhoto = merged.last()
+        assertEquals(1080, mergedPhoto.files[0].width)
+        assertEquals(1920, mergedPhoto.files[0].height)
+    }
+
+    @Test
+    fun showSelfAvatarPreferenceAndSelfAccountWork() {
+        val store = AppStore()
+        assertTrue(store.rooms.isEmpty())
+        assertTrue(store.messagesByRoom.isEmpty())
+        assertTrue(store.contacts.isEmpty())
+        assertNull(store.selfAccount)
+        assertFalse(store.prefsState.showSelfAvatarInChat)
+
+        store.setShowSelfAvatarInChat(true)
+        assertTrue(store.prefsState.showSelfAvatarInChat)
+
+        store.setShowSelfAvatarInChat(false)
+        assertFalse(store.prefsState.showSelfAvatarInChat)
+
+        val seeded = createSeededStore()
+        assertEquals(296112343L, seeded.selfAccount?.uin)
+        assertEquals("7yunluo", seeded.selfAccount?.nick)
+    }
+
+    @Test
+    fun globalSearchJumpAndInMemoryFilterWork() {
+        val store = createSeededStore()
+        val groupRoomId = -98241021L
+        val targetMsg = store.messagesFor(groupRoomId).first { !it.system }
+
+        store.searchMessagesGlobal(targetMsg.content.take(4))
+        assertTrue(store.globalSearchResults.isEmpty())
+
+        store.clearGlobalSearch()
+        assertTrue(store.globalSearchResults.isEmpty())
+
+        // Jump to an existing room & consume target once
+        store.openRoomAndJumpToMessage(groupRoomId, targetMsg.id)
+        assertEquals(groupRoomId, store.selectedRoomId)
+        assertEquals(targetMsg.id, store.consumePendingJumpTarget(groupRoomId))
+        assertNull(store.consumePendingJumpTarget(groupRoomId))
+
+        // Jump to an unseen historical room creates a lightweight placeholder room entry
+        val unseenRoomId = -555444333L
+        store.openRoomAndJumpToMessage(unseenRoomId, "hist-msg-1", roomNameHint = "历史老群")
+        assertEquals(unseenRoomId, store.selectedRoomId)
+        assertEquals("历史老群", store.rooms.first { it.roomId == unseenRoomId }.roomName)
+        assertEquals("hist-msg-1", store.consumePendingJumpTarget(unseenRoomId))
+    }
+
+    @Test
+    fun mergeFetchedInitialMessagesDropsStaleNonOverlappingCacheAndPreservesPending() {
+        val store = AppStore()
+        val roomId = -98241021L
+        val stale1 = Message(
+            id = "old-1",
+            roomId = roomId,
+            senderId = 100L,
+            username = "A",
+            content = "旧消息 1",
+            timestamp = "09:00",
+            time = 1_000L,
+        )
+        val stale2 = stale1.copy(id = "old-2", content = "旧消息 2", time = 2_000L)
+        val unmatchedPending = Message(
+            id = "pending-999",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "刚发的",
+            timestamp = "12:00",
+            time = 90_000L,
+            isSelf = true,
+            sendStatus = SendStatus.SENDING,
+        )
+        val fresh1 = stale1.copy(id = "new-1", content = "新消息 1", time = 80_000L)
+        val fresh2 = stale1.copy(id = "new-2", content = "新消息 2", time = 81_000L)
+
+        val merged = store.mergeFetchedInitialMessages(
+            roomId = roomId,
+            existing = listOf(stale1, stale2, unmatchedPending),
+            fetched = listOf(fresh1, fresh2),
+        )
+        assertEquals(listOf("new-1", "new-2", "pending-999"), merged.map { it.id })
+    }
+
+    @Test
+    fun cloudHistoryBackfillUpdatesWindowAndClearsFetchingState() {
+        val store = AppStore()
+        val roomId = -999888777L
+
+        // Disconnected mode rejects cloud history backfill cleanly
+        assertFalse(store.fetchRoomCloudHistory(roomId, CloudHistoryFetchMode.LATEST))
+        assertTrue(store.fetchingCloudHistoryRoomIds.isEmpty())
+
+        // Attached tail: receiving fewer messages than requestedLimit marks hasMoreOlder = false
+        val partialBatch = (1..5).map { idx ->
+            Message(
+                id = "cloud-$idx",
+                roomId = roomId,
+                senderId = 100L,
+                username = "Member",
+                content = "msg-$idx",
+                timestamp = "10:0$idx",
+                time = idx * 1_000L,
+            )
+        }
+        store.registerPendingCloudHistoryFetch(
+            roomId = roomId,
+            requestedLimit = 25,
+            mode = CloudHistoryFetchMode.OLDER_FROM_EARLIEST,
+            anchorMessageId = "cloud-1",
+        )
+        assertTrue(roomId in store.fetchingCloudHistoryRoomIds)
+        store.applySetMessages(roomId, partialBatch)
+        assertFalse(roomId in store.fetchingCloudHistoryRoomIds)
+        assertFalse(store.windowStateFor(roomId).hasMoreOlder)
+        assertEquals(partialBatch.map { it.id }, store.messagesFor(roomId).map { it.id })
+
+        // Attached tail: receiving >= requestedLimit keeps hasMoreOlder = true
+        val fullBatch = (1..25).map { idx ->
+            Message(
+                id = "full-$idx",
+                roomId = roomId,
+                senderId = 100L,
+                username = "Member",
+                content = "full-$idx",
+                timestamp = "11:00",
+                time = 100_000L + idx * 1_000L,
+            )
+        }
+        store.registerPendingCloudHistoryFetch(
+            roomId = roomId,
+            requestedLimit = 25,
+            mode = CloudHistoryFetchMode.OLDER_FROM_EARLIEST,
+            anchorMessageId = "cloud-1",
+        )
+        store.applySetMessages(roomId, fullBatch)
+        assertFalse(roomId in store.fetchingCloudHistoryRoomIds)
+        assertTrue(store.windowStateFor(roomId).hasMoreOlder)
+        assertEquals(25, store.messagesFor(roomId).size)
+
+        // Larger existing in-memory list is preserved rather than truncated
+        val smallReturned = listOf(fullBatch.last())
+        store.registerPendingCloudHistoryFetch(
+            roomId = roomId,
+            requestedLimit = 40,
+            mode = CloudHistoryFetchMode.LATEST,
+            anchorMessageId = "anchor-latest",
+        )
+        store.applySetMessages(roomId, smallReturned)
+        assertFalse(roomId in store.fetchingCloudHistoryRoomIds)
+        assertEquals(25, store.messagesFor(roomId).size)
+    }
+
+    @Test
+    fun antiRecallPreferenceAndRecallPreservesOriginalContent() {
+        val store = createSeededStore()
+        assertFalse(store.prefsState.antiRecallEnabled)
+
+        store.setAntiRecallEnabled(true)
+        assertTrue(store.prefsState.antiRecallEnabled)
+
+        store.setAntiRecallEnabled(false)
+        assertFalse(store.prefsState.antiRecallEnabled)
+
+        val roomId = -98241021L
+        assertTrue(store.sendMessage(roomId, "需要保留的原消息"))
+        val sent = store.messagesFor(roomId).last()
+        store.recallMessage(roomId, sent.id)
+        val recalled = store.messagesFor(roomId).last()
+        assertTrue(recalled.deleted)
+        assertEquals("需要保留的原消息", recalled.content)
+    }
+
+    @Test
+    fun toggleReactionByIdAndTypeHandlesQqFaceWithoutEmojiCollision() {
+        val store = AppStore()
+        val roomId = -98241021L
+        val msgId = "reaction-collision-msg"
+        val qqThumb = MessageReaction(id = "76", type = 1, emoji = "👍", count = 2, isClicked = false)
+        val unicodeThumb = MessageReaction(id = "128077", type = 2, emoji = "👍", count = 1, isClicked = true)
+        val qqFace297 = MessageReaction(id = "297", type = 1, emoji = "[拜谢]", count = 3, isClicked = false)
+
+        store.applySetMessages(
+            roomId,
+            listOf(
+                Message(
+                    id = msgId,
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "Alice",
+                    content = "hello",
+                    timestamp = "18:09:35",
+                    time = 1000L,
+                    reactions = listOf(qqThumb, unicodeThumb, qqFace297),
+                ),
+            ),
+        )
+
+        store.toggleReaction(roomId, msgId, qqFace297)
+        val afterClick297 = store.messagesFor(roomId).first { it.id == msgId }.reactions
+        val updated297 = afterClick297.first { it.id == "297" && it.type == 1 }
+        assertEquals(4, updated297.count)
+        assertTrue(updated297.isClicked)
+
+        // Toggling unicodeThumb (type=2, id=128077) removes only it and does not touch qqThumb (type=1, id=76)
+        store.toggleReaction(roomId, msgId, unicodeThumb)
+        val afterRemoveUnicode = store.messagesFor(roomId).first { it.id == msgId }.reactions
+        assertNull(afterRemoveUnicode.firstOrNull { it.id == "128077" && it.type == 2 })
+        val untouchedQqThumb = afterRemoveUnicode.first { it.id == "76" && it.type == 1 }
+        assertEquals(2, untouchedQqThumb.count)
+        assertFalse(untouchedQqThumb.isClicked)
+
+        // Toggling qqFace297 again decrements back to 3 and unclicks
+        store.toggleReaction(roomId, msgId, updated297)
+        val afterUnclick297 = store.messagesFor(roomId).first { it.id == msgId }.reactions
+        val reverted297 = afterUnclick297.first { it.id == "297" && it.type == 1 }
+        assertEquals(3, reverted297.count)
+        assertFalse(reverted297.isClicked)
+    }
+
+    @Test
+    fun toggleReactionChoiceRecordsSuperEmojiAndMovesRecentToFront() {
+        val store = AppStore()
+        val roomId = -98241021L
+        val msgId = "super-reaction-msg"
+        store.applySetMessages(
+            roomId,
+            listOf(
+                Message(
+                    id = msgId,
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "Alice",
+                    content = "hello",
+                    timestamp = "18:09:35",
+                    time = 1000L,
+                ),
+            ),
+        )
+
+        val superChoice = ReactionChoice("319", 1)
+        val unicodeChoice = ReactionChoice("128525", 2)
+
+        store.toggleReaction(roomId, msgId, superChoice)
+        assertEquals(listOf("1:319"), store.prefsState.recentReactionKeys)
+        val addedSuper = store.messagesFor(roomId).first { it.id == msgId }.reactions
+        assertEquals(1, addedSuper.size)
+        assertEquals("319", addedSuper[0].id)
+        assertEquals(1, addedSuper[0].type)
+        assertTrue(addedSuper[0].isClicked)
+
+        store.toggleReaction(roomId, msgId, unicodeChoice)
+        assertEquals(listOf("2:128525", "1:319"), store.prefsState.recentReactionKeys)
+
+        store.toggleReaction(roomId, msgId, superChoice)
+        assertEquals(listOf("2:128525", "1:319"), store.prefsState.recentReactionKeys)
+        assertFalse(store.messagesFor(roomId).first { it.id == msgId }.reactions.any { it.id == "319" })
+
+        store.toggleReaction(roomId, msgId, superChoice)
+        assertEquals(listOf("1:319", "2:128525"), store.prefsState.recentReactionKeys)
+    }
+
+    @Test
+    fun roomNotifyModeAndGroupAssistantFoldingWork() {
+        val store = createSeededStore()
+        val groupRoomId = -55102938L
+        val unreadGroupId = -77319044L
+        val dmRoomId = 104857601L
+
+        // Seeded data includes -44910283L as GROUP_ASSISTANT; fold it out of flat "全部" list
+        store.selectFilter("全部")
+        store.updateRoomQuery("")
+        assertFalse(store.filteredRooms().any { it.roomId == -44910283L })
+        assertTrue(store.groupAssistantRooms().any { it.roomId == -44910283L })
+
+        // Move groupRoomId into Group Assistant
+        store.setRoomNotifyMode(groupRoomId, RoomNotifyMode.GROUP_ASSISTANT)
+        assertEquals(RoomNotifyMode.GROUP_ASSISTANT, store.rooms.first { it.roomId == groupRoomId }.notifyMode)
+        assertFalse(store.filteredRooms().any { it.roomId == groupRoomId })
+        assertTrue(store.groupAssistantRooms().any { it.roomId == groupRoomId })
+
+        // Searching reveals assistant groups in filteredRooms()
+        store.updateRoomQuery("Homelab")
+        assertTrue(store.filteredRooms().any { it.roomId == groupRoomId })
+        store.updateRoomQuery("")
+
+        // Blocking unreadGroupId excludes its unread count from totalUnreadCount()
+        val beforeTotalUnread = store.totalUnreadCount()
+        val targetUnread = store.rooms.first { it.roomId == unreadGroupId }.unreadCount
+        assertTrue(targetUnread > 0)
+        store.setRoomNotifyMode(unreadGroupId, RoomNotifyMode.BLOCK)
+        assertEquals(beforeTotalUnread - targetUnread, store.totalUnreadCount())
+
+        // Private chat coerces GROUP_ASSISTANT/BLOCK to RECEIVE_NO_NOTIFY
+        store.setRoomNotifyMode(dmRoomId, RoomNotifyMode.GROUP_ASSISTANT)
+        assertEquals(RoomNotifyMode.RECEIVE_NO_NOTIFY, store.rooms.first { it.roomId == dmRoomId }.notifyMode)
+        store.setRoomNotifyMode(dmRoomId, RoomNotifyMode.NOTIFY)
+        assertEquals(RoomNotifyMode.NOTIFY, store.rooms.first { it.roomId == dmRoomId }.notifyMode)
+    }
+
+    @Test
+    fun contactSyncUpdatesRoomNamesAndAvatarRefreshStateTracksVersions() {
+        val store = createSeededStore()
+        val dmRoomId = 104857601L
+        val groupRoomId = -98241021L
+        val originalGroupName = store.rooms.first { it.roomId == groupRoomId }.roomName
+
+        store.applyContactNamesToRooms(
+            friends = listOf(
+                ContactItem(id = dmRoomId, name = "林澈（新备注）", isGroup = false),
+                ContactItem(id = 208819204L, name = "   ", isGroup = false),
+            ),
+            groups = listOf(
+                ContactItem(id = groupRoomId, name = "Icalingua++ 开发新群名", isGroup = true, memberCount = 256),
+            ),
+        )
+
+        assertEquals("林澈（新备注）", store.rooms.first { it.roomId == dmRoomId }.roomName)
+        // Blank contact name does not overwrite existing roomName
+        assertEquals("暮雨", store.rooms.first { it.roomId == 208819204L }.roomName)
+        val updatedGroup = store.rooms.first { it.roomId == groupRoomId }
+        assertEquals("Icalingua++ 开发新群名", updatedGroup.roomName)
+        assertEquals(256, updatedGroup.memberCount)
+        assertTrue(originalGroupName != updatedGroup.roomName)
+
+        AvatarRefreshState.clear()
+        assertEquals(0L, AvatarRefreshState.versionFor(dmRoomId))
+        assertEquals(0L, AvatarRefreshState.versionFor(groupRoomId))
+        AvatarRefreshState.bump(dmRoomId)
+        AvatarRefreshState.bump(dmRoomId)
+        assertEquals(2L, AvatarRefreshState.versionFor(dmRoomId))
+        assertEquals(0L, AvatarRefreshState.versionFor(groupRoomId))
+        AvatarRefreshState.clear()
+    }
+
+    @Test
+    fun groupAssistantSortsWithNormalConversationsByLatestMessageTime() {
+        val pinnedRoom = Room(
+            roomId = 1001L,
+            roomName = "置顶好友",
+            index = 1,
+            priority = 4,
+            utime = 1000L,
+        )
+        val newerNormalRoom = Room(
+            roomId = 1002L,
+            roomName = "较新普通会话",
+            index = 0,
+            priority = 3,
+            utime = 5000L,
+        )
+        val olderNormalRoom = Room(
+            roomId = 1003L,
+            roomName = "较旧普通会话",
+            index = 0,
+            priority = 3,
+            utime = 2000L,
+        )
+        val assistantA = Room(
+            roomId = -2001L,
+            roomName = "助手群 A",
+            notifyMode = RoomNotifyMode.GROUP_ASSISTANT,
+            unreadCount = 2,
+            utime = 3000L,
+            lastMessage = LastMessage("旧消息", "10:00", "Alice"),
+        )
+        val assistantB = Room(
+            roomId = -2002L,
+            roomName = "助手群 B",
+            notifyMode = RoomNotifyMode.GROUP_ASSISTANT,
+            unreadCount = 5,
+            mention = MentionType.ALL,
+            utime = 4000L,
+            lastMessage = LastMessage("新消息", "11:00", "Bob"),
+        )
+
+        val entries = buildRoomListEntries(
+            rooms = listOf(pinnedRoom, newerNormalRoom, olderNormalRoom),
+            assistantRooms = listOf(assistantA, assistantB),
+        )
+        // Expected order: pinned (1000) -> newerNormal (5000) -> GroupAssistant (4000) -> olderNormal (2000)
+        assertEquals(
+            listOf("room_1001", "room_1002", "group_assistant_entry", "room_1003"),
+            entries.map { it.key },
+        )
+        val assistantEntry = entries[2] as RoomListEntry.GroupAssistant
+        assertEquals(assistantB, assistantEntry.latestRoom)
+        assertEquals(7, assistantEntry.totalUnread)
+        assertFalse(assistantEntry.hasMentionMe)
+        assertTrue(assistantEntry.hasMentionAll)
+
+        // When a group inside Group Assistant receives a newer message (utime = 6000),
+        // GroupAssistant floats above newerNormalRoom (5000) while remaining below pinnedRoom
+        val updatedAssistantA = assistantA.copy(utime = 6000L, mention = MentionType.ME)
+        val updatedEntries = buildRoomListEntries(
+            rooms = listOf(pinnedRoom, newerNormalRoom, olderNormalRoom),
+            assistantRooms = listOf(updatedAssistantA, assistantB),
+        )
+        assertEquals(
+            listOf("room_1001", "group_assistant_entry", "room_1002", "room_1003"),
+            updatedEntries.map { it.key },
+        )
+        val updatedAssistantEntry = updatedEntries[1] as RoomListEntry.GroupAssistant
+        assertEquals(updatedAssistantA, updatedAssistantEntry.latestRoom)
+        assertTrue(updatedAssistantEntry.hasMentionMe)
+        assertFalse(updatedAssistantEntry.hasMentionAll)
+
+        // Empty assistantRooms omits the Group Assistant entry completely
+        val withoutAssistant = buildRoomListEntries(
+            rooms = listOf(pinnedRoom, newerNormalRoom),
+            assistantRooms = emptyList(),
+        )
+        assertEquals(listOf("room_1001", "room_1002"), withoutAssistant.map { it.key })
+    }
+
+    @Test
+    fun openPrivateChatCreatesOrReusesRoomAndIgnoresNonPositiveIds() {
+        val store = createSeededStore()
+        val existingDmId = 104857601L
+        val contactOnlyId = 309998887L
+        val strangerId = 512345678L
+
+        store.seedStateForTest(
+            contacts = listOf(
+                ContactItem(
+                    id = contactOnlyId,
+                    name = "备注小星",
+                    remark = "备注小星",
+                    signature = "昵称: 小星",
+                    online = true,
+                ),
+            ),
+        )
+        store.selectTab(AppTab.CONTACTS)
+
+        // Non-positive ID is ignored
+        val initialRoomCount = store.rooms.size
+        store.openPrivateChat(0L, "无效")
+        store.openPrivateChat(-98241021L, "群聊")
+        assertEquals(initialRoomCount, store.rooms.size)
+        assertEquals(AppTab.CONTACTS, store.selectedTab)
+
+        // Contact without an existing room creates a new room using contact's name and online state
+        store.openPrivateChat(contactOnlyId, "回退名")
+        assertEquals(AppTab.ROOMS, store.selectedTab)
+        assertEquals(contactOnlyId, store.selectedRoomId)
+        val createdFromContact = store.rooms.first { it.roomId == contactOnlyId }
+        assertEquals("备注小星", createdFromContact.roomName)
+        assertEquals(true, createdFromContact.online)
+
+        // Non-contact user creates a room using fallbackName
+        store.openPrivateChat(strangerId, "群友阿明")
+        assertEquals(strangerId, store.selectedRoomId)
+        val createdStranger = store.rooms.first { it.roomId == strangerId }
+        assertEquals("群友阿明", createdStranger.roomName)
+
+        // Existing room is reused without duplicating
+        val countBeforeReuse = store.rooms.size
+        store.openPrivateChat(existingDmId, "不应该覆盖")
+        assertEquals(existingDmId, store.selectedRoomId)
+        assertEquals(countBeforeReuse, store.rooms.size)
+        assertEquals("林澈", store.rooms.first { it.roomId == existingDmId }.roomName)
+    }
+
+    @Test
+    fun setRoomRemarkUpdatesBothRoomsAndContacts() {
+        val store = createSeededStore()
+        val uid = 104857601L
+        store.seedStateForTest(
+            contacts = listOf(
+                ContactItem(id = uid, name = "林澈", remark = "", signature = ""),
+            ),
+        )
+
+        store.setRoomRemark(uid, "林总")
+        assertEquals("林总", store.rooms.first { it.roomId == uid }.roomName)
+        assertEquals("林总", store.contacts.first { it.id == uid }.name)
+        assertEquals("林总", store.contacts.first { it.id == uid }.remark)
+    }
+
+    @Test
+    fun buildsAndMergesUserProfileWithPriorityOrder() {
+        val store = createSeededStore()
+        val groupId = -98241021L
+        val uid = 104857601L
+        val selfUin = 296112343L
+
+        store.seedStateForTest(
+            contacts = listOf(
+                ContactItem(
+                    id = uid,
+                    name = "好友备注林澈",
+                    remark = "好友备注林澈",
+                    signature = "昵称: 真实昵称",
+                    online = true,
+                ),
+            ),
+            groupMembersByRoom = mapOf(
+                groupId to listOf(
+                    GroupMember(
+                        userId = uid,
+                        nickname = "真实昵称",
+                        card = "群名片林澈",
+                        role = "admin",
+                        title = "开发组",
+                        sex = "male",
+                        age = 24,
+                        area = "上海",
+                        level = "18",
+                        joinTime = 1_700_000_000_000L,
+                        lastSentTime = 1_795_748_200_000L,
+                        shutupTime = 0L,
+                    ),
+                ),
+            ),
+            selfProfile = SelfProfile(
+                uin = selfUin,
+                nickname = "7yunluo",
+                signature = "我的个性签名",
+            ),
+        )
+
+        val initial = store.buildInitialUserProfile(
+            UserProfileTarget(
+                userId = uid,
+                nameHint = "群名片林澈",
+                sourceGroupId = groupId,
+            ),
+        )
+        assertEquals("好友备注林澈", initial.primaryName)
+        assertEquals("真实昵称", initial.nickname)
+        assertEquals("群名片林澈", initial.card)
+        assertEquals("admin", initial.role)
+        assertEquals("开发组", initial.title)
+        assertEquals("18", initial.level)
+        assertEquals("Icalingua++ 移动端开发群", initial.sourceGroupName)
+        assertTrue(initial.isFriend)
+        assertFalse(initial.isSelf)
+
+        val merged = mergeUserProfile(
+            base = initial.copy(remark = "", sex = "unknown", area = "unknown", level = "1"),
+            friend = UserProfile(
+                userId = uid,
+                nickname = "远端昵称",
+                remark = "远端备注",
+                sex = "unknown",
+                birthday = "2002年7月22日",
+                area = "unknown",
+                signature = "远端签名",
+                online = false,
+                isFriend = true,
+            ),
+            member = GroupMember(
+                userId = uid,
+                nickname = "远端昵称",
+                card = "新群名片",
+                role = "owner",
+                level = "25",
+                shutupTime = 9_999_999_999_999L,
+            ),
+            self = null,
+        )
+        assertEquals("远端备注", merged.primaryName)
+        assertEquals("新群名片", merged.card)
+        assertEquals("owner", merged.role)
+        assertEquals("25", merged.level)
+        assertEquals("2002年7月22日", merged.birthday)
+        assertEquals("", merged.sex)
+        assertEquals("", merged.cleanArea)
+        assertEquals("远端签名", merged.signature)
+        assertEquals(false, merged.online)
+        assertTrue(merged.isMutedInGroup(nowMs = 1_000L))
+
+        val clearedLevel = mergeUserProfile(
+            base = initial.copy(level = "1"),
+            friend = null,
+            member = GroupMember(
+                userId = uid,
+                nickname = "真实昵称",
+                level = "",
+            ),
+            self = null,
+        )
+        assertEquals("", clearedLevel.level)
+
+        val selfInitial = store.buildInitialUserProfile(
+            UserProfileTarget(userId = selfUin, nameHint = "我"),
+        )
+        assertTrue(selfInitial.isSelf)
+        assertEquals("我的个性签名", selfInitial.signature)
+        assertEquals("7yunluo", selfInitial.primaryName)
+    }
+
+    @Test
+    fun notifyUnreadSessionCountExcludesMutedAndFormatsBadge() {
+        val store = createSeededStore()
+        val groupRoomId = -98241021L // NOTIFY, unreadCount = 4
+        val unreadGroupId = -77319044L // NOTIFY, unreadCount = 12
+        val dmRoomId = 104857601L // NOTIFY, unreadCount = 1
+        // Seeded data also has assistantGroupId (-44910283L, GROUP_ASSISTANT, unreadCount = 3)
+        // which is muted and must not be counted.
+        assertEquals(3, store.notifyUnreadSessionCount())
+
+        // Muting an unread room (RECEIVE_NO_NOTIFY / GROUP_ASSISTANT / BLOCK) excludes it
+        store.setRoomNotifyMode(unreadGroupId, RoomNotifyMode.RECEIVE_NO_NOTIFY)
+        assertEquals(2, store.notifyUnreadSessionCount())
+
+        store.setRoomNotifyMode(unreadGroupId, RoomNotifyMode.GROUP_ASSISTANT)
+        assertEquals(2, store.notifyUnreadSessionCount())
+
+        store.setRoomNotifyMode(unreadGroupId, RoomNotifyMode.BLOCK)
+        assertEquals(2, store.notifyUnreadSessionCount())
+
+        // Restoring to NOTIFY brings it back
+        store.setRoomNotifyMode(unreadGroupId, RoomNotifyMode.NOTIFY)
+        assertEquals(3, store.notifyUnreadSessionCount())
+
+        // Marking a bright-badge room as read decrements the session count by 1
+        store.openRoom(dmRoomId)
+        assertEquals(2, store.notifyUnreadSessionCount())
+        store.openRoom(groupRoomId)
+        assertEquals(1, store.notifyUnreadSessionCount())
+
+        assertNull(formatNavUnreadBadge(0))
+        assertNull(formatNavUnreadBadge(-1))
+        assertEquals("1", formatNavUnreadBadge(1))
+        assertEquals("99", formatNavUnreadBadge(99))
+        assertEquals("99+", formatNavUnreadBadge(100))
+    }
+}

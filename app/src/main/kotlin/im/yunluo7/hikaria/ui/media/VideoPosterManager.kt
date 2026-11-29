@@ -1,0 +1,415 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.media
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import im.yunluo7.hikaria.data.MediaCacheCategory
+import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.data.MediaCacheManager
+import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.protocol.DecodedMediaMeta
+import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
+
+data class VideoPosterMeta(
+    val posterFile: File? = null,
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationMs: Long = 0L,
+)
+
+object VideoPosterManager {
+    private const val NEGATIVE_CACHE_TTL_MS = 30_000L
+    private const val REMOTE_PROBE_TIMEOUT_MS = 8_000L
+    private const val POSTER_MAX_EDGE_PX = 720
+    private const val POSTER_JPEG_QUALITY = 82
+
+    private val remoteSemaphore = Semaphore(2)
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<VideoPosterMeta?>>()
+    private val metaCache = ConcurrentHashMap<String, VideoPosterMeta>()
+    private val failedTimestamps = ConcurrentHashMap<String, Long>()
+
+    fun getCachedPosterIfPresent(
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+        mediaCache: MediaCacheManager?,
+    ): VideoPosterMeta? {
+        val videoKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+        metaCache[videoKey]?.let { cached ->
+            if (cached.posterFile == null || cached.posterFile.exists()) {
+                return cached
+            }
+        }
+        val posterKey = MediaCacheKey.videoPosterKeyFor(videoKey)
+        val diskPoster = mediaCache?.getCachedFile(posterKey, touchAccess = false)
+        if (diskPoster != null) {
+            val visual = MediaVisualMetaCache.get(videoKey, file.url)
+            val meta = VideoPosterMeta(
+                posterFile = diskPoster,
+                width = visual?.width ?: file.width ?: 0,
+                height = visual?.height ?: file.height ?: 0,
+                durationMs = visual?.durationMs ?: ((file.durationSec ?: 0) * 1000L),
+            )
+            metaCache[videoKey] = meta
+            return meta
+        }
+        return null
+    }
+
+    fun extractAndCacheFromLocalFile(
+        file: File,
+        videoCacheKey: String,
+        roomId: Long,
+        messageId: String,
+        mediaCache: MediaCacheManager?,
+        sourceUrl: String = "",
+    ): VideoPosterMeta? {
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return null
+        val extracted = probeFromLocalPath(file.absolutePath) ?: return null
+        val posterFile = if (extracted.jpegBytes != null && mediaCache != null) {
+            val posterKey = MediaCacheKey.videoPosterKeyFor(videoCacheKey)
+            mediaCache.putBytes(
+                cacheKey = posterKey,
+                roomId = roomId,
+                messageId = messageId,
+                category = MediaCacheCategory.VIDEOS,
+                bytes = extracted.jpegBytes,
+                suggestedName = "${posterKey.hashCode()}.jpg",
+                mimeType = "image/jpeg",
+                sourceUrl = "",
+            )
+        } else {
+            null
+        }
+        val meta = VideoPosterMeta(
+            posterFile = posterFile,
+            width = extracted.width,
+            height = extracted.height,
+            durationMs = extracted.durationMs,
+        )
+        if (extracted.width > 0 && extracted.height > 0) {
+            MediaVisualMetaCache.put(
+                cacheKey = videoCacheKey,
+                url = sourceUrl.ifBlank { null },
+                meta = DecodedMediaMeta(
+                    width = extracted.width,
+                    height = extracted.height,
+                    isAnimated = false,
+                    isSticker = false,
+                    durationMs = extracted.durationMs,
+                ),
+            )
+        }
+        metaCache[videoCacheKey] = meta
+        failedTimestamps.remove(videoCacheKey)
+        return meta
+    }
+
+    fun aliasCachedPoster(
+        fromVideoKey: String,
+        toVideoKey: String,
+        roomId: Long,
+        messageId: String,
+        mediaCache: MediaCacheManager?,
+        sourceUrl: String,
+    ) {
+        val fromPosterKey = MediaCacheKey.videoPosterKeyFor(fromVideoKey)
+        val toPosterKey = MediaCacheKey.videoPosterKeyFor(toVideoKey)
+        mediaCache?.aliasCachedEntry(
+            fromKey = fromPosterKey,
+            toKey = toPosterKey,
+            roomId = roomId,
+            messageId = messageId,
+            sourceUrl = "",
+        )
+        metaCache[fromVideoKey]?.let { prev ->
+            metaCache[toVideoKey] = prev
+        }
+        MediaVisualMetaCache.alias(fromVideoKey, null, toVideoKey, sourceUrl)
+    }
+
+    suspend fun ensurePoster(
+        context: Context,
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+        mediaCache: MediaCacheManager?,
+        resolveRemoteUrl: (suspend () -> String?)? = null,
+    ): VideoPosterMeta? {
+        val videoKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+        getCachedPosterIfPresent(roomId, messageId, file, mediaCache)?.let { existing ->
+            if (existing.posterFile != null) return existing
+        }
+
+        val failedAt = failedTimestamps[videoKey]
+        if (failedAt != null && System.currentTimeMillis() - failedAt < NEGATIVE_CACHE_TTL_MS) {
+            return metaCache[videoKey]
+        }
+
+        val created = CompletableDeferred<VideoPosterMeta?>()
+        val existingDeferred = inFlight.putIfAbsent(videoKey, created)
+        if (existingDeferred != null) {
+            return existingDeferred.await()
+        }
+
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                // 1) Check already cached full video file
+                val cachedVideo = mediaCache?.getCachedFile(videoKey, touchAccess = false)
+                if (cachedVideo != null) {
+                    val meta = extractAndCacheFromLocalFile(
+                        file = cachedVideo,
+                        videoCacheKey = videoKey,
+                        roomId = roomId,
+                        messageId = messageId,
+                        mediaCache = mediaCache,
+                        sourceUrl = file.url,
+                    )
+                    if (meta != null) return@withContext meta
+                }
+
+                // 2) Check local file:// or content:// URI
+                val rawUrl = file.url.trim()
+                if (rawUrl.startsWith("file://", ignoreCase = true)) {
+                    val localPath = Uri.parse(rawUrl).path
+                    val localFile = localPath?.let(::File)
+                    if (localFile != null && localFile.exists()) {
+                        val meta = extractAndCacheFromLocalFile(
+                            file = localFile,
+                            videoCacheKey = videoKey,
+                            roomId = roomId,
+                            messageId = messageId,
+                            mediaCache = mediaCache,
+                            sourceUrl = rawUrl,
+                        )
+                        if (meta != null) return@withContext meta
+                    }
+                } else if (rawUrl.startsWith("content://", ignoreCase = true)) {
+                    val extracted = probeFromContentUri(context, Uri.parse(rawUrl))
+                    if (extracted != null) {
+                        val posterFile = if (extracted.jpegBytes != null && mediaCache != null) {
+                            val posterKey = MediaCacheKey.videoPosterKeyFor(videoKey)
+                            mediaCache.putBytes(
+                                cacheKey = posterKey,
+                                roomId = roomId,
+                                messageId = messageId,
+                                category = MediaCacheCategory.VIDEOS,
+                                bytes = extracted.jpegBytes,
+                                suggestedName = "${posterKey.hashCode()}.jpg",
+                                mimeType = "image/jpeg",
+                                sourceUrl = "",
+                            )
+                        } else {
+                            null
+                        }
+                        val meta = VideoPosterMeta(
+                            posterFile = posterFile,
+                            width = extracted.width,
+                            height = extracted.height,
+                            durationMs = extracted.durationMs,
+                        )
+                        if (extracted.width > 0 && extracted.height > 0) {
+                            MediaVisualMetaCache.put(
+                                cacheKey = videoKey,
+                                url = rawUrl,
+                                meta = DecodedMediaMeta(
+                                    width = extracted.width,
+                                    height = extracted.height,
+                                    isAnimated = false,
+                                    isSticker = false,
+                                    durationMs = extracted.durationMs,
+                                ),
+                            )
+                        }
+                        metaCache[videoKey] = meta
+                        return@withContext meta
+                    }
+                }
+
+                // 3) Remote HTTP URL probe (throttled + bounded timeout)
+                val targetUrl = rawUrl.takeIf {
+                    it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+                } ?: resolveRemoteUrl?.invoke()?.trim()?.takeIf {
+                    it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+                }
+
+                if (targetUrl.isNullOrBlank()) {
+                    failedTimestamps[videoKey] = System.currentTimeMillis()
+                    return@withContext null
+                }
+
+                val extracted = remoteSemaphore.withPermit {
+                    withTimeoutOrNull(REMOTE_PROBE_TIMEOUT_MS) {
+                        probeFromRemoteUrl(targetUrl)
+                    }
+                }
+                if (extracted == null) {
+                    failedTimestamps[videoKey] = System.currentTimeMillis()
+                    return@withContext null
+                }
+
+                val posterFile = if (extracted.jpegBytes != null && mediaCache != null) {
+                    val posterKey = MediaCacheKey.videoPosterKeyFor(videoKey)
+                    mediaCache.putBytes(
+                        cacheKey = posterKey,
+                        roomId = roomId,
+                        messageId = messageId,
+                        category = MediaCacheCategory.VIDEOS,
+                        bytes = extracted.jpegBytes,
+                        suggestedName = "${posterKey.hashCode()}.jpg",
+                        mimeType = "image/jpeg",
+                        sourceUrl = "",
+                    )
+                } else {
+                    null
+                }
+                val meta = VideoPosterMeta(
+                    posterFile = posterFile,
+                    width = extracted.width,
+                    height = extracted.height,
+                    durationMs = extracted.durationMs,
+                )
+                if (extracted.width > 0 && extracted.height > 0) {
+                    MediaVisualMetaCache.put(
+                        cacheKey = videoKey,
+                        url = file.url.ifBlank { targetUrl },
+                        meta = DecodedMediaMeta(
+                            width = extracted.width,
+                            height = extracted.height,
+                            isAnimated = false,
+                            isSticker = false,
+                            durationMs = extracted.durationMs,
+                        ),
+                    )
+                }
+                metaCache[videoKey] = meta
+                meta
+            }
+            created.complete(result)
+            result
+        } catch (t: Throwable) {
+            failedTimestamps[videoKey] = System.currentTimeMillis()
+            created.complete(null)
+            null
+        } finally {
+            inFlight.remove(videoKey, created)
+        }
+    }
+
+    private data class ProbedPosterPayload(
+        val jpegBytes: ByteArray?,
+        val width: Int,
+        val height: Int,
+        val durationMs: Long,
+    )
+
+    private fun probeFromLocalPath(path: String): ProbedPosterPayload? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            extractPayload(retriever)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun probeFromContentUri(context: Context, uri: Uri): ProbedPosterPayload? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            extractPayload(retriever)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun probeFromRemoteUrl(url: String): ProbedPosterPayload? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(url, mapOf("User-Agent" to MediaCacheManager.BROWSER_USER_AGENT))
+            extractPayload(retriever)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun extractPayload(retriever: MediaMetadataRetriever): ProbedPosterPayload {
+        val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.toLongOrNull()
+            ?.coerceAtLeast(0L)
+            ?: 0L
+        val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+        val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+        val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        val (width, height) = if (rotation == 90 || rotation == 270) rawH to rawW else rawW to rawH
+
+        val frameBitmap = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    -1L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    POSTER_MAX_EDGE_PX,
+                    POSTER_MAX_EDGE_PX,
+                )
+            } else {
+                null
+            }
+        }.getOrNull() ?: runCatching {
+            retriever.getFrameAtTime(-1L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { raw ->
+                scaleDownBitmap(raw, POSTER_MAX_EDGE_PX)
+            }
+        }.getOrNull()
+
+        val jpegBytes = frameBitmap?.let { bmp ->
+            try {
+                ByteArrayOutputStream().use { baos ->
+                    if (bmp.compress(Bitmap.CompressFormat.JPEG, POSTER_JPEG_QUALITY, baos)) {
+                        baos.toByteArray()
+                    } else {
+                        null
+                    }
+                }
+            } finally {
+                bmp.recycle()
+            }
+        }
+        return ProbedPosterPayload(
+            jpegBytes = jpegBytes,
+            width = width,
+            height = height,
+            durationMs = durationMs,
+        )
+    }
+
+    private fun scaleDownBitmap(src: Bitmap, maxEdge: Int): Bitmap {
+        val longest = maxOf(src.width, src.height)
+        if (longest <= maxEdge || src.width <= 0 || src.height <= 0) return src
+        val ratio = maxEdge.toFloat() / longest.toFloat()
+        val w = (src.width * ratio).roundToInt().coerceAtLeast(1)
+        val h = (src.height * ratio).roundToInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(src, w, h, true)
+        if (scaled !== src) src.recycle()
+        return scaled
+    }
+}

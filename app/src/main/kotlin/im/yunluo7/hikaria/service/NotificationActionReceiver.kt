@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.service
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.PowerManager
+import androidx.core.app.RemoteInput
+import im.yunluo7.hikaria.HikariaApplication
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class NotificationActionReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent == null) return
+        val appCtx = context.applicationContext
+        val app = appCtx as? HikariaApplication ?: return
+        val store = app.store
+
+        when (intent.action) {
+            ACTION_RECONNECT -> {
+                val pendingResult = goAsync()
+                actionScope.launch {
+                    try {
+                        withContext(Dispatchers.Main) {
+                            store.reconnectBridgeFromBackground()
+                        }
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+            ACTION_DISMISSED -> {
+                val roomId = intent.getLongExtra(BridgeNotificationManager.EXTRA_ROOM_ID, 0L)
+                if (roomId != 0L) {
+                    BridgeNotificationManager.handleNotificationDismissed(appCtx, roomId)
+                }
+            }
+            ACTION_MARK_READ -> {
+                val roomId = intent.getLongExtra(BridgeNotificationManager.EXTRA_ROOM_ID, 0L)
+                if (roomId == 0L) return
+                val pendingResult = goAsync()
+                actionScope.launch {
+                    try {
+                        withContext(Dispatchers.Main) {
+                            store.markRoomRead(roomId)
+                        }
+                        BridgeNotificationManager.cancelRoomNotification(appCtx, roomId)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+            ACTION_INLINE_REPLY -> {
+                val roomId = intent.getLongExtra(BridgeNotificationManager.EXTRA_ROOM_ID, 0L)
+                if (roomId == 0L) return
+                val text = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(KEY_REPLY_TEXT)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                if (text.isEmpty()) {
+                    BridgeNotificationManager.repostRoomNotificationSilently(appCtx, roomId)
+                    return
+                }
+
+                val pendingResult = goAsync()
+                actionScope.launch {
+                    val wakeLock = runCatching {
+                        appCtx.getSystemService(PowerManager::class.java)
+                            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hikaria:notif_reply")
+                            ?.apply {
+                                setReferenceCounted(false)
+                                acquire(8_000L)
+                            }
+                    }.getOrNull()
+                    try {
+                        if (!store.isBridgeConnected) {
+                            withContext(Dispatchers.Main) {
+                                store.ensureConnectedFromBackground()
+                            }
+                            var waitedMs = 0L
+                            while (!store.isBridgeConnected && waitedMs < 4_000L) {
+                                delay(200L)
+                                waitedMs += 200L
+                            }
+                        }
+                        val sent = withContext(Dispatchers.Main) {
+                            store.sendMessageFromNotification(roomId, text)
+                        }
+                        if (sent) {
+                            withContext(Dispatchers.Main) {
+                                store.markRoomRead(roomId)
+                            }
+                            BridgeNotificationManager.cancelRoomNotification(appCtx, roomId)
+                        } else {
+                            BridgeNotificationManager.repostRoomNotificationSilently(appCtx, roomId)
+                            val roomName = withContext(Dispatchers.Main) {
+                                store.rooms.firstOrNull { it.roomId == roomId }?.roomName
+                            }
+                            BridgeNotificationManager.notifyInlineReplyFailed(appCtx, roomId, roomName)
+                        }
+                    } finally {
+                        if (wakeLock?.isHeld == true) {
+                            runCatching { wakeLock.release() }
+                        }
+                        pendingResult.finish()
+                    }
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_INLINE_REPLY = "im.yunluo7.hikaria.action.NOTIFICATION_INLINE_REPLY"
+        const val ACTION_MARK_READ = "im.yunluo7.hikaria.action.NOTIFICATION_MARK_READ"
+        const val ACTION_RECONNECT = "im.yunluo7.hikaria.action.NOTIFICATION_RECONNECT"
+        const val ACTION_DISMISSED = "im.yunluo7.hikaria.action.NOTIFICATION_DISMISSED"
+        const val KEY_REPLY_TEXT = "key_notification_reply_text"
+
+        private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
+        private val actionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+    }
+}

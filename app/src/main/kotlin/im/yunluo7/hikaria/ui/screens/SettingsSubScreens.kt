@@ -1,0 +1,1079 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.screens
+
+import android.Manifest
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.ChatWallpaper
+import im.yunluo7.hikaria.data.ChatWallpaperPresets
+import im.yunluo7.hikaria.data.DEFAULT_CHAT_FONT_SIZE_SP
+import im.yunluo7.hikaria.data.DEFAULT_UI_SCALE
+import im.yunluo7.hikaria.data.MAX_CHAT_FONT_SIZE_SP
+import im.yunluo7.hikaria.data.MAX_UI_SCALE
+import im.yunluo7.hikaria.data.MIN_CHAT_FONT_SIZE_SP
+import im.yunluo7.hikaria.data.MIN_UI_SCALE
+import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.model.ConnectionState
+import im.yunluo7.hikaria.protocol.Ed25519Auth
+import im.yunluo7.hikaria.service.BridgeForegroundService
+import im.yunluo7.hikaria.service.BridgeNotificationManager
+import im.yunluo7.hikaria.service.KeepAliveHelper
+import im.yunluo7.hikaria.ui.components.BackButton
+import im.yunluo7.hikaria.ui.components.CenteredDialog
+import im.yunluo7.hikaria.ui.components.ChatWallpaperBackground
+import im.yunluo7.hikaria.ui.components.CollapsibleTopBar
+import im.yunluo7.hikaria.ui.components.GlassSwitchPreference
+import im.yunluo7.hikaria.ui.components.GroupDivider
+import im.yunluo7.hikaria.ui.components.SectionGroup
+import im.yunluo7.hikaria.ui.components.SettingIcon
+import im.yunluo7.hikaria.ui.components.TitleCollapse
+import im.yunluo7.hikaria.ui.components.TelegramBubbleShape
+import im.yunluo7.hikaria.ui.components.ValueText
+import im.yunluo7.hikaria.ui.components.rememberLocalNetworkAction
+import im.yunluo7.hikaria.ui.components.telegramSenderNameColor
+import im.yunluo7.hikaria.ui.theme.ColorSource
+import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.PaletteSeeds
+import im.yunluo7.hikaria.ui.theme.ThemeMode
+import im.yunluo7.hikaria.ui.theme.themeSliderColors
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Slider
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.CloudFill
+import top.yukonga.miuix.kmp.icon.extended.Image
+import top.yukonga.miuix.kmp.icon.extended.Info
+import top.yukonga.miuix.kmp.icon.extended.Messages
+import top.yukonga.miuix.kmp.icon.extended.Ok
+import top.yukonga.miuix.kmp.icon.extended.Refresh
+import top.yukonga.miuix.kmp.icon.extended.Send
+import top.yukonga.miuix.kmp.icon.extended.Theme
+import top.yukonga.miuix.kmp.icon.extended.Tune
+import top.yukonga.miuix.kmp.icon.extended.Undo
+import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.shader.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.roundToInt
+
+sealed interface SettingsDestination {
+    data object Bridge : SettingsDestination
+    data object Chat : SettingsDestination
+    data object Appearance : SettingsDestination
+    data object Notifications : SettingsDestination
+    data object Features : SettingsDestination
+    data object Storage : SettingsDestination
+    data object KeepAlive : SettingsDestination
+    data class ChatWallpaper(val roomId: Long? = null) : SettingsDestination
+}
+
+@Composable
+fun SettingsSubPageScaffold(
+    title: String,
+    insets: WindowInsets,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    actions: (@Composable RowScope.() -> Unit)? = null,
+    content: LazyListScope.() -> Unit,
+) {
+    val pageBg = MiuixTheme.colorScheme.background
+    val backdrop = if (LocalBackdropBlurSupported.current) {
+        rememberLayerBackdrop {
+            drawRect(pageBg)
+            drawContent()
+        }
+    } else {
+        null
+    }
+    val collapse = remember { TitleCollapse() }
+    val bottomInset = insets.only(WindowInsetsSides.Bottom).asPaddingValues().calculateBottomPadding()
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        contentWindowInsets = insets,
+        topBar = {
+            CollapsibleTopBar(
+                insets = insets,
+                title = title,
+                collapse = collapse,
+                backdrop = backdrop,
+                navigationIcon = {
+                    BackButton(onClick = onBack, backdrop = backdrop)
+                },
+                actions = actions,
+            )
+        },
+        containerColor = pageBg,
+    ) { padding ->
+        val topPadding = padding.calculateTopPadding()
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
+                .nestedScroll(collapse.connection),
+            contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomInset + 24.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun ChatPreviewCard(
+    wallpaper: ChatWallpaper,
+    fontSizeSp: Float,
+    modifier: Modifier = Modifier,
+) {
+    val pageBg = MiuixTheme.colorScheme.background
+    val chatColors = LocalChatColors.current
+    val lineHeightSp = fontSizeSp * 1.4f
+    val incomingShape = remember {
+        TelegramBubbleShape(isSelf = false, isTopNear = false, isBottomNear = false)
+    }
+    val outgoingShape = remember {
+        TelegramBubbleShape(isSelf = true, isTopNear = false, isBottomNear = false)
+    }
+    val hairlineBorderColor = if (!chatColors.isDark) Color.Black.copy(alpha = 0.06f) else null
+    val previewSenderColor = remember(chatColors.isDark) {
+        telegramSenderNameColor(10001L, chatColors.isDark)
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .border(
+                width = 0.8.dp,
+                color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(18.dp),
+            ),
+    ) {
+        ChatWallpaperBackground(
+            wallpaper = wallpaper,
+            fallbackColor = pageBg,
+            modifier = Modifier.matchParentSize(),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Start)
+                    .widthIn(max = 266.dp)
+                    .clip(incomingShape)
+                    .background(chatColors.otherBubble)
+                    .then(
+                        if (hairlineBorderColor != null) {
+                            Modifier.border(0.6.dp, hairlineBorderColor, incomingShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(start = 18.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = "林清",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = previewSenderColor,
+                )
+                Text(
+                    text = "你好，这套聊天外观看起来如何？",
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = lineHeightSp.sp,
+                    color = chatColors.onOtherBubble,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .widthIn(max = 266.dp)
+                    .clip(outgoingShape)
+                    .background(chatColors.myBubble)
+                    .then(
+                        if (hairlineBorderColor != null) {
+                            Modifier.border(0.6.dp, hairlineBorderColor, outgoingShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(start = 12.dp, end = 18.dp, top = 8.dp, bottom = 8.dp),
+            ) {
+                Text(
+                    text = "清晰又舒服，背景与字号正好！",
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = lineHeightSp.sp,
+                    color = chatColors.onMyBubble,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun BridgeSettingsScreen(
+    store: AppStore,
+    insets: WindowInsets,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val prefs = store.prefsState
+    val scope = rememberCoroutineScope()
+    val withLocalNetwork = rememberLocalNetworkAction {
+        Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bridge", Toast.LENGTH_SHORT).show()
+    }
+    var showServerDialog by remember { mutableStateOf(false) }
+
+    SettingsSubPageScaffold(
+        title = "Bridge 服务端",
+        insets = insets,
+        onBack = onBack,
+    ) {
+        item(key = "bridge_connection") {
+            SectionGroup(title = "连接配置") {
+                val keyStatus = if (prefs.bridgeConfig.privateKey.isBlank()) "未配置私钥" else "已配置 Ed25519 私钥"
+                ArrowPreference(
+                    title = "服务器地址与私钥",
+                    summary = "${prefs.bridgeConfig.serverUrl} · $keyStatus",
+                    startAction = { SettingIcon(MiuixIcons.CloudFill) },
+                    onClick = { showServerDialog = true },
+                )
+                GroupDivider()
+                val sessionTitle = when (val s = store.sessionState) {
+                    BridgeSessionState.Disconnected -> if (prefs.bridgeConfig.privateKey.isBlank()) "连接实时 Bridge" else "已断开（点击重连）"
+                    BridgeSessionState.Connecting -> "正在建立 WebSocket 连接…"
+                    is BridgeSessionState.Authenticating -> "正在 Ed25519 鉴权…"
+                    is BridgeSessionState.NeedSetup -> "待登录 QQ（点击打开登录面板）"
+                    is BridgeSessionState.Connected -> if (s.account.online) {
+                        "已连接 · ${s.account.nick} (${s.account.uin})"
+                    } else {
+                        "Bridge 已连接 · QQ 已掉线 (${s.account.uin})"
+                    }
+                    is BridgeSessionState.AuthFailed -> "鉴权失败（点击重试）"
+                    is BridgeSessionState.Error -> "连接失败（点击重连）"
+                }
+                val sessionSummary = when (val s = store.sessionState) {
+                    BridgeSessionState.Disconnected -> "使用 Socket.IO v4 + Ed25519 接入实时会话与消息"
+                    BridgeSessionState.Connecting -> prefs.bridgeConfig.serverUrl
+                    is BridgeSessionState.Authenticating -> "Bridge 协议 ${s.protocolVersion}"
+                    is BridgeSessionState.NeedSetup -> "Bridge 认证已通过，需要在服务器登录 QQ"
+                    is BridgeSessionState.Connected -> "协议 ${s.protocolVersion} · 点击可断开实时连接"
+                    is BridgeSessionState.AuthFailed -> s.reason
+                    is BridgeSessionState.Error -> s.reason
+                }
+                BasicComponent(
+                    title = sessionTitle,
+                    summary = sessionSummary,
+                    startAction = { SettingIcon(MiuixIcons.CloudFill) },
+                    endActions = {
+                        val badge = when (store.sessionState) {
+                            is BridgeSessionState.Connected -> "断开"
+                            is BridgeSessionState.NeedSetup -> "登录"
+                            BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> "连接中"
+                            else -> "连接"
+                        }
+                        ValueText(badge)
+                    },
+                    onClick = {
+                        when (store.sessionState) {
+                            is BridgeSessionState.Connected -> store.disconnectBridge()
+                            is BridgeSessionState.NeedSetup -> store.openLoginDialog()
+                            BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> Unit
+                            else -> withLocalNetwork(prefs.bridgeConfig.serverUrl) { store.connectBridge() }
+                        }
+                    },
+                )
+                val connected = store.sessionState as? BridgeSessionState.Connected
+                if (connected != null) {
+                    GroupDivider()
+                    BasicComponent(
+                        title = "重新登录 QQ",
+                        summary = if (connected.account.online) {
+                            "当前 QQ 在线 (${connected.account.uin})，如异常掉线可点击重新登录"
+                        } else {
+                            store.qqOfflineReason ?: "QQ 协议端当前已掉线，点击尝试重新登录"
+                        },
+                        startAction = { SettingIcon(MiuixIcons.Refresh) },
+                        endActions = { ValueText(if (store.isReLoggingInQq) "重登中…" else "重登") },
+                        onClick = { store.reLoginQq() },
+                    )
+                }
+                GroupDivider()
+                val connSummary = when (val state = store.connectionState) {
+                    ConnectionState.Idle -> "点击请求 /ping 检测服务端 HTTP 连通性"
+                    ConnectionState.Testing -> "正在连接 ${prefs.bridgeConfig.serverUrl}/ping …"
+                    is ConnectionState.Reachable -> state.detail
+                    is ConnectionState.Unreachable -> "连接失败: ${state.error}"
+                }
+                BasicComponent(
+                    title = "测试 /ping 连通性",
+                    summary = connSummary,
+                    startAction = { SettingIcon(MiuixIcons.Refresh) },
+                    endActions = {
+                        val statusLabel = when (store.connectionState) {
+                            ConnectionState.Idle -> "测试"
+                            ConnectionState.Testing -> "测试中"
+                            is ConnectionState.Reachable -> "正常"
+                            is ConnectionState.Unreachable -> "失败"
+                        }
+                        ValueText(statusLabel)
+                    },
+                    onClick = {
+                        if (store.connectionState != ConnectionState.Testing) {
+                            withLocalNetwork(prefs.bridgeConfig.serverUrl) {
+                                scope.launch { store.testBridgeConnection() }
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    if (showServerDialog) {
+        var urlInput by remember { mutableStateOf(prefs.bridgeConfig.serverUrl) }
+        var keyInput by remember { mutableStateOf(prefs.bridgeConfig.privateKey) }
+        CenteredDialog(
+            show = true,
+            title = "配置 Bridge 服务端",
+            summary = "填入 icalingua-bridge-oicq 地址与 Ed25519 私钥（64 位 hex）",
+            onDismissRequest = { showServerDialog = false },
+        ) {
+            TextField(
+                value = urlInput,
+                onValueChange = { urlInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "服务器地址 (如 http://127.0.0.1:6789)",
+                useLabelAsPlaceholder = true,
+                singleLine = true,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            TextField(
+                value = keyInput,
+                onValueChange = { keyInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "Ed25519 私钥（可选，用于后续完整建连）",
+                useLabelAsPlaceholder = true,
+                singleLine = true,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(text = "取消", onClick = { showServerDialog = false })
+                TextButton(
+                    text = "保存",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        store.updateBridgeConfig(urlInput, keyInput, autoConnect = false)
+                        showServerDialog = false
+                        if (Ed25519Auth.isValidPrivateKeyHex(keyInput)) {
+                            withLocalNetwork(urlInput) { store.connectBridge() }
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ChatSettingsScreen(
+    store: AppStore,
+    insets: WindowInsets,
+    onBack: () -> Unit,
+    onOpenWallpaper: () -> Unit,
+) {
+    val prefs = store.prefsState
+    val roundedFontSize = prefs.chatFontSizeSp.roundToInt()
+
+    SettingsSubPageScaffold(
+        title = "聊天设置",
+        insets = insets,
+        onBack = onBack,
+    ) {
+        item(key = "chat_preview") {
+            SectionGroup(title = "效果预览") {
+                Box(modifier = Modifier.padding(12.dp)) {
+                    ChatPreviewCard(
+                        wallpaper = prefs.globalChatWallpaper,
+                        fontSizeSp = prefs.chatFontSizeSp,
+                    )
+                }
+            }
+        }
+
+        item(key = "chat_wallpaper_and_font") {
+            SectionGroup(title = "聊天背景与字号") {
+                val wpName = ChatWallpaperPresets.displayName(prefs.globalChatWallpaper)
+                val customCount = prefs.roomChatWallpapers.size
+                val wpSummary = if (customCount > 0) {
+                    "当前全局：$wpName · 已为 $customCount 个会话单独设置"
+                } else {
+                    "当前全局：$wpName · 支持设置到单个或所有聊天"
+                }
+                ArrowPreference(
+                    title = "聊天背景",
+                    summary = wpSummary,
+                    startAction = { SettingIcon(MiuixIcons.Image) },
+                    endActions = { ValueText(wpName) },
+                    onClick = onOpenWallpaper,
+                )
+                GroupDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "消息文字大小",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ValueText("$roundedFontSize sp")
+                    }
+                    Slider(
+                        value = prefs.chatFontSizeSp,
+                        onValueChange = { next -> store.setChatFontSizeSp(next.roundToInt().toFloat()) },
+                        valueRange = MIN_CHAT_FONT_SIZE_SP..MAX_CHAT_FONT_SIZE_SP,
+                        steps = (MAX_CHAT_FONT_SIZE_SP - MIN_CHAT_FONT_SIZE_SP).toInt() - 1,
+                        colors = themeSliderColors(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "较小 (${MIN_CHAT_FONT_SIZE_SP.toInt()} sp)",
+                            fontSize = 11.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                        if (roundedFontSize != DEFAULT_CHAT_FONT_SIZE_SP.toInt()) {
+                            Text(
+                                text = "恢复默认 (${DEFAULT_CHAT_FONT_SIZE_SP.toInt()} sp)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { store.setChatFontSizeSp(DEFAULT_CHAT_FONT_SIZE_SP) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        Text(
+                            text = "较大 (${MAX_CHAT_FONT_SIZE_SP.toInt()} sp)",
+                            fontSize = 11.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "chat_behavior") {
+            SectionGroup(title = "交互与显示") {
+                GlassSwitchPreference(
+                    title = "对话中显示双方头像",
+                    summary = "开启后在私聊与群聊中同时显示双方头像，关闭时仅群聊显示对方头像",
+                    startAction = { SettingIcon(MiuixIcons.Messages) },
+                    checked = prefs.showSelfAvatarInChat,
+                    onCheckedChange = store::setShowSelfAvatarInChat,
+                )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "回车键发送消息",
+                    summary = "开启后按输入法或键盘回车直接发送消息（Shift+Enter 仍可换行）",
+                    startAction = { SettingIcon(MiuixIcons.Send) },
+                    checked = prefs.enterToSend,
+                    onCheckedChange = store::setEnterToSend,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AppearanceSettingsScreen(
+    store: AppStore,
+    insets: WindowInsets,
+    onBack: () -> Unit,
+) {
+    val prefs = store.prefsState
+    val glassSupported = remember { isRuntimeShaderSupported() }
+    var sliderScale by remember { mutableFloatStateOf(prefs.uiScale) }
+    LaunchedEffect(prefs.uiScale) {
+        sliderScale = prefs.uiScale
+    }
+    val scalePercent = (sliderScale * 100f).roundToInt()
+
+    SettingsSubPageScaffold(
+        title = "外观与显示",
+        insets = insets,
+        onBack = onBack,
+    ) {
+        item(key = "theme_and_palette") {
+            SectionGroup(title = "主题与配色") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "主题模式",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    SegmentedSelector(
+                        options = ThemeMode.entries.map { it.label },
+                        selectedIndex = ThemeMode.entries.indexOf(prefs.themeMode),
+                        onSelect = { idx -> ThemeMode.entries.getOrNull(idx)?.let(store::setThemeMode) },
+                    )
+                }
+                GroupDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "配色来源 (Material 3 TonalSpot)",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    SegmentedSelector(
+                        options = ColorSource.entries.map { it.label },
+                        selectedIndex = ColorSource.entries.indexOf(prefs.colorSource),
+                        onSelect = { idx -> ColorSource.entries.getOrNull(idx)?.let(store::setColorSource) },
+                    )
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        maxItemsInEachRow = 6,
+                    ) {
+                        PaletteSeeds.presets.forEach { seed ->
+                            val selected = prefs.colorSource == ColorSource.CUSTOM && prefs.seedColor == seed
+                            PaletteSwatch(
+                                seed = seed,
+                                selected = selected,
+                                onClick = { store.setSeedColor(seed) },
+                            )
+                        }
+                    }
+                }
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "液态玻璃",
+                    summary = if (glassSupported) "开启后启用实时折射液态玻璃；关闭后改为普通毛玻璃并保留顶底模糊淡出" else "当前设备不支持 RuntimeShader，已自动降级为实色界面",
+                    startAction = { SettingIcon(MiuixIcons.Theme) },
+                    checked = glassSupported && prefs.liquidGlassEnabled,
+                    onCheckedChange = store::setLiquidGlassEnabled,
+                    enabled = glassSupported,
+                )
+            }
+        }
+
+        item(key = "ui_scale_group") {
+            SectionGroup(
+                title = "界面缩放",
+                hint = "松手后生效",
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "全局显示比例",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ValueText("$scalePercent%")
+                    }
+                    Slider(
+                        value = sliderScale,
+                        onValueChange = { raw ->
+                            val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(MIN_UI_SCALE, MAX_UI_SCALE)
+                            sliderScale = snapped
+                        },
+                        onValueChangeFinished = {
+                            store.setUiScale(sliderScale)
+                        },
+                        valueRange = MIN_UI_SCALE..MAX_UI_SCALE,
+                        steps = 6,
+                        colors = themeSliderColors(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "紧凑 (85%)",
+                            fontSize = 11.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                        if ((prefs.uiScale * 100f).roundToInt() != 100) {
+                            Text(
+                                text = "恢复 100%",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        sliderScale = DEFAULT_UI_SCALE
+                                        store.setUiScale(DEFAULT_UI_SCALE)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        Text(
+                            text = "放大 (120%)",
+                            fontSize = 11.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NotificationSettingsScreen(
+    store: AppStore,
+    insets: WindowInsets,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val prefs = store.prefsState
+    var hasNotificationPermission by remember { mutableStateOf(KeepAliveHelper.hasNotificationPermission(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = KeepAliveHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        store.markNotificationPermissionPrompted()
+        hasNotificationPermission = KeepAliveHelper.hasNotificationPermission(context)
+        store.onNotificationPermissionChanged(granted)
+        if (!granted) {
+            Toast.makeText(context, "未授予通知权限，可在系统设置中开启通知", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    SettingsSubPageScaffold(
+        title = "通知与声音",
+        insets = insets,
+        onBack = onBack,
+    ) {
+        item(key = "notif_general") {
+            SectionGroup(title = "通知开关与权限") {
+                GlassSwitchPreference(
+                    title = "启用消息通知",
+                    summary = "收到好友、群聊消息或系统验证请求时弹出系统通知",
+                    startAction = { SettingIcon(MiuixIcons.Messages) },
+                    checked = prefs.notificationsEnabled,
+                    onCheckedChange = { enabled ->
+                        store.setNotificationsEnabled(enabled)
+                        if (enabled &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !KeepAliveHelper.hasPostNotificationRuntimePermission(context)
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                )
+                GroupDivider()
+                BasicComponent(
+                    title = "系统通知权限",
+                    summary = if (hasNotificationPermission) {
+                        "已开启（支持新消息、@ 提醒与快捷回复）"
+                    } else {
+                        "未授予或已在系统设置关闭，点击前往开启"
+                    },
+                    startAction = { SettingIcon(MiuixIcons.Info) },
+                    endActions = { ValueText(if (hasNotificationPermission) "已开启" else "去开启") },
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !KeepAliveHelper.hasPostNotificationRuntimePermission(context) &&
+                            !prefs.hasPromptedNotificationPermission
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            KeepAliveHelper.launchSettingsIntent(
+                                context,
+                                KeepAliveHelper.createAppNotificationSettingsIntent(context),
+                            )
+                        }
+                    },
+                )
+                GroupDivider()
+                ArrowPreference(
+                    title = "通知渠道与铃声设置",
+                    summary = "前往系统设置调整新消息、@ 提醒与后台连接通知通道",
+                    startAction = { SettingIcon(MiuixIcons.Tune) },
+                    onClick = {
+                        KeepAliveHelper.launchSettingsIntent(
+                            context,
+                            KeepAliveHelper.createAppNotificationSettingsIntent(context),
+                        )
+                    },
+                )
+            }
+        }
+
+        item(key = "notif_rules") {
+            SectionGroup(title = "提醒规则") {
+                BasicComponent(
+                    title = "同步 QQ 通知设置",
+                    summary = if (store.isSyncingNotificationSettings) {
+                        "正在从 QQ 拉取群消息设置…"
+                    } else {
+                        "从 QQ 拉取群消息提醒、免打扰、群助手与屏蔽设置（仅 oicq 协议）"
+                    },
+                    startAction = { SettingIcon(MiuixIcons.Refresh) },
+                    endActions = {
+                        ValueText(if (store.isSyncingNotificationSettings) "同步中" else "立即同步")
+                    },
+                    enabled = store.isBridgeConnected && !store.isSyncingNotificationSettings,
+                    onClick = store::syncNotificationSettings,
+                )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "前台时提醒其他会话",
+                    summary = "应用在前台打开时，仍为其他非当前聊天的会话弹出通知",
+                    startAction = { SettingIcon(MiuixIcons.Messages) },
+                    checked = prefs.notifyWhenAppForegroundOtherRoom,
+                    onCheckedChange = store::setNotifyWhenAppForegroundOtherRoom,
+                )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "屏蔽 @全体成员 提醒",
+                    summary = "群聊触发 @全体成员 时不弹出强提醒",
+                    startAction = { SettingIcon(MiuixIcons.Tune) },
+                    checked = prefs.disableAtAll,
+                    onCheckedChange = store::setDisableAtAll,
+                )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "好友与群验证通知",
+                    summary = "收到新的加好友或入群申请时发送系统通知",
+                    startAction = { SettingIcon(MiuixIcons.Info) },
+                    checked = prefs.notifySystemRequests,
+                    onCheckedChange = store::setNotifySystemRequests,
+                )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "显示拉取消息提示",
+                    summary = "从服务端拉取历史消息时弹出「开始拉取消息 / 已拉取 X 条消息」提示",
+                    startAction = { SettingIcon(MiuixIcons.Info) },
+                    checked = prefs.showFetchMessageToast,
+                    onCheckedChange = store::setShowFetchMessageToast,
+                )
+            }
+        }
+
+        item(key = "notif_test") {
+            SectionGroup(title = "诊断") {
+                BasicComponent(
+                    title = "发送测试通知",
+                    summary = "立即发送一条测试消息，验证当前通知权限与弹窗是否正常",
+                    startAction = { SettingIcon(MiuixIcons.Messages) },
+                    endActions = { ValueText("测试") },
+                    onClick = {
+                        val sent = BridgeNotificationManager.sendTestNotification(context)
+                        if (sent) {
+                            Toast.makeText(context, "已发送测试通知，请下拉通知栏查看", Toast.LENGTH_SHORT).show()
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !KeepAliveHelper.hasPostNotificationRuntimePermission(context)
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            Toast.makeText(context, "系统通知开关未开启，请前往系统设置授权", Toast.LENGTH_SHORT).show()
+                            KeepAliveHelper.launchSettingsIntent(
+                                context,
+                                KeepAliveHelper.createAppNotificationSettingsIntent(context),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun FeatureSettingsScreen(
+    store: AppStore,
+    insets: WindowInsets,
+    onBack: () -> Unit,
+) {
+    val prefs = store.prefsState
+    var showIgnoredChatsDialog by remember { mutableStateOf(false) }
+
+    SettingsSubPageScaffold(
+        title = "功能与隐私",
+        insets = insets,
+        onBack = onBack,
+    ) {
+        item(key = "feature_enhancements") {
+            SectionGroup(title = "消息增强") {
+                GlassSwitchPreference(
+                    title = "消息防撤回",
+                    summary = "开启后保留被撤回的消息，并以虚线边框与已撤回提示标识",
+                    startAction = { SettingIcon(MiuixIcons.Undo) },
+                    checked = prefs.antiRecallEnabled,
+                    onCheckedChange = store::setAntiRecallEnabled,
+                )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "过滤群名特殊表情",
+                    summary = "自动清理群名称中的 QQ 表情占位符",
+                    startAction = { SettingIcon(MiuixIcons.Tune) },
+                    checked = prefs.removeGroupEmotes,
+                    onCheckedChange = store::setRemoveGroupEmotes,
+                )
+            }
+        }
+
+        item(key = "privacy_chats") {
+            SectionGroup(title = "会话管理") {
+                ArrowPreference(
+                    title = "已忽略的会话",
+                    summary = if (store.ignoredChats.isNotEmpty()) "${store.ignoredChats.size} 个已忽略会话" else "管理或恢复已忽略的好友与群聊",
+                    startAction = { SettingIcon(MiuixIcons.Tune) },
+                    onClick = { showIgnoredChatsDialog = true },
+                )
+            }
+        }
+    }
+
+    if (showIgnoredChatsDialog) {
+        IgnoredChatsDialog(
+            store = store,
+            onDismiss = { showIgnoredChatsDialog = false },
+        )
+    }
+}
+
+@Composable
+fun KeepAliveSettingsScreen(
+    store: AppStore,
+    insets: WindowInsets,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val prefs = store.prefsState
+    var ignoringBatteryOptimizations by remember { mutableStateOf(KeepAliveHelper.isIgnoringBatteryOptimizations(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                ignoringBatteryOptimizations = KeepAliveHelper.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        store.markNotificationPermissionPrompted()
+        store.onNotificationPermissionChanged(granted)
+    }
+
+    val keepAliveStatus = store.currentKeepAliveStatus()
+    val keepAliveSummary = if (!prefs.backgroundKeepAlive) {
+        "已关闭，切到后台后长连接可能被系统回收"
+    } else {
+        val serviceLabel = if (BridgeForegroundService.isRunning) "前台保活运行中" else "等待连接激活"
+        "${keepAliveStatus.subtitle} · $serviceLabel"
+    }
+
+    SettingsSubPageScaffold(
+        title = "后台与保活",
+        insets = insets,
+        onBack = onBack,
+    ) {
+        item(key = "keep_alive_options") {
+            SectionGroup(title = "后台运行保障") {
+                GlassSwitchPreference(
+                    title = "后台常驻保活",
+                    summary = keepAliveSummary,
+                    startAction = { SettingIcon(MiuixIcons.CloudFill) },
+                    checked = prefs.backgroundKeepAlive,
+                    onCheckedChange = { enabled ->
+                        store.setBackgroundKeepAlive(enabled)
+                        if (enabled &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !KeepAliveHelper.hasPostNotificationRuntimePermission(context)
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "开机与更新后自动启动",
+                    summary = "设备重启或应用更新后自动拉起 Bridge 保活与重连服务",
+                    startAction = { SettingIcon(MiuixIcons.Refresh) },
+                    checked = prefs.autoStartOnBoot,
+                    onCheckedChange = store::setAutoStartOnBoot,
+                )
+                GroupDivider()
+                BasicComponent(
+                    title = "电池优化白名单",
+                    summary = if (ignoringBatteryOptimizations) {
+                        "已设为不受限制，有助于息屏后持续接收消息"
+                    } else {
+                        "当前受系统省电限制，息屏后可能断连，建议设为无限制"
+                    },
+                    startAction = { SettingIcon(MiuixIcons.Tune) },
+                    endActions = { ValueText(if (ignoringBatteryOptimizations) "已忽略" else "去设置") },
+                    onClick = {
+                        KeepAliveHelper.launchSettingsIntent(
+                            context,
+                            KeepAliveHelper.createRequestIgnoreBatteryOptimizationsIntent(context),
+                        )
+                    },
+                )
+                GroupDivider()
+                ArrowPreference(
+                    title = "系统自启动与后台权限",
+                    summary = "前往系统安全中心或应用详情允许自启动与后台运行",
+                    startAction = { SettingIcon(MiuixIcons.Info) },
+                    onClick = {
+                        KeepAliveHelper.launchSettingsIntent(
+                            context,
+                            KeepAliveHelper.createAutoStartSettingsIntent(context),
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PaletteSwatch(seed: Int, selected: Boolean, onClick: () -> Unit) {
+    val ring = MiuixTheme.colorScheme.primary
+    Box(
+        modifier = Modifier
+            .size(42.dp)
+            .clip(CircleShape)
+            .background(Color(seed))
+            .then(if (selected) Modifier.border(2.5.dp, ring, CircleShape) else Modifier)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) {
+            Icon(
+                imageVector = MiuixIcons.Ok,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = if (luminanceOf(seed) > 0.55f) Color(0xFF1B1B1F) else Color.White,
+            )
+        }
+    }
+}
+
+private fun luminanceOf(color: Int): Float {
+    val r = (color shr 16) and 0xFF
+    val g = (color shr 8) and 0xFF
+    val b = color and 0xFF
+    return (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+}

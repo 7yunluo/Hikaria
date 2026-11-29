@@ -1,0 +1,6276 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.screens
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
+import java.io.File
+import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.ChatWallpaperPresets
+import im.yunluo7.hikaria.data.ChatWallpaperType
+import im.yunluo7.hikaria.data.ComposerDraftResult
+import im.yunluo7.hikaria.data.LocalStickerEntry
+import im.yunluo7.hikaria.data.LocalStickerPack
+import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.data.MessageWindowReducer
+import im.yunluo7.hikaria.data.RecentStickerEntry
+import im.yunluo7.hikaria.data.deleteLastComposerToken
+import im.yunluo7.hikaria.data.handleComposerDraftChange
+import im.yunluo7.hikaria.data.readBoundedBytesOrThrow
+import im.yunluo7.hikaria.model.AtMention
+import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.model.FileUploadProgress
+import im.yunluo7.hikaria.model.ForwardCardInfo
+import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageButton
+import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.model.MessageReaction
+import im.yunluo7.hikaria.model.QqWebAppTarget
+import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.SearchTimeRange
+import im.yunluo7.hikaria.model.SenderBadge
+import im.yunluo7.hikaria.model.SenderBadgeKind
+import im.yunluo7.hikaria.model.StickerItem
+import im.yunluo7.hikaria.model.UserProfileTarget
+import im.yunluo7.hikaria.model.resolveSenderBadge
+import im.yunluo7.hikaria.protocol.BridgeJsonMapper
+import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
+import im.yunluo7.hikaria.protocol.CloudHistoryPolicy
+import im.yunluo7.hikaria.protocol.DecodedMediaMeta
+import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.protocol.GroupRoleRank
+import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
+import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import im.yunluo7.hikaria.protocol.QqFaceCatalog
+import im.yunluo7.hikaria.protocol.QqWebAppCatalog
+import im.yunluo7.hikaria.protocol.RecallInfoFormatter
+import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
+import im.yunluo7.hikaria.protocol.VoiceMetadataCache
+import im.yunluo7.hikaria.protocol.VoicePlaybackSpeed
+import im.yunluo7.hikaria.protocol.VoiceRecordingMode
+import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
+import im.yunluo7.hikaria.ui.components.BackButton
+import im.yunluo7.hikaria.ui.components.CenteredDialog
+import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.ChatWallpaperBackground
+import im.yunluo7.hikaria.ui.components.CompactChatTopBar
+import im.yunluo7.hikaria.ui.components.GlassCard
+import im.yunluo7.hikaria.ui.components.GroupDivider
+import im.yunluo7.hikaria.ui.components.LocalChatWallpaperStyle
+import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
+import im.yunluo7.hikaria.ui.components.TELEGRAM_BUBBLE_TAIL_WIDTH_DP
+import im.yunluo7.hikaria.ui.components.computeMessageGrouping
+import im.yunluo7.hikaria.ui.components.rememberChatWallpaperStyle
+import im.yunluo7.hikaria.ui.components.telegramEdgeFadeBackground
+import im.yunluo7.hikaria.ui.components.telegramGlassPill
+import im.yunluo7.hikaria.ui.media.AndroidAudioDecoder
+import im.yunluo7.hikaria.ui.media.PickerMediaType
+import im.yunluo7.hikaria.ui.media.VoicePlayerController
+import im.yunluo7.hikaria.ui.media.VoiceRecorderController
+import im.yunluo7.hikaria.ui.media.saveImageUrlToGallery
+import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Add
+import top.yukonga.miuix.kmp.icon.extended.Close
+import top.yukonga.miuix.kmp.icon.extended.Image
+import top.yukonga.miuix.kmp.icon.extended.Info
+import top.yukonga.miuix.kmp.icon.extended.Search
+import top.yukonga.miuix.kmp.icon.extended.Send
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.math.hypot
+
+internal const val MAX_FILE_UPLOAD_BYTES = 100L * 1024L * 1024L
+
+private val TelegramChatRevealEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+
+internal fun isPokeNoticeMessage(
+    message: Message,
+    nowMs: Long,
+    lastPokeSentAtMs: Long,
+    pokeGraceWindowMs: Long = 5_000L,
+): Boolean {
+    if (!message.system) return false
+    if (message.id.startsWith("poke-")) return true
+    if (message.content.contains("拍了拍") ||
+        message.content.contains("戳了戳") ||
+        message.content.contains("戳一戳")
+    ) {
+        return true
+    }
+    return lastPokeSentAtMs > 0L && (nowMs - lastPokeSentAtMs) in 0L..pokeGraceWindowMs
+}
+
+@Composable
+fun ChatScreen(
+    store: AppStore,
+    room: Room,
+    insets: WindowInsets,
+    showBack: Boolean,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    showTopBar: Boolean = true,
+    externalTopPadding: Dp = 0.dp,
+    onOpenRoomWallpaper: (Long) -> Unit = {},
+    onSwipeBackEnabledChanged: (Boolean) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+    val pageBg = MiuixTheme.colorScheme.background
+    val blurSupported = LocalBackdropBlurSupported.current
+    val backdrop: LayerBackdrop? = if (blurSupported) {
+        rememberLayerBackdrop {
+            drawRect(pageBg)
+            drawContent()
+        }
+    } else {
+        null
+    }
+    val voicePlayer = remember(context) {
+        VoicePlayerController(context.applicationContext).apply {
+            initSpeed(store.prefsState.voicePlaybackSpeed)
+        }
+    }
+    val voiceRecorder = remember(context) { VoiceRecorderController(context) }
+
+    DisposableEffect(voicePlayer, voiceRecorder) {
+        onDispose {
+            voicePlayer.release()
+            voiceRecorder.cancel()
+        }
+    }
+
+    val showVoicePlayerBar = voicePlayer.activeMessageId != null && !voicePlayer.isPreviewMode
+    val topBarInsetPadding = insets.only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
+    val listTopPadding = (if (showTopBar) topBarInsetPadding + 68.dp else externalTopPadding + 8.dp) +
+        (if (showVoicePlayerBar) 44.dp else 0.dp)
+
+    val allMessages by remember(store, room.roomId) {
+        derivedStateOf(referentialEqualityPolicy()) { store.messagesFor(room.roomId) }
+    }
+    val roomMessagesById = remember(allMessages) { allMessages.associateBy { it.id } }
+    val selfAccount = store.selfAccount
+    val showSelfAvatarInChat = store.prefsState.showSelfAvatarInChat
+    val antiRecallEnabled = store.prefsState.antiRecallEnabled
+    val effectiveWallpaper = store.prefsState.effectiveWallpaperFor(room.roomId)
+    val wallpaperStyle = rememberChatWallpaperStyle(effectiveWallpaper)
+    val wallpaperBackdrop: LayerBackdrop? = if (
+        blurSupported &&
+        (effectiveWallpaper.type == ChatWallpaperType.IMAGE || effectiveWallpaper.type == ChatWallpaperType.GRADIENT)
+    ) {
+        rememberLayerBackdrop {
+            drawRect(pageBg)
+            drawContent()
+        }
+    } else {
+        null
+    }
+    val enterToSend = store.prefsState.enterToSend
+    val chatFontSizeSp = LocalChatFontSizeSp.current
+    var showSearch by remember(room.roomId) { mutableStateOf(false) }
+    var searchQuery by remember(room.roomId) { mutableStateOf("") }
+    var selectedSearchTimeRange by remember(room.roomId) { mutableStateOf(SearchTimeRange.ALL) }
+    var searchSenderId by remember(room.roomId) { mutableStateOf<Long?>(null) }
+    var showSearchSenderPicker by remember(room.roomId) { mutableStateOf(false) }
+    var showSearchTimeFilter by remember(room.roomId) { mutableStateOf(false) }
+    var searchListViewMode by remember(room.roomId) { mutableStateOf(false) }
+    var currentSearchMatchIndex by remember(room.roomId) { mutableIntStateOf(0) }
+    var lastJumpedSearchMatchId by remember(room.roomId) { mutableStateOf<String?>(null) }
+    val searchFocusRequester = remember { FocusRequester() }
+    var pendingMentions by remember(room.roomId) { mutableStateOf<List<AtMention>>(emptyList()) }
+    var showAttachPanel by remember(room.roomId) { mutableStateOf(false) }
+    var showStickerPanel by remember(room.roomId) { mutableStateOf(false) }
+    var showRoomInfo by remember { mutableStateOf(false) }
+    var showGroupMembersDialog by remember { mutableStateOf(false) }
+    var showGroupNickDialog by remember { mutableStateOf(false) }
+    var groupNickInput by remember { mutableStateOf("") }
+    var showRemarkDialog by remember { mutableStateOf(false) }
+    var remarkInput by remember { mutableStateOf("") }
+    var showConfirmLeaveGroup by remember { mutableStateOf(false) }
+    var showConfirmIgnoreRoom by remember { mutableStateOf(false) }
+    var managingMember by remember { mutableStateOf<GroupMember?>(null) }
+    var customMuteMember by remember(room.roomId) { mutableStateOf<GroupMember?>(null) }
+    var userProfileTarget by remember(room.roomId) { mutableStateOf<UserProfileTarget?>(null) }
+    var menuAnchor by remember { mutableStateOf<MessageMenuAnchor?>(null) }
+    var avatarMenuAnchor by remember(room.roomId) { mutableStateOf<AvatarMenuAnchor?>(null) }
+    var forwardMessage by remember { mutableStateOf<Message?>(null) }
+    var pendingMergedForwardMessages by remember { mutableStateOf<List<Message>?>(null) }
+    var multiSelectMode by remember(room.roomId) { mutableStateOf(false) }
+    val selectedMessageIds = remember(room.roomId) { mutableStateMapOf<String, Boolean>() }
+    var roomMediaWallMode by remember { mutableStateOf<RoomMediaWallMode?>(null) }
+    var showGroupManagementDialog by remember { mutableStateOf(false) }
+    var showGroupAnnouncementsDialog by remember { mutableStateOf(false) }
+    var showGroupEssenceDialog by remember { mutableStateOf(false) }
+    var showGroupAlbumDialog by remember { mutableStateOf(false) }
+    var showGroupHonorDialog by remember { mutableStateOf(false) }
+    var showGroupActiveDataDialog by remember { mutableStateOf(false) }
+    var showGroupFilesDialog by remember { mutableStateOf(false) }
+    var activeWebAppTarget by remember { mutableStateOf<QqWebAppTarget?>(null) }
+    var senderHistoryTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var activeVideo by remember { mutableStateOf<Triple<Message, MessageFile, String>?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var showInAppImagePicker by remember(room.roomId) { mutableStateOf(false) }
+    var showInAppVideoPicker by remember(room.roomId) { mutableStateOf(false) }
+    var showAppendImagePicker by remember(room.roomId) { mutableStateOf(false) }
+    var pendingMediaPreview by remember(room.roomId) { mutableStateOf<List<PendingMediaPreviewItem>>(emptyList()) }
+    var previewIsVideoMode by remember(room.roomId) { mutableStateOf(false) }
+    var sendOriginalImages by remember(room.roomId) { mutableStateOf(false) }
+    var galleryState by remember { mutableStateOf<Pair<List<GalleryImageItem>, Int>?>(null) }
+    var stickerViewerState by remember { mutableStateOf<Pair<List<GalleryImageItem>, Int>?>(null) }
+    var activeForwardCard by remember { mutableStateOf<ForwardCardInfo?>(null) }
+    var viewingCardSource by remember { mutableStateOf<String?>(null) }
+    var pendingExternalButtonUrl by remember { mutableStateOf<String?>(null) }
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+    var pendingScrollMessageId by remember(room.roomId) { mutableStateOf<String?>(null) }
+    var lastPokeSentAtMs by remember(room.roomId) { mutableLongStateOf(0L) }
+    var savingImage by remember { mutableStateOf(false) }
+    val autoRenewedMsgIds = remember(room.roomId) { mutableStateListOf<String>() }
+    val autoRenewedReplyMsgIds = remember(room.roomId) { mutableStateListOf<String>() }
+
+    val composerFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var pendingStickerImportTarget by remember { mutableStateOf<Pair<String?, String?>>(null to null) }
+    var pendingSaveToStickerTarget by remember(room.roomId) { mutableStateOf<Pair<Message, MessageFile>?>(null) }
+    var preferPrependLocalSticker by remember { mutableStateOf(true) }
+
+    fun exitSearchMode() {
+        showSearch = false
+        searchQuery = ""
+        searchSenderId = null
+        selectedSearchTimeRange = SearchTimeRange.ALL
+        showSearchTimeFilter = false
+        searchListViewMode = false
+        currentSearchMatchIndex = 0
+        lastJumpedSearchMatchId = null
+        highlightedMessageId = null
+        store.clearRemoteSearch()
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+
+    LaunchedEffect(highlightedMessageId, showSearch, searchListViewMode) {
+        if (highlightedMessageId != null && !(showSearch && !searchListViewMode)) {
+            delay(1500L)
+            highlightedMessageId = null
+        }
+    }
+
+    LaunchedEffect(showSearch) {
+        if (showSearch) {
+            showStickerPanel = false
+            showAttachPanel = false
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    BackHandler(enabled = showSearch) {
+        exitSearchMode()
+    }
+
+    BackHandler(enabled = showStickerPanel || showAttachPanel) {
+        showStickerPanel = false
+        showAttachPanel = false
+    }
+
+    val canSwipeBack = !multiSelectMode &&
+        !showSearch &&
+        !voiceRecorder.isRecording &&
+        menuAnchor == null &&
+        galleryState == null &&
+        stickerViewerState == null
+    LaunchedEffect(canSwipeBack) {
+        onSwipeBackEnabledChanged(canSwipeBack)
+    }
+
+    val localStickerImagesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        val (targetPackId, newPackName) = pendingStickerImportTarget
+        pendingStickerImportTarget = null to null
+        if (uris.isNotEmpty()) {
+            store.importLocalStickerUris(
+                uris = uris,
+                targetPackId = targetPackId,
+                newPackName = newPackName,
+            )
+        }
+    }
+
+    val localStickerZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val (targetPackId, newPackName) = pendingStickerImportTarget
+        pendingStickerImportTarget = null to null
+        if (uri != null) {
+            store.importLocalStickerZip(
+                zipUri = uri,
+                targetPackId = targetPackId,
+                newPackName = newPackName,
+            )
+        }
+    }
+
+    val localStickerFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        val (targetPackId, newPackName) = pendingStickerImportTarget
+        pendingStickerImportTarget = null to null
+        if (uri != null) {
+            store.importLocalStickerFolder(
+                treeUri = uri,
+                targetPackId = targetPackId,
+                newPackName = newPackName,
+            )
+        }
+    }
+
+    fun triggerReply(target: Message) {
+        store.startReply(target)
+        showAttachPanel = false
+        showStickerPanel = false
+        if (!voiceRecorder.isRecording) {
+            scope.launch {
+                runCatching { composerFocusRequester.requestFocus() }
+                keyboardController?.show()
+            }
+        }
+    }
+
+    DisposableEffect(room.roomId) {
+        onDispose {
+            voicePlayer.stop()
+            voiceRecorder.cancel()
+            val filesToDelete = buildList {
+                pendingCameraFile?.let(::add)
+                pendingMediaPreview.mapNotNullTo(this) { it.cleanupFile }
+            }
+            if (filesToDelete.isNotEmpty()) {
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    filesToDelete.forEach { runCatching { it.delete() } }
+                }
+            }
+        }
+    }
+
+    val recordPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            voiceRecorder.start(VoiceRecordingMode.LOCKED).onFailure { err ->
+                Toast.makeText(context, err.message ?: "无法开启录音", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, "未授予麦克风权限，无法录制语音", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = OutgoingMediaPolicy.MAX_PREVIEW_IMAGES),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        showAttachPanel = false
+        pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+        previewIsVideoMode = false
+        sendOriginalImages = false
+        pendingMediaPreview = uris
+            .distinct()
+            .take(OutgoingMediaPolicy.MAX_PREVIEW_IMAGES)
+            .map { uri -> buildPendingMediaPreviewItem(context, uri, isVideo = false) }
+    }
+
+    val appendImagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = OutgoingMediaPolicy.MAX_PREVIEW_IMAGES),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val existingUris = pendingMediaPreview.map { it.uri }.toHashSet()
+        val extra = uris
+            .filter { it !in existingUris }
+            .take((OutgoingMediaPolicy.MAX_PREVIEW_IMAGES - pendingMediaPreview.size).coerceAtLeast(0))
+            .map { uri -> buildPendingMediaPreviewItem(context, uri, isVideo = false) }
+        if (extra.isNotEmpty()) {
+            pendingMediaPreview = pendingMediaPreview + extra
+        }
+    }
+
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        showAttachPanel = false
+        pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+        previewIsVideoMode = true
+        sendOriginalImages = false
+        pendingMediaPreview = uris.distinct().take(5).map { uri ->
+            buildPendingMediaPreviewItem(context, uri, isVideo = true)
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = pendingCameraUri
+        val photoFile = pendingCameraFile
+        pendingCameraUri = null
+        pendingCameraFile = null
+        if (!success || uri == null) {
+            photoFile?.delete()
+            return@rememberLauncherForActivityResult
+        }
+        showAttachPanel = false
+        pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+        previewIsVideoMode = false
+        sendOriginalImages = false
+        pendingMediaPreview = listOf(
+            buildPendingMediaPreviewItem(context, uri, isVideo = false, cleanupFile = photoFile),
+        )
+    }
+
+    fun launchCamera() {
+        if (!store.isBridgeConnected) {
+            Toast.makeText(context, "Bridge 未连接，无法拍照发送", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            val cameraDir = File(context.cacheDir, "camera").apply { mkdirs() }
+            val photoFile = File(cameraDir, "photo_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+            pendingCameraFile = photoFile
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        }.onFailure { err ->
+            Toast.makeText(context, err.message ?: "无法启动相机", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        showAttachPanel = false
+        scope.launch {
+            val (fileName, _) = withContext(Dispatchers.IO) {
+                queryDisplayNameAndSize(context, uri)
+            }
+            val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+            store.sendFileUri(room.roomId, uri, fileName, mimeType)
+        }
+    }
+
+    val windowState by remember(store, room.roomId) { derivedStateOf { store.windowStateFor(room.roomId) } }
+    val isLoadingHistory = windowState.isLoadingOlder || windowState.isInitialLoading
+    val hasMoreHistory = windowState.hasMoreOlder
+    val isFetchingCloudHistory by remember(store, room.roomId) {
+        derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
+    }
+
+    LaunchedEffect(room.roomId, store.isBridgeConnected, windowState.isInitialLoading) {
+        if (room.isGroup && store.isBridgeConnected && !windowState.isInitialLoading) {
+            delay(300L)
+            store.loadGroupMembersIfNeeded(room.roomId)
+        }
+    }
+
+    val hasAnySearchFilter = searchQuery.isNotBlank() ||
+        selectedSearchTimeRange != SearchTimeRange.ALL ||
+        searchSenderId != null
+    val searchMatches = remember(
+        showSearch,
+        allMessages,
+        store.remoteSearchResults,
+        searchQuery,
+        selectedSearchTimeRange,
+        searchSenderId,
+    ) {
+        resolveSearchMatches(
+            showSearch = showSearch,
+            allMessages = allMessages,
+            remoteResults = store.remoteSearchResults,
+            query = searchQuery,
+            senderId = searchSenderId,
+            timeRange = selectedSearchTimeRange,
+        )
+    }
+    val showSearchList = showSearch &&
+        searchListViewMode &&
+        (hasAnySearchFilter || store.remoteSearchResults != null)
+    val displayedMessages = if (showSearchList) searchMatches else allMessages
+
+    val listState = remember(room.roomId) { LazyListState() }
+    val searchListState = rememberLazyListState()
+    var scrolledRoomId by remember { mutableStateOf<Long?>(null) }
+    var lastNewestMsgId by remember { mutableStateOf<String?>(null) }
+    var wasDetachedWindow by remember(room.roomId) { mutableStateOf(false) }
+    var previousTailMsgId by remember(room.roomId) { mutableStateOf<String?>(null) }
+    val isSearchActive = showSearchList
+    val isRemoteSearchMode = showSearchList
+    val hasLoadNewerRow = !isSearchActive &&
+        (windowState.hasMoreNewer || windowState.isLoadingNewer || windowState.newerLoadError != null)
+    val hasLoadOlderRow = !isSearchActive &&
+        (hasMoreHistory || isLoadingHistory || windowState.olderLoadError != null)
+    val showHistoryStartMarker = !isSearchActive && !hasLoadOlderRow && displayedMessages.isNotEmpty()
+    val bottomOffset = if (hasLoadNewerRow) 1 else 0
+    val displayedMessagesState = rememberUpdatedState(displayedMessages)
+    val searchMatchesState = rememberUpdatedState(searchMatches)
+    val allMessagesState = rememberUpdatedState(allMessages)
+    val pendingMentionsState = rememberUpdatedState(pendingMentions)
+    val isRemoteSearchModeState = rememberUpdatedState(isRemoteSearchMode)
+    val isSearchActiveState = rememberUpdatedState(isSearchActive)
+
+    val jumpNavigator = remember(room.roomId) { ChatJumpNavigator() }
+    val jumpStateVersionState = remember(room.roomId) { mutableIntStateOf(0) }
+    var jumpStateVersion by jumpStateVersionState
+    var isProgrammaticScrolling by remember(room.roomId) { mutableStateOf(false) }
+    var activeScrollJob by remember(room.roomId) { mutableStateOf<Job?>(null) }
+    var knownMessageIds by remember(room.roomId) { mutableStateOf<Set<String>>(emptySet()) }
+    val unreadTracker = remember(room.roomId) { UnreadAboveTracker() }
+    val unreadTrackerVersionState = remember(room.roomId) { mutableIntStateOf(0) }
+    var unreadTrackerVersion by unreadTrackerVersionState
+    var isJumpingToUnread by remember(room.roomId) { mutableStateOf(false) }
+
+    fun captureJumpOrigin(originMessageId: String? = null): ChatJumpOrigin {
+        val remoteActive = isRemoteSearchModeState.value
+        val searchActive = isSearchActiveState.value
+        val msgs = if (remoteActive) allMessagesState.value else displayedMessagesState.value
+        val curWin = store.windowStateFor(room.roomId)
+        val curBottomOff = if (!searchActive &&
+            (curWin.hasMoreNewer || curWin.isLoadingNewer || curWin.newerLoadError != null)
+        ) {
+            1
+        } else {
+            0
+        }
+        val atBottomOrigin = if (remoteActive) {
+            !curWin.hasMoreNewer && (msgs.isEmpty() || listState.firstVisibleItemIndex <= curBottomOff + 1)
+        } else {
+            computeIsAtBottom(listState, msgs.size, curBottomOff, curWin.hasMoreNewer)
+        }
+        val fallbackId = if (msgs.isEmpty()) {
+            null
+        } else {
+            val newestVis = if (remoteActive) -1 else computeNewestVisibleChronoIndex(listState, msgs.size, curBottomOff)
+            val idx = if (newestVis >= 0) {
+                newestVis.coerceIn(0, msgs.lastIndex)
+            } else {
+                MessageWindowReducer.listToChronoIndex(listState.firstVisibleItemIndex, msgs.size, curBottomOff)
+                    .coerceIn(0, msgs.lastIndex)
+            }
+            msgs.getOrNull(idx)?.id
+        }
+        return ChatJumpOrigin(
+            anchorMessageId = originMessageId ?: fallbackId,
+            firstVisibleIndex = listState.firstVisibleItemIndex,
+            firstVisibleOffset = listState.firstVisibleItemScrollOffset,
+            wasAtBottom = atBottomOrigin,
+        )
+    }
+
+    fun recordJumpOrigin(originMessageId: String? = null) {
+        jumpNavigator.pushOrigin(captureJumpOrigin(originMessageId))
+        jumpStateVersion++
+    }
+
+    fun scrollToMessageById(targetId: String, animated: Boolean = true): Boolean {
+        val targetIdx = displayedMessagesState.value.indexOfFirst { it.id == targetId }
+        if (targetIdx < 0) return false
+        highlightedMessageId = targetId
+        activeScrollJob?.cancel()
+        activeScrollJob = scope.launch {
+            isProgrammaticScrolling = true
+            try {
+                if (listState.layoutInfo.viewportSize.height == 0) {
+                    withFrameNanos { }
+                }
+                val curMsgs = displayedMessagesState.value
+                val curIdx = curMsgs.indexOfFirst { it.id == targetId }
+                if (curIdx >= 0) {
+                    val curBottomOffset = if (!isSearchActiveState.value &&
+                        (store.windowStateFor(room.roomId).let { it.hasMoreNewer || it.isLoadingNewer || it.newerLoadError != null })
+                    ) {
+                        1
+                    } else {
+                        0
+                    }
+                    val itemIdx = MessageWindowReducer.chronoToListIndex(curIdx, curMsgs.size, curBottomOffset)
+                        .coerceAtLeast(0)
+                    val centerOffset = -(listState.layoutInfo.viewportSize.height / 3).coerceAtLeast(0)
+                    if (animated) {
+                        listState.animateScrollToItem(itemIdx, centerOffset)
+                    } else {
+                        listState.scrollToItem(itemIdx, centerOffset)
+                    }
+                }
+            } finally {
+                isProgrammaticScrolling = false
+            }
+        }
+        return true
+    }
+
+    fun jumpToSearchMatch(index: Int) {
+        val matches = searchMatchesState.value
+        if (matches.isEmpty()) return
+        val boundedIndex = index.coerceIn(0, matches.lastIndex)
+        currentSearchMatchIndex = boundedIndex
+        val target = matches[boundedIndex]
+        lastJumpedSearchMatchId = matches.firstOrNull()?.id
+        highlightedMessageId = target.id
+        if (allMessagesState.value.any { it.id == target.id }) {
+            scrollToMessageById(target.id, animated = true)
+        } else {
+            scope.launch {
+                val loaded = store.loadMessagesAround(room.roomId, target.id)
+                if (loaded) {
+                    pendingScrollMessageId = target.id
+                }
+            }
+        }
+        if (boundedIndex >= matches.lastIndex - 2 && store.remoteSearchHasMore && !store.isSearchingRemote) {
+            val (st, et) = selectedSearchTimeRange.computeBounds()
+            store.searchMessagesRemote(
+                roomId = room.roomId,
+                keyword = searchQuery,
+                senderId = searchSenderId,
+                startTime = st,
+                endTime = et,
+                loadMore = true,
+                silentEmptyToast = true,
+            )
+        }
+    }
+
+    LaunchedEffect(showSearch, searchQuery, selectedSearchTimeRange, searchSenderId) {
+        if (!showSearch) return@LaunchedEffect
+        val activeFilter = searchQuery.isNotBlank() ||
+            selectedSearchTimeRange != SearchTimeRange.ALL ||
+            searchSenderId != null
+        if (!activeFilter) {
+            store.clearRemoteSearch()
+            currentSearchMatchIndex = 0
+            lastJumpedSearchMatchId = null
+            highlightedMessageId = null
+            return@LaunchedEffect
+        }
+        delay(350L)
+        val (st, et) = selectedSearchTimeRange.computeBounds()
+        store.searchMessagesRemote(
+            roomId = room.roomId,
+            keyword = searchQuery,
+            senderId = searchSenderId,
+            startTime = st,
+            endTime = et,
+            loadMore = false,
+            silentEmptyToast = true,
+        )
+    }
+
+    LaunchedEffect(
+        showSearch,
+        searchListViewMode,
+        searchQuery,
+        selectedSearchTimeRange,
+        searchSenderId,
+        searchMatches.firstOrNull()?.id,
+    ) {
+        if (!showSearch || searchListViewMode) return@LaunchedEffect
+        val activeFilter = searchQuery.isNotBlank() ||
+            selectedSearchTimeRange != SearchTimeRange.ALL ||
+            searchSenderId != null ||
+            store.remoteSearchResults != null
+        if (!activeFilter) {
+            lastJumpedSearchMatchId = null
+            return@LaunchedEffect
+        }
+        val firstMatch = searchMatches.firstOrNull()
+        if (firstMatch != null && firstMatch.id != lastJumpedSearchMatchId) {
+            lastJumpedSearchMatchId = firstMatch.id
+            currentSearchMatchIndex = 0
+            jumpToSearchMatch(0)
+        } else if (firstMatch == null) {
+            lastJumpedSearchMatchId = null
+            highlightedMessageId = null
+        }
+    }
+
+    LaunchedEffect(room.roomId, store.pendingJumpTarget) {
+        val targetId = store.consumePendingJumpTarget(room.roomId) ?: return@LaunchedEffect
+        exitSearchMode()
+        val exists = allMessages.any { it.id == targetId }
+        if (exists) {
+            scrolledRoomId = room.roomId
+            lastNewestMsgId = allMessages.lastOrNull()?.id
+            knownMessageIds = allMessages.mapTo(HashSet()) { it.id }
+            wasDetachedWindow = store.windowStateFor(room.roomId).hasMoreNewer
+            previousTailMsgId = allMessages.lastOrNull()?.id
+            pendingScrollMessageId = targetId
+        } else {
+            val loaded = store.loadMessagesAround(room.roomId, targetId)
+            if (loaded) {
+                scrolledRoomId = room.roomId
+                wasDetachedWindow = store.windowStateFor(room.roomId).hasMoreNewer
+                val refreshed = store.messagesFor(room.roomId)
+                lastNewestMsgId = refreshed.lastOrNull()?.id
+                previousTailMsgId = refreshed.lastOrNull()?.id
+                knownMessageIds = refreshed.mapTo(HashSet()) { it.id }
+                pendingScrollMessageId = targetId
+            } else {
+                Toast.makeText(context, "未能定位该历史消息", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    LaunchedEffect(pendingScrollMessageId, displayedMessages, bottomOffset, isRemoteSearchMode) {
+        val targetId = pendingScrollMessageId ?: return@LaunchedEffect
+        if (isRemoteSearchMode) return@LaunchedEffect
+        if (displayedMessages.any { it.id == targetId }) {
+            pendingScrollMessageId = null
+            scrollToMessageById(targetId, animated = true)
+        }
+    }
+
+    LaunchedEffect(room.roomId, displayedMessages, windowState.hasMoreNewer, isSearchActive, isRemoteSearchMode) {
+        if (isRemoteSearchMode || displayedMessages.isEmpty()) return@LaunchedEffect
+        val currentIds = displayedMessages.mapTo(HashSet()) { it.id }
+        val newest = displayedMessages.last()
+        if (scrolledRoomId != room.roomId &&
+            pendingScrollMessageId == null &&
+            store.pendingJumpTarget?.first != room.roomId
+        ) {
+            isProgrammaticScrolling = true
+            try {
+                listState.scrollToItem(0)
+                jumpNavigator.clearAll()
+                jumpStateVersion++
+            } finally {
+                isProgrammaticScrolling = false
+            }
+            scrolledRoomId = room.roomId
+            lastNewestMsgId = newest.id
+            knownMessageIds = currentIds
+            wasDetachedWindow = windowState.hasMoreNewer
+            previousTailMsgId = newest.id
+        } else {
+            if (wasDetachedWindow &&
+                !isProgrammaticScrolling &&
+                previousTailMsgId != null &&
+                newest.id != previousTailMsgId &&
+                listState.firstVisibleItemIndex == 0
+            ) {
+                val anchorChrono = displayedMessages.indexOfFirst { it.id == previousTailMsgId }
+                if (anchorChrono >= 0) {
+                    isProgrammaticScrolling = true
+                    try {
+                        val anchorItemIdx = MessageWindowReducer.chronoToListIndex(
+                            chronoIdx = anchorChrono,
+                            messageCount = displayedMessages.size,
+                            bottomOffset = bottomOffset,
+                        ).coerceAtLeast(0)
+                        listState.scrollToItem(anchorItemIdx, 0)
+                    } finally {
+                        isProgrammaticScrolling = false
+                    }
+                }
+            } else if (!isSearchActive && !windowState.hasMoreNewer && !wasDetachedWindow && newest.id != lastNewestMsgId) {
+                val newlyAdded = displayedMessages.filter { it.id !in knownMessageIds }
+                val nowMs = System.currentTimeMillis()
+                val isOnlyPokeNotices = newlyAdded.isNotEmpty() &&
+                    newlyAdded.all { isPokeNoticeMessage(it, nowMs, lastPokeSentAtMs) }
+                val nearBottom = listState.firstVisibleItemIndex <= bottomOffset + 2
+                if (isOnlyPokeNotices) {
+                    if (listState.firstVisibleItemIndex == 0 && previousTailMsgId != null) {
+                        val anchorChrono = displayedMessages.indexOfFirst { it.id == previousTailMsgId }
+                        if (anchorChrono >= 0) {
+                            isProgrammaticScrolling = true
+                            try {
+                                val anchorItemIdx = MessageWindowReducer.chronoToListIndex(
+                                    chronoIdx = anchorChrono,
+                                    messageCount = displayedMessages.size,
+                                    bottomOffset = bottomOffset,
+                                ).coerceAtLeast(0)
+                                listState.scrollToItem(anchorItemIdx, listState.firstVisibleItemScrollOffset)
+                            } finally {
+                                isProgrammaticScrolling = false
+                            }
+                        }
+                    }
+                } else if (newest.isSelf || nearBottom) {
+                    isProgrammaticScrolling = true
+                    try {
+                        listState.animateScrollToItem(0)
+                        jumpNavigator.clearAll()
+                        jumpStateVersion++
+                    } finally {
+                        isProgrammaticScrolling = false
+                    }
+                } else if (newlyAdded.isNotEmpty()) {
+                    jumpNavigator.onIncomingMessages(newlyAdded, isAtBottom = false)
+                    jumpStateVersion++
+                }
+            }
+            knownMessageIds = currentIds
+            lastNewestMsgId = newest.id
+            wasDetachedWindow = windowState.hasMoreNewer
+            previousTailMsgId = newest.id
+        }
+    }
+
+    val contentReveal = remember(room.roomId) { Animatable(0f) }
+    val contentReady = scrolledRoomId == room.roomId || (!windowState.isInitialLoading && displayedMessages.isEmpty())
+    LaunchedEffect(room.roomId, contentReady) {
+        if (contentReady) {
+            contentReveal.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 220, easing = TelegramChatRevealEasing),
+            )
+        }
+    }
+
+    val entryUnread by remember(store, room.roomId) { derivedStateOf { store.roomEntryUnreadByRoom[room.roomId] } }
+    val entryUnreadState = rememberUpdatedState(entryUnread)
+    val unreadTrackingReady by remember(
+        room.roomId,
+        scrolledRoomId,
+        windowState.isInitialLoading,
+        windowState.isJumping,
+        windowState.hasMoreNewer,
+        isProgrammaticScrolling,
+        isSearchActive,
+        isRemoteSearchMode,
+        displayedMessages,
+        lastNewestMsgId,
+    ) {
+        derivedStateOf {
+            !isSearchActive &&
+                !isRemoteSearchMode &&
+                scrolledRoomId == room.roomId &&
+                !windowState.isInitialLoading &&
+                !windowState.isJumping &&
+                !windowState.hasMoreNewer &&
+                !isProgrammaticScrolling &&
+                displayedMessages.isNotEmpty() &&
+                displayedMessages.lastOrNull()?.id == lastNewestMsgId
+        }
+    }
+    val unreadTrackingReadyState = rememberUpdatedState(unreadTrackingReady)
+
+    LaunchedEffect(entryUnread, displayedMessages, unreadTrackingReady) {
+        val currentEntryUnread = entryUnread
+        if (currentEntryUnread == null) {
+            unreadTracker.clear()
+        } else {
+            unreadTracker.configure(
+                unreadCount = currentEntryUnread.first,
+                targetMsgId = currentEntryUnread.second,
+                displayedMessages = displayedMessages,
+                allowCaptureBaseline = unreadTrackingReady,
+            )
+        }
+        unreadTrackerVersion++
+    }
+
+    LaunchedEffect(room.roomId, isSearchActive, isRemoteSearchMode) {
+        if (isSearchActive || isRemoteSearchMode) return@LaunchedEffect
+        snapshotFlow {
+            val msgs = displayedMessagesState.value
+            val layoutInfo = listState.layoutInfo
+            val total = msgs.size
+            if (total == 0 || layoutInfo.visibleItemsInfo.isEmpty()) {
+                null
+            } else {
+                val win = store.windowStateFor(room.roomId)
+                val bottomOff = if (win.hasMoreNewer || win.isLoadingNewer || win.newerLoadError != null) 1 else 0
+                val newestVis = computeNewestVisibleChronoIndex(listState, total, bottomOff)
+                val oldestVis = computeOldestVisibleChronoIndex(listState, total, bottomOff)
+                val atBottom = computeIsAtBottom(listState, total, bottomOff, win.hasMoreNewer)
+                val shouldOlder = scrolledRoomId == room.roomId &&
+                    !isProgrammaticScrolling &&
+                    oldestVis in 0..MessageWindowReducer.PREFETCH_OLDER_THRESHOLD &&
+                    win.hasMoreOlder &&
+                    !win.isLoadingOlder &&
+                    !win.isInitialLoading &&
+                    !win.isJumping &&
+                    win.olderLoadError == null
+                val shouldNewer = scrolledRoomId == room.roomId &&
+                    !isProgrammaticScrolling &&
+                    newestVis >= 0 &&
+                    (total - 1 - newestVis) <= MessageWindowReducer.PREFETCH_NEWER_THRESHOLD &&
+                    win.hasMoreNewer &&
+                    !win.isLoadingNewer &&
+                    !win.isJumping &&
+                    win.newerLoadError == null
+                ViewportTick(
+                    oldestVis = oldestVis,
+                    newestVis = newestVis,
+                    total = total,
+                    atBottom = atBottom,
+                    isProgrammatic = isProgrammaticScrolling,
+                    hasMoreNewer = win.hasMoreNewer,
+                    shouldLoadOlder = shouldOlder,
+                    shouldLoadNewer = shouldNewer,
+                )
+            }
+        }
+            .distinctUntilChanged()
+            .collect { tick ->
+                val t = tick ?: return@collect
+                val msgs = displayedMessagesState.value
+                if (msgs.size != t.total) return@collect
+
+                if (t.shouldLoadOlder) {
+                    store.loadOlderMessages(
+                        roomId = room.roomId,
+                        viewportNewestChronoIndex = t.newestVis.takeIf { it >= 0 },
+                    )
+                }
+                if (t.shouldLoadNewer) {
+                    store.loadNewerMessages(
+                        roomId = room.roomId,
+                        viewportOldestChronoIndex = t.oldestVis.takeIf { it >= 0 },
+                    )
+                }
+
+                val beforeUnread = jumpNavigator.unreadBelowCount
+                val hadJump = jumpNavigator.hasJumpBack
+                if (t.newestVis >= 0) {
+                    jumpNavigator.onViewportAdvanced(msgs, t.newestVis)
+                }
+                if (!t.isProgrammatic && t.atBottom && !t.hasMoreNewer && jumpNavigator.hasJumpBack) {
+                    jumpNavigator.clearJumpStack()
+                }
+                if (jumpNavigator.unreadBelowCount != beforeUnread || jumpNavigator.hasJumpBack != hadJump) {
+                    jumpStateVersion++
+                }
+
+                if (unreadTrackingReadyState.value && entryUnreadState.value != null && !isJumpingToUnread) {
+                    val prevRemaining = unreadTracker.peekRemaining(msgs, t.oldestVis)
+                    val nextRemaining = unreadTracker.onViewportUpdated(msgs, t.oldestVis)
+                    if (nextRemaining != prevRemaining || nextRemaining <= 0) {
+                        unreadTrackerVersion++
+                    }
+                    if (nextRemaining <= 0) {
+                        store.dismissRoomUnreadBanner(room.roomId)
+                    }
+                }
+            }
+    }
+
+    val groupMembers by remember(store, room.roomId) {
+        derivedStateOf(referentialEqualityPolicy()) { store.groupMembersByRoom[room.roomId].orEmpty() }
+    }
+    val groupMembersById = remember(groupMembers) { groupMembers.associateBy { it.userId } }
+
+    fun handleMessageActionUrl(msg: Message, rawUrl: String) {
+        val inlineCmd = MessageFormatter.parseInlineCommandUrl(rawUrl)
+        when {
+            inlineCmd != null -> {
+                if (inlineCmd.reply) {
+                    store.startReply(msg)
+                }
+                store.updateDraft(room.roomId, inlineCmd.command)
+                Toast.makeText(context, "已填入命令", Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    runCatching { composerFocusRequester.requestFocus() }
+                    keyboardController?.show()
+                }
+            }
+            MessageFormatter.isExternalHttpUrl(rawUrl) -> {
+                pendingExternalButtonUrl = rawUrl
+            }
+            else -> {
+                openExternalUrl(context, rawUrl)
+            }
+        }
+    }
+
+    val rowCallbacks = remember(room.roomId, room.isGroup, context, store, voicePlayer, keyboardController) {
+        ChatRowCallbacks(
+            isListScrolling = {
+                if (isRemoteSearchModeState.value) searchListState.isScrollInProgress else listState.isScrollInProgress
+            },
+            isFileCached = { msg, f ->
+                store.mediaCache?.isCached(MediaCacheKey.forMessageFile(room.roomId, msg.id, f)) == true
+            },
+            fileDownloadProgressFor = { key -> store.fileDownloadProgress[key] },
+            videoStageProgressFor = { msgId -> store.pendingVideoProgress[msgId] },
+            onResolveFileUrl = { msg, file, onResolved ->
+                store.resolveFileDownloadUrl(room.roomId, msg.id, file, onResolved)
+            },
+            onSwipeReply = { msg -> triggerReply(msg) },
+            onToggleSelect = { msg ->
+                if (selectedMessageIds.containsKey(msg.id)) {
+                    selectedMessageIds.remove(msg.id)
+                } else {
+                    selectedMessageIds[msg.id] = true
+                }
+            },
+            onToggleVoice = { msg, voiceFile ->
+                val resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(
+                    rawUrl = voiceFile.url,
+                    serverBaseUrl = store.currentBridgeBaseUrl,
+                    mimeType = voiceFile.type,
+                )
+                val resolvedFile = if (resolvedUrl != voiceFile.url) voiceFile.copy(url = resolvedUrl) else voiceFile
+                val voiceCacheKey = MediaCacheKey.forMessageFile(room.roomId, msg.id, resolvedFile)
+                val legacyCacheKey = if (resolvedFile !== voiceFile) {
+                    MediaCacheKey.forMessageFile(room.roomId, msg.id, voiceFile)
+                } else {
+                    voiceCacheKey
+                }
+                val voiceCached = store.mediaCache?.let { cache ->
+                    cache.isCached(voiceCacheKey) || cache.isCached(legacyCacheKey)
+                } == true
+                when {
+                    resolvedUrl.equals("decoding", ignoreCase = true) -> {
+                        store.renewMessage(room.roomId, msg)
+                        Toast.makeText(context, "语音正在解码中，请稍候重试", Toast.LENGTH_SHORT).show()
+                    }
+                    resolvedUrl.isBlank() && !voiceCached -> {
+                        store.renewMessage(room.roomId, msg)
+                        Toast.makeText(context, "正在刷新语音地址…", Toast.LENGTH_SHORT).show()
+                    }
+                    else -> {
+                        voicePlayer.togglePlay(
+                            roomId = room.roomId,
+                            message = msg,
+                            file = resolvedFile,
+                            mediaCache = store.mediaCache,
+                            scope = scope,
+                            onMarkedPlayed = { id -> store.markVoicePlayed(id) },
+                        ) { err ->
+                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onSeekVoice = { msg, voiceFile, fraction ->
+                val resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(
+                    rawUrl = voiceFile.url,
+                    serverBaseUrl = store.currentBridgeBaseUrl,
+                    mimeType = voiceFile.type,
+                )
+                val resolvedFile = if (resolvedUrl != voiceFile.url) voiceFile.copy(url = resolvedUrl) else voiceFile
+                voicePlayer.seekTo(
+                    roomId = room.roomId,
+                    message = msg,
+                    file = resolvedFile,
+                    fraction = fraction,
+                    mediaCache = store.mediaCache,
+                    scope = scope,
+                    onMarkedPlayed = { id -> store.markVoicePlayed(id) },
+                ) { err ->
+                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onPrefetchVoice = { msg, voiceFile ->
+                val resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(
+                    rawUrl = voiceFile.url,
+                    serverBaseUrl = store.currentBridgeBaseUrl,
+                    mimeType = voiceFile.type,
+                )
+                if (resolvedUrl.isBlank() || resolvedUrl.equals("decoding", ignoreCase = true)) return@ChatRowCallbacks
+                val resolvedFile = if (resolvedUrl != voiceFile.url) voiceFile.copy(url = resolvedUrl) else voiceFile
+                val cacheKey = MediaCacheKey.forMessageFile(room.roomId, msg.id, resolvedFile)
+                val existing = VoiceMetadataCache.get(cacheKey, resolvedUrl)
+                if (existing != null && existing.waveform.isNotEmpty() && existing.durationMs > 0L) {
+                    return@ChatRowCallbacks
+                }
+                val sizeLimitOk = resolvedFile.size == null || resolvedFile.size <= 3L * 1024L * 1024L
+                if (!sizeLimitOk) return@ChatRowCallbacks
+                scope.launch(Dispatchers.IO) {
+                    val localFile = store.ensureVoiceFileCached(room.roomId, msg.id, resolvedFile)
+                    if (localFile != null && localFile.exists()) {
+                        AndroidAudioDecoder.analyzeFile(cacheKey, resolvedUrl, localFile)
+                    }
+                }
+            },
+            onPreviewImage = { msg, tappedFile, isSticker ->
+                val items = mutableListOf<GalleryImageItem>()
+                var idx = -1
+                for (m in displayedMessagesState.value) {
+                    for (f in m.files) {
+                        if (!f.isImage) continue
+                        val isTarget = m.id == msg.id &&
+                            f.fid == tappedFile.fid &&
+                            f.url == tappedFile.url &&
+                            f.order == tappedFile.order
+                        val effectiveSticker = MessageVisualClassifier.isEffectiveSticker(
+                            f,
+                            MediaCacheKey.forMessageFile(m.roomId, m.id, f),
+                        )
+                        if (isTarget || effectiveSticker == isSticker) {
+                            if (isTarget && idx < 0) idx = items.size
+                            items.add(GalleryImageItem(m, f))
+                        }
+                    }
+                }
+                val targetState = if (items.isNotEmpty() && idx >= 0) {
+                    items to idx
+                } else {
+                    listOf(GalleryImageItem(msg, tappedFile)) to 0
+                }
+                if (isSticker) {
+                    stickerViewerState = targetState
+                } else {
+                    galleryState = targetState
+                }
+            },
+            onOpenFile = { msg, file ->
+                if (file.isVideo) {
+                    val isLocalVideo = file.url.startsWith("file://", ignoreCase = true) ||
+                        file.url.startsWith("content://", ignoreCase = true)
+                    val videoCacheKey = MediaCacheKey.forMessageFile(room.roomId, msg.id, file)
+                    if (isLocalVideo || store.mediaCache?.isCached(videoCacheKey) == true) {
+                        activeVideo = Triple(msg, file, file.url)
+                    } else {
+                        store.resolveFileDownloadUrl(room.roomId, msg.id, file) { resolvedUrl ->
+                            activeVideo = Triple(msg, file, resolvedUrl)
+                        }
+                    }
+                } else {
+                    store.downloadAndOpenFile(room.roomId, msg.id, file) { localFile, mimeType ->
+                        val mediaMgr = store.mediaCache
+                        if (mediaMgr != null) {
+                            val effectiveMime = mimeType.takeIf {
+                                it.isNotBlank() && it != "application/octet-stream"
+                            } ?: file.name?.let(::guessMimeTypeFromName).orEmpty()
+                            openLocalFileWithIntent(
+                                context = context,
+                                contentUri = mediaMgr.getFileProviderUri(localFile),
+                                mimeType = effectiveMime,
+                            )
+                        }
+                    }
+                }
+            },
+            onOpenForward = { card -> activeForwardCard = card },
+            onOpenCardUrl = { url -> openExternalUrl(context, url) },
+            onViewCardSource = { msg -> viewingCardSource = msg.code },
+            onButtonClick = { msg, btn -> handleMessageActionUrl(msg, btn.url) },
+            onMarkdownLinkClick = { msg, url -> handleMessageActionUrl(msg, url) },
+            onAutoRenewImage = { msg ->
+                if (CloudHistoryPolicy.isValidCloudAnchorMessageId(msg.id) && msg.id !in autoRenewedMsgIds) {
+                    autoRenewedMsgIds.add(msg.id)
+                    store.renewMessage(room.roomId, msg)
+                }
+            },
+            onAutoRenewReplyImage = { msg ->
+                if (CloudHistoryPolicy.isValidCloudAnchorMessageId(msg.id) && msg.id !in autoRenewedReplyMsgIds) {
+                    autoRenewedReplyMsgIds.add(msg.id)
+                    store.renewReplyImage(room.roomId, msg.id)
+                }
+            },
+            onPokeSender = { senderId ->
+                if (senderId > 0L) {
+                    lastPokeSentAtMs = System.currentTimeMillis()
+                    store.sendPoke(room.roomId, senderId)
+                }
+            },
+            onOpenUserProfile = { target ->
+                userProfileTarget = target
+            },
+            onMentionSender = { senderId, name ->
+                if (room.isGroup && senderId > 0L) {
+                    val mentionText = "@${name.ifBlank { senderId.toString() }}"
+                    store.updateDraft(room.roomId, "${store.draftFor(room.roomId)}$mentionText ")
+                    val mention = AtMention(userId = senderId, text = mentionText)
+                    val curMentions = pendingMentionsState.value
+                    if (curMentions.none { !it.isAll && it.userId == senderId }) {
+                        pendingMentions = curMentions + mention
+                    }
+                }
+            },
+            onAvatarLongClick = { anchor ->
+                avatarMenuAnchor = anchor
+            },
+            onJumpToReply = { msg, replyId ->
+                val remoteActive = isRemoteSearchModeState.value
+                val curDisplayed = displayedMessagesState.value
+                val curAll = allMessagesState.value
+                val targetIdx = if (remoteActive) -1 else curDisplayed.indexOfFirst { it.id == replyId }
+                if (targetIdx >= 0) {
+                    recordJumpOrigin(originMessageId = msg.id)
+                    scrollToMessageById(replyId, animated = true)
+                } else if (remoteActive && curAll.any { it.id == replyId }) {
+                    val preOrigin = captureJumpOrigin()
+                    jumpNavigator.pushOrigin(preOrigin)
+                    jumpStateVersion++
+                    exitSearchMode()
+                    pendingScrollMessageId = replyId
+                } else {
+                    val preOrigin = captureJumpOrigin(originMessageId = if (remoteActive) null else msg.id)
+                    scope.launch {
+                        val found = store.loadMessagesAround(room.roomId, replyId)
+                        if (found) {
+                            jumpNavigator.pushOrigin(preOrigin)
+                            jumpStateVersion++
+                            exitSearchMode()
+                            pendingScrollMessageId = replyId
+                        } else {
+                            Toast.makeText(context, "未在云端记录中找到原消息", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onLocateInContext = { msg ->
+                val preOrigin = captureJumpOrigin()
+                scope.launch {
+                    val existsLocally = allMessagesState.value.any { it.id == msg.id }
+                    val ok = existsLocally || store.loadMessagesAround(room.roomId, msg.id)
+                    if (ok) {
+                        jumpNavigator.pushOrigin(preOrigin)
+                        jumpStateVersion++
+                        val matches = searchMatchesState.value
+                        val matchIdx = matches.indexOfFirst { it.id == msg.id }.coerceAtLeast(0)
+                        currentSearchMatchIndex = matchIdx
+                        lastJumpedSearchMatchId = matches.firstOrNull()?.id
+                        searchListViewMode = false
+                        highlightedMessageId = msg.id
+                        if (allMessagesState.value.any { it.id == msg.id }) {
+                            scrollToMessageById(msg.id, animated = true)
+                        } else {
+                            pendingScrollMessageId = msg.id
+                        }
+                    } else {
+                        Toast.makeText(context, "未能定位该消息上下文", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onToggleReaction = { msg, reaction ->
+                store.toggleReaction(room.roomId, msg.id, reaction)
+            },
+            onRetryPending = { msg ->
+                store.retryPendingMessage(room.roomId, msg.id)
+            },
+            onReEditRecalled = { msg ->
+                val sanitized = RecallInfoFormatter.sanitizePreservedBody(msg)
+                val (editableText, mentions) = MessageFormatter.extractEditableTextAndMentions(sanitized)
+                if (editableText.isNotBlank()) {
+                    pendingMentions = mentions
+                    store.updateDraft(room.roomId, editableText)
+                    val targetReply = msg.replyTo
+                    if (targetReply != null) {
+                        val replyTarget = allMessagesState.value.firstOrNull { it.id == targetReply.messageId }
+                            ?: Message(
+                                id = targetReply.messageId,
+                                roomId = room.roomId,
+                                senderId = targetReply.senderId ?: 0L,
+                                username = targetReply.username,
+                                content = targetReply.content,
+                                timestamp = "",
+                                time = 0L,
+                                files = targetReply.files,
+                                code = targetReply.code,
+                                deleted = targetReply.deleted,
+                            )
+                        store.startReply(replyTarget)
+                    } else {
+                        store.startReply(null)
+                    }
+                    showAttachPanel = false
+                    showStickerPanel = false
+                    if (!voiceRecorder.isRecording) {
+                        scope.launch {
+                            runCatching { composerFocusRequester.requestFocus() }
+                            keyboardController?.show()
+                        }
+                    }
+                }
+            },
+            onLongClick = { msg, bounds ->
+                if (!msg.system) {
+                    val currentAntiRecall = store.prefsState.antiRecallEnabled
+                    val canOpenMenu = if (!msg.deleted) {
+                        true
+                    } else if (shouldRenderAsRecalledBubble(msg, currentAntiRecall)) {
+                        val copyText = MessageFormatter.toPlainPreviewText(
+                            RecallInfoFormatter.sanitizePreservedBody(msg),
+                            msg.code,
+                            isMarkdown = msg.isMarkdown,
+                        ).trim()
+                        val hasSaveableImage = msg.files.any { it.isImage && it.url.isNotBlank() }
+                        copyText.isNotEmpty() ||
+                            hasSaveableImage ||
+                            !msg.code.isNullOrBlank() ||
+                            (room.isGroup && msg.senderId > 0L)
+                    } else {
+                        false
+                    }
+                    if (canOpenMenu) {
+                        menuAnchor = MessageMenuAnchor(message = msg, boundsInRoot = bounds)
+                    }
+                }
+            },
+        )
+    }
+
+    val density = LocalDensity.current
+    val viewConfiguration = LocalViewConfiguration.current
+    val imeInsets = WindowInsets.ime
+    val bottomSystemInsets = WindowInsets.ime.union(WindowInsets.navigationBars)
+    val dismissInputPanels = {
+        if (showStickerPanel) showStickerPanel = false
+        if (showAttachPanel) showAttachPanel = false
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+    val hasActiveInputPanel = { showStickerPanel || showAttachPanel || imeInsets.getBottom(density) > 0 }
+    val hasActiveInputPanelState = rememberUpdatedState(hasActiveInputPanel)
+    val dismissInputPanelsState = rememberUpdatedState(dismissInputPanels)
+    val dismissOnDownScrollConnection = remember(density) {
+        val thresholdPx = with(density) { 12.dp.toPx() }
+        var downwardAccumPx = 0f
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    if (available.y > 0f) {
+                        downwardAccumPx += available.y
+                        if (downwardAccumPx >= thresholdPx && hasActiveInputPanelState.value()) {
+                            downwardAccumPx = 0f
+                            dismissInputPanelsState.value()
+                        }
+                    } else if (available.y < 0f) {
+                        downwardAccumPx = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                downwardAccumPx = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+    var bottomBarHeightDp by remember { mutableStateOf(72.dp) }
+    val listBottomPadding = bottomBarHeightDp + 8.dp
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(pageBg),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(dismissOnDownScrollConnection)
+                .pointerInput(room.roomId, viewConfiguration) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val startPos = down.position
+                        var moved = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            if (!change.pressed) {
+                                if (!moved && hasActiveInputPanelState.value()) {
+                                    dismissInputPanelsState.value()
+                                }
+                                break
+                            }
+                            val totalDx = change.position.x - startPos.x
+                            val totalDy = change.position.y - startPos.y
+                            if (hypot(totalDx, totalDy) > touchSlop) {
+                                moved = true
+                            }
+                        }
+                    }
+                }
+                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+        ) {
+                ChatWallpaperBackground(
+                    wallpaper = effectiveWallpaper,
+                    fallbackColor = pageBg,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (wallpaperBackdrop != null) Modifier.layerBackdrop(wallpaperBackdrop) else Modifier),
+                )
+
+                CompositionLocalProvider(LocalChatWallpaperStyle provides wallpaperStyle) {
+                NonInlineBoxSection {
+                if (isRemoteSearchMode) {
+                    LazyColumn(
+                        state = searchListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = listTopPadding, bottom = listBottomPadding, start = 12.dp, end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        itemsIndexed(
+                            items = displayedMessages,
+                            key = { _, msg -> msg.id },
+                            contentType = { _, msg ->
+                                if (msg.system || (msg.deleted && !shouldRenderAsRecalledBubble(msg, antiRecallEnabled))) {
+                                    "system"
+                                } else {
+                                    "message"
+                                }
+                            },
+                        ) { _, msg ->
+                            val showIncomingAvatarSlot = (room.isGroup || showSelfAvatarInChat) && !msg.isSelf
+                            val isSelected by remember(msg.id) {
+                                derivedStateOf { selectedMessageIds.containsKey(msg.id) }
+                            }
+                            ChatMessageListRow(
+                                message = msg,
+                                originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { roomMessagesById[it] },
+                                isGroup = room.isGroup,
+                                showSenderHeader = room.isGroup && !msg.isSelf,
+                                showSenderAvatar = showIncomingAvatarSlot,
+                                showSenderAvatarSlot = showIncomingAvatarSlot,
+                                grouping = MessageBubbleGrouping(),
+                                senderMember = if (room.isGroup) {
+                                    val memberUid = msg.senderId.takeIf { it > 0L }
+                                        ?: if (msg.isSelf) (selfAccount?.uin ?: 0L) else 0L
+                                    groupMembersById[memberUid]
+                                } else {
+                                    null
+                                },
+                                showSelfAvatar = showSelfAvatarInChat && msg.isSelf,
+                                showSelfAvatarImage = showSelfAvatarInChat && msg.isSelf,
+                                antiRecallEnabled = antiRecallEnabled,
+                                selfUin = selfAccount?.uin ?: 0L,
+                                selfNick = selfAccount?.nick.orEmpty(),
+                                isHighlighted = highlightedMessageId == msg.id,
+                                isSearchActive = isSearchActive,
+                                multiSelectMode = multiSelectMode,
+                                isSelected = isSelected,
+                                canSwipeReply = canSwipeToReply(
+                                    message = msg,
+                                    multiSelectMode = multiSelectMode,
+                                    isMenuOpen = menuAnchor != null || avatarMenuAnchor != null,
+                                ),
+                                isVoicePreparing = voicePlayer.preparingMessageId == msg.id,
+                                isVoicePlaying = !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id && voicePlayer.isPlaying,
+                                isVoicePaused = !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id && voicePlayer.isPaused,
+                                voiceProgress = if (!voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id) voicePlayer.progress else 0f,
+                                voicePositionMs = if (!voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id) voicePlayer.currentPositionMs else 0L,
+                                isVoicePlayed = store.isVoicePlayed(msg.id),
+                                cacheRevision = store.cacheRevision,
+                                callbacks = rowCallbacks,
+                            )
+                        }
+                        if (store.remoteSearchHasMore) {
+                            item(key = "remote_search_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                            .clickable(enabled = !store.isSearchingRemote) {
+                                                val (st, et) = selectedSearchTimeRange.computeBounds()
+                                                store.searchMessagesRemote(
+                                                    roomId = room.roomId,
+                                                    keyword = searchQuery,
+                                                    senderId = searchSenderId,
+                                                    startTime = st,
+                                                    endTime = et,
+                                                    loadMore = true,
+                                                )
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (store.isSearchingRemote) "加载中…" else "加载更多搜索结果",
+                                            fontSize = 12.sp,
+                                            color = MiuixTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val rowMeta = remember(displayedMessages, antiRecallEnabled) {
+                        val size = displayedMessages.size
+                        List(size) { chronoIdx ->
+                            val msg = displayedMessages[chronoIdx]
+                            val prev = displayedMessages.getOrNull(chronoIdx - 1)
+                            val next = displayedMessages.getOrNull(chronoIdx + 1)
+                            val showDateHeader = prev == null ||
+                                (if (prev.time > 0L && msg.time > 0L) {
+                                    MessageDayLabelFormatter.dayKey(prev) != MessageDayLabelFormatter.dayKey(msg)
+                                } else {
+                                    MessageDayLabelFormatter.formatLabel(prev) != MessageDayLabelFormatter.formatLabel(msg)
+                                })
+                            val nextShowsDateHeader = next != null &&
+                                (if (msg.time > 0L && next.time > 0L) {
+                                    MessageDayLabelFormatter.dayKey(msg) != MessageDayLabelFormatter.dayKey(next)
+                                } else {
+                                    MessageDayLabelFormatter.formatLabel(msg) != MessageDayLabelFormatter.formatLabel(next)
+                                })
+                            val dateLabel = if (showDateHeader) MessageDayLabelFormatter.formatLabel(msg) else ""
+                            val grouping = computeMessageGrouping(
+                                prev = prev,
+                                current = msg,
+                                next = next,
+                                isBubble = { m -> !m.system && (!m.deleted || shouldRenderAsRecalledBubble(m, antiRecallEnabled)) },
+                                showDateHeader = showDateHeader,
+                                nextShowsDateHeader = nextShowsDateHeader,
+                            )
+                            MessageRowLayoutMeta(
+                                showDateHeader = showDateHeader,
+                                dateLabel = dateLabel,
+                                grouping = grouping,
+                            )
+                        }
+                    }
+                    LazyColumn(
+                        state = listState,
+                        reverseLayout = true,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = contentReveal.value
+                                alpha = p
+                                translationY = 14.dp.toPx() * (1f - p)
+                            },
+                        contentPadding = PaddingValues(top = listTopPadding, bottom = listBottomPadding, start = 12.dp, end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
+                    ) {
+                        if (hasLoadNewerRow) {
+                            item(key = "load_newer", contentType = "loader_newer") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val retryEnabled = !windowState.isLoadingNewer
+                                    val label = when {
+                                        windowState.isLoadingNewer -> "正在加载更新消息…"
+                                        windowState.newerLoadError != null -> "加载更新消息失败，点击重试"
+                                        else -> "下滑加载更新消息"
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(MiuixTheme.colorScheme.surfaceContainer)
+                                            .clickable(enabled = retryEnabled) {
+                                                store.loadNewerMessages(
+                                                    roomId = room.roomId,
+                                                    viewportOldestChronoIndex = computeOldestVisibleChronoIndex(
+                                                        listState = listState,
+                                                        messageCount = displayedMessagesState.value.size,
+                                                        bottomOffset = bottomOffset,
+                                                    ),
+                                                    forceRetry = true,
+                                                )
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            color = if (windowState.newerLoadError != null) {
+                                                MiuixTheme.colorScheme.error
+                                            } else {
+                                                MiuixTheme.colorScheme.primary
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        items(
+                            count = displayedMessages.size,
+                            key = { r -> displayedMessages[displayedMessages.lastIndex - r].id },
+                            contentType = { r ->
+                                val m = displayedMessages[displayedMessages.lastIndex - r]
+                                if (m.system || (m.deleted && !shouldRenderAsRecalledBubble(m, antiRecallEnabled))) {
+                                    "system"
+                                } else {
+                                    "message"
+                                }
+                            },
+                        ) { r ->
+                            val chronoIdx = displayedMessages.lastIndex - r
+                            val msg = displayedMessages[chronoIdx]
+                            val meta = rowMeta[chronoIdx]
+                            val showDateHeader = meta.showDateHeader
+                            val dateLabel = meta.dateLabel
+                            val grouping = meta.grouping
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = if (grouping.sameSenderAsPrev || showDateHeader) 0.dp else 6.dp),
+                            ) {
+                                if (showDateHeader && dateLabel.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
+                                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                                        ) {
+                                            Text(
+                                                text = dateLabel,
+                                                fontSize = 11.sp,
+                                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                                val showIncomingAvatarSlot = (room.isGroup || showSelfAvatarInChat) && !msg.isSelf
+                                val isSelected by remember(msg.id) {
+                                    derivedStateOf { selectedMessageIds.containsKey(msg.id) }
+                                }
+                                ChatMessageListRow(
+                                    message = msg,
+                                    originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { roomMessagesById[it] },
+                                    isGroup = room.isGroup,
+                                    showSenderHeader = room.isGroup && !msg.isSelf && !grouping.sameSenderAsPrev,
+                                    showSenderAvatar = showIncomingAvatarSlot && !grouping.sameSenderAsNext,
+                                    showSenderAvatarSlot = showIncomingAvatarSlot,
+                                    grouping = grouping,
+                                    senderMember = if (room.isGroup) {
+                                        val memberUid = msg.senderId.takeIf { it > 0L }
+                                            ?: if (msg.isSelf) (selfAccount?.uin ?: 0L) else 0L
+                                        groupMembersById[memberUid]
+                                    } else {
+                                        null
+                                    },
+                                    showSelfAvatar = showSelfAvatarInChat && msg.isSelf,
+                                    showSelfAvatarImage = showSelfAvatarInChat && msg.isSelf && !grouping.sameSenderAsNext,
+                                    antiRecallEnabled = antiRecallEnabled,
+                                    selfUin = selfAccount?.uin ?: 0L,
+                                    selfNick = selfAccount?.nick.orEmpty(),
+                                    isHighlighted = highlightedMessageId == msg.id,
+                                    isSearchActive = isSearchActive,
+                                    multiSelectMode = multiSelectMode,
+                                    isSelected = isSelected,
+                                    canSwipeReply = canSwipeToReply(
+                                        message = msg,
+                                        multiSelectMode = multiSelectMode,
+                                        isMenuOpen = menuAnchor != null || avatarMenuAnchor != null,
+                                    ),
+                                    isVoicePreparing = voicePlayer.preparingMessageId == msg.id,
+                                    isVoicePlaying = !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id && voicePlayer.isPlaying,
+                                    isVoicePaused = !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id && voicePlayer.isPaused,
+                                    voiceProgress = if (!voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id) voicePlayer.progress else 0f,
+                                    voicePositionMs = if (!voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id) voicePlayer.currentPositionMs else 0L,
+                                    isVoicePlayed = store.isVoicePlayed(msg.id),
+                                    cacheRevision = store.cacheRevision,
+                                    callbacks = rowCallbacks,
+                                )
+                            }
+                        }
+                        if (hasLoadOlderRow) {
+                            item(key = "load_older", contentType = "loader_older") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val retryEnabled = !isLoadingHistory
+                                    val label = when {
+                                        isLoadingHistory -> "正在加载历史消息…"
+                                        windowState.olderLoadError != null -> "加载失败，点击重试"
+                                        else -> "加载更早消息"
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(MiuixTheme.colorScheme.surfaceContainer)
+                                            .clickable(enabled = retryEnabled) {
+                                                store.loadOlderMessages(
+                                                    roomId = room.roomId,
+                                                    viewportNewestChronoIndex = computeNewestVisibleChronoIndex(
+                                                        listState = listState,
+                                                        messageCount = displayedMessagesState.value.size,
+                                                        bottomOffset = bottomOffset,
+                                                    ).takeIf { it >= 0 },
+                                                    forceRetry = true,
+                                                )
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            color = if (windowState.olderLoadError != null) {
+                                                MiuixTheme.colorScheme.error
+                                            } else {
+                                                MiuixTheme.colorScheme.primary
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (showHistoryStartMarker) {
+                            item(key = "history_start", contentType = "history_start") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    val hintModifier = if (wallpaperStyle.senderHeaderScrimColor.alpha > 0f) {
+                                        Modifier
+                                            .clip(CircleShape)
+                                            .background(wallpaperStyle.senderHeaderScrimColor)
+                                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                    Box(modifier = hintModifier) {
+                                        Text(
+                                            text = "已加载当前全部缓存消息",
+                                            fontSize = 11.sp,
+                                            color = wallpaperStyle.hintTextColor,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(MiuixTheme.colorScheme.surfaceContainer)
+                                            .clickable(enabled = !isFetchingCloudHistory) {
+                                                store.fetchRoomCloudHistory(
+                                                    roomId = room.roomId,
+                                                    mode = CloudHistoryFetchMode.OLDER_FROM_EARLIEST,
+                                                )
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (isFetchingCloudHistory) "正在从云端补拉历史…" else "从 QQ 云端补拉更早历史",
+                                            fontSize = 12.sp,
+                                            color = if (isFetchingCloudHistory) {
+                                                MiuixTheme.colorScheme.onBackgroundVariant
+                                            } else {
+                                                MiuixTheme.colorScheme.primary
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (!isSearchActive &&
+                            displayedMessages.isEmpty() &&
+                            !windowState.isInitialLoading &&
+                            !hasLoadOlderRow
+                        ) {
+                            item(key = "empty_cloud_backfill", contentType = "history_start") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    val hintModifier = if (wallpaperStyle.senderHeaderScrimColor.alpha > 0f) {
+                                        Modifier
+                                            .clip(CircleShape)
+                                            .background(wallpaperStyle.senderHeaderScrimColor)
+                                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                    Box(modifier = hintModifier) {
+                                        Text(
+                                            text = "暂无本地/服务端消息记录",
+                                            fontSize = 12.sp,
+                                            color = wallpaperStyle.hintTextColor,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(MiuixTheme.colorScheme.surfaceContainer)
+                                            .clickable(enabled = !isFetchingCloudHistory) {
+                                                store.fetchRoomCloudHistory(
+                                                    roomId = room.roomId,
+                                                    mode = CloudHistoryFetchMode.LATEST,
+                                                )
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (isFetchingCloudHistory) "正在从云端补拉历史…" else "补拉 QQ 云端历史",
+                                            fontSize = 12.sp,
+                                            color = if (isFetchingCloudHistory) {
+                                                MiuixTheme.colorScheme.onBackgroundVariant
+                                            } else {
+                                                MiuixTheme.colorScheme.primary
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            }
+
+            NonInlineBoxSection {
+                ChatFloatingDateOverlay(
+                    listState = listState,
+                    displayedMessagesState = displayedMessagesState,
+                    bottomOffset = bottomOffset,
+                    enabled = !isRemoteSearchMode && !isSearchActive,
+                    topPadding = listTopPadding + 6.dp,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+
+                ChatUnreadAboveBannerOverlay(
+                    listState = listState,
+                    displayedMessagesState = displayedMessagesState,
+                    bottomOffset = bottomOffset,
+                    entryUnread = entryUnread,
+                    unreadTracker = unreadTracker,
+                    unreadTrackerVersionState = unreadTrackerVersionState,
+                    unreadTrackingReady = unreadTrackingReady,
+                    isJumpingToUnread = isJumpingToUnread,
+                    enabled = !isSearchActive && !isRemoteSearchMode && !multiSelectMode,
+                    onClick = {
+                        val currentUnread = entryUnreadState.value ?: return@ChatUnreadAboveBannerOverlay
+                        val preOrigin = captureJumpOrigin()
+                        scope.launch {
+                            val (unreadNum, targetMsgId) = currentUnread
+                            isJumpingToUnread = true
+                            try {
+                                val curMsgs = displayedMessagesState.value
+                                var resolvedId = targetMsgId?.takeIf { it.isNotBlank() }
+                                    ?: unreadTracker.currentTargetMessageId
+                                if (resolvedId.isNullOrBlank() && unreadNum > curMsgs.size) {
+                                    resolvedId = store.resolveUnreadTargetMessageId(room.roomId, unreadNum)
+                                }
+                                if (resolvedId.isNullOrBlank()) {
+                                    resolvedId = unreadTracker.resolveTargetMessageId(curMsgs)
+                                }
+                                if (!resolvedId.isNullOrBlank()) {
+                                    val existsLocally = curMsgs.any { it.id == resolvedId }
+                                    if (existsLocally) {
+                                        jumpNavigator.pushOrigin(preOrigin)
+                                        jumpStateVersion++
+                                        unreadTracker.dismiss()
+                                        unreadTrackerVersion++
+                                        store.dismissRoomUnreadBanner(room.roomId)
+                                        scrollToMessageById(resolvedId, animated = true)
+                                    } else {
+                                        val loaded = store.loadMessagesAround(room.roomId, resolvedId)
+                                        if (loaded) {
+                                            jumpNavigator.pushOrigin(preOrigin)
+                                            jumpStateVersion++
+                                            unreadTracker.dismiss()
+                                            unreadTrackerVersion++
+                                            store.dismissRoomUnreadBanner(room.roomId)
+                                            pendingScrollMessageId = resolvedId
+                                        } else {
+                                            val fallbackIdx = (unreadTracker.resolveAnchorIndex(curMsgs) ?: 0)
+                                                .coerceIn(0, curMsgs.lastIndex.coerceAtLeast(0))
+                                            val fallbackId = curMsgs.getOrNull(fallbackIdx)?.id
+                                            if (!fallbackId.isNullOrBlank()) {
+                                                jumpNavigator.pushOrigin(preOrigin)
+                                                jumpStateVersion++
+                                                unreadTracker.dismiss()
+                                                unreadTrackerVersion++
+                                                store.dismissRoomUnreadBanner(room.roomId)
+                                                scrollToMessageById(fallbackId, animated = true)
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                isJumpingToUnread = false
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = listTopPadding + 4.dp, end = 12.dp),
+                )
+                }
+            }
+
+            if (showTopBar) {
+                val triggerInChatRemoteSearch = {
+                    val (st, et) = selectedSearchTimeRange.computeBounds()
+                    store.searchMessagesRemote(
+                        roomId = room.roomId,
+                        keyword = searchQuery,
+                        senderId = searchSenderId,
+                        startTime = st,
+                        endTime = et,
+                        loadMore = false,
+                        silentEmptyToast = false,
+                    )
+                }
+                if (showSearch) {
+                    val selectedSenderLabel = searchSenderId?.let { uid ->
+                        groupMembers.firstOrNull { it.userId == uid }?.displayName ?: uid.toString()
+                    }
+                    val selectedTimeRangeLabel = selectedSearchTimeRange
+                        .takeIf { it != SearchTimeRange.ALL }
+                        ?.label
+                    TelegramChatSearchTopBar(
+                        insets = insets,
+                        backdrop = backdrop,
+                        query = searchQuery,
+                        onQueryChange = {
+                            searchQuery = it
+                            if (it.isBlank() && selectedSearchTimeRange == SearchTimeRange.ALL && searchSenderId == null) {
+                                store.clearRemoteSearch()
+                                searchListViewMode = false
+                                currentSearchMatchIndex = 0
+                                lastJumpedSearchMatchId = null
+                                highlightedMessageId = null
+                            }
+                        },
+                        focusRequester = searchFocusRequester,
+                        selectedSenderLabel = selectedSenderLabel,
+                        selectedTimeRangeLabel = selectedTimeRangeLabel,
+                        hasAnyFilter = hasAnySearchFilter,
+                        onClearSender = { searchSenderId = null },
+                        onClearTimeRange = { selectedSearchTimeRange = SearchTimeRange.ALL },
+                        onClearAll = {
+                            searchQuery = ""
+                            searchSenderId = null
+                            selectedSearchTimeRange = SearchTimeRange.ALL
+                            searchListViewMode = false
+                            currentSearchMatchIndex = 0
+                            lastJumpedSearchMatchId = null
+                            highlightedMessageId = null
+                            store.clearRemoteSearch()
+                        },
+                        onSubmitSearch = {
+                            triggerInChatRemoteSearch()
+                            keyboardController?.hide()
+                        },
+                        onExitSearch = { exitSearchMode() },
+                        edgeFadeBackdrop = wallpaperBackdrop,
+                        edgeFadeColor = wallpaperStyle.topEdgeFadeColor,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                } else {
+                    CompactChatTopBar(
+                        insets = insets,
+                        backdrop = backdrop,
+                        edgeFadeBackdrop = wallpaperBackdrop,
+                        edgeFadeColor = wallpaperStyle.topEdgeFadeColor,
+                        onTitleClick = {
+                            if (!room.isGroup && room.roomId > 0L) {
+                                userProfileTarget = UserProfileTarget(
+                                    userId = room.roomId,
+                                    nameHint = room.roomName,
+                                )
+                            } else {
+                                showRoomInfo = true
+                            }
+                        },
+                        navigationIcon = if (showBack) {
+                            { BackButton(onClick = onBack, backdrop = backdrop) }
+                        } else null,
+                        actions = {
+                            IconButton(
+                                onClick = {
+                                    showSearch = true
+                                    showStickerPanel = false
+                                    showAttachPanel = false
+                                    searchListViewMode = false
+                                    showSearchTimeFilter = false
+                                },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Search,
+                                    contentDescription = "搜索消息",
+                                    tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { showRoomInfo = true },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Info,
+                                    contentDescription = "会话详情",
+                                    tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    ) {
+                        ChatAvatar(
+                            id = room.roomId,
+                            name = room.roomName,
+                            isGroup = room.isGroup,
+                            size = 36.dp,
+                            online = room.online,
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = room.roomName,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MiuixTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val effectiveMemberCount = maxOf(room.memberCount, groupMembers.size)
+                            val subtitle: String? = if (room.isGroup) {
+                                if (effectiveMemberCount > 0) "$effectiveMemberCount 位成员" else "群聊"
+                            } else {
+                                when (room.online) {
+                                    true -> "在线"
+                                    false -> "离线"
+                                    null -> null
+                                }
+                            }
+                            if (!subtitle.isNullOrBlank()) {
+                                Text(
+                                    text = subtitle,
+                                    fontSize = 11.sp,
+                                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            DisposableEffect(room.roomId, displayedMessagesState, voicePlayer) {
+                voicePlayer.onTrackCompleted = { completedRoomId, completedMsgId ->
+                    val roomMsgs = if (completedRoomId == room.roomId) {
+                        displayedMessagesState.value
+                    } else {
+                        store.messagesFor(completedRoomId)
+                    }
+                    val next = VoiceWaveformCodec.findNextVoiceMessage(roomMsgs, completedMsgId)
+                    if (next != null) {
+                        val (nextMsg, nextFile) = next
+                        val resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(
+                            rawUrl = nextFile.url,
+                            serverBaseUrl = store.currentBridgeBaseUrl,
+                            mimeType = nextFile.type,
+                        )
+                        val resolvedFile = if (resolvedUrl != nextFile.url) nextFile.copy(url = resolvedUrl) else nextFile
+                        voicePlayer.togglePlay(
+                            roomId = completedRoomId,
+                            message = nextMsg,
+                            file = resolvedFile,
+                            mediaCache = store.mediaCache,
+                            scope = scope,
+                            onMarkedPlayed = { id -> store.markVoicePlayed(id) },
+                        ) { err ->
+                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                onDispose {
+                    voicePlayer.onTrackCompleted = null
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showVoicePlayerBar,
+                enter = fadeIn() + slideInVertically { -it / 2 },
+                exit = fadeOut() + slideOutVertically { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (showTopBar) topBarInsetPadding + 64.dp else externalTopPadding + 4.dp),
+            ) {
+                VoicePlaybackTopBar(
+                    senderName = voicePlayer.activeSenderName,
+                    isPlaying = voicePlayer.isPlaying,
+                    currentPositionMs = voicePlayer.currentPositionMs,
+                    durationMs = voicePlayer.durationMs,
+                    progress = voicePlayer.progress,
+                    playbackSpeed = voicePlayer.playbackSpeed,
+                    isEarpieceMode = voicePlayer.isEarpieceMode,
+                    backdrop = backdrop,
+                    onTogglePlayPause = {
+                        if (voicePlayer.isPlaying) {
+                            voicePlayer.pause()
+                        } else {
+                            voicePlayer.resume()
+                        }
+                    },
+                    onCycleSpeed = {
+                        val nextSpeed = VoicePlaybackSpeed.fromRate(voicePlayer.playbackSpeed).next().rate
+                        voicePlayer.setSpeed(nextSpeed)
+                        store.setVoicePlaybackSpeed(nextSpeed)
+                    },
+                    onJumpToMessage = {
+                        val targetRoom = voicePlayer.activeRoomId
+                        val targetMsg = voicePlayer.activeMessageId
+                        if (targetRoom != null && targetMsg != null && targetRoom == room.roomId) {
+                            scrollToMessageById(targetMsg, animated = true)
+                        }
+                    },
+                    onClose = { voicePlayer.stop() },
+                )
+            }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(bottomBarHeightDp + 18.dp)
+                .telegramEdgeFadeBackground(
+                    wallpaperBackdrop = wallpaperBackdrop,
+                    edgeColor = wallpaperStyle.bottomEdgeFadeColor,
+                    fromTop = false,
+                ),
+        )
+
+        // 必须放在 .layerBackdrop(backdrop) 容器之外：内部按钮通过 drawBackdrop 采样 backdrop，同层嵌套会形成 RenderNode 递归环路导致 RenderThread 栈溢出崩溃
+        NonInlineBoxSection {
+            ChatJumpFabOverlay(
+                listState = listState,
+                displayedMessagesState = displayedMessagesState,
+                bottomOffset = bottomOffset,
+                hasMoreNewer = windowState.hasMoreNewer,
+                deferredIncomingCount = windowState.deferredIncomingCount,
+                jumpNavigator = jumpNavigator,
+                jumpStateVersionState = jumpStateVersionState,
+                isSearchActive = isSearchActive,
+                backdrop = backdrop,
+                enabled = !showSearch,
+                onTap = {
+                    val origin = jumpNavigator.popOrigin()
+                    jumpStateVersion++
+                    scope.launch {
+                        isProgrammaticScrolling = true
+                        try {
+                            if (origin == null || origin.wasAtBottom) {
+                                jumpNavigator.clearAll()
+                                jumpStateVersion++
+                                if (windowState.hasMoreNewer) {
+                                    store.returnToLatest(room.roomId)
+                                    listState.scrollToItem(0)
+                                } else {
+                                    listState.animateScrollToItem(0)
+                                }
+                            } else {
+                                val targetId = origin.anchorMessageId
+                                val targetIdx = targetId?.let { id ->
+                                    displayedMessagesState.value.indexOfFirst { it.id == id }
+                                } ?: -1
+                                if (targetIdx >= 0 && targetId != null) {
+                                    highlightedMessageId = targetId
+                                    val itemIdx = MessageWindowReducer.chronoToListIndex(
+                                        chronoIdx = targetIdx,
+                                        messageCount = displayedMessagesState.value.size,
+                                        bottomOffset = bottomOffset,
+                                    ).coerceAtLeast(0)
+                                    val centerOffset = -(listState.layoutInfo.viewportSize.height / 3).coerceAtLeast(0)
+                                    listState.animateScrollToItem(itemIdx, centerOffset)
+                                } else if (!targetId.isNullOrBlank()) {
+                                    val loaded = store.loadMessagesAround(room.roomId, targetId)
+                                    if (loaded) {
+                                        pendingScrollMessageId = targetId
+                                    } else {
+                                        if (windowState.hasMoreNewer) {
+                                            store.returnToLatest(room.roomId)
+                                        }
+                                        listState.scrollToItem(0)
+                                    }
+                                } else {
+                                    listState.animateScrollToItem(0)
+                                }
+                            }
+                        } finally {
+                            isProgrammaticScrolling = false
+                        }
+                    }
+                },
+                onLongPress = {
+                    jumpNavigator.clearAll()
+                    jumpStateVersion++
+                    scope.launch {
+                        isProgrammaticScrolling = true
+                        try {
+                            if (windowState.hasMoreNewer) {
+                                store.returnToLatest(room.roomId)
+                                listState.scrollToItem(0)
+                            } else {
+                                listState.animateScrollToItem(0)
+                            }
+                        } finally {
+                            isProgrammaticScrolling = false
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = listBottomPadding + 4.dp),
+            )
+
+            if (showSearch && !searchListViewMode && searchMatches.isNotEmpty()) {
+                val canStepOlder = currentSearchMatchIndex < searchMatches.lastIndex || store.remoteSearchHasMore
+                val canStepNewer = currentSearchMatchIndex > 0
+                TelegramSearchMatchNavButtons(
+                    backdrop = backdrop,
+                    canStepOlder = canStepOlder,
+                    canStepNewer = canStepNewer,
+                    isLoadingMore = store.isSearchingRemote,
+                    onStepOlder = {
+                        if (currentSearchMatchIndex < searchMatches.lastIndex) {
+                            jumpToSearchMatch(
+                                stepSearchMatchIndex(currentSearchMatchIndex, searchMatches.size, stepOlder = true),
+                            )
+                        } else if (store.remoteSearchHasMore && !store.isSearchingRemote) {
+                            val (st, et) = selectedSearchTimeRange.computeBounds()
+                            store.searchMessagesRemote(
+                                roomId = room.roomId,
+                                keyword = searchQuery,
+                                senderId = searchSenderId,
+                                startTime = st,
+                                endTime = et,
+                                loadMore = true,
+                                silentEmptyToast = true,
+                            )
+                        }
+                    },
+                    onStepNewer = {
+                        jumpToSearchMatch(
+                            stepSearchMatchIndex(currentSearchMatchIndex, searchMatches.size, stepOlder = false),
+                        )
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = listBottomPadding + 6.dp),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .onSizeChanged { size ->
+                    val measured = with(density) { size.height.toDp() }
+                    if (measured > 0.dp && abs((measured - bottomBarHeightDp).value) >= 1f) {
+                        bottomBarHeightDp = measured
+                    }
+                }
+                .windowInsetsPadding(bottomSystemInsets),
+        ) {
+        NonInlineColumnSection {
+            if (multiSelectMode) {
+                MultiSelectBottomBar(
+                    selectedCount = selectedMessageIds.size,
+                    backdrop = backdrop,
+                    onCopy = {
+                        val chosen = allMessages.filter { selectedMessageIds.containsKey(it.id) }
+                        val combined = chosen.joinToString("\n") { m ->
+                            val body = MessageFormatter.toPlainPreviewText(
+                                m.content,
+                                m.code,
+                                isMarkdown = m.isMarkdown,
+                            ).trim().ifBlank { "[消息]" }
+                            "${m.username}: $body"
+                        }
+                        if (combined.isNotBlank()) {
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("messages", combined))
+                            Toast.makeText(context, "已复制 ${chosen.size} 条消息", Toast.LENGTH_SHORT).show()
+                        }
+                        multiSelectMode = false
+                        selectedMessageIds.clear()
+                    },
+                    onMergedForward = {
+                        val chosen = allMessages.filter { selectedMessageIds.containsKey(it.id) }
+                        if (chosen.isNotEmpty()) {
+                            pendingMergedForwardMessages = chosen
+                        }
+                    },
+                    onCancel = {
+                        multiSelectMode = false
+                        selectedMessageIds.clear()
+                    },
+                )
+            } else if (showSearch) {
+                val counterText = formatSearchMatchCounter(
+                    currentIndex = currentSearchMatchIndex,
+                    totalCount = searchMatches.size,
+                    hasMore = store.remoteSearchHasMore,
+                    isSearching = store.isSearchingRemote,
+                    hasActiveFilter = hasAnySearchFilter,
+                )
+                TelegramChatSearchBottomBar(
+                    backdrop = backdrop,
+                    isGroup = room.isGroup,
+                    selectedTimeRange = selectedSearchTimeRange,
+                    showTimeRangeBar = showSearchTimeFilter,
+                    onToggleTimeRangeBar = { showSearchTimeFilter = !showSearchTimeFilter },
+                    onSelectTimeRange = { range ->
+                        selectedSearchTimeRange = range
+                        showSearchTimeFilter = false
+                        if (range == SearchTimeRange.ALL && searchQuery.isBlank() && searchSenderId == null) {
+                            store.clearRemoteSearch()
+                            searchListViewMode = false
+                            currentSearchMatchIndex = 0
+                            lastJumpedSearchMatchId = null
+                        }
+                    },
+                    hasSenderFilter = searchSenderId != null,
+                    onOpenSenderPicker = {
+                        store.loadGroupMembersIfNeeded(room.roomId)
+                        showSearchSenderPicker = true
+                    },
+                    isRemoteActive = store.remoteSearchResults != null,
+                    isSearchingRemote = store.isSearchingRemote,
+                    onTriggerRemoteSearch = {
+                        if (hasAnySearchFilter) {
+                            val (st, et) = selectedSearchTimeRange.computeBounds()
+                            store.searchMessagesRemote(
+                                roomId = room.roomId,
+                                keyword = searchQuery,
+                                senderId = searchSenderId,
+                                startTime = st,
+                                endTime = et,
+                                loadMore = false,
+                                silentEmptyToast = false,
+                            )
+                        } else {
+                            Toast.makeText(context, "请输入关键词或选择筛选条件", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    counterText = counterText,
+                    canToggleListMode = searchMatches.isNotEmpty(),
+                    isListMode = searchListViewMode,
+                    onToggleListMode = {
+                        if (searchListViewMode) {
+                            searchListViewMode = false
+                            jumpToSearchMatch(currentSearchMatchIndex)
+                        } else {
+                            searchListViewMode = true
+                        }
+                    },
+                    showQuickCloudAction = searchMatches.isEmpty() && hasAnySearchFilter && store.remoteSearchResults == null,
+                )
+            } else {
+                val draft = store.draftFor(room.roomId)
+                val mentionToken = remember(draft, room.isGroup) {
+                    if (!room.isGroup) null else extractTrailingMentionQuery(draft)
+                }
+                val mentionCandidates = remember(mentionToken, groupMembers, store.prefsState.disableAtAll) {
+                    if (mentionToken == null) {
+                        emptyList()
+                    } else {
+                        val q = mentionToken.second.lowercase()
+                        buildList {
+                            val allText = "@全体成员"
+                            if (!store.prefsState.disableAtAll &&
+                                (q.isEmpty() || "all".contains(q) || "全体".contains(q))
+                            ) {
+                                add(
+                                    MentionCandidate(
+                                        mention = AtMention(userId = null, text = allText, isAll = true),
+                                        displayName = "全体成员",
+                                        subtitle = "通知所有群成员",
+                                    ),
+                                )
+                            }
+                            groupMembers
+                                .asSequence()
+                                .filter { member ->
+                                    q.isEmpty() ||
+                                        member.displayName.lowercase().contains(q) ||
+                                        member.nickname.lowercase().contains(q) ||
+                                        member.userId.toString().contains(q)
+                                }
+                                .take(40)
+                                .forEach { member ->
+                                    val sub = if (
+                                        member.card.isNotBlank() &&
+                                        member.nickname.isNotBlank() &&
+                                        member.card != member.nickname
+                                    ) {
+                                        "${member.nickname} · ${member.userId}"
+                                    } else {
+                                        member.userId.toString()
+                                    }
+                                    add(
+                                        MentionCandidate(
+                                            mention = AtMention(
+                                                userId = member.userId,
+                                                text = "@${member.displayName}",
+                                                isAll = false,
+                                            ),
+                                            displayName = member.displayName,
+                                            subtitle = sub,
+                                        ),
+                                    )
+                                }
+                        }
+                    }
+                }
+                val dispatchComposerSend = {
+                    val currentDraft = store.draftFor(room.roomId)
+                    val activeMentions = filterActiveMentions(currentDraft, pendingMentions)
+                    if (store.sendMessage(room.roomId, currentDraft, activeMentions)) {
+                        pendingMentions = emptyList()
+                    }
+                }
+                ChatComposer(
+                    draft = draft,
+                    backdrop = backdrop,
+                    onDraftChange = { nextDraft ->
+                        val currentDraft = store.draftFor(room.roomId)
+                        when (val result = handleComposerDraftChange(currentDraft, nextDraft, enterToSend)) {
+                            is ComposerDraftResult.Update -> store.updateDraft(room.roomId, result.text)
+                            ComposerDraftResult.Send -> dispatchComposerSend()
+                            ComposerDraftResult.Ignore -> Unit
+                        }
+                    },
+                    enterToSend = enterToSend,
+                    chatFontSizeSp = chatFontSizeSp,
+                    isGroup = room.isGroup,
+                    mentionCandidates = mentionCandidates,
+                    onSelectMention = { mention ->
+                        val token = mentionToken ?: return@ChatComposer
+                        val currentDraft = store.draftFor(room.roomId)
+                        store.updateDraft(room.roomId, currentDraft.substring(0, token.first) + mention.text + " ")
+                        if (pendingMentions.none { it.isAll == mention.isAll && it.userId == mention.userId && it.text == mention.text }) {
+                            pendingMentions = pendingMentions + mention
+                        }
+                    },
+                    replyTo = store.replyingTo?.takeIf { it.roomId == room.roomId }?.let {
+                        ReplyPreview.fromMessage(it)
+                    },
+                    roomId = room.roomId,
+                    cacheRevision = store.cacheRevision,
+                    onCancelReply = { store.startReply(null) },
+                    inputFocusRequester = composerFocusRequester,
+                    uploadProgress = store.fileUploadProgress?.takeIf { it.roomId == room.roomId },
+                    voiceRecorder = voiceRecorder,
+                    voicePlayer = voicePlayer,
+                    onSendVoiceRecord = {
+                        scope.launch {
+                            voiceRecorder.finishForSendSuspend()
+                                .onSuccess { payload ->
+                                    store.sendVoice(
+                                        roomId = room.roomId,
+                                        audioBytes = payload.wavBytes,
+                                        mimeType = payload.mimeType,
+                                        durationMs = payload.durationMs,
+                                        waveform = payload.waveform,
+                                    )
+                                }
+                                .onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "录音失败", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    },
+                    showAttachPanel = showAttachPanel,
+                    onToggleAttachPanel = {
+                        val opening = !showAttachPanel
+                        showAttachPanel = opening
+                        if (opening) {
+                            showStickerPanel = false
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        }
+                    },
+                    showStickerPanel = showStickerPanel,
+                    onToggleStickerPanel = {
+                        val opening = !showStickerPanel
+                        if (opening) {
+                            showAttachPanel = false
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            showStickerPanel = true
+                            store.loadRoamingStamps()
+                        } else {
+                            showStickerPanel = false
+                            composerFocusRequester.requestFocus()
+                            keyboardController?.show()
+                        }
+                    },
+                    onInputFocused = {
+                        showStickerPanel = false
+                        showAttachPanel = false
+                    },
+                    recentFaceIds = store.localStickerIndex.recentFaceIds,
+                    recentStickers = store.localStickerIndex.recentStickers,
+                    roamingStamps = store.roamingStamps,
+                    isLoadingStamps = store.isLoadingStamps,
+                    stickerSearchResults = store.stickerSearchResults,
+                    isSearchingStickers = store.isSearchingStickers,
+                    localStickerPacks = store.localStickerIndex.packs,
+                    isImportingLocalStickers = store.isImportingStickers,
+                    resolveLocalStickerFile = { packId, fileName ->
+                        store.resolveLocalStickerFile(packId, fileName)
+                    },
+                    initialEmojiTabKey = store.localStickerIndex.lastPanelTabKey,
+                    onEmojiTabChanged = { tabKey -> store.updateLastEmojiPanelTab(tabKey) },
+                    onSelectQqFace = { faceId ->
+                        store.updateDraft(room.roomId, "${store.draftFor(room.roomId)}[Face: $faceId]")
+                        store.recordRecentQqFace(faceId)
+                    },
+                    onSendSuperEmoji = { faceId ->
+                        val lottieCode = QqFaceCatalog.buildSuperEmojiMessage(faceId)
+                        if (lottieCode != null && store.sendMessage(room.roomId, lottieCode)) {
+                            store.recordRecentQqFace(faceId)
+                            showStickerPanel = false
+                        }
+                    },
+                    onBackspaceDraft = {
+                        store.updateDraft(room.roomId, deleteLastComposerToken(store.draftFor(room.roomId)))
+                    },
+                    onRefreshStamps = { store.loadRoamingStamps(forceRefresh = true) },
+                    onSearchStickers = { query -> store.searchStickers(query) },
+                    onSendSticker = { sticker ->
+                        val url = sticker.url.ifBlank { sticker.thumbnailUrl }
+                        val thumb = sticker.thumbnailUrl.ifBlank { url }
+                        if (url.isNotBlank() && store.sendSticker(room.roomId, url, thumb)) {
+                            showStickerPanel = false
+                        }
+                    },
+                    onSaveRemoteStickerToLocal = { sticker, targetPackId, newPackName, prepend ->
+                        val url = sticker.url.ifBlank { sticker.thumbnailUrl }
+                        store.saveRemoteImageToLocalStickers(
+                            url = url,
+                            targetPackId = targetPackId,
+                            newPackName = newPackName,
+                            prepend = prepend,
+                        )
+                    },
+                    onSendLocalSticker = { pack, entry ->
+                        if (store.sendLocalSticker(room.roomId, pack.id, entry)) {
+                            showStickerPanel = false
+                        }
+                    },
+                    onDeleteLocalSticker = { packId, stickerId ->
+                        store.deleteLocalSticker(packId, stickerId)
+                    },
+                    onRemoveRecentSticker = { key ->
+                        store.removeRecentSticker(key)
+                    },
+                    onClearRecentStickers = {
+                        store.clearRecentStickers()
+                    },
+                    onRequestImportLocalImages = { targetPackId, newPackName ->
+                        pendingStickerImportTarget = targetPackId to newPackName
+                        localStickerImagesLauncher.launch(arrayOf("image/*"))
+                    },
+                    onRequestImportLocalZip = { targetPackId, newPackName ->
+                        pendingStickerImportTarget = targetPackId to newPackName
+                        localStickerZipLauncher.launch(
+                            arrayOf(
+                                "application/zip",
+                                "application/x-zip-compressed",
+                                "application/octet-stream",
+                                "*/*",
+                            ),
+                        )
+                    },
+                    onRequestImportLocalFolder = { targetPackId, newPackName ->
+                        pendingStickerImportTarget = targetPackId to newPackName
+                        localStickerFolderLauncher.launch(null)
+                    },
+                    onRenameLocalPack = { packId, newName ->
+                        store.renameLocalStickerPack(packId, newName)
+                    },
+                    onMoveLocalPack = { packId, delta ->
+                        store.moveLocalStickerPack(packId, delta)
+                    },
+                    onDeleteLocalPack = { packId ->
+                        store.deleteLocalStickerPack(packId)
+                    },
+                    onSend = {
+                        val currentDraft = store.draftFor(room.roomId)
+                        val activeMentions = filterActiveMentions(currentDraft, pendingMentions)
+                        if (store.sendMessage(room.roomId, currentDraft, activeMentions)) {
+                            pendingMentions = emptyList()
+                        }
+                    },
+                    onQuickInsert = { snippet ->
+                        store.updateDraft(room.roomId, store.draftFor(room.roomId) + snippet)
+                        showAttachPanel = false
+                    },
+                    onPickImage = {
+                        showAttachPanel = false
+                        showStickerPanel = false
+                        if (store.isBridgeConnected) {
+                            showInAppImagePicker = true
+                        } else {
+                            Toast.makeText(context, "Bridge 未连接，无法发图", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onPickVideo = {
+                        showAttachPanel = false
+                        showStickerPanel = false
+                        if (store.isBridgeConnected) {
+                            showInAppVideoPicker = true
+                        } else {
+                            Toast.makeText(context, "Bridge 未连接，无法发视频", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onTakePhoto = {
+                        showAttachPanel = false
+                        launchCamera()
+                    },
+                    onPasteImage = {
+                        showAttachPanel = false
+                        if (!store.isBridgeConnected) {
+                            Toast.makeText(context, "Bridge 未连接，无法粘贴发图", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val clip = clipboard?.primaryClip
+                            val uri = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).uri else null
+                            val mime = uri?.let { context.contentResolver.getType(it) }.orEmpty()
+                            if (uri != null && mime.startsWith("image/")) {
+                                pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+                                previewIsVideoMode = false
+                                sendOriginalImages = false
+                                pendingMediaPreview = listOf(
+                                    buildPendingMediaPreviewItem(context, uri, isVideo = false),
+                                )
+                            } else {
+                                Toast.makeText(context, "剪贴板中没有图片", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onPickFile = {
+                        if (store.isBridgeConnected) {
+                            filePickerLauncher.launch(arrayOf("*/*"))
+                        } else {
+                            Toast.makeText(context, "Bridge 未连接，无法发文件", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onStartVoiceRecord = {
+                        showAttachPanel = false
+                        showStickerPanel = false
+                        if (!store.isBridgeConnected) {
+                            Toast.makeText(context, "Bridge 未连接，无法发送语音", Toast.LENGTH_SHORT).show()
+                        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            voicePlayer.stop()
+                            voiceRecorder.start(VoiceRecordingMode.LOCKED).onFailure { err ->
+                                Toast.makeText(context, err.message ?: "无法开启录音", Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                )
+            }
+        }
+        }
+
+        val chatSelfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
+            ?: store.selfAccount?.uin
+            ?: 0L
+        val chatSelfRole = remember(room.isGroup, groupMembers, chatSelfUin) {
+            if (room.isGroup) GroupManagementPolicy.resolveSelfRole(groupMembers, chatSelfUin)
+            else GroupRoleRank.MEMBER
+        }
+        val chatMembersById = remember(room.isGroup, groupMembers) {
+            if (room.isGroup) groupMembers.associateBy { it.userId } else emptyMap()
+        }
+        TelegramMessageContextMenu(
+            anchor = menuAnchor,
+            isGroup = room.isGroup,
+            recentReactionKeys = store.prefsState.recentReactionKeys,
+            selfRole = chatSelfRole,
+            groupMembersById = chatMembersById,
+            onDismiss = { menuAnchor = null },
+            onReact = { msg, choice ->
+                store.toggleReaction(room.roomId, msg.id, choice)
+                menuAnchor = null
+            },
+            onReply = { msg ->
+                triggerReply(msg)
+                menuAnchor = null
+            },
+            onRepeat = { msg ->
+                store.repeatMessage(room.roomId, msg)
+                menuAnchor = null
+            },
+            onCopy = { msg, copyText ->
+                val plain = copyText.ifBlank { msg.content }
+                clipboard?.setPrimaryClip(ClipData.newPlainText("message", plain))
+                Toast.makeText(context, "已复制消息文本", Toast.LENGTH_SHORT).show()
+                menuAnchor = null
+            },
+            onSaveImage = { targetMsg ->
+                val targetFile = targetMsg.files.firstOrNull { it.isImage && it.url.isNotBlank() }
+                menuAnchor = null
+                if (targetFile != null) {
+                    scope.launch {
+                        val key = MediaCacheKey.forMessageFile(targetMsg.roomId, targetMsg.id, targetFile)
+                        val cached = store.mediaCache?.downloadAndCache(
+                            cacheKey = key,
+                            roomId = targetMsg.roomId,
+                            messageId = targetMsg.id,
+                            category = MediaCacheKey.categoryForFile(targetFile),
+                            url = targetFile.url,
+                            suggestedName = targetFile.name,
+                            mimeType = targetFile.type,
+                            preferThumbnail = false,
+                        )?.getOrNull() ?: withContext(Dispatchers.IO) {
+                            store.mediaCache?.getCachedOriginalFile(key, targetFile.url, touchAccess = false)
+                        }
+                        val res = saveImageUrlToGallery(context, targetFile.url, targetFile.name, cached)
+                        Toast.makeText(
+                            context,
+                            res.getOrElse { it.message ?: "保存图片失败" },
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
+            onSaveToLocalStickers = { targetMsg ->
+                menuAnchor = null
+                val targetFile = targetMsg.files.firstOrNull { it.isImage && it.url.isNotBlank() }
+                if (targetFile != null) {
+                    pendingSaveToStickerTarget = targetMsg to targetFile
+                }
+            },
+            onForward = { msg ->
+                forwardMessage = msg
+                menuAnchor = null
+            },
+            onMultiSelect = { msg ->
+                multiSelectMode = true
+                selectedMessageIds.clear()
+                selectedMessageIds[msg.id] = true
+                menuAnchor = null
+            },
+            onMarkUnreadFrom = { msg ->
+                store.markMessageUnreadFrom(room.roomId, msg.id)
+                menuAnchor = null
+            },
+            onFilterBySender = { msg ->
+                senderHistoryTarget = msg.senderId to msg.username
+                menuAnchor = null
+            },
+            onViewCardSource = { msg ->
+                viewingCardSource = msg.code
+                menuAnchor = null
+            },
+            onFetchHistoryFrom = { msg ->
+                store.fetchRoomCloudHistory(
+                    roomId = room.roomId,
+                    mode = CloudHistoryFetchMode.FROM_MESSAGE,
+                    anchorMessageId = msg.id,
+                )
+                menuAnchor = null
+            },
+            onSetEssence = { msg, isSet ->
+                menuAnchor = null
+                scope.launch {
+                    store.setGroupEssence(room.roomId, msg.id, isSet)
+                }
+            },
+            onRecall = { msg ->
+                if (msg.id.startsWith("pending-")) {
+                    store.deletePendingMessage(room.roomId, msg.id)
+                } else {
+                    store.recallMessage(room.roomId, msg.id)
+                }
+                menuAnchor = null
+            },
+        )
+
+        TelegramAvatarContextMenu(
+            anchor = avatarMenuAnchor,
+            isGroup = room.isGroup,
+            selfUin = chatSelfUin,
+            selfRole = chatSelfRole,
+            groupMembersById = chatMembersById,
+            onDismiss = { avatarMenuAnchor = null },
+            onMention = { uid, displayName ->
+                avatarMenuAnchor = null
+                if (room.isGroup && uid > 0L) {
+                    val mentionText = "@${displayName.ifBlank { uid.toString() }}"
+                    store.updateDraft(room.roomId, "${store.draftFor(room.roomId)}$mentionText ")
+                    val mention = AtMention(userId = uid, text = mentionText)
+                    if (pendingMentions.none { !it.isAll && it.userId == uid }) {
+                        pendingMentions = pendingMentions + mention
+                    }
+                }
+            },
+            onViewProfile = { targetAnchor, member ->
+                avatarMenuAnchor = null
+                userProfileTarget = UserProfileTarget(
+                    userId = targetAnchor.userId,
+                    nameHint = member?.displayName?.takeIf { it.isNotBlank() } ?: targetAnchor.displayName,
+                    sourceGroupId = if (room.isGroup) room.roomId else null,
+                    roleHint = member?.role ?: targetAnchor.roleHint,
+                    titleHint = targetAnchor.titleHint?.takeIf { it.isNotBlank() } ?: member?.title,
+                )
+            },
+            onStartPrivateChat = { uid, displayName ->
+                avatarMenuAnchor = null
+                if (uid > 0L && room.roomId != uid) {
+                    store.openPrivateChat(uid, displayName)
+                }
+            },
+            onPoke = { uid ->
+                avatarMenuAnchor = null
+                if (uid > 0L) {
+                    lastPokeSentAtMs = System.currentTimeMillis()
+                    store.sendPoke(room.roomId, uid)
+                }
+            },
+            onFilterBySender = { uid, displayName ->
+                avatarMenuAnchor = null
+                if (uid > 0L) {
+                    senderHistoryTarget = uid to displayName
+                }
+            },
+            onCopyUin = { uid ->
+                avatarMenuAnchor = null
+                clipboard?.setPrimaryClip(ClipData.newPlainText("qq", uid.toString()))
+                Toast.makeText(context, "已复制 QQ 号", Toast.LENGTH_SHORT).show()
+            },
+            onManageMember = { member ->
+                avatarMenuAnchor = null
+                managingMember = member
+            },
+            onMuteDuration = { member, sec ->
+                avatarMenuAnchor = null
+                scope.launch {
+                    store.muteGroupMember(room.roomId, member.userId, sec)
+                        .onFailure { Toast.makeText(context, it.message ?: "禁言失败", Toast.LENGTH_SHORT).show() }
+                }
+            },
+            onCustomMute = { member ->
+                avatarMenuAnchor = null
+                customMuteMember = member
+            },
+            onUnmute = { member ->
+                avatarMenuAnchor = null
+                scope.launch {
+                    store.muteGroupMember(room.roomId, member.userId, 0)
+                        .onFailure { Toast.makeText(context, it.message ?: "解除禁言失败", Toast.LENGTH_SHORT).show() }
+                }
+            },
+        )
+    }
+
+    NonInlineSection {
+        if (showInAppImagePicker) {
+            InAppImagePickerSheet(
+                initialCaption = store.draftFor(room.roomId),
+                onSendSelected = { items, useOriginal, editedCaption ->
+                    showInAppImagePicker = false
+                    val cleanCaption = editedCaption.trim()
+                    val activeMentions = filterActiveMentions(cleanCaption, pendingMentions)
+                    if (cleanCaption.isNotEmpty()) {
+                        pendingMentions = emptyList()
+                    }
+                    store.sendImageUris(
+                        roomId = room.roomId,
+                        uris = items.map { it.uri },
+                        caption = cleanCaption,
+                        mentions = activeMentions,
+                        sendOriginal = useOriginal,
+                    )
+                },
+                onPreviewSelected = { items, useOriginal, editedCaption ->
+                    showInAppImagePicker = false
+                    pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+                    previewIsVideoMode = false
+                    sendOriginalImages = useOriginal
+                    if (editedCaption != store.draftFor(room.roomId)) {
+                        store.updateDraft(room.roomId, editedCaption)
+                    }
+                    pendingMediaPreview = items
+                },
+                onTakePhoto = {
+                    showInAppImagePicker = false
+                    launchCamera()
+                },
+                onFallbackSystemPicker = {
+                    showInAppImagePicker = false
+                    imagePickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                onDismiss = { showInAppImagePicker = false },
+            )
+        }
+
+        if (showInAppVideoPicker) {
+            InAppImagePickerSheet(
+                mediaType = PickerMediaType.VIDEOS,
+                maxItems = 5,
+                initialCaption = store.draftFor(room.roomId),
+                onSendSelected = { items, useOriginal, editedCaption ->
+                    showInAppVideoPicker = false
+                    val cleanCaption = editedCaption.trim()
+                    val activeMentions = filterActiveMentions(cleanCaption, pendingMentions)
+                    if (cleanCaption.isNotEmpty()) {
+                        pendingMentions = emptyList()
+                    }
+                    store.sendVideoUris(
+                        roomId = room.roomId,
+                        uris = items.map { it.uri },
+                        caption = cleanCaption,
+                        mentions = activeMentions,
+                        sendOriginal = useOriginal,
+                    )
+                },
+                onPreviewSelected = { items, useOriginal, editedCaption ->
+                    showInAppVideoPicker = false
+                    pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+                    previewIsVideoMode = true
+                    sendOriginalImages = useOriginal
+                    if (editedCaption != store.draftFor(room.roomId)) {
+                        store.updateDraft(room.roomId, editedCaption)
+                    }
+                    pendingMediaPreview = items
+                },
+                onTakePhoto = null,
+                onFallbackSystemPicker = {
+                    showInAppVideoPicker = false
+                    videoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                    )
+                },
+                onDismiss = { showInAppVideoPicker = false },
+            )
+        }
+
+        if (pendingMediaPreview.isNotEmpty()) {
+            MediaSendPreviewDialog(
+                items = pendingMediaPreview,
+                isVideoMode = previewIsVideoMode,
+                initialCaption = store.draftFor(room.roomId),
+                sendOriginal = sendOriginalImages,
+                onToggleSendOriginal = { sendOriginalImages = it },
+                onRemoveAt = { idx ->
+                    if (idx in pendingMediaPreview.indices) {
+                        val removed = pendingMediaPreview[idx]
+                        removed.cleanupFile?.delete()
+                        val next = pendingMediaPreview.filterIndexed { i, _ -> i != idx }
+                        pendingMediaPreview = next
+                        if (next.isEmpty()) {
+                            previewIsVideoMode = false
+                            sendOriginalImages = false
+                        }
+                    }
+                },
+                onAddMoreImages = {
+                    showAppendImagePicker = true
+                },
+                onConfirmSend = { editedCaption ->
+                    val chosen = pendingMediaPreview
+                    val useOriginal = sendOriginalImages
+                    val videoMode = previewIsVideoMode
+                    pendingMediaPreview = emptyList()
+                    previewIsVideoMode = false
+                    sendOriginalImages = false
+
+                    val cleanCaption = editedCaption.trim()
+                    val activeMentions = filterActiveMentions(cleanCaption, pendingMentions)
+                    if (cleanCaption.isNotEmpty()) {
+                        pendingMentions = emptyList()
+                    } else if (store.draftFor(room.roomId).isNotBlank()) {
+                        // User cleared the caption in preview dialog -> keep remaining draft untouched unless empty
+                    }
+
+                    if (videoMode) {
+                        store.sendVideoUris(
+                            roomId = room.roomId,
+                            uris = chosen.map { it.uri },
+                            caption = cleanCaption,
+                            mentions = activeMentions,
+                            sendOriginal = useOriginal,
+                        )
+                    } else {
+                        store.sendImageUris(
+                            roomId = room.roomId,
+                            uris = chosen.map { it.uri },
+                            caption = cleanCaption,
+                            mentions = activeMentions,
+                            cleanupFiles = chosen.mapNotNull { it.cleanupFile },
+                            sendOriginal = useOriginal,
+                        )
+                    }
+                },
+                onDismiss = {
+                    pendingMediaPreview.forEach { it.cleanupFile?.delete() }
+                    pendingMediaPreview = emptyList()
+                    previewIsVideoMode = false
+                    sendOriginalImages = false
+                },
+            )
+        }
+
+        if (showAppendImagePicker) {
+            InAppImagePickerSheet(
+                maxItems = (OutgoingMediaPolicy.MAX_PREVIEW_IMAGES - pendingMediaPreview.size).coerceAtLeast(1),
+                confirmButtonLabel = "添加",
+                showCaptionAndPreview = false,
+                onSendSelected = { items, _, _ ->
+                    showAppendImagePicker = false
+                    val existingUris = pendingMediaPreview.map { it.uri }.toHashSet()
+                    val extra = items
+                        .filter { it.uri !in existingUris }
+                        .take((OutgoingMediaPolicy.MAX_PREVIEW_IMAGES - pendingMediaPreview.size).coerceAtLeast(0))
+                    if (extra.isNotEmpty()) {
+                        pendingMediaPreview = pendingMediaPreview + extra
+                    }
+                },
+                onFallbackSystemPicker = {
+                    showAppendImagePicker = false
+                    appendImagePickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                onDismiss = { showAppendImagePicker = false },
+            )
+        }
+
+        if (showSearchSenderPicker && room.isGroup) {
+            CenteredDialog(
+                show = true,
+                title = "按群成员筛选",
+                summary = "选择要检索的发言成员",
+                onDismissRequest = { showSearchSenderPicker = false },
+            ) {
+                LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                    item(key = "all_members") {
+                        BasicComponent(
+                            title = "全部成员",
+                            onClick = {
+                                searchSenderId = null
+                                showSearchSenderPicker = false
+                                if (searchQuery.isBlank() && selectedSearchTimeRange == SearchTimeRange.ALL) {
+                                    store.clearRemoteSearch()
+                                } else if (store.remoteSearchResults != null) {
+                                    val (st, et) = selectedSearchTimeRange.computeBounds()
+                                    store.searchMessagesRemote(
+                                        roomId = room.roomId,
+                                        keyword = searchQuery,
+                                        senderId = null,
+                                        startTime = st,
+                                        endTime = et,
+                                        loadMore = false,
+                                    )
+                                }
+                            },
+                        )
+                        GroupDivider()
+                    }
+                    items(groupMembers, key = { it.userId }) { member ->
+                        BasicComponent(
+                            title = member.displayName,
+                            summary = "QQ ${member.userId}",
+                            onClick = {
+                                searchSenderId = member.userId
+                                showSearchSenderPicker = false
+                                val (st, et) = selectedSearchTimeRange.computeBounds()
+                                store.searchMessagesRemote(
+                                    roomId = room.roomId,
+                                    keyword = searchQuery,
+                                    senderId = member.userId,
+                                    startTime = st,
+                                    endTime = et,
+                                    loadMore = false,
+                                    silentEmptyToast = true,
+                                )
+                            },
+                        )
+                        GroupDivider()
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(text = "关闭", onClick = { showSearchSenderPicker = false })
+                }
+            }
+        }
+
+        pendingMergedForwardMessages?.let { chosen ->
+            val summaryMsg = chosen.first().copy(
+                content = "[合并转发] 共 ${chosen.size} 条聊天记录",
+                files = emptyList(),
+            )
+            ForwardTargetDialog(
+                message = summaryMsg,
+                currentRoomId = room.roomId,
+                rooms = store.rooms,
+                contacts = store.contacts,
+                onSelectTarget = { targetId, targetName ->
+                    if (store.forwardMessagesMerged(chosen, room.roomId, targetId, targetName)) {
+                        multiSelectMode = false
+                        selectedMessageIds.clear()
+                    }
+                    pendingMergedForwardMessages = null
+                },
+                onDismiss = { pendingMergedForwardMessages = null },
+            )
+        }
+
+        pendingSaveToStickerTarget?.let { (targetMsg, targetFile) ->
+            SaveToLocalStickerPackDialog(
+                packs = store.localStickerIndex.packs,
+                resolveLocalStickerFile = { packId, fileName ->
+                    store.resolveLocalStickerFile(packId, fileName)
+                },
+                initialPrepend = preferPrependLocalSticker,
+                onSelectPack = { packId, prepend ->
+                    preferPrependLocalSticker = prepend
+                    pendingSaveToStickerTarget = null
+                    scope.launch {
+                        val cached = withContext(Dispatchers.IO) {
+                            store.mediaCache?.getCachedFile(
+                                MediaCacheKey.forMessageFile(targetMsg.roomId, targetMsg.id, targetFile),
+                                touchAccess = false,
+                            )
+                        }
+                        store.saveRemoteImageToLocalStickers(
+                            url = targetFile.url,
+                            fileNameHint = targetFile.name,
+                            cachedFile = cached,
+                            targetPackId = packId,
+                            prepend = prepend,
+                        )
+                    }
+                },
+                onCreatePackAndSave = { packName, prepend ->
+                    preferPrependLocalSticker = prepend
+                    pendingSaveToStickerTarget = null
+                    scope.launch {
+                        val cached = withContext(Dispatchers.IO) {
+                            store.mediaCache?.getCachedFile(
+                                MediaCacheKey.forMessageFile(targetMsg.roomId, targetMsg.id, targetFile),
+                                touchAccess = false,
+                            )
+                        }
+                        store.saveRemoteImageToLocalStickers(
+                            url = targetFile.url,
+                            fileNameHint = targetFile.name,
+                            cachedFile = cached,
+                            newPackName = packName,
+                            prepend = prepend,
+                        )
+                    }
+                },
+                onDismiss = { pendingSaveToStickerTarget = null },
+            )
+        }
+
+        forwardMessage?.let { msg ->
+            ForwardTargetDialog(
+                message = msg,
+                currentRoomId = room.roomId,
+                rooms = store.rooms,
+                contacts = store.contacts,
+                onSelectTarget = { targetId, targetName ->
+                    store.forwardMessageToRoom(msg, targetId, targetName)
+                    forwardMessage = null
+                },
+                onDismiss = { forwardMessage = null },
+            )
+        }
+
+        galleryState?.let { (rawItems, startIdx) ->
+            val syncedItems = remember(rawItems, roomMessagesById) {
+                rawItems.map { item ->
+                    val freshFile = roomMessagesById[item.message.id]
+                        ?.files
+                        ?.firstOrNull { f ->
+                            (item.file.fid != null && f.fid == item.file.fid) ||
+                                (item.file.order != null && f.order == item.file.order) ||
+                                (item.file.url.isNotBlank() && f.url == item.file.url) ||
+                                (!item.file.name.isNullOrBlank() && f.name == item.file.name)
+                        } ?: item.file
+                    item.copy(file = freshFile)
+                }
+            }
+            FullScreenImageViewer(
+                items = syncedItems,
+                initialIndex = startIdx,
+                savingImage = savingImage,
+                onRefreshMessage = { targetMsg ->
+                    store.renewMessage(room.roomId, targetMsg)
+                    Toast.makeText(context, "正在刷新图片链接…", Toast.LENGTH_SHORT).show()
+                },
+                onSaveImage = { targetItem ->
+                    savingImage = true
+                    scope.launch {
+                        val key = MediaCacheKey.forMessageFile(targetItem.message.roomId, targetItem.message.id, targetItem.file)
+                        val cached = store.mediaCache?.downloadAndCache(
+                            cacheKey = key,
+                            roomId = targetItem.message.roomId,
+                            messageId = targetItem.message.id,
+                            category = MediaCacheKey.categoryForFile(targetItem.file),
+                            url = targetItem.file.url,
+                            suggestedName = targetItem.file.name,
+                            mimeType = targetItem.file.type,
+                            preferThumbnail = false,
+                        )?.getOrNull() ?: withContext(Dispatchers.IO) {
+                            store.mediaCache?.getCachedOriginalFile(key, targetItem.file.url, touchAccess = false)
+                        }
+                        val res = saveImageUrlToGallery(context, targetItem.file.url, targetItem.file.name, cached)
+                        savingImage = false
+                        Toast.makeText(
+                            context,
+                            res.getOrElse { it.message ?: "保存图片失败" },
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
+                onOpenPhotoWall = {
+                    galleryState = null
+                    roomMediaWallMode = RoomMediaWallMode.PHOTOS
+                },
+                onDismiss = { galleryState = null },
+            )
+        }
+
+        stickerViewerState?.let { (rawItems, startIdx) ->
+            val syncedItems = remember(rawItems, roomMessagesById) {
+                rawItems.map { item ->
+                    val freshFile = roomMessagesById[item.message.id]
+                        ?.files
+                        ?.firstOrNull { f ->
+                            (item.file.fid != null && f.fid == item.file.fid) ||
+                                (item.file.order != null && f.order == item.file.order) ||
+                                (item.file.url.isNotBlank() && f.url == item.file.url) ||
+                                (!item.file.name.isNullOrBlank() && f.name == item.file.name)
+                        } ?: item.file
+                    item.copy(file = freshFile)
+                }
+            }
+            FullScreenStickerViewer(
+                items = syncedItems,
+                initialIndex = startIdx,
+                savingImage = savingImage,
+                onRefreshMessage = { targetMsg ->
+                    store.renewMessage(room.roomId, targetMsg)
+                    Toast.makeText(context, "正在刷新表情链接…", Toast.LENGTH_SHORT).show()
+                },
+                onSaveImage = { targetItem ->
+                    savingImage = true
+                    scope.launch {
+                        val key = MediaCacheKey.forMessageFile(targetItem.message.roomId, targetItem.message.id, targetItem.file)
+                        val cached = store.mediaCache?.downloadAndCache(
+                            cacheKey = key,
+                            roomId = targetItem.message.roomId,
+                            messageId = targetItem.message.id,
+                            category = MediaCacheKey.categoryForFile(targetItem.file),
+                            url = targetItem.file.url,
+                            suggestedName = targetItem.file.name,
+                            mimeType = targetItem.file.type,
+                            preferThumbnail = false,
+                        )?.getOrNull() ?: withContext(Dispatchers.IO) {
+                            store.mediaCache?.getCachedOriginalFile(key, targetItem.file.url, touchAccess = false)
+                        }
+                        val res = saveImageUrlToGallery(context, targetItem.file.url, targetItem.file.name, cached)
+                        savingImage = false
+                        Toast.makeText(
+                            context,
+                            res.getOrElse { it.message ?: "保存表情失败" },
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
+                onSaveToLocalStickers = { targetItem ->
+                    stickerViewerState = null
+                    pendingSaveToStickerTarget = targetItem.message to targetItem.file
+                },
+                onOpenRecentStickers = {
+                    stickerViewerState = null
+                    roomMediaWallMode = RoomMediaWallMode.STICKERS
+                },
+                onDismiss = { stickerViewerState = null },
+            )
+        }
+
+        activeForwardCard?.let { card ->
+            ForwardMessagesDialog(
+                initialCard = card,
+                store = store,
+                onDismiss = { activeForwardCard = null },
+                onPreviewImage = { items, index, isSticker ->
+                    if (isSticker) {
+                        stickerViewerState = items to index
+                    } else {
+                        galleryState = items to index
+                    }
+                },
+            )
+        }
+
+        viewingCardSource?.let { rawCode ->
+            val prettySource = remember(rawCode) { MessageFormatter.formatCardSourcePretty(rawCode) }
+            CenteredDialog(
+                show = true,
+                title = "卡片原始源码",
+                summary = "长按文本可选择复制片段，或点击下方一键复制完整内容",
+                onDismissRequest = { viewingCardSource = null },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 340.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = prettySource,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        text = "复制源码",
+                        onClick = {
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("card_source", prettySource))
+                            Toast.makeText(context, "已复制卡片源码", Toast.LENGTH_SHORT).show()
+                            viewingCardSource = null
+                        },
+                    )
+                    TextButton(
+                        text = "关闭",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = { viewingCardSource = null },
+                    )
+                }
+            }
+        }
+
+        pendingExternalButtonUrl?.let { targetUrl ->
+            CenteredDialog(
+                show = true,
+                title = "打开外部链接",
+                summary = targetUrl,
+                onDismissRequest = { pendingExternalButtonUrl = null },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(text = "取消", onClick = { pendingExternalButtonUrl = null })
+                    TextButton(
+                        text = "打开",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = {
+                            val url = targetUrl
+                            pendingExternalButtonUrl = null
+                            openExternalUrl(context, url)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    NonInlineSection {
+        if (showRoomInfo) {
+            val effectiveMemberCount = maxOf(room.memberCount, groupMembers.size)
+            CenteredDialog(
+                show = true,
+                title = room.roomName,
+                summary = if (room.isGroup) {
+                    val countLabel = if (effectiveMemberCount > 0) "$effectiveMemberCount 名成员" else "群成员加载中"
+                    "群号 ${abs(room.roomId)} · $countLabel"
+                } else {
+                    "QQ ${room.roomId}"
+                },
+                onDismissRequest = { showRoomInfo = false },
+            ) {
+                BasicComponent(
+                    title = if (room.isPinned) "取消置顶" else "置顶会话",
+                    onClick = {
+                        store.togglePinRoom(room.roomId)
+                        showRoomInfo = false
+                    },
+                )
+                GroupDivider()
+                RoomNotifyModeSection(
+                    room = room,
+                    onSelectMode = { mode -> store.setRoomNotifyMode(room.roomId, mode) },
+                )
+                if (room.isGroup) {
+                    GroupDivider()
+                    BasicComponent(
+                        title = "群成员与戳一戳",
+                        summary = if (groupMembers.isNotEmpty()) "已加载 ${groupMembers.size} 位成员" else "查看群成员列表",
+                        onClick = {
+                            store.loadGroupMembersIfNeeded(room.roomId)
+                            showRoomInfo = false
+                            showGroupMembersDialog = true
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "群管理",
+                        summary = "群名、全员禁言、成员禁言/踢人/名片/头衔/管理员",
+                        onClick = {
+                            store.loadGroupMembersIfNeeded(room.roomId)
+                            showRoomInfo = false
+                            showGroupManagementDialog = true
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "群公告",
+                        summary = "查看、发布与编辑群公告",
+                        onClick = {
+                            showRoomInfo = false
+                            showGroupAnnouncementsDialog = true
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "群精华消息",
+                        summary = "查看与管理本群精华消息",
+                        onClick = {
+                            showRoomInfo = false
+                            showGroupEssenceDialog = true
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "群相册",
+                        summary = "浏览、新建与管理群相册照片",
+                        onClick = {
+                            showRoomInfo = false
+                            showGroupAlbumDialog = true
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "群荣誉",
+                        summary = "龙王、群聊之火、炽焰、春笋与快乐源泉",
+                        onClick = {
+                            showRoomInfo = false
+                            showGroupHonorDialog = true
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "成员活跃数据",
+                        summary = "活跃度统计与发言排行",
+                        onClick = {
+                            showRoomInfo = false
+                            showGroupActiveDataDialog = true
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "群文件",
+                        summary = "浏览、下载、上传与管理群文件",
+                        onClick = {
+                            showRoomInfo = false
+                            showGroupFilesDialog = true
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "群作业",
+                        summary = "在内置浏览器中打开群作业",
+                        onClick = {
+                            showRoomInfo = false
+                            activeWebAppTarget = QqWebAppCatalog.groupHomework(abs(room.roomId))
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "群幸运字符",
+                        summary = "查看与抽取本群幸运字符",
+                        onClick = {
+                            showRoomInfo = false
+                            activeWebAppTarget = QqWebAppCatalog.groupLuckyWord(abs(room.roomId))
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "群打卡",
+                        summary = "向当前群发送每日签到",
+                        onClick = {
+                            store.sendGroupSign(room.roomId)
+                            showRoomInfo = false
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "修改我的群昵称",
+                        onClick = {
+                            groupNickInput = ""
+                            showRoomInfo = false
+                            showGroupNickDialog = true
+                        },
+                    )
+                } else {
+                    GroupDivider()
+                    BasicComponent(
+                        title = "TA 的 QQ 空间",
+                        summary = "在内置浏览器中查看好友空间",
+                        onClick = {
+                            showRoomInfo = false
+                            activeWebAppTarget = QqWebAppCatalog.qzoneUser(
+                                room.roomId,
+                                "${room.roomName} 的空间",
+                            )
+                        },
+                    )
+                }
+                GroupDivider()
+                BasicComponent(
+                    title = "修改备注",
+                    summary = "设置当前好友或群聊备注名",
+                    onClick = {
+                        remarkInput = room.roomName
+                        showRoomInfo = false
+                        showRemarkDialog = true
+                    },
+                )
+                GroupDivider()
+                val customRoomWallpaper = store.prefsState.roomChatWallpapers[room.roomId]
+                val wallpaperSummary = if (customRoomWallpaper != null) {
+                    "当前会话专属 · ${ChatWallpaperPresets.displayName(customRoomWallpaper)}"
+                } else {
+                    "跟随全局 · ${ChatWallpaperPresets.displayName(store.prefsState.globalChatWallpaper)}"
+                }
+                BasicComponent(
+                    title = "聊天背景",
+                    summary = wallpaperSummary,
+                    onClick = {
+                        showRoomInfo = false
+                        onOpenRoomWallpaper(room.roomId)
+                    },
+                )
+                GroupDivider()
+                BasicComponent(
+                    title = "会话图片墙",
+                    summary = "浏览本会话历史图片与表情",
+                    onClick = {
+                        showRoomInfo = false
+                        roomMediaWallMode = RoomMediaWallMode.ALL
+                    },
+                )
+                GroupDivider()
+                BasicComponent(
+                    title = if (isFetchingCloudHistory) "正在补拉云端历史…" else "补拉本会话云端历史",
+                    summary = "从 QQ 服务器同步本会话漏收的历史消息",
+                    onClick = {
+                        showRoomInfo = false
+                        store.fetchRoomCloudHistory(
+                            roomId = room.roomId,
+                            mode = CloudHistoryFetchMode.LATEST,
+                        )
+                    },
+                )
+                GroupDivider()
+                BasicComponent(
+                    title = "移出会话列表",
+                    summary = "仅从消息列表隐藏，收到新消息时会恢复",
+                    onClick = {
+                        store.removeRoom(room.roomId)
+                        showRoomInfo = false
+                    },
+                )
+                GroupDivider()
+                BasicComponent(
+                    title = "忽略该会话",
+                    summary = "隐藏并不再提醒，可在设置「已忽略的会话」中恢复",
+                    onClick = {
+                        showRoomInfo = false
+                        showConfirmIgnoreRoom = true
+                    },
+                )
+                if (room.isGroup) {
+                    val infoSelfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
+                        ?: store.selfAccount?.uin
+                        ?: 0L
+                    val isOwnerInRoom = GroupManagementPolicy.resolveSelfRole(groupMembers, infoSelfUin) == GroupRoleRank.OWNER
+                    GroupDivider()
+                    BasicComponent(
+                        title = if (isOwnerInRoom) "解散本群" else "退出群聊",
+                        summary = if (isOwnerInRoom) "解散该群并从会话列表移除" else "退出该群并从会话列表移除",
+                        onClick = {
+                            showRoomInfo = false
+                            showConfirmLeaveGroup = true
+                        },
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        text = "关闭",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = { showRoomInfo = false },
+                    )
+                }
+            }
+        }
+
+        if (showGroupMembersDialog) {
+            CenteredDialog(
+                show = true,
+                title = "群成员",
+                summary = "点击成员可直接 @，点击「拍一拍」发送双击头像",
+                onDismissRequest = { showGroupMembersDialog = false },
+            ) {
+                if (groupMembers.isEmpty()) {
+                    Text(
+                        text = "暂无成员数据，请确认已连接 Bridge",
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(groupMembers, key = { it.userId }) { member ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                    .clickable {
+                                        val mentionText = "@${member.displayName}"
+                                        store.updateDraft(room.roomId, "${store.draftFor(room.roomId)}$mentionText ")
+                                        val mention = AtMention(userId = member.userId, text = mentionText)
+                                        if (pendingMentions.none { !it.isAll && it.userId == member.userId }) {
+                                            pendingMentions = pendingMentions + mention
+                                        }
+                                        showGroupMembersDialog = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ChatAvatar(
+                                    id = member.userId,
+                                    name = member.displayName,
+                                    isGroup = false,
+                                    size = 30.dp,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            showGroupMembersDialog = false
+                                            userProfileTarget = UserProfileTarget(
+                                                userId = member.userId,
+                                                nameHint = member.displayName,
+                                                sourceGroupId = room.roomId,
+                                                roleHint = member.role,
+                                                titleHint = member.title,
+                                            )
+                                        },
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val memberBadge = remember(member.role, member.title) {
+                                        resolveSenderBadge(member.role, member.title)
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (memberBadge != null) {
+                                            SenderBadgePill(badge = memberBadge)
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                        }
+                                        Text(
+                                            text = member.displayName,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MiuixTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                    }
+                                    Text(
+                                        text = member.userId.toString(),
+                                        fontSize = 11.sp,
+                                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                    )
+                                }
+                                ComposerActionChip("拍一拍") {
+                                    lastPokeSentAtMs = System.currentTimeMillis()
+                                    store.sendGroupPoke(room.roomId, member.userId)
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                ComposerActionChip("发言") {
+                                    showGroupMembersDialog = false
+                                    senderHistoryTarget = member.userId to member.displayName
+                                }
+                                val selfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
+                                    ?: store.selfAccount?.uin
+                                    ?: 0L
+                                val selfRole = GroupManagementPolicy.resolveSelfRole(groupMembers, selfUin)
+                                if (GroupManagementPolicy.canManageAnyMemberAction(
+                                        selfRole = selfRole,
+                                        selfUin = selfUin,
+                                        targetUin = member.userId,
+                                        targetRole = GroupRoleRank.from(member.role),
+                                    )
+                                ) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    ComposerActionChip("管理") {
+                                        managingMember = member
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        text = "关闭",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = { showGroupMembersDialog = false },
+                    )
+                }
+            }
+        }
+    }
+
+    NonInlineSection {
+        if (showGroupNickDialog) {
+            CenteredDialog(
+                show = true,
+                title = "修改我的群昵称",
+                summary = room.roomName,
+                onDismissRequest = { showGroupNickDialog = false },
+            ) {
+                TextField(
+                    value = groupNickInput,
+                    onValueChange = { groupNickInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "输入新的群名片",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(text = "取消", onClick = { showGroupNickDialog = false })
+                    TextButton(
+                        text = "保存",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        enabled = groupNickInput.isNotBlank(),
+                        onClick = {
+                            store.setGroupNick(room.roomId, groupNickInput)
+                            showGroupNickDialog = false
+                        },
+                    )
+                }
+            }
+        }
+
+        roomMediaWallMode?.let { mode ->
+            RoomMediaGalleryDialog(
+                roomId = room.roomId,
+                store = store,
+                initialMode = mode,
+                fallbackMessages = allMessages,
+                onPreviewMedia = { items, index, isSticker ->
+                    roomMediaWallMode = null
+                    if (isSticker) {
+                        stickerViewerState = items to index
+                    } else {
+                        galleryState = items to index
+                    }
+                },
+                onDismiss = { roomMediaWallMode = null },
+            )
+        }
+
+        if (showGroupManagementDialog && room.isGroup) {
+            GroupManagementDialog(
+                room = room,
+                store = store,
+                onOpenAnnouncements = { showGroupAnnouncementsDialog = true },
+                onOpenEssence = { showGroupEssenceDialog = true },
+                onOpenAlbum = { showGroupAlbumDialog = true },
+                onOpenHonor = { showGroupHonorDialog = true },
+                onOpenActiveData = { showGroupActiveDataDialog = true },
+                onOpenUserProfile = { tgt ->
+                    showGroupManagementDialog = false
+                    userProfileTarget = tgt
+                },
+                onDismiss = { showGroupManagementDialog = false },
+            )
+        }
+
+        if (showGroupAnnouncementsDialog && room.isGroup) {
+            GroupAnnouncementsDialog(
+                roomId = room.roomId,
+                groupName = room.roomName,
+                store = store,
+                onPreviewImage = { urls, idx ->
+                    val now = System.currentTimeMillis()
+                    val items = urls.mapIndexed { i, url ->
+                        GalleryImageItem(
+                            message = Message(
+                                id = "announce-img-$now-$i",
+                                roomId = room.roomId,
+                                senderId = 0L,
+                                username = room.roomName,
+                                content = "",
+                                timestamp = "",
+                                time = now,
+                            ),
+                            file = MessageFile(type = "image/jpeg", url = url),
+                        )
+                    }
+                    if (items.isNotEmpty()) {
+                        galleryState = items to idx.coerceIn(0, items.lastIndex)
+                    }
+                },
+                onDismiss = { showGroupAnnouncementsDialog = false },
+            )
+        }
+
+        if (showGroupFilesDialog && room.isGroup) {
+            GroupFilesDialog(
+                roomId = room.roomId,
+                groupName = room.roomName,
+                store = store,
+                onDismiss = { showGroupFilesDialog = false },
+            )
+        }
+
+        if (showGroupEssenceDialog && room.isGroup) {
+            GroupEssenceDialog(
+                roomId = room.roomId,
+                groupName = room.roomName,
+                store = store,
+                onPreviewImage = { urls, idx ->
+                    val now = System.currentTimeMillis()
+                    val items = urls.mapIndexed { i, url ->
+                        GalleryImageItem(
+                            message = Message(
+                                id = "essence-img-$now-$i",
+                                roomId = room.roomId,
+                                senderId = 0L,
+                                username = room.roomName,
+                                content = "",
+                                timestamp = "",
+                                time = now,
+                            ),
+                            file = MessageFile(type = "image/jpeg", url = url),
+                        )
+                    }
+                    if (items.isNotEmpty()) {
+                        galleryState = items to idx.coerceIn(0, items.lastIndex)
+                    }
+                },
+                onOpenUserProfile = { tgt ->
+                    showGroupEssenceDialog = false
+                    userProfileTarget = tgt
+                },
+                onOpenWebApp = { target -> activeWebAppTarget = target },
+                onDismiss = { showGroupEssenceDialog = false },
+            )
+        }
+
+        if (showGroupAlbumDialog && room.isGroup) {
+            GroupAlbumDialog(
+                roomId = room.roomId,
+                groupName = room.roomName,
+                store = store,
+                onPreviewImage = { urls, idx ->
+                    val now = System.currentTimeMillis()
+                    val items = urls.mapIndexed { i, url ->
+                        GalleryImageItem(
+                            message = Message(
+                                id = "album-img-$now-$i",
+                                roomId = room.roomId,
+                                senderId = 0L,
+                                username = room.roomName,
+                                content = "",
+                                timestamp = "",
+                                time = now,
+                            ),
+                            file = MessageFile(type = "image/jpeg", url = url),
+                        )
+                    }
+                    if (items.isNotEmpty()) {
+                        galleryState = items to idx.coerceIn(0, items.lastIndex)
+                    }
+                },
+                onOpenWebApp = { target -> activeWebAppTarget = target },
+                onDismiss = { showGroupAlbumDialog = false },
+            )
+        }
+
+        if (showGroupHonorDialog && room.isGroup) {
+            GroupHonorDialog(
+                roomId = room.roomId,
+                groupName = room.roomName,
+                store = store,
+                onOpenUserProfile = { tgt ->
+                    showGroupHonorDialog = false
+                    userProfileTarget = tgt
+                },
+                onOpenWebApp = { target -> activeWebAppTarget = target },
+                onDismiss = { showGroupHonorDialog = false },
+            )
+        }
+
+        if (showGroupActiveDataDialog && room.isGroup) {
+            GroupActiveDataDialog(
+                roomId = room.roomId,
+                groupName = room.roomName,
+                store = store,
+                onOpenUserProfile = { tgt ->
+                    showGroupActiveDataDialog = false
+                    userProfileTarget = tgt
+                },
+                onOpenWebApp = { target -> activeWebAppTarget = target },
+                onDismiss = { showGroupActiveDataDialog = false },
+            )
+        }
+
+        activeWebAppTarget?.let { webApp ->
+            QqWebAppDialog(
+                target = webApp,
+                store = store,
+                onDismiss = { activeWebAppTarget = null },
+            )
+        }
+
+        senderHistoryTarget?.let { (targetUid, targetName) ->
+            SenderMessagesDialog(
+                roomId = room.roomId,
+                senderId = targetUid,
+                senderName = targetName,
+                store = store,
+                onLocateMessage = { targetId ->
+                    val preOrigin = captureJumpOrigin()
+                    scope.launch {
+                        val exists = allMessages.any { it.id == targetId }
+                        val ok = exists || store.loadMessagesAround(room.roomId, targetId)
+                        if (ok) {
+                            jumpNavigator.pushOrigin(preOrigin)
+                            jumpStateVersion++
+                            exitSearchMode()
+                            pendingScrollMessageId = targetId
+                        } else {
+                            Toast.makeText(context, "未能定位该消息上下文", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onDismiss = { senderHistoryTarget = null },
+            )
+        }
+
+        activeVideo?.let { (videoMsg, videoFile, videoUrl) ->
+            VideoPlayerDialog(
+                title = videoFile.name ?: "视频",
+                videoUrl = videoUrl,
+                roomId = room.roomId,
+                messageId = videoMsg.id,
+                file = videoFile,
+                mediaCache = store.mediaCache,
+                onRefreshUrl = { store.renewMessage(room.roomId, videoMsg) },
+                onDismiss = { activeVideo = null },
+            )
+        }
+
+        if (showRemarkDialog) {
+            CenteredDialog(
+                show = true,
+                title = if (room.isGroup) "修改群备注" else "修改好友备注",
+                summary = room.roomName,
+                onDismissRequest = { showRemarkDialog = false },
+            ) {
+                TextField(
+                    value = remarkInput,
+                    onValueChange = { remarkInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "输入新的备注名",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(text = "取消", onClick = { showRemarkDialog = false })
+                    TextButton(
+                        text = "保存",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        enabled = remarkInput.isNotBlank(),
+                        onClick = {
+                            store.setRoomRemark(room.roomId, remarkInput)
+                            showRemarkDialog = false
+                        },
+                    )
+                }
+            }
+        }
+
+        if (showConfirmIgnoreRoom) {
+            CenteredDialog(
+                show = true,
+                title = "忽略该会话？",
+                summary = "「${room.roomName}」将加入忽略名单，后续可在设置中恢复。",
+                onDismissRequest = { showConfirmIgnoreRoom = false },
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(text = "取消", onClick = { showConfirmIgnoreRoom = false })
+                    TextButton(
+                        text = "确定忽略",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = {
+                            store.ignoreRoom(room.roomId)
+                            showConfirmIgnoreRoom = false
+                        },
+                    )
+                }
+            }
+        }
+
+        if (showConfirmLeaveGroup) {
+            val leaveSelfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
+                ?: store.selfAccount?.uin
+                ?: 0L
+            val isOwner = GroupManagementPolicy.resolveSelfRole(groupMembers, leaveSelfUin) == GroupRoleRank.OWNER
+            CenteredDialog(
+                show = true,
+                title = if (isOwner) "解散群聊？" else "退出群聊？",
+                summary = if (isOwner) {
+                    "确定解散「${room.roomName}」（群号 ${abs(room.roomId)}）吗？此操作不可撤销。"
+                } else {
+                    "确定退出「${room.roomName}」（群号 ${abs(room.roomId)}）吗？此操作不可撤销。"
+                },
+                onDismissRequest = { showConfirmLeaveGroup = false },
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(text = "取消", onClick = { showConfirmLeaveGroup = false })
+                    TextButton(
+                        text = if (isOwner) "确定解散" else "确定退群",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = {
+                            showConfirmLeaveGroup = false
+                            scope.launch {
+                                store.leaveOrDismissGroup(room.roomId, isDismiss = isOwner)
+                                    .onFailure { Toast.makeText(context, it.message ?: "操作失败", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        managingMember?.let { member ->
+            GroupMemberManageDialog(
+                roomId = room.roomId,
+                groupName = room.roomName,
+                member = member,
+                store = store,
+                onDismiss = { managingMember = null },
+            )
+        }
+
+        customMuteMember?.let { member ->
+            GroupMemberCustomMuteDialog(
+                roomId = room.roomId,
+                groupName = room.roomName,
+                member = member,
+                store = store,
+                onDismiss = { customMuteMember = null },
+            )
+        }
+
+        userProfileTarget?.let { target ->
+            val selfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
+                ?: store.selfAccount?.uin
+                ?: 0L
+            UserProfileDialog(
+                target = target,
+                store = store,
+                isAlreadyInPrivateChat = !room.isGroup && room.roomId == target.userId,
+                onDismiss = { userProfileTarget = null },
+                onStartPrivateChat = { uid, displayName ->
+                    userProfileTarget = null
+                    if (room.roomId != uid) {
+                        store.openPrivateChat(uid, displayName)
+                    }
+                },
+                onMentionInGroup = if (room.isGroup && target.userId > 0L) {
+                    { uid, displayName ->
+                        val mentionText = "@${displayName.ifBlank { uid.toString() }}"
+                        store.updateDraft(room.roomId, "${store.draftFor(room.roomId)}$mentionText ")
+                        val mention = AtMention(userId = uid, text = mentionText)
+                        if (pendingMentions.none { !it.isAll && it.userId == uid }) {
+                            pendingMentions = pendingMentions + mention
+                        }
+                        userProfileTarget = null
+                    }
+                } else {
+                    null
+                },
+                onViewGroupMessages = if (room.isGroup) {
+                    { uid, displayName ->
+                        userProfileTarget = null
+                        senderHistoryTarget = uid to displayName
+                    }
+                } else {
+                    null
+                },
+                onManageMember = if (room.isGroup && target.userId > 0L) {
+                    val selfRole = GroupManagementPolicy.resolveSelfRole(groupMembers, selfUin)
+                    val targetMember = groupMembers.firstOrNull { it.userId == target.userId }
+                        ?: GroupMember(
+                            userId = target.userId,
+                            nickname = target.nameHint.ifBlank { target.userId.toString() },
+                            role = target.roleHint ?: "member",
+                            title = target.titleHint,
+                        )
+                    val targetRole = GroupRoleRank.from(targetMember.role)
+                    if (GroupManagementPolicy.canManageAnyMemberAction(selfRole, selfUin, target.userId, targetRole)) {
+                        { _, _ ->
+                            userProfileTarget = null
+                            managingMember = targetMember
+                        }
+                    } else null
+                } else {
+                    null
+                },
+                onOpenRoomSettings = if (!room.isGroup && room.roomId == target.userId) {
+                    {
+                        userProfileTarget = null
+                        showRoomInfo = true
+                    }
+                } else {
+                    null
+                },
+                onOpenWebApp = { webApp ->
+                    userProfileTarget = null
+                    activeWebAppTarget = webApp
+                },
+            )
+        }
+    }
+}
+
+@Stable
+private class ChatRowCallbacks(
+    val isListScrolling: () -> Boolean,
+    val isFileCached: (Message, MessageFile) -> Boolean,
+    val fileDownloadProgressFor: (String) -> Float?,
+    val videoStageProgressFor: (String) -> Pair<String, Float>? = { null },
+    val onResolveFileUrl: (Message, MessageFile, (String) -> Unit) -> Unit = { _, _, _ -> },
+    val onSwipeReply: (Message) -> Unit,
+    val onToggleSelect: (Message) -> Unit,
+    val onToggleVoice: (Message, MessageFile) -> Unit,
+    val onSeekVoice: (Message, MessageFile, Float) -> Unit,
+    val onPrefetchVoice: (Message, MessageFile) -> Unit,
+    val onPreviewImage: (Message, MessageFile, Boolean) -> Unit,
+    val onOpenFile: (Message, MessageFile) -> Unit,
+    val onOpenForward: (ForwardCardInfo) -> Unit,
+    val onOpenCardUrl: (String) -> Unit,
+    val onViewCardSource: (Message) -> Unit,
+    val onButtonClick: (Message, MessageButton) -> Unit,
+    val onMarkdownLinkClick: (Message, String) -> Unit,
+    val onAutoRenewImage: (Message) -> Unit,
+    val onAutoRenewReplyImage: (Message) -> Unit,
+    val onPokeSender: (Long) -> Unit,
+    val onOpenUserProfile: (UserProfileTarget) -> Unit,
+    val onMentionSender: (Long, String) -> Unit,
+    val onAvatarLongClick: (AvatarMenuAnchor) -> Unit = {},
+    val onJumpToReply: (Message, String) -> Unit,
+    val onLocateInContext: (Message) -> Unit,
+    val onToggleReaction: (Message, MessageReaction) -> Unit,
+    val onRetryPending: (Message) -> Unit,
+    val onReEditRecalled: (Message) -> Unit = {},
+    val onLongClick: (Message, Rect) -> Unit,
+)
+
+private class LayoutCoordsHolder(var coords: LayoutCoordinates? = null)
+
+private fun shouldRenderAsRecalledBubble(message: Message, antiRecallEnabled: Boolean): Boolean =
+    message.deleted && !message.system && antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message)
+
+@Composable
+private fun ChatMessageListRow(
+    message: Message,
+    originalReplyMessage: Message? = null,
+    isGroup: Boolean,
+    showSenderHeader: Boolean,
+    showSenderAvatar: Boolean = showSenderHeader,
+    showSenderAvatarSlot: Boolean = isGroup && !message.isSelf,
+    grouping: MessageBubbleGrouping = MessageBubbleGrouping(),
+    senderMember: GroupMember?,
+    showSelfAvatar: Boolean,
+    showSelfAvatarImage: Boolean,
+    antiRecallEnabled: Boolean = false,
+    selfUin: Long,
+    selfNick: String,
+    isHighlighted: Boolean,
+    isSearchActive: Boolean,
+    multiSelectMode: Boolean,
+    isSelected: Boolean,
+    canSwipeReply: Boolean,
+    isVoicePreparing: Boolean,
+    isVoicePlaying: Boolean,
+    isVoicePaused: Boolean = false,
+    voiceProgress: Float = 0f,
+    voicePositionMs: Long = 0L,
+    isVoicePlayed: Boolean = true,
+    cacheRevision: Int,
+    callbacks: ChatRowCallbacks,
+) {
+    MessageRow(
+        message = message,
+        originalReplyMessage = originalReplyMessage,
+        isGroup = isGroup,
+        showSenderHeader = showSenderHeader,
+        showSenderAvatar = showSenderAvatar,
+        showSenderAvatarSlot = showSenderAvatarSlot,
+        grouping = grouping,
+        senderMember = senderMember,
+        showSelfAvatar = showSelfAvatar,
+        showSelfAvatarImage = showSelfAvatarImage,
+        antiRecallEnabled = antiRecallEnabled,
+        selfUin = selfUin,
+        selfNick = selfNick,
+        isHighlighted = isHighlighted,
+        isSearchActive = isSearchActive,
+        multiSelectMode = multiSelectMode,
+        isSelected = isSelected,
+        canSwipeReply = canSwipeReply,
+        isListScrolling = callbacks.isListScrolling,
+        onSwipeReply = { callbacks.onSwipeReply(message) },
+        onToggleSelect = { callbacks.onToggleSelect(message) },
+        isVoicePreparing = isVoicePreparing,
+        isVoicePlaying = isVoicePlaying,
+        isVoicePaused = isVoicePaused,
+        voiceProgress = voiceProgress,
+        voicePositionMs = voicePositionMs,
+        isVoicePlayed = isVoicePlayed,
+        cacheRevision = cacheRevision,
+        fileDownloadProgressFor = callbacks.fileDownloadProgressFor,
+        videoStageProgressFor = callbacks.videoStageProgressFor,
+        onResolveFileUrl = { file, onResolved -> callbacks.onResolveFileUrl(message, file, onResolved) },
+        isFileCached = { file -> callbacks.isFileCached(message, file) },
+        onToggleVoice = { voiceFile -> callbacks.onToggleVoice(message, voiceFile) },
+        onSeekVoice = { voiceFile, frac -> callbacks.onSeekVoice(message, voiceFile, frac) },
+        onPrefetchVoice = { voiceFile -> callbacks.onPrefetchVoice(message, voiceFile) },
+        onPreviewImage = { file, isSticker -> callbacks.onPreviewImage(message, file, isSticker) },
+        onOpenFile = { file -> callbacks.onOpenFile(message, file) },
+        onOpenForward = callbacks.onOpenForward,
+        onOpenCardUrl = callbacks.onOpenCardUrl,
+        onViewCardSource = { callbacks.onViewCardSource(message) },
+        onButtonClick = { btn -> callbacks.onButtonClick(message, btn) },
+        onMarkdownLinkClick = { url -> callbacks.onMarkdownLinkClick(message, url) },
+        onAutoRenewImage = { callbacks.onAutoRenewImage(message) },
+        onAutoRenewReplyImage = { callbacks.onAutoRenewReplyImage(message) },
+        onPokeSender = callbacks.onPokeSender,
+        onOpenUserProfile = callbacks.onOpenUserProfile,
+        onMentionSender = callbacks.onMentionSender,
+        onAvatarLongClick = callbacks.onAvatarLongClick,
+        onJumpToReply = { replyId -> callbacks.onJumpToReply(message, replyId) },
+        onLocateInContext = { callbacks.onLocateInContext(message) },
+        onToggleReaction = { reaction -> callbacks.onToggleReaction(message, reaction) },
+        onRetryPending = { callbacks.onRetryPending(message) },
+        onReEditRecalled = { callbacks.onReEditRecalled(message) },
+        onLongClick = { bounds -> callbacks.onLongClick(message, bounds) },
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun MessageRow(
+    message: Message,
+    originalReplyMessage: Message? = null,
+    isGroup: Boolean,
+    showSenderHeader: Boolean,
+    showSenderAvatar: Boolean = showSenderHeader,
+    showSenderAvatarSlot: Boolean = isGroup && !message.isSelf,
+    grouping: MessageBubbleGrouping = MessageBubbleGrouping(),
+    senderMember: GroupMember? = null,
+    showSelfAvatar: Boolean = false,
+    showSelfAvatarImage: Boolean = false,
+    antiRecallEnabled: Boolean = false,
+    selfUin: Long = 0L,
+    selfNick: String = "",
+    isHighlighted: Boolean,
+    isSearchActive: Boolean = false,
+    multiSelectMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    isVoicePreparing: Boolean,
+    isVoicePlaying: Boolean,
+    isVoicePaused: Boolean = false,
+    voiceProgress: Float = 0f,
+    voicePositionMs: Long = 0L,
+    isVoicePlayed: Boolean = true,
+    cacheRevision: Int = 0,
+    fileDownloadProgressFor: (String) -> Float? = { null },
+    videoStageProgressFor: (String) -> Pair<String, Float>? = { null },
+    onResolveFileUrl: (MessageFile, (String) -> Unit) -> Unit = { _, _ -> },
+    isFileCached: (MessageFile) -> Boolean = { false },
+    onToggleVoice: (MessageFile) -> Unit,
+    onSeekVoice: (MessageFile, Float) -> Unit = { _, _ -> },
+    onPrefetchVoice: (MessageFile) -> Unit = {},
+    onPreviewImage: (MessageFile, Boolean) -> Unit,
+    onOpenFile: (MessageFile) -> Unit,
+    onOpenForward: (ForwardCardInfo) -> Unit,
+    onOpenCardUrl: (String) -> Unit = {},
+    onViewCardSource: () -> Unit = {},
+    onButtonClick: (MessageButton) -> Unit = {},
+    onMarkdownLinkClick: (String) -> Unit = {},
+    onAutoRenewImage: () -> Unit,
+    onAutoRenewReplyImage: () -> Unit = {},
+    onPokeSender: (Long) -> Unit,
+    onOpenUserProfile: (UserProfileTarget) -> Unit = {},
+    onMentionSender: (Long, String) -> Unit,
+    onAvatarLongClick: (AvatarMenuAnchor) -> Unit = {},
+    onJumpToReply: (String) -> Unit,
+    onLocateInContext: () -> Unit = {},
+    onToggleReaction: (MessageReaction) -> Unit,
+    onRetryPending: () -> Unit = {},
+    onReEditRecalled: () -> Unit = {},
+    onLongClick: (Rect) -> Unit,
+    canSwipeReply: Boolean = false,
+    isListScrolling: () -> Boolean = { false },
+    onSwipeReply: () -> Unit = {},
+) {
+    val haptics = LocalHapticFeedback.current
+    val showAsRecalledBubble = shouldRenderAsRecalledBubble(message, antiRecallEnabled)
+    val canReEditRecalled = remember(
+        message.id,
+        message.deleted,
+        message.isSelf,
+        message.senderId,
+        message.content,
+        message.recallInfo,
+        selfUin,
+    ) {
+        message.deleted && RecallInfoFormatter.canReEditRecalledMessage(message, selfUin)
+    }
+
+    if (message.system || (message.deleted && !showAsRecalledBubble)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = if (message.deleted) {
+                        RecallInfoFormatter.formatRecallNotice(message, selfUin)
+                    } else {
+                        MessageFormatter.toPlainPreviewText(
+                            message.content,
+                            message.code,
+                        ).ifBlank { message.content }
+                    },
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                )
+                if (canReEditRecalled) {
+                    Text(
+                        text = "重新编辑",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onReEditRecalled)
+                            .padding(horizontal = 2.dp),
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    SwipeToReplyRow(
+        messageId = message.id,
+        enabled = canSwipeReply,
+        isListScrolling = isListScrolling,
+        onReply = onSwipeReply,
+    ) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (multiSelectMode) Modifier.clickable(onClick = onToggleSelect) else Modifier),
+        horizontalArrangement = if (message.isSelf) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        if (multiSelectMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterVertically)
+                    .padding(end = 8.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isSelected) MiuixTheme.colorScheme.primary
+                        else MiuixTheme.colorScheme.surfaceContainerHigh,
+                    )
+                    .border(
+                        width = 1.5.dp,
+                        color = if (isSelected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine,
+                        shape = CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isSelected) {
+                    Text(
+                        text = "✓",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MiuixTheme.colorScheme.onPrimary,
+                    )
+                }
+            }
+        }
+        val resolvedSenderName = remember(isGroup, senderMember, message.username, message.senderId) {
+            if (isGroup) {
+                senderMember?.displayName?.takeIf { it.isNotBlank() }
+                    ?: message.username.ifBlank { message.senderId.toString() }
+            } else {
+                message.username.ifBlank { message.senderId.toString() }
+            }
+        }
+        if (!message.isSelf) {
+            if (showSenderAvatarSlot) {
+                if (showSenderAvatar) {
+                    val incomingAvatarId = message.senderId.takeIf { it > 0L } ?: message.roomId.takeIf { it > 0L } ?: 0L
+                    val incomingAvatarCoordsHolder = remember(message.id) { LayoutCoordsHolder() }
+                    Box(
+                        modifier = Modifier
+                            .onGloballyPositioned { incomingAvatarCoordsHolder.coords = it }
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                onClick = {
+                                    if (multiSelectMode) {
+                                        onToggleSelect()
+                                    } else if (incomingAvatarId > 0L && message.title != "匿名") {
+                                        onOpenUserProfile(
+                                            UserProfileTarget(
+                                                userId = incomingAvatarId,
+                                                nameHint = resolvedSenderName,
+                                                sourceGroupId = if (isGroup) message.roomId else null,
+                                                roleHint = message.role ?: senderMember?.role,
+                                                titleHint = message.title?.takeIf { it.isNotBlank() }
+                                                    ?: senderMember?.title,
+                                            ),
+                                        )
+                                    }
+                                },
+                                onDoubleClick = {
+                                    if (incomingAvatarId > 0L) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onPokeSender(incomingAvatarId)
+                                    }
+                                },
+                                onLongClick = if (!multiSelectMode && incomingAvatarId > 0L && message.title != "匿名") {
+                                    {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val bounds = incomingAvatarCoordsHolder.coords
+                                            ?.takeIf { it.isAttached }
+                                            ?.boundsInRoot()
+                                            ?: Rect.Zero
+                                        onAvatarLongClick(
+                                            AvatarMenuAnchor(
+                                                userId = incomingAvatarId,
+                                                displayName = resolvedSenderName,
+                                                isSelf = false,
+                                                roleHint = message.role ?: senderMember?.role,
+                                                titleHint = message.title?.takeIf { it.isNotBlank() }
+                                                    ?: senderMember?.title,
+                                                avatarBoundsInRoot = bounds,
+                                            ),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            ),
+                    ) {
+                        ChatAvatar(
+                            id = incomingAvatarId,
+                            name = resolvedSenderName,
+                            isGroup = false,
+                            size = 34.dp,
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(34.dp))
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f, fill = false).widthIn(max = 298.dp),
+            horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
+        ) {
+            val bubbleSenderHeader = if (showSenderHeader) {
+                val senderBadge = remember(message.role, message.title, senderMember?.role, senderMember?.title) {
+                    resolveSenderBadge(
+                        role = message.role ?: senderMember?.role,
+                        title = message.title?.takeIf { it.isNotBlank() } ?: senderMember?.title,
+                    )
+                }
+                BubbleSenderHeader(
+                    name = resolvedSenderName,
+                    senderId = message.senderId,
+                    badge = senderBadge,
+                    isMarkdown = message.isMarkdown,
+                )
+            } else {
+                null
+            }
+
+            val sanitizedContent = remember(message.id, message.content, message.deleted, message.recallInfo) {
+                RecallInfoFormatter.sanitizePreservedBody(message)
+            }
+            val forwardCard = remember(message.id, sanitizedContent, message.code) {
+                MessageFormatter.parseForwardCard(sanitizedContent, message.code)
+            }
+            val richCard = remember(message.id, sanitizedContent, message.code, forwardCard) {
+                if (forwardCard == null) MessageFormatter.parseRichCard(sanitizedContent, message.code) else null
+            }
+            val displayBody = remember(sanitizedContent, forwardCard) {
+                if (forwardCard != null) MessageFormatter.stripForwardMarkers(sanitizedContent) else sanitizedContent
+            }
+            val resolvedReplyTo = remember(message.replyTo, originalReplyMessage) {
+                message.replyTo?.let { ReplyPreviewFormatter.enrich(it, originalReplyMessage) }
+            }
+            val bubbleCoordsHolder = remember(message.id) { LayoutCoordsHolder() }
+
+            MessageVisualContent(
+                message = message,
+                forwardCard = forwardCard,
+                richCard = richCard,
+                displayBody = displayBody,
+                resolvedReplyTo = resolvedReplyTo,
+                isHighlighted = isHighlighted,
+                isRecalled = showAsRecalledBubble,
+                isSearchActive = isSearchActive,
+                multiSelectMode = multiSelectMode,
+                isVoicePreparing = isVoicePreparing,
+                isVoicePlaying = isVoicePlaying,
+                isVoicePaused = isVoicePaused,
+                voiceProgress = voiceProgress,
+                voicePositionMs = voicePositionMs,
+                isVoicePlayed = isVoicePlayed,
+                cacheRevision = cacheRevision,
+                fileDownloadProgressFor = fileDownloadProgressFor,
+                videoStageProgress = videoStageProgressFor(message.id),
+                onResolveFileUrl = onResolveFileUrl,
+                isFileCached = isFileCached,
+                onToggleSelect = onToggleSelect,
+                onLocateInContext = onLocateInContext,
+                onToggleVoice = onToggleVoice,
+                onSeekVoice = onSeekVoice,
+                onPrefetchVoice = onPrefetchVoice,
+                onPreviewImage = onPreviewImage,
+                onOpenFile = onOpenFile,
+                onOpenForward = onOpenForward,
+                onOpenCardUrl = onOpenCardUrl,
+                onViewCardSource = onViewCardSource,
+                onButtonClick = onButtonClick,
+                onMarkdownLinkClick = onMarkdownLinkClick,
+                onAutoRenewImage = onAutoRenewImage,
+                onAutoRenewReplyImage = onAutoRenewReplyImage,
+                onJumpToReply = onJumpToReply,
+                onRetryPending = onRetryPending,
+                onLongClick = {
+                    if (!multiSelectMode) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val bounds = bubbleCoordsHolder.coords?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
+                        onLongClick(bounds)
+                    }
+                },
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    bubbleCoordsHolder.coords = coords
+                },
+                grouping = grouping,
+                senderHeader = bubbleSenderHeader,
+            )
+
+            val belowBubbleStart = if (message.isSelf) 0.dp else TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp
+            val belowBubbleEnd = if (message.isSelf) TELEGRAM_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
+
+            if (showAsRecalledBubble) {
+                val chatColors = LocalChatColors.current
+                val recallBadgeText = remember(message.id, message.recallInfo, message.senderId, selfUin) {
+                    RecallInfoFormatter.formatAntiRecallBadge(message, selfUin)
+                }
+                Row(
+                    modifier = Modifier.padding(start = belowBubbleStart, end = belowBubbleEnd, top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(chatColors.mentionAccent.copy(alpha = if (chatColors.isDark) 0.16f else 0.11f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = recallBadgeText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = chatColors.mentionAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (canReEditRecalled) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                .clickable(onClick = onReEditRecalled)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "重新编辑",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isSearchActive) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = belowBubbleStart, end = belowBubbleEnd, top = 4.dp)
+                        .clip(CircleShape)
+                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
+                        .clickable(onClick = onLocateInContext)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "定位上下文",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            if (message.reactions.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.padding(start = belowBubbleStart, end = belowBubbleEnd, top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    message.reactions.forEach { reaction ->
+                        val activeBg = if (reaction.isClicked) {
+                            MiuixTheme.colorScheme.primaryContainer
+                        } else {
+                            MiuixTheme.colorScheme.surfaceContainer
+                        }
+                        val activeBorder = if (reaction.isClicked) {
+                            MiuixTheme.colorScheme.primary
+                        } else {
+                            MiuixTheme.colorScheme.dividerLine
+                        }
+                        val activeTextColor = if (reaction.isClicked) {
+                            MiuixTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MiuixTheme.colorScheme.onSurface
+                        }
+                        val faceUri = QqFaceCatalog.reactionAssetUri(reaction.id, reaction.type)
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(activeBg)
+                                .border(1.dp, activeBorder, CircleShape)
+                                .clickable { onToggleReaction(reaction) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (faceUri != null) {
+                                AsyncImage(
+                                    model = faceUri,
+                                    contentDescription = QqFaceCatalog.reactionContentDescription(
+                                        reaction.id,
+                                        reaction.type,
+                                        reaction.emoji,
+                                    ),
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(text = reaction.count.toString(), fontSize = 12.sp, color = activeTextColor)
+                            } else {
+                                Text(text = "${reaction.emoji} ${reaction.count}", fontSize = 12.sp, color = activeTextColor)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (message.isSelf && showSelfAvatar) {
+            Spacer(modifier = Modifier.width(4.dp))
+            if (showSelfAvatarImage) {
+                val avatarId = message.senderId.takeIf { it > 0L } ?: selfUin
+                val avatarName = message.username
+                    .takeIf { it.isNotBlank() && it != "我" && it != "You" }
+                    ?: selfNick.takeIf { it.isNotBlank() }
+                    ?: message.username.ifBlank { "我" }
+                val selfAvatarCoordsHolder = remember(message.id) { LayoutCoordsHolder() }
+                Box(
+                    modifier = Modifier
+                        .onGloballyPositioned { selfAvatarCoordsHolder.coords = it }
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            onClick = {
+                                if (multiSelectMode) {
+                                    onToggleSelect()
+                                } else if (avatarId > 0L) {
+                                    onOpenUserProfile(
+                                        UserProfileTarget(
+                                            userId = avatarId,
+                                            nameHint = avatarName,
+                                            sourceGroupId = if (isGroup) message.roomId else null,
+                                            roleHint = message.role ?: senderMember?.role,
+                                            titleHint = message.title?.takeIf { it.isNotBlank() }
+                                                ?: senderMember?.title,
+                                        ),
+                                    )
+                                }
+                            },
+                            onDoubleClick = {
+                                if (avatarId > 0L) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onPokeSender(avatarId)
+                                }
+                            },
+                            onLongClick = if (!multiSelectMode && avatarId > 0L) {
+                                {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val bounds = selfAvatarCoordsHolder.coords
+                                        ?.takeIf { it.isAttached }
+                                        ?.boundsInRoot()
+                                        ?: Rect.Zero
+                                    onAvatarLongClick(
+                                        AvatarMenuAnchor(
+                                            userId = avatarId,
+                                            displayName = avatarName,
+                                            isSelf = true,
+                                            roleHint = message.role ?: senderMember?.role,
+                                            titleHint = message.title?.takeIf { it.isNotBlank() }
+                                                ?: senderMember?.title,
+                                            avatarBoundsInRoot = bounds,
+                                        ),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        ),
+                ) {
+                    ChatAvatar(
+                        id = avatarId,
+                        name = avatarName,
+                        isGroup = false,
+                        size = 34.dp,
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(34.dp))
+            }
+        }
+    }
+    }
+}
+
+@Immutable
+private data class MentionCandidate(
+    val mention: AtMention,
+    val displayName: String,
+    val subtitle: String = "",
+)
+
+@Composable
+private fun ChatComposer(
+    draft: String,
+    backdrop: LayerBackdrop? = null,
+    onDraftChange: (String) -> Unit,
+    enterToSend: Boolean,
+    chatFontSizeSp: Float,
+    isGroup: Boolean,
+    mentionCandidates: List<MentionCandidate>,
+    onSelectMention: (AtMention) -> Unit,
+    replyTo: ReplyPreview?,
+    roomId: Long = 0L,
+    cacheRevision: Int = 0,
+    onCancelReply: () -> Unit,
+    uploadProgress: FileUploadProgress?,
+    voiceRecorder: VoiceRecorderController,
+    voicePlayer: VoicePlayerController,
+    onSendVoiceRecord: () -> Unit,
+    showAttachPanel: Boolean,
+    onToggleAttachPanel: () -> Unit,
+    showStickerPanel: Boolean,
+    onToggleStickerPanel: () -> Unit,
+    onInputFocused: () -> Unit,
+    recentFaceIds: List<Int>,
+    recentStickers: List<RecentStickerEntry>,
+    roamingStamps: List<StickerItem>,
+    isLoadingStamps: Boolean,
+    stickerSearchResults: List<StickerItem>,
+    isSearchingStickers: Boolean,
+    localStickerPacks: List<LocalStickerPack>,
+    isImportingLocalStickers: Boolean,
+    resolveLocalStickerFile: (String, String) -> File?,
+    initialEmojiTabKey: String = "qq_face",
+    onEmojiTabChanged: (String) -> Unit = {},
+    onSelectQqFace: (Int) -> Unit,
+    onSendSuperEmoji: (Int) -> Unit = {},
+    onBackspaceDraft: () -> Unit,
+    onRefreshStamps: () -> Unit,
+    onSearchStickers: (String) -> Unit,
+    onSendSticker: (StickerItem) -> Unit,
+    onSaveRemoteStickerToLocal: (StickerItem, String?, String?, Boolean) -> Unit,
+    onSendLocalSticker: (LocalStickerPack, LocalStickerEntry) -> Unit,
+    onDeleteLocalSticker: (String, String) -> Unit,
+    onRemoveRecentSticker: (String) -> Unit,
+    onClearRecentStickers: () -> Unit,
+    onRequestImportLocalImages: (String?, String?) -> Unit,
+    onRequestImportLocalZip: (String?, String?) -> Unit,
+    onRequestImportLocalFolder: (String?, String?) -> Unit,
+    onRenameLocalPack: (String, String) -> Unit,
+    onMoveLocalPack: (String, Int) -> Unit,
+    onDeleteLocalPack: (String) -> Unit,
+    onSend: () -> Unit,
+    onQuickInsert: (String) -> Unit,
+    onPickImage: () -> Unit,
+    onPickVideo: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onPasteImage: () -> Unit,
+    onPickFile: () -> Unit,
+    onStartVoiceRecord: () -> Unit,
+    inputFocusRequester: FocusRequester = remember { FocusRequester() },
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        AnimatedVisibility(visible = uploadProgress != null) {
+            uploadProgress?.let { progress ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainer)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "正在上传：${progress.fileName}",
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${(progress.progress * 100).toInt().coerceIn(0, 100)}%",
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(MiuixTheme.colorScheme.surfaceContainerHighest),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(progress.progress.coerceIn(0.02f, 1f))
+                                .background(MiuixTheme.colorScheme.primary),
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = mentionCandidates.isNotEmpty()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                    .heightIn(max = 220.dp),
+            ) {
+                itemsIndexed(
+                    items = mentionCandidates,
+                    key = { index, item -> item.mention.userId ?: -(index.toLong() + 1L) },
+                ) { index, candidate ->
+                    val member = candidate.mention
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectMention(member) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (member.isAll || member.userId == null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "@",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MiuixTheme.colorScheme.primary,
+                                )
+                            }
+                        } else {
+                            ChatAvatar(
+                                id = member.userId,
+                                name = candidate.displayName,
+                                isGroup = false,
+                                size = 32.dp,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = candidate.displayName,
+                                fontSize = 14.sp,
+                                fontWeight = if (member.isAll) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (member.isAll) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (candidate.subtitle.isNotBlank()) {
+                                Text(
+                                    text = candidate.subtitle,
+                                    fontSize = 11.5.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    if (index < mentionCandidates.lastIndex) {
+                        HorizontalDivider(modifier = Modifier.padding(start = 54.dp))
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = replyTo != null) {
+            replyTo?.let { reply ->
+                val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainer)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(IntrinsicSize.Min),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(MiuixTheme.colorScheme.primary),
+                        )
+                        if (displayInfo.hasThumbnail) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            ReplyThumbnailBox(
+                                roomId = roomId,
+                                replyMessageId = reply.messageId,
+                                displayInfo = displayInfo,
+                                cacheRevision = cacheRevision,
+                                tintColor = MiuixTheme.colorScheme.onSurface,
+                                containerColor = MiuixTheme.colorScheme.surfaceContainerHighest,
+                                size = 34.dp,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = "回复 ${displayInfo.username}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MiuixTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = displayInfo.text,
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onCancelReply) {
+                        Icon(
+                            imageVector = MiuixIcons.Close,
+                            contentDescription = "取消回复",
+                            tint = MiuixTheme.colorScheme.onBackgroundVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = showStickerPanel) {
+            TelegramEmojiStickerPanel(
+                recentFaceIds = recentFaceIds,
+                recentStickers = recentStickers,
+                roamingStamps = roamingStamps,
+                isLoadingStamps = isLoadingStamps,
+                stickerSearchResults = stickerSearchResults,
+                isSearchingStickers = isSearchingStickers,
+                localPacks = localStickerPacks,
+                isImportingLocalStickers = isImportingLocalStickers,
+                resolveLocalStickerFile = resolveLocalStickerFile,
+                initialTabKey = initialEmojiTabKey,
+                onTabChanged = onEmojiTabChanged,
+                onSelectQqFace = onSelectQqFace,
+                onSendSuperEmoji = onSendSuperEmoji,
+                onBackspace = onBackspaceDraft,
+                onRefreshStamps = onRefreshStamps,
+                onSearchStickers = onSearchStickers,
+                onSendSticker = onSendSticker,
+                onSaveRemoteStickerToLocal = onSaveRemoteStickerToLocal,
+                onSendLocalSticker = onSendLocalSticker,
+                onDeleteLocalSticker = onDeleteLocalSticker,
+                onRemoveRecentSticker = onRemoveRecentSticker,
+                onClearRecentStickers = onClearRecentStickers,
+                onRequestImportImages = onRequestImportLocalImages,
+                onRequestImportZip = onRequestImportLocalZip,
+                onRequestImportFolder = onRequestImportLocalFolder,
+                onRenameLocalPack = onRenameLocalPack,
+                onMoveLocalPack = onMoveLocalPack,
+                onDeleteLocalPack = onDeleteLocalPack,
+            )
+        }
+
+        AnimatedVisibility(visible = showAttachPanel && voiceRecorder.mode == VoiceRecordingMode.IDLE) {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (isGroup) {
+                        ComposerActionChip("@ 成员", onClick = { onQuickInsert("@") })
+                    }
+                    ComposerActionChip("视频", onClick = onPickVideo)
+                    ComposerActionChip("拍照", onClick = onTakePhoto)
+                    ComposerActionChip("粘贴图片", onClick = onPasteImage)
+                    ComposerActionChip("文件", onClick = onPickFile)
+                    ComposerActionChip("语音", onClick = onStartVoiceRecord)
+                }
+            }
+        }
+
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val pillShape = RoundedCornerShape(24.dp)
+        val canSend = draft.isNotBlank()
+        val recMode = voiceRecorder.mode
+
+        val pulseAlpha = if (recMode == VoiceRecordingMode.HOLD_RECORDING || recMode == VoiceRecordingMode.LOCKED) {
+            val transition = rememberInfiniteTransition(label = "android_rec_dot")
+            val v by transition.animateFloat(
+                initialValue = 0.35f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(650),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "android_rec_dot_alpha",
+            )
+            v
+        } else {
+            1f
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            when (recMode) {
+                VoiceRecordingMode.HOLD_RECORDING,
+                VoiceRecordingMode.LOCKED -> {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .telegramGlassPill(
+                                shape = pillShape,
+                                backdrop = backdrop,
+                            )
+                            .clip(pillShape)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .alpha(pulseAlpha)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444)),
+                        )
+                        Text(
+                            text = VoiceWaveformCodec.formatRecordingTimer(voiceRecorder.elapsedMs),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        VoiceRecordingLiveWaveform(
+                            amplitudes = voiceRecorder.liveAmplitudes,
+                            barColor = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable { voiceRecorder.cancel() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            VoiceTrashIcon(tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                .clickable { voiceRecorder.pause() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            VoicePauseBarsIcon(tint = MiuixTheme.colorScheme.onSurface, modifier = Modifier.size(13.dp))
+                        }
+                    }
+                }
+
+                VoiceRecordingMode.PAUSED_PREVIEW -> {
+                    val previewFile = voiceRecorder.previewFile
+                    val isPreviewPlaying = voicePlayer.isPreviewMode && voicePlayer.isPlaying
+                    val previewProgress = if (voicePlayer.isPreviewMode) voicePlayer.progress else 0f
+                    val previewTimeMs = if (voicePlayer.isPreviewMode && (voicePlayer.isPlaying || voicePlayer.isPaused)) {
+                        voicePlayer.currentPositionMs
+                    } else {
+                        voiceRecorder.previewDurationMs
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .telegramGlassPill(
+                                shape = pillShape,
+                                backdrop = backdrop,
+                            )
+                            .clip(pillShape)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                                    voiceRecorder.cancel()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            VoiceTrashIcon(tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(17.dp))
+                                .background(MiuixTheme.colorScheme.primary)
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(MiuixTheme.colorScheme.onPrimary)
+                                    .clickable(enabled = previewFile != null) {
+                                        previewFile?.let { f ->
+                                            voicePlayer.togglePreview(f, scope) { err ->
+                                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isPreviewPlaying) {
+                                    VoicePauseBarsIcon(
+                                        tint = MiuixTheme.colorScheme.primary,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                } else {
+                                    VoicePlayTriangleIcon(
+                                        tint = MiuixTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(start = 1.dp).size(11.dp),
+                                    )
+                                }
+                            }
+                            TelegramWaveformSeekBar(
+                                waveform = voiceRecorder.previewWaveform,
+                                progress = previewProgress,
+                                playedColor = MiuixTheme.colorScheme.onPrimary,
+                                unplayedColor = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.42f),
+                                enabled = previewFile != null,
+                                onSeek = { frac ->
+                                    previewFile?.let { f ->
+                                        voicePlayer.seekPreview(f, frac, scope) { err ->
+                                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = VoiceWaveformCodec.formatVoiceDuration(previewTimeMs),
+                                fontSize = 11.5.sp,
+                                color = MiuixTheme.colorScheme.onPrimary,
+                                maxLines = 1,
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                .clickable {
+                                    if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                                    voiceRecorder.resume().onFailure { err ->
+                                        Toast.makeText(context, err.message ?: "无法继续录音", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            VoiceMicIcon(tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                VoiceRecordingMode.IDLE -> {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp)
+                            .telegramGlassPill(
+                                shape = pillShape,
+                                backdrop = backdrop,
+                            )
+                            .clip(pillShape)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        IconButton(
+                            onClick = onToggleStickerPanel,
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            if (showStickerPanel) {
+                                ComposerKeyboardIcon(
+                                    tint = MiuixTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            } else {
+                                ComposerSmileyIcon(
+                                    tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                        ) {
+                            var textFieldValueState by remember(roomId) {
+                                mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
+                            }
+                            val textFieldValue = if (textFieldValueState.text == draft) {
+                                textFieldValueState
+                            } else {
+                                TextFieldValue(draft, TextRange(draft.length))
+                            }
+                            SideEffect {
+                                if (textFieldValueState != textFieldValue) {
+                                    textFieldValueState = textFieldValue
+                                }
+                            }
+                            BasicTextField(
+                                value = textFieldValue,
+                                onValueChange = { next ->
+                                    textFieldValueState = next
+                                    onDraftChange(next.text)
+                                },
+                                maxLines = 4,
+                                textStyle = MiuixTheme.textStyles.body1.copy(
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                    fontSize = chatFontSizeSp.sp,
+                                ),
+                                cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(
+                                    imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        if (enterToSend && draft.isNotBlank()) {
+                                            onSend()
+                                        }
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(inputFocusRequester)
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (enterToSend &&
+                                            keyEvent.type == KeyEventType.KeyDown &&
+                                            (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
+                                            !keyEvent.isShiftPressed &&
+                                            !keyEvent.isCtrlPressed &&
+                                            !keyEvent.isAltPressed &&
+                                            !keyEvent.isMetaPressed
+                                        ) {
+                                            if (draft.isNotBlank()) {
+                                                onSend()
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    .onFocusChanged { focusState ->
+                                        if (focusState.isFocused) {
+                                            onInputFocused()
+                                        }
+                                    },
+                                decorationBox = { inner ->
+                                    if (draft.isEmpty()) {
+                                        Text(
+                                            text = "输入消息…",
+                                            style = MiuixTheme.textStyles.body1.copy(fontSize = chatFontSizeSp.sp),
+                                            color = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.6f),
+                                        )
+                                    }
+                                    inner()
+                                },
+                            )
+                        }
+                        IconButton(
+                            onClick = onPickImage,
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Image,
+                                contentDescription = "相册",
+                                tint = MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleAttachPanel,
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (showAttachPanel) MiuixIcons.Close else MiuixIcons.Add,
+                                contentDescription = "显示更多",
+                                tint = if (showAttachPanel) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val isVoiceSend = recMode == VoiceRecordingMode.LOCKED ||
+                recMode == VoiceRecordingMode.PAUSED_PREVIEW ||
+                recMode == VoiceRecordingMode.HOLD_RECORDING
+            val sendEnabled = isVoiceSend || canSend
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .telegramGlassPill(
+                        shape = CircleShape,
+                        backdrop = backdrop,
+                        accentTint = if (sendEnabled) {
+                            MiuixTheme.colorScheme.primary.copy(alpha = if (backdrop != null) 0.88f else 1f)
+                        } else {
+                            null
+                        },
+                    )
+                    .clip(CircleShape)
+                    .clickable(
+                        enabled = sendEnabled,
+                        onClick = {
+                            if (isVoiceSend) {
+                                if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                                onSendVoiceRecord()
+                            } else {
+                                onSend()
+                            }
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Send,
+                    contentDescription = if (isVoiceSend) "发送语音" else "发送",
+                    tint = if (sendEnabled) {
+                        MiuixTheme.colorScheme.onPrimary
+                    } else {
+                        MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.7f)
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerActionChip(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+@Composable
+private fun MultiSelectBottomBar(
+    selectedCount: Int,
+    backdrop: LayerBackdrop? = null,
+    onCopy: () -> Unit,
+    onMergedForward: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val pillShape = RoundedCornerShape(24.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .telegramGlassPill(
+                    shape = pillShape,
+                    backdrop = backdrop,
+                )
+                .clip(pillShape)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "已选 $selectedCount 条",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MiuixTheme.colorScheme.onSurface,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ComposerActionChip("复制") {
+                    if (selectedCount > 0) onCopy()
+                }
+                ComposerActionChip("合并转发") {
+                    if (selectedCount > 0) onMergedForward()
+                }
+                ComposerActionChip("取消", onClick = onCancel)
+            }
+        }
+    }
+}
+
+private fun extractTrailingMentionQuery(draft: String): Pair<Int, String>? {
+    val lastAt = draft.lastIndexOf('@')
+    if (lastAt < 0) return null
+    val query = draft.substring(lastAt + 1)
+    if (query.contains('\n') || query.contains(' ') || query.length > 24) return null
+    return lastAt to query
+}
+
+private fun filterActiveMentions(draft: String, pendingMentions: List<AtMention>): List<AtMention> =
+    pendingMentions
+        .filter { draft.contains(it.text) }
+        .distinctBy { it.isAll to (it.userId ?: 0L) }
+
+private fun openExternalUrl(context: android.content.Context, rawUrl: String) {
+    val clean = rawUrl.trim()
+    if (clean.isEmpty()) return
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean))
+    runCatching {
+        context.startActivity(intent)
+    }.onFailure {
+        Toast.makeText(context, "无法打开链接：$clean", Toast.LENGTH_SHORT).show()
+    }
+}
+
+internal fun queryDisplayNameAndSize(context: android.content.Context, uri: Uri): Pair<String, Long> {
+    var name = "upload_${System.currentTimeMillis()}"
+    var size = 0L
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+        ?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0) {
+                    cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                }
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    size = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+    return name to size
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TelegramJumpFab(
+    visible: Boolean,
+    badgeText: String?,
+    pointsUp: Boolean,
+    backdrop: LayerBackdrop?,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (pointsUp) 180f else 0f,
+        label = "jumpChevronRotation",
+    )
+    val chevronColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+
+    Box(modifier = modifier) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn() + scaleIn(initialScale = 0.85f),
+            exit = fadeOut() + scaleOut(targetScale = 0.85f),
+        ) {
+            Box(
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 11.dp)
+                        .size(46.dp)
+                        .telegramGlassPill(
+                            shape = CircleShape,
+                            backdrop = backdrop,
+                        )
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            onClick = onTap,
+                            onLongClick = onLongPress,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .size(width = 16.dp, height = 9.dp)
+                            .graphicsLayer { rotationZ = arrowRotation },
+                    ) {
+                        val strokePx = 2.2.dp.toPx()
+                        val path = Path().apply {
+                            moveTo(0f, 0f)
+                            lineTo(size.width / 2f, size.height)
+                            lineTo(size.width, 0f)
+                        }
+                        drawPath(
+                            path = path,
+                            color = chevronColor,
+                            style = Stroke(
+                                width = strokePx,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round,
+                            ),
+                        )
+                    }
+                }
+
+                if (badgeText != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .defaultMinSize(minWidth = 24.dp)
+                            .clip(CircleShape)
+                            .background(MiuixTheme.colorScheme.primary)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = badgeText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MiuixTheme.colorScheme.onPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class MessageRowLayoutMeta(
+    val showDateHeader: Boolean,
+    val dateLabel: String,
+    val grouping: MessageBubbleGrouping,
+)
+
+private data class ViewportTick(
+    val oldestVis: Int,
+    val newestVis: Int,
+    val total: Int,
+    val atBottom: Boolean,
+    val isProgrammatic: Boolean,
+    val hasMoreNewer: Boolean,
+    val shouldLoadOlder: Boolean,
+    val shouldLoadNewer: Boolean,
+)
+
+private fun computeNewestVisibleChronoIndex(
+    listState: LazyListState,
+    messageCount: Int,
+    bottomOffset: Int,
+): Int {
+    if (messageCount <= 0) return -1
+    val msgRange = bottomOffset until (bottomOffset + messageCount)
+    val bottomItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index in msgRange }
+        ?: return -1
+    return MessageWindowReducer.listToChronoIndex(bottomItem.index, messageCount, bottomOffset)
+        .coerceIn(0, messageCount - 1)
+}
+
+private fun computeOldestVisibleChronoIndex(
+    listState: LazyListState,
+    messageCount: Int,
+    bottomOffset: Int,
+): Int {
+    if (messageCount <= 0) return 0
+    val layoutInfo = listState.layoutInfo
+    val msgRange = bottomOffset until (bottomOffset + messageCount)
+    val visibleMsgs = layoutInfo.visibleItemsInfo.filter { it.index in msgRange }
+    val topItem = visibleMsgs.lastOrNull {
+        it.offset + it.size / 2 <= layoutInfo.viewportEndOffset
+    } ?: visibleMsgs.lastOrNull()
+    return if (topItem != null) {
+        MessageWindowReducer.listToChronoIndex(topItem.index, messageCount, bottomOffset)
+            .coerceIn(0, messageCount - 1)
+    } else {
+        MessageWindowReducer.listToChronoIndex(listState.firstVisibleItemIndex, messageCount, bottomOffset)
+            .coerceIn(0, messageCount - 1)
+    }
+}
+
+private fun computeIsAtBottom(
+    listState: LazyListState,
+    messageCount: Int,
+    bottomOffset: Int,
+    hasMoreNewer: Boolean,
+): Boolean {
+    if (hasMoreNewer) return false
+    if (messageCount <= 0) return true
+    val newestVis = computeNewestVisibleChronoIndex(listState, messageCount, bottomOffset)
+    return newestVis >= messageCount - 2 && listState.firstVisibleItemIndex <= bottomOffset + 1
+}
+
+@Composable
+private fun ChatFloatingDateOverlay(
+    listState: LazyListState,
+    displayedMessagesState: State<List<Message>>,
+    bottomOffset: Int,
+    enabled: Boolean,
+    topPadding: Dp,
+    modifier: Modifier = Modifier,
+) {
+    if (!enabled) return
+    val currentFloatingDate by remember(listState, bottomOffset) {
+        derivedStateOf {
+            val msgs = displayedMessagesState.value
+            if (msgs.isEmpty()) {
+                ""
+            } else {
+                val oldestVis = computeOldestVisibleChronoIndex(listState, msgs.size, bottomOffset)
+                msgs.getOrNull(oldestVis)?.let(MessageDayLabelFormatter::formatLabel).orEmpty()
+            }
+        }
+    }
+    var floatingDateVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(listState, enabled) {
+        snapshotFlow {
+            listState.isScrollInProgress to currentFloatingDate
+        }
+            .distinctUntilChanged()
+            .collectLatest { (scrolling, dateText) ->
+                if (dateText.isBlank()) {
+                    floatingDateVisible = false
+                } else if (scrolling) {
+                    floatingDateVisible = true
+                } else if (floatingDateVisible) {
+                    delay(1200L)
+                    floatingDateVisible = false
+                }
+            }
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = floatingDateVisible && currentFloatingDate.isNotBlank(),
+        enter = fadeIn() + slideInVertically { -it / 2 },
+        exit = fadeOut() + slideOutVertically { -it / 2 },
+        modifier = modifier.padding(top = topPadding),
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f))
+                .border(0.75.dp, MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f), CircleShape)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = currentFloatingDate,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatJumpFabOverlay(
+    listState: LazyListState,
+    displayedMessagesState: State<List<Message>>,
+    bottomOffset: Int,
+    hasMoreNewer: Boolean,
+    deferredIncomingCount: Int,
+    jumpNavigator: ChatJumpNavigator,
+    jumpStateVersionState: State<Int>,
+    isSearchActive: Boolean,
+    backdrop: LayerBackdrop?,
+    enabled: Boolean,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!enabled) return
+    val jumpStateVersion = jumpStateVersionState.value
+    val showJumpButton by remember(
+        listState,
+        jumpNavigator,
+        bottomOffset,
+        jumpStateVersion,
+        hasMoreNewer,
+        deferredIncomingCount,
+    ) {
+        derivedStateOf {
+            val msgs = displayedMessagesState.value
+            if (msgs.isEmpty()) {
+                false
+            } else {
+                val atBottom = computeIsAtBottom(listState, msgs.size, bottomOffset, hasMoreNewer)
+                !atBottom ||
+                    hasMoreNewer ||
+                    jumpNavigator.hasJumpBack ||
+                    jumpNavigator.unreadBelowCount > 0 ||
+                    deferredIncomingCount > 0
+            }
+        }
+    }
+    val badgeText = remember(jumpNavigator, jumpStateVersion, isSearchActive, deferredIncomingCount) {
+        if (isSearchActive) null else jumpNavigator.formatBadgeText(deferredIncomingCount)
+    }
+    val pointsUp by remember(listState, jumpNavigator, jumpStateVersion, bottomOffset) {
+        derivedStateOf {
+            val peek = jumpNavigator.peekJumpOrigin()
+            if (peek == null || peek.wasAtBottom) {
+                false
+            } else {
+                val msgs = displayedMessagesState.value
+                val targetChronoIdx = peek.anchorMessageId?.let { id ->
+                    msgs.indexOfFirst { it.id == id }
+                } ?: -1
+                if (targetChronoIdx >= 0) {
+                    val oldestVis = computeOldestVisibleChronoIndex(listState, msgs.size, bottomOffset)
+                    targetChronoIdx < oldestVis
+                } else {
+                    false
+                }
+            }
+        }
+    }
+    TelegramJumpFab(
+        visible = showJumpButton,
+        badgeText = badgeText,
+        pointsUp = pointsUp,
+        backdrop = backdrop,
+        onTap = onTap,
+        onLongPress = onLongPress,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ChatUnreadAboveBannerOverlay(
+    listState: LazyListState,
+    displayedMessagesState: State<List<Message>>,
+    bottomOffset: Int,
+    entryUnread: Pair<Int, String?>?,
+    unreadTracker: UnreadAboveTracker,
+    unreadTrackerVersionState: State<Int>,
+    unreadTrackingReady: Boolean,
+    isJumpingToUnread: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val unreadTrackerVersion = unreadTrackerVersionState.value
+    val remainingUnreadAbove by remember(
+        listState,
+        entryUnread,
+        unreadTracker,
+        unreadTrackerVersion,
+        unreadTrackingReady,
+        bottomOffset,
+        enabled,
+    ) {
+        derivedStateOf {
+            if (entryUnread == null || !enabled) {
+                0
+            } else if (!unreadTrackingReady) {
+                if (unreadTracker.isDismissed) 0 else entryUnread.first
+            } else {
+                val msgs = displayedMessagesState.value
+                val oldestVis = computeOldestVisibleChronoIndex(listState, msgs.size, bottomOffset)
+                unreadTracker.peekRemaining(msgs, oldestVis)
+            }
+        }
+    }
+    val showUnreadBanner = (remainingUnreadAbove > 0 || isJumpingToUnread) && entryUnread != null && enabled
+    val unreadBannerText = unreadTracker.formatBannerText(
+        remainingCount = remainingUnreadAbove,
+        isLoading = isJumpingToUnread,
+    ).orEmpty()
+    var lastUnreadBannerText by remember(unreadTracker) { mutableStateOf("") }
+    if (unreadBannerText.isNotEmpty()) {
+        lastUnreadBannerText = unreadBannerText
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showUnreadBanner && unreadBannerText.isNotEmpty(),
+        enter = fadeIn() + slideInVertically { -it / 2 },
+        exit = fadeOut() + slideOutVertically { -it / 2 },
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(MiuixTheme.colorScheme.primary)
+                .clickable(enabled = !isJumpingToUnread, onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = lastUnreadBannerText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MiuixTheme.colorScheme.onPrimary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+private object MessageDayLabelFormatter {
+    private const val MILLIS_PER_DAY = 86_400_000L
+    private val sameYearFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.getDefault())
+    private val otherYearFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.getDefault())
+    private val labelCache = ConcurrentHashMap<Long, String>()
+
+    private val systemZone: ZoneId by lazy(LazyThreadSafetyMode.NONE) { ZoneId.systemDefault() }
+
+    @Volatile
+    private var cachedTodayEpochDay: Long = Long.MIN_VALUE
+
+    private fun epochDayFor(timeMs: Long): Long {
+        val tzOffset = systemZone.rules.getOffset(Instant.ofEpochMilli(timeMs)).totalSeconds * 1000L
+        return Math.floorDiv(timeMs + tzOffset, MILLIS_PER_DAY)
+    }
+
+    fun dayKey(message: Message): Long {
+        if (message.time <= 0L) return Long.MIN_VALUE
+        return epochDayFor(message.time)
+    }
+
+    fun formatLabel(message: Message): String {
+        if (message.time <= 0L) return message.date.trim()
+        val nowMs = System.currentTimeMillis()
+        val todayDay = epochDayFor(nowMs)
+        if (cachedTodayEpochDay != todayDay) {
+            labelCache.clear()
+            cachedTodayEpochDay = todayDay
+        }
+        val msgDay = epochDayFor(message.time)
+        if (msgDay == todayDay) return "今天"
+        if (msgDay == todayDay - 1L) return "昨天"
+        return labelCache.getOrPut(msgDay) {
+            val zone = ZoneId.systemDefault()
+            val msgDate = Instant.ofEpochMilli(message.time).atZone(zone).toLocalDate()
+            val nowYear = Instant.ofEpochMilli(nowMs).atZone(zone).year
+            val formatter = if (msgDate.year == nowYear) sameYearFormatter else otherYearFormatter
+            msgDate.format(formatter)
+        }
+    }
+}
+
+@Composable
+internal fun SenderBadgePill(
+    badge: SenderBadge,
+    onDarkSurface: Boolean = LocalChatColors.current.isDark,
+) {
+    val (bgColor, fgColor) = when (badge.kind) {
+        SenderBadgeKind.OWNER -> if (onDarkSurface) {
+            Color(0xFFFFB74D).copy(alpha = 0.22f) to Color(0xFFFFCA7A)
+        } else {
+            Color(0xFFF5A623).copy(alpha = 0.18f) to Color(0xFFC67100)
+        }
+        SenderBadgeKind.ADMIN -> if (onDarkSurface) {
+            Color(0xFF4DD0C1).copy(alpha = 0.20f) to Color(0xFF70E0D3)
+        } else {
+            Color(0xFF1DB5A3).copy(alpha = 0.16f) to Color(0xFF0C8577)
+        }
+        SenderBadgeKind.TITLE -> if (onDarkSurface) {
+            Color(0xFFB78AFF).copy(alpha = 0.22f) to Color(0xFFD2B8FF)
+        } else {
+            Color(0xFF9C5BFF).copy(alpha = 0.15f) to Color(0xFF773AE0)
+        }
+        SenderBadgeKind.ANONYMOUS -> if (onDarkSurface == LocalChatColors.current.isDark) {
+            MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.14f) to
+                MiuixTheme.colorScheme.onBackgroundVariant
+        } else if (onDarkSurface) {
+            Color.White.copy(alpha = 0.16f) to Color.White.copy(alpha = 0.88f)
+        } else {
+            Color(0xFF1F242D).copy(alpha = 0.12f) to Color(0xFF1F242D).copy(alpha = 0.82f)
+        }
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(bgColor)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = badge.text,
+            fontSize = 10.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fgColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 104.dp),
+        )
+    }
+}
+
+@Composable
+internal fun MarkdownBadgePill(
+    backgroundColor: Color = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.12f),
+    textColor: Color = MiuixTheme.colorScheme.onBackgroundVariant,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(backgroundColor)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "Markdown",
+            fontSize = 10.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}

@@ -1,0 +1,560 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.screens
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import im.yunluo7.hikaria.data.formatStorageSize
+import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import im.yunluo7.hikaria.ui.media.OutgoingImageOptimizer
+import im.yunluo7.hikaria.ui.media.VideoLocalMeta
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Add
+import top.yukonga.miuix.kmp.icon.extended.Back
+import top.yukonga.miuix.kmp.icon.extended.Delete
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.io.File
+
+data class PendingMediaPreviewItem(
+    val uri: Uri,
+    val isVideo: Boolean,
+    val displayName: String = "",
+    val sizeBytes: Long = 0L,
+    val mimeType: String = "",
+    val cleanupFile: File? = null,
+)
+
+internal fun buildPendingMediaPreviewItem(
+    context: Context,
+    uri: Uri,
+    isVideo: Boolean,
+    cleanupFile: File? = null,
+): PendingMediaPreviewItem {
+    val (queriedName, queriedSize) = queryDisplayNameAndSize(context, uri)
+    val effectiveSize = if (queriedSize > 0L) {
+        queriedSize
+    } else {
+        cleanupFile?.takeIf { it.exists() }?.length()
+            ?: runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+            }.getOrNull()?.takeIf { it > 0L }
+            ?: 0L
+    }
+    val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+    val effectiveMime = if (isVideo) {
+        OutgoingMediaPolicy.normalizeVideoMimeType(rawMime, queriedName)
+    } else {
+        rawMime.ifBlank { "image/jpeg" }
+    }
+    return PendingMediaPreviewItem(
+        uri = uri,
+        isVideo = isVideo,
+        displayName = queriedName,
+        sizeBytes = effectiveSize,
+        mimeType = effectiveMime,
+        cleanupFile = cleanupFile,
+    )
+}
+
+@Composable
+fun MediaSendPreviewDialog(
+    items: List<PendingMediaPreviewItem>,
+    isVideoMode: Boolean,
+    initialCaption: String,
+    sendOriginal: Boolean,
+    onToggleSendOriginal: (Boolean) -> Unit,
+    onRemoveAt: (Int) -> Unit,
+    onAddMoreImages: () -> Unit,
+    onConfirmSend: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (items.isEmpty()) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var captionText by remember { mutableStateOf(initialCaption) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { items.size })
+    val videoMetaMap = remember { mutableStateMapOf<Uri, VideoLocalMeta>() }
+    var previewPlayingItem by remember { mutableStateOf<PendingMediaPreviewItem?>(null) }
+
+    LaunchedEffect(items.size) {
+        if (items.isNotEmpty() && pagerState.currentPage >= items.size) {
+            pagerState.scrollToPage(items.lastIndex)
+        }
+    }
+
+    LaunchedEffect(items) {
+        items.filter { it.isVideo && !videoMetaMap.containsKey(it.uri) }.forEach { videoItem ->
+            val meta = withContext(Dispatchers.IO) {
+                OutgoingImageOptimizer.probeVideoMeta(context, videoItem.uri)
+            }
+            videoMetaMap[videoItem.uri] = meta
+        }
+    }
+
+    val totalBytes = remember(items) { items.sumOf { it.sizeBytes.coerceAtLeast(0L) } }
+    val activeVideoLimit = if (sendOriginal) {
+        OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES
+    } else {
+        OutgoingMediaPolicy.MAX_COMPRESS_INPUT_VIDEO_BYTES
+    }
+    val hasOversizedVideo = remember(items, isVideoMode, activeVideoLimit) {
+        isVideoMode && items.any { it.sizeBytes > activeVideoLimit }
+    }
+    val currentPage = pagerState.currentPage.coerceIn(0, items.lastIndex)
+    val currentItem = items[currentPage]
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0B0C10))
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            // Top bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = MiuixIcons.Back,
+                        contentDescription = "取消",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            isVideoMode && items.size > 1 -> "发送视频 ${currentPage + 1} / ${items.size}"
+                            isVideoMode -> "发送视频"
+                            else -> "${currentPage + 1} / ${items.size}"
+                        },
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                    )
+                    if (currentItem.displayName.isNotBlank()) {
+                        Text(
+                            text = currentItem.displayName,
+                            fontSize = 11.5.sp,
+                            color = Color.White.copy(alpha = 0.64f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(onClick = { onRemoveAt(currentPage) }) {
+                    Icon(
+                        imageVector = MiuixIcons.Delete,
+                        contentDescription = "移除此项",
+                        tint = Color(0xFFFF7B7B),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            // Main pager area
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) { page ->
+                val item = items[page]
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (item.isVideo) {
+                        val meta = videoMetaMap[item.uri]
+                        val isOversized = item.sizeBytes > activeVideoLimit
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF151820)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val bmp = meta?.thumbnail
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = item.displayName,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Text(
+                                    text = "正在加载视频预览…",
+                                    fontSize = 13.sp,
+                                    color = Color.White.copy(alpha = 0.65f),
+                                )
+                            }
+
+                            // Play video locally button (in-app ExoPlayer viewer)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Color.Black.copy(alpha = 0.56f))
+                                    .clickable {
+                                        previewPlayingItem = item
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = "▶ 试看视频",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                )
+                            }
+
+                            // Bottom metadata pill
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .background(Color.Black.copy(alpha = 0.58f))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                val parts = buildList {
+                                    if (meta != null && meta.width > 0 && meta.height > 0) {
+                                        add("${meta.width}×${meta.height}")
+                                    }
+                                    if (meta != null && meta.durationMs > 0L) {
+                                        add(OutgoingMediaPolicy.formatDurationClock(meta.durationMs))
+                                    }
+                                    if (item.sizeBytes > 0L) {
+                                        add(formatStorageSize(item.sizeBytes))
+                                    }
+                                    add(if (sendOriginal) "原视频直传" else "720p 压缩发送")
+                                }
+                                Text(
+                                    text = parts.joinToString(" · ").ifBlank { "视频文件" },
+                                    fontSize = 12.5.sp,
+                                    color = Color.White,
+                                )
+                                if (isOversized) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = if (sendOriginal) {
+                                            "超过 100 MB 原视频上限，请取消勾选「原视频」压缩发送或移除"
+                                        } else {
+                                            "超过 500 MB 压缩处理上限，请移除后重试"
+                                        },
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(0xFFFF7B7B),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(item.uri)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = item.displayName.ifBlank { "图片预览" },
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (item.sizeBytes > 0L) {
+                                val overOrig = sendOriginal && item.sizeBytes > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
+                                val sizeHint = if (overOrig) {
+                                    "${formatStorageSize(item.sizeBytes)} · 超28MB将压缩"
+                                } else {
+                                    formatStorageSize(item.sizeBytes)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.56f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = sizeHint,
+                                        fontSize = 11.sp,
+                                        color = if (overOrig) Color(0xFFFFD166) else Color.White,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Thumbnail strip
+            if (!isVideoMode || items.size > 1) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    itemsIndexed(items, key = { idx, it -> "${idx}_${it.uri}" }) { idx, item ->
+                        val selected = idx == currentPage
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) MiuixTheme.colorScheme.primary else Color.White.copy(alpha = 0.24f),
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .background(Color(0xFF1A1D26))
+                                .clickable {
+                                    scope.launch { pagerState.animateScrollToPage(idx) }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (item.isVideo) {
+                                val thumb = videoMetaMap[item.uri]?.thumbnail
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.56f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(text = "▶", fontSize = 10.sp, color = Color.White)
+                                }
+                            } else {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(item.uri)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                    if (!isVideoMode && items.size < OutgoingMediaPolicy.MAX_PREVIEW_IMAGES) {
+                        item(key = "add_more_images") {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onAddMoreImages),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Add,
+                                    contentDescription = "继续加图",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Caption input bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                BasicTextField(
+                    value = captionText,
+                    onValueChange = { captionText = it },
+                    maxLines = 3,
+                    textStyle = MiuixTheme.textStyles.body2.copy(color = Color.White, fontSize = 14.sp),
+                    cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { inner ->
+                        if (captionText.isEmpty()) {
+                            Text(
+                                text = "添加附带消息（可选）…",
+                                fontSize = 14.sp,
+                                color = Color.White.copy(alpha = 0.45f),
+                            )
+                        }
+                        inner()
+                    },
+                )
+            }
+
+            // Bottom control bar: original toggle / total size + send button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (sendOriginal) MiuixTheme.colorScheme.primary.copy(alpha = 0.24f)
+                            else Color.White.copy(alpha = 0.10f),
+                        )
+                        .clickable { onToggleSendOriginal(!sendOriginal) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .border(
+                                width = 1.5.dp,
+                                color = if (sendOriginal) MiuixTheme.colorScheme.primary else Color.White.copy(alpha = 0.7f),
+                                shape = CircleShape,
+                            )
+                            .background(
+                                if (sendOriginal) MiuixTheme.colorScheme.primary else Color.Transparent,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (sendOriginal) {
+                            Text(
+                                text = "✓",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MiuixTheme.colorScheme.onPrimary,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    val sizeSuffix = if (sendOriginal && totalBytes > 0L) " · ${formatStorageSize(totalBytes)}" else ""
+                    Text(
+                        text = "${if (isVideoMode) "原视频" else "原图"}$sizeSuffix",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (sendOriginal) MiuixTheme.colorScheme.primary else Color.White,
+                    )
+                }
+
+                val sendEnabled = items.isNotEmpty() && !hasOversizedVideo
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (sendEnabled) MiuixTheme.colorScheme.primary
+                            else Color.White.copy(alpha = 0.18f),
+                        )
+                        .clickable(enabled = sendEnabled) { onConfirmSend(captionText) }
+                        .padding(horizontal = 18.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "发送 (${items.size})",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (sendEnabled) MiuixTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.5f),
+                    )
+                }
+            }
+        }
+    }
+
+    previewPlayingItem?.let { previewItem ->
+        VideoPlayerDialog(
+            title = previewItem.displayName.ifBlank { "试看视频" },
+            videoUrl = previewItem.uri.toString(),
+            onDismiss = { previewPlayingItem = null },
+        )
+    }
+}

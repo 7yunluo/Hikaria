@@ -1,0 +1,1283 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.screens
+
+import android.Manifest
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.R
+import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.AppTab
+import im.yunluo7.hikaria.data.DEFAULT_TWO_PANE_LEFT_RATIO
+import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.protocol.Ed25519Auth
+import im.yunluo7.hikaria.service.KeepAliveHelper
+import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.CollapsibleTopBar
+import im.yunluo7.hikaria.ui.components.TWO_PANE_DIVIDER_THICKNESS
+import im.yunluo7.hikaria.ui.components.TitleCollapse
+import im.yunluo7.hikaria.ui.components.TwoPaneResizeHandleOverlay
+import im.yunluo7.hikaria.ui.components.clampTwoPaneLeftRatio
+import im.yunluo7.hikaria.ui.components.computeOverlayParallaxProgress
+import im.yunluo7.hikaria.ui.components.drawTelegramSwipeBackEdgeShadow
+import im.yunluo7.hikaria.ui.components.isTwoPane
+import im.yunluo7.hikaria.ui.components.needsLocalNetworkPermission
+import im.yunluo7.hikaria.ui.components.rememberImeTargetVisible
+import im.yunluo7.hikaria.ui.components.rememberLocalNetworkAction
+import im.yunluo7.hikaria.ui.components.rememberStableInsets
+import im.yunluo7.hikaria.ui.components.rememberTelegramSwipeBackState
+import im.yunluo7.hikaria.ui.components.telegramSwipeBack
+import im.yunluo7.hikaria.ui.liquid.LiquidGlassNavigationBar
+import im.yunluo7.hikaria.ui.liquid.NAVIGATION_BAR_THICKNESS
+import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.NavigationItem
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Settings
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
+
+private val ChatTabIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ChatBubbleTab",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(4f, 4f)
+            lineTo(20f, 4f)
+            quadTo(22f, 4f, 22f, 6f)
+            lineTo(22f, 16f)
+            quadTo(22f, 18f, 20f, 18f)
+            lineTo(8.5f, 18f)
+            lineTo(4f, 21.5f)
+            lineTo(4f, 18f)
+            quadTo(2f, 18f, 2f, 16f)
+            lineTo(2f, 6f)
+            quadTo(2f, 4f, 4f, 4f)
+            close()
+        }
+    }.build()
+}
+
+private val ContactsTabIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ContactsTab",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        // Head
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(12f, 4f)
+            arcTo(4f, 4f, 0f, isMoreThanHalf = true, isPositiveArc = true, 11.99f, 4f)
+            close()
+        }
+        // Shoulders
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(4f, 19.5f)
+            curveTo(4f, 15.8f, 7.6f, 13.8f, 12f, 13.8f)
+            curveTo(16.4f, 13.8f, 20f, 15.8f, 20f, 19.5f)
+            lineTo(20f, 20.5f)
+            lineTo(4f, 20.5f)
+            close()
+        }
+    }.build()
+}
+
+private val TelegramEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+
+@Composable
+fun MainScreen(store: AppStore) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val withLocalNetwork = rememberLocalNetworkAction {
+        Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bridge", Toast.LENGTH_SHORT).show()
+    }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        store.markNotificationPermissionPrompted()
+        store.onNotificationPermissionChanged(granted)
+    }
+    LaunchedEffect(Unit) {
+        val cfg = store.prefsState.bridgeConfig
+        if (cfg.serverUrl.isNotBlank() && Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)) {
+            withLocalNetwork(cfg.serverUrl) {
+                store.connectIfConfigured()
+            }
+        }
+    }
+    LaunchedEffect(
+        store.prefsState.notificationsEnabled,
+        store.prefsState.hasPromptedNotificationPermission,
+        store.sessionState,
+    ) {
+        val cfg = store.prefsState.bridgeConfig
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            store.prefsState.notificationsEnabled &&
+            !store.prefsState.hasPromptedNotificationPermission &&
+            !KeepAliveHelper.hasPostNotificationRuntimePermission(context) &&
+            !needsLocalNetworkPermission(context, cfg.serverUrl)
+        ) {
+            store.markNotificationPermissionPrompted()
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(store) {
+        store.toastEvents.collect { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+    val onStatusPillClick: () -> Unit = {
+        val serverUrl = store.prefsState.bridgeConfig.serverUrl
+        when (val session = store.sessionState) {
+            is BridgeSessionState.NeedSetup -> store.openLoginDialog()
+            is BridgeSessionState.Connected -> {
+                if (!session.account.online) {
+                    store.reLoginQq()
+                } else {
+                    withLocalNetwork(serverUrl) {
+                        scope.launch { store.testBridgeConnection() }
+                    }
+                }
+            }
+            else -> {
+                if (Ed25519Auth.isValidPrivateKeyHex(store.prefsState.bridgeConfig.privateKey)) {
+                    withLocalNetwork(serverUrl) {
+                        store.connectBridge()
+                    }
+                } else {
+                    withLocalNetwork(serverUrl) {
+                        scope.launch { store.testBridgeConnection() }
+                    }
+                }
+            }
+        }
+    }
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val uiScale = store.prefsState.uiScale.coerceAtLeast(0.5f)
+    val screenW = (configuration.screenWidthDp / uiScale).toInt().coerceAtLeast(1)
+    val screenH = (configuration.screenHeightDp / uiScale).toInt().coerceAtLeast(1)
+
+    val imeInsets = WindowInsets.ime
+    val imeBottomPx = remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) } }
+    val imeHidden by remember(imeBottomPx) { derivedStateOf { imeBottomPx.value == 0 } }
+    val imeOpen = rememberImeTargetVisible() || !imeHidden
+    val insetResetKey = Triple(configuration.orientation, screenW, screenH)
+    val systemLive = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val stableSystemInsets = rememberStableInsets(systemLive, imeOpen, insetResetKey)
+
+    val twoPane = isTwoPane(screenW.dp)
+
+    val barInset = stableSystemInsets
+        .only(WindowInsetsSides.Bottom)
+        .asPaddingValues()
+        .calculateBottomPadding()
+    val bottomBarMargin = if (barInset != 0.dp) 8.dp + barInset else 20.dp
+    val rootBottomSpacer = bottomBarMargin + NAVIGATION_BAR_THICKNESS + 16.dp
+
+    val selectedRoom by remember(store) {
+        derivedStateOf { store.rooms.firstOrNull { it.roomId == store.selectedRoomId } }
+    }
+    val showSinglePaneChat = !twoPane && selectedRoom != null
+    val settingsBackStack = remember { mutableStateListOf<SettingsDestination>() }
+    val cachedSettingsDestRef = remember { arrayOfNulls<SettingsDestination>(1) }
+    val currentSettingsDest = settingsBackStack.lastOrNull()
+    if (currentSettingsDest != null) {
+        cachedSettingsDestRef[0] = currentSettingsDest
+    }
+    val hasSettingsSubPage = currentSettingsDest != null
+    var showSystemRequestsFromNotification by remember { mutableStateOf(false) }
+    LaunchedEffect(store.notificationNavSeq) {
+        if (store.notificationNavSeq > 0) {
+            settingsBackStack.clear()
+        }
+    }
+    LaunchedEffect(store.pendingOpenSystemRequests) {
+        if (store.consumePendingOpenSystemRequests()) {
+            settingsBackStack.clear()
+            showSystemRequestsFromNotification = true
+        }
+    }
+
+    val cachedSinglePaneRoomRef = remember { arrayOfNulls<Room>(1) }
+    val currentSelected = selectedRoom
+    if (currentSelected != null) {
+        cachedSinglePaneRoomRef[0] = currentSelected
+    } else {
+        val prevRoomId = cachedSinglePaneRoomRef[0]?.roomId
+        if (prevRoomId != null) {
+            val refreshed = store.rooms.firstOrNull { it.roomId == prevRoomId }
+            if (refreshed != null) cachedSinglePaneRoomRef[0] = refreshed
+        }
+    }
+
+    var showGroupAssistant by remember { mutableStateOf(false) }
+    val showSinglePaneGroupAssistant = !twoPane && showGroupAssistant
+    LaunchedEffect(store.selectedTab) {
+        if (store.selectedTab != AppTab.ROOMS) {
+            showGroupAssistant = false
+        }
+    }
+
+    val chatBackProgress = remember { Animatable(0f) }
+    var chatBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    val chatSwipeState = rememberTelegramSwipeBackState()
+    var chatSwipeBackEnabled by remember { mutableStateOf(true) }
+    var skipNextChatExitAnim by remember { mutableStateOf(false) }
+
+    val groupAssistantBackProgress = remember { Animatable(0f) }
+    var groupAssistantBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    val groupAssistantSwipeState = rememberTelegramSwipeBackState()
+    var skipNextAssistantExitAnim by remember { mutableStateOf(false) }
+
+    val settingsBackProgress = remember { Animatable(0f) }
+    var settingsBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(showSinglePaneChat, selectedRoom?.roomId) {
+        if (showSinglePaneChat) {
+            chatBackProgress.snapTo(0f)
+            chatSwipeState.reset()
+            skipNextChatExitAnim = false
+            chatSwipeBackEnabled = true
+        }
+    }
+    LaunchedEffect(showSinglePaneGroupAssistant) {
+        if (showSinglePaneGroupAssistant) {
+            groupAssistantBackProgress.snapTo(0f)
+            groupAssistantSwipeState.reset()
+            skipNextAssistantExitAnim = false
+        }
+    }
+    LaunchedEffect(hasSettingsSubPage, currentSettingsDest) {
+        if (hasSettingsSubPage) {
+            settingsBackProgress.snapTo(0f)
+        }
+    }
+
+    PredictiveBackHandler(enabled = hasSettingsSubPage) { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                settingsBackEdge = backEvent.swipeEdge
+                settingsBackProgress.snapTo(backEvent.progress)
+            }
+            if (settingsBackStack.isNotEmpty()) {
+                settingsBackStack.removeAt(settingsBackStack.lastIndex)
+            }
+        } catch (e: CancellationException) {
+            if (settingsBackProgress.value != 0f) {
+                scope.launch {
+                    settingsBackProgress.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 500f))
+                    settingsBackProgress.snapTo(0f)
+                }
+            }
+            throw e
+        }
+    }
+
+    PredictiveBackHandler(enabled = showSinglePaneChat && !hasSettingsSubPage) { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                chatBackEdge = backEvent.swipeEdge
+                chatBackProgress.snapTo(backEvent.progress)
+            }
+            store.closeRoom()
+        } catch (e: CancellationException) {
+            if (chatBackProgress.value != 0f) {
+                scope.launch {
+                    chatBackProgress.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 500f))
+                    chatBackProgress.snapTo(0f)
+                }
+            }
+            throw e
+        }
+    }
+
+    PredictiveBackHandler(enabled = showSinglePaneGroupAssistant && !showSinglePaneChat && !hasSettingsSubPage) { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                groupAssistantBackEdge = backEvent.swipeEdge
+                groupAssistantBackProgress.snapTo(backEvent.progress)
+            }
+            showGroupAssistant = false
+        } catch (e: CancellationException) {
+            if (groupAssistantBackProgress.value != 0f) {
+                scope.launch {
+                    groupAssistantBackProgress.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 500f))
+                    groupAssistantBackProgress.snapTo(0f)
+                }
+            }
+            throw e
+        }
+    }
+
+    BackHandler(enabled = twoPane && store.selectedTab == AppTab.ROOMS && showGroupAssistant && !hasSettingsSubPage) {
+        showGroupAssistant = false
+    }
+
+    val pageBg = MiuixTheme.colorScheme.background
+    val predictiveBackShape = remember { RoundedCornerShape(28.dp) }
+    val groupAssistantOverlayProgress = remember { Animatable(if (showSinglePaneGroupAssistant) 1f else 0f) }
+    val chatOverlayProgress = remember { Animatable(if (showSinglePaneChat) 1f else 0f) }
+    val showTwoPaneGroupAssistant = twoPane && store.selectedTab == AppTab.ROOMS && showGroupAssistant
+    val twoPaneAssistantProgress = remember { Animatable(if (showTwoPaneGroupAssistant) 1f else 0f) }
+    LaunchedEffect(showTwoPaneGroupAssistant) {
+        if (showTwoPaneGroupAssistant) {
+            twoPaneAssistantProgress.animateTo(1f, tween(240, easing = TelegramEaseOutQuint))
+        } else {
+            twoPaneAssistantProgress.animateTo(0f, tween(220, easing = TelegramEaseOutQuint))
+        }
+    }
+    LaunchedEffect(showSinglePaneGroupAssistant) {
+        if (showSinglePaneGroupAssistant) {
+            groupAssistantOverlayProgress.animateTo(1f, tween(260, easing = TelegramEaseOutQuint))
+        } else if (skipNextAssistantExitAnim) {
+            groupAssistantOverlayProgress.snapTo(0f)
+        } else {
+            groupAssistantOverlayProgress.animateTo(0f, tween(220, easing = TelegramEaseOutQuint))
+        }
+    }
+    LaunchedEffect(showSinglePaneChat) {
+        if (showSinglePaneChat) {
+            chatOverlayProgress.animateTo(1f, tween(260, easing = TelegramEaseOutQuint))
+        } else if (skipNextChatExitAnim) {
+            chatOverlayProgress.snapTo(0f)
+        } else {
+            chatOverlayProgress.animateTo(0f, tween(220, easing = TelegramEaseOutQuint))
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(pageBg),
+    ) {
+        val glass = LocalLiquidGlass.current
+        val blurSupported = LocalBackdropBlurSupported.current
+        val titleCollapse = remember { TitleCollapse() }
+        LaunchedEffect(store.selectedTab) {
+            titleCollapse.reset()
+        }
+
+        val tabs = AppTab.entries
+        val navItems = remember {
+            listOf(
+                NavigationItem(label = AppTab.ROOMS.label, icon = ChatTabIcon),
+                NavigationItem(label = AppTab.CONTACTS.label, icon = ContactsTabIcon),
+                NavigationItem(label = AppTab.SETTINGS.label, icon = MiuixIcons.Settings),
+            )
+        }
+        val notifyUnreadSessions by remember(store) {
+            derivedStateOf { store.notifyUnreadSessionCount() }
+        }
+        val chatColors = LocalChatColors.current
+
+        val roomsTopBarActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+            val selfAccount = store.selfAccount
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BridgeStatusPill(
+                    sessionState = store.sessionState,
+                    connectionState = store.connectionState,
+                    onClick = onStatusPillClick,
+                )
+                if (selfAccount != null && selfAccount.uin > 0L) {
+                    ChatAvatar(
+                        id = selfAccount.uin,
+                        name = selfAccount.nick.ifBlank { selfAccount.uin.toString() },
+                        isGroup = false,
+                        size = 30.dp,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onStatusPillClick),
+                    )
+                }
+            }
+        }
+
+        val navBarContent: @Composable (Modifier, LayerBackdrop?) -> Unit = { navModifier, activeBackdrop ->
+            LiquidGlassNavigationBar(
+                items = navItems,
+                selectedIndex = store.selectedTab.ordinal,
+                onItemClick = { idx -> tabs.getOrNull(idx)?.let(store::selectTab) },
+                backdrop = activeBackdrop,
+                isBlurActive = glass && activeBackdrop != null,
+                vertical = false,
+                bottomInsetOverride = barInset,
+                modifier = navModifier,
+                badgeCount = { index -> if (index == 0) notifyUnreadSessions else 0 },
+                badgeContainerColor = chatColors.unreadBadge,
+                badgeContentColor = chatColors.onUnreadBadge,
+            )
+        }
+
+        val appName = stringResource(R.string.app_name)
+        val tabTitle = when (store.selectedTab) {
+            AppTab.ROOMS -> appName
+            AppTab.SETTINGS -> "$appName 设置"
+            else -> store.selectedTab.title
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val assistantP = computeOverlayParallaxProgress(
+                        overlayProgress = groupAssistantOverlayProgress.value,
+                        isVisible = showSinglePaneGroupAssistant,
+                        skipExitAnim = skipNextAssistantExitAnim,
+                        backProgress = groupAssistantBackProgress.value,
+                        swipeProgress = groupAssistantSwipeState.progress,
+                    )
+                    val chatP = computeOverlayParallaxProgress(
+                        overlayProgress = chatOverlayProgress.value,
+                        isVisible = showSinglePaneChat,
+                        skipExitAnim = skipNextChatExitAnim,
+                        backProgress = chatBackProgress.value,
+                        swipeProgress = chatSwipeState.progress,
+                    )
+                    val p = maxOf(assistantP, chatP).coerceIn(0f, 1f)
+                    translationX = -size.width * 0.16f * p
+                },
+        ) {
+            if (twoPane) {
+                val firstFilteredRoomId by remember(store) {
+                    derivedStateOf { store.filteredRooms().firstOrNull()?.roomId }
+                }
+                LaunchedEffect(twoPane, selectedRoom?.roomId, firstFilteredRoomId) {
+                    if (twoPane && selectedRoom == null && firstFilteredRoomId != null) {
+                        store.openRoom(firstFilteredRoomId!!)
+                    }
+                }
+                val paneRoom = selectedRoom
+                val leftInsets = stableSystemInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.Start)
+                val rightInsets = stableSystemInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.End)
+                var isDraggingDivider by remember { mutableStateOf(false) }
+                var liveLeftRatio by remember { mutableFloatStateOf(store.prefsState.twoPaneLeftRatio) }
+                var resetRatioJob by remember { mutableStateOf<Job?>(null) }
+                var twoPaneContainerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                LaunchedEffect(store.prefsState.twoPaneLeftRatio, isDraggingDivider) {
+                    if (!isDraggingDivider && resetRatioJob?.isActive != true) {
+                        liveLeftRatio = store.prefsState.twoPaneLeftRatio
+                    }
+                }
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { twoPaneContainerCoords = it },
+                ) {
+                val containerWidthDp = maxWidth
+                val containerWidthPx = with(density) { containerWidthDp.toPx() }.coerceAtLeast(1f)
+                val dividerThicknessPx = with(density) { TWO_PANE_DIVIDER_THICKNESS.toPx() }
+                val effectiveLeftRatio = clampTwoPaneLeftRatio(liveLeftRatio, containerWidthDp.value)
+                Row(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(effectiveLeftRatio)
+                            .fillMaxHeight()
+                            .clipToBounds(),
+                    ) {
+                        val leftPaneOccluded by remember(showTwoPaneGroupAssistant) {
+                            derivedStateOf { showTwoPaneGroupAssistant && twoPaneAssistantProgress.value >= 0.999f }
+                        }
+                        val assistantPaneVisible by remember(showTwoPaneGroupAssistant) {
+                            derivedStateOf { showTwoPaneGroupAssistant || twoPaneAssistantProgress.value > 0.001f }
+                        }
+                        val leftBackdrop = if (blurSupported && !leftPaneOccluded) {
+                            rememberLayerBackdrop {
+                                drawRect(pageBg)
+                                drawContent()
+                            }
+                        } else {
+                            null
+                        }
+                        val assistantLeftBackdrop = if (blurSupported && assistantPaneVisible) {
+                            rememberLayerBackdrop {
+                                drawRect(pageBg)
+                                drawContent()
+                            }
+                        } else {
+                            null
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val p = twoPaneAssistantProgress.value.coerceIn(0f, 1f)
+                                    translationX = -size.width * 0.16f * p
+                                },
+                        ) {
+                            Scaffold(
+                                modifier = Modifier.fillMaxSize(),
+                                contentWindowInsets = leftInsets,
+                                topBar = {
+                                    CollapsibleTopBar(
+                                        insets = leftInsets,
+                                        title = tabTitle,
+                                        collapse = titleCollapse,
+                                        backdrop = leftBackdrop,
+                                        compact = true,
+                                        actions = if (store.selectedTab == AppTab.ROOMS) roomsTopBarActions else null,
+                                    )
+                                },
+                                containerColor = pageBg,
+                            ) { leftPadding ->
+                                val leftTopPadding = leftPadding.calculateTopPadding()
+                                val leftPaneModifier = Modifier
+                                    .fillMaxSize()
+                                    .windowInsetsPadding(leftInsets.only(WindowInsetsSides.Start))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(if (leftBackdrop != null) Modifier.layerBackdrop(leftBackdrop) else Modifier),
+                                ) {
+                                    when (store.selectedTab) {
+                                        AppTab.ROOMS -> {
+                                            RoomsScreen(
+                                                store = store,
+                                                topPadding = leftTopPadding,
+                                                bottomSpacer = rootBottomSpacer,
+                                                collapse = titleCollapse,
+                                                selectedRoomId = paneRoom?.roomId,
+                                                onOpenRoom = { store.openRoom(it) },
+                                                onOpenGroupAssistant = {
+                                                    skipNextAssistantExitAnim = false
+                                                    showGroupAssistant = true
+                                                },
+                                                modifier = leftPaneModifier,
+                                            )
+                                        }
+
+                                        AppTab.CONTACTS -> {
+                                            ContactsScreen(
+                                                store = store,
+                                                topPadding = leftTopPadding,
+                                                bottomSpacer = rootBottomSpacer,
+                                                collapse = titleCollapse,
+                                                onOpenContact = { store.openContact(it) },
+                                                modifier = leftPaneModifier,
+                                            )
+                                        }
+
+                                        AppTab.SETTINGS -> {
+                                            SettingsScreen(
+                                                store = store,
+                                                topPadding = leftTopPadding,
+                                                bottomSpacer = rootBottomSpacer,
+                                                collapse = titleCollapse,
+                                                onOpenDestination = { dest -> settingsBackStack.add(dest) },
+                                                modifier = leftPaneModifier,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .drawBehind {
+                                    val p = twoPaneAssistantProgress.value.coerceIn(0f, 1f)
+                                    if (p > 0.001f) {
+                                        drawRect(Color.Black.copy(alpha = 0.20f * p))
+                                    }
+                                },
+                        )
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showTwoPaneGroupAssistant,
+                            enter = slideInHorizontally(animationSpec = tween(240, easing = TelegramEaseOutQuint)) { it },
+                            exit = slideOutHorizontally(animationSpec = tween(220, easing = TelegramEaseOutQuint)) { it },
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(pageBg)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {},
+                                    ),
+                            ) {
+                                GroupAssistantScreen(
+                                    store = store,
+                                    insets = leftInsets,
+                                    selectedRoomId = paneRoom?.roomId,
+                                    onBack = { showGroupAssistant = false },
+                                    onOpenRoom = { store.openRoom(it) },
+                                    embedded = false,
+                                    bottomSpacer = rootBottomSpacer,
+                                    compactTopBar = true,
+                                    backdropOverride = assistantLeftBackdrop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                        navBarContent(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .windowInsetsPadding(leftInsets.only(WindowInsetsSides.Start)),
+                            if (showTwoPaneGroupAssistant) assistantLeftBackdrop else leftBackdrop,
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(TWO_PANE_DIVIDER_THICKNESS)
+                            .background(MiuixTheme.colorScheme.dividerLine),
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight((1f - effectiveLeftRatio).coerceAtLeast(0.01f))
+                            .fillMaxHeight()
+                            .clipToBounds(),
+                    ) {
+                        if (paneRoom != null) {
+                            key(paneRoom.roomId) {
+                                ChatScreen(
+                                    store = store,
+                                    room = paneRoom,
+                                    insets = rightInsets,
+                                    showBack = false,
+                                    onBack = {},
+                                    showTopBar = true,
+                                    onOpenRoomWallpaper = { rid ->
+                                        settingsBackStack.add(SettingsDestination.ChatWallpaper(rid))
+                                    },
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(pageBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "选择一个会话开始聊天",
+                                    fontSize = 14.sp,
+                                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+                TwoPaneResizeHandleOverlay(
+                    leftRatio = effectiveLeftRatio,
+                    containerWidthDp = containerWidthDp,
+                    containerWidthPx = containerWidthPx,
+                    dividerThicknessPx = dividerThicknessPx,
+                    containerCoordinates = { twoPaneContainerCoords },
+                    isDragging = isDraggingDivider,
+                    onDragStart = {
+                        resetRatioJob?.cancel()
+                        resetRatioJob = null
+                        liveLeftRatio = effectiveLeftRatio
+                        isDraggingDivider = true
+                    },
+                    onRatioChange = { next -> liveLeftRatio = next },
+                    onDragEnd = {
+                        isDraggingDivider = false
+                        val committed = clampTwoPaneLeftRatio(liveLeftRatio, containerWidthDp.value)
+                        liveLeftRatio = committed
+                        store.setTwoPaneLeftRatio(committed)
+                    },
+                    onResetToDefault = {
+                        resetRatioJob?.cancel()
+                        resetRatioJob = scope.launch {
+                            val from = effectiveLeftRatio
+                            val target = clampTwoPaneLeftRatio(DEFAULT_TWO_PANE_LEFT_RATIO, containerWidthDp.value)
+                            animate(
+                                initialValue = from,
+                                targetValue = target,
+                                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                            ) { value, _ -> liveLeftRatio = value }
+                            liveLeftRatio = target
+                            store.setTwoPaneLeftRatio(DEFAULT_TWO_PANE_LEFT_RATIO)
+                        }
+                    },
+                )
+                }
+            } else {
+                val singlePaneRootOccluded by remember(showSinglePaneChat, showSinglePaneGroupAssistant) {
+                    derivedStateOf {
+                        (showSinglePaneChat &&
+                            chatOverlayProgress.value >= 0.999f &&
+                            chatSwipeState.progress <= 0.001f &&
+                            chatBackProgress.value <= 0.001f) ||
+                            (showSinglePaneGroupAssistant &&
+                                groupAssistantOverlayProgress.value >= 0.999f &&
+                                groupAssistantSwipeState.progress <= 0.001f &&
+                                groupAssistantBackProgress.value <= 0.001f)
+                    }
+                }
+                val backdrop = if (blurSupported && !singlePaneRootOccluded) {
+                    rememberLayerBackdrop {
+                        drawRect(pageBg)
+                        drawContent()
+                    }
+                } else {
+                    null
+                }
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    contentWindowInsets = stableSystemInsets,
+                    topBar = {
+                        CollapsibleTopBar(
+                            insets = stableSystemInsets,
+                            title = tabTitle,
+                            collapse = titleCollapse,
+                            backdrop = backdrop,
+                            actions = if (store.selectedTab == AppTab.ROOMS) roomsTopBarActions else null,
+                        )
+                    },
+                    containerColor = pageBg,
+                ) { padding ->
+                    val topInset = padding.calculateTopPadding()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+                    ) {
+                        when (store.selectedTab) {
+                            AppTab.ROOMS -> {
+                                RoomsScreen(
+                                    store = store,
+                                    topPadding = topInset,
+                                    bottomSpacer = rootBottomSpacer,
+                                    collapse = titleCollapse,
+                                    selectedRoomId = null,
+                                    onOpenRoom = { store.openRoom(it) },
+                                    onOpenGroupAssistant = {
+                                        skipNextAssistantExitAnim = false
+                                        showGroupAssistant = true
+                                    },
+                                )
+                            }
+
+                            AppTab.CONTACTS -> {
+                                ContactsScreen(
+                                    store = store,
+                                    topPadding = topInset,
+                                    bottomSpacer = rootBottomSpacer,
+                                    collapse = titleCollapse,
+                                    onOpenContact = { store.openContact(it) },
+                                )
+                            }
+
+                            AppTab.SETTINGS -> {
+                                SettingsScreen(
+                                    store = store,
+                                    topPadding = topInset,
+                                    bottomSpacer = rootBottomSpacer,
+                                    collapse = titleCollapse,
+                                    onOpenDestination = { dest -> settingsBackStack.add(dest) },
+                                )
+                            }
+                        }
+                    }
+                }
+                navBarContent(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(stableSystemInsets.only(WindowInsetsSides.Horizontal)),
+                    backdrop,
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val assistantP = computeOverlayParallaxProgress(
+                        overlayProgress = groupAssistantOverlayProgress.value,
+                        isVisible = showSinglePaneGroupAssistant,
+                        skipExitAnim = skipNextAssistantExitAnim,
+                        backProgress = groupAssistantBackProgress.value,
+                        swipeProgress = groupAssistantSwipeState.progress,
+                    )
+                    val chatP = computeOverlayParallaxProgress(
+                        overlayProgress = chatOverlayProgress.value,
+                        isVisible = showSinglePaneChat,
+                        skipExitAnim = skipNextChatExitAnim,
+                        backProgress = chatBackProgress.value,
+                        swipeProgress = chatSwipeState.progress,
+                    )
+                    val p = maxOf(assistantP, chatP).coerceIn(0f, 1f)
+                    if (p > 0.001f) {
+                        drawRect(Color.Black.copy(alpha = 0.24f * p))
+                    }
+                    if (!showSinglePaneGroupAssistant && chatSwipeState.progress > 0.001f) {
+                        drawTelegramSwipeBackEdgeShadow(chatSwipeState.progress)
+                    }
+                    if (groupAssistantSwipeState.progress > 0.001f) {
+                        drawTelegramSwipeBackEdgeShadow(groupAssistantSwipeState.progress)
+                    }
+                }
+                .then(
+                    if (showSinglePaneGroupAssistant || showSinglePaneChat) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
+        )
+
+        AnimatedVisibility(
+            visible = showSinglePaneGroupAssistant,
+            enter = slideInHorizontally(animationSpec = tween(260, easing = TelegramEaseOutQuint)) { it },
+            exit = if (skipNextAssistantExitAnim) {
+                ExitTransition.None
+            } else {
+                slideOutHorizontally(animationSpec = tween(220, easing = TelegramEaseOutQuint)) { it }
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            DisposableEffect(Unit) {
+                onDispose { groupAssistantSwipeState.reset() }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .telegramSwipeBack(
+                        state = groupAssistantSwipeState,
+                        enabled = {
+                            showSinglePaneGroupAssistant &&
+                                !showSinglePaneChat &&
+                                !hasSettingsSubPage &&
+                                groupAssistantBackProgress.value <= 0.001f
+                        },
+                        onBeginSlide = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        },
+                        onDismissComplete = {
+                            skipNextAssistantExitAnim = true
+                            showGroupAssistant = false
+                        },
+                    )
+                    .graphicsLayer {
+                        val swipeP = groupAssistantSwipeState.progress.coerceIn(0f, 1f)
+                        val backP = groupAssistantBackProgress.value.coerceIn(0f, 1f)
+                        val chatP = computeOverlayParallaxProgress(
+                            overlayProgress = chatOverlayProgress.value,
+                            isVisible = showSinglePaneChat,
+                            skipExitAnim = skipNextChatExitAnim,
+                            backProgress = chatBackProgress.value,
+                            swipeProgress = chatSwipeState.progress,
+                        )
+                        if (swipeP > 0.001f) {
+                            scaleX = 1f
+                            scaleY = 1f
+                            translationX = size.width * swipeP
+                            clip = false
+                        } else if (backP > 0.001f) {
+                            val scale = 1f - 0.08f * backP
+                            val dir = if (groupAssistantBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = size.width * 0.12f * backP * dir
+                            shape = predictiveBackShape
+                            clip = true
+                        } else if (chatP > 0.001f) {
+                            scaleX = 1f
+                            scaleY = 1f
+                            translationX = -size.width * 0.16f * chatP
+                            clip = false
+                        } else {
+                            scaleX = 1f
+                            scaleY = 1f
+                            translationX = 0f
+                            clip = false
+                        }
+                    }
+                    .background(pageBg)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                val assistantOccluded by remember(showSinglePaneChat) {
+                    derivedStateOf {
+                        showSinglePaneChat &&
+                            chatOverlayProgress.value >= 0.999f &&
+                            chatSwipeState.progress <= 0.001f &&
+                            chatBackProgress.value <= 0.001f
+                    }
+                }
+                GroupAssistantScreen(
+                    store = store,
+                    insets = stableSystemInsets,
+                    selectedRoomId = null,
+                    onBack = { showGroupAssistant = false },
+                    onOpenRoom = { store.openRoom(it) },
+                    blurActive = !assistantOccluded,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val chatP = computeOverlayParallaxProgress(
+                                overlayProgress = chatOverlayProgress.value,
+                                isVisible = showSinglePaneChat,
+                                skipExitAnim = skipNextChatExitAnim,
+                                backProgress = chatBackProgress.value,
+                                swipeProgress = chatSwipeState.progress,
+                            )
+                            if (chatP > 0.001f) {
+                                drawRect(Color.Black.copy(alpha = 0.24f * chatP))
+                            }
+                            if (chatSwipeState.progress > 0.001f) {
+                                drawTelegramSwipeBackEdgeShadow(chatSwipeState.progress)
+                            }
+                        },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showSinglePaneChat,
+            enter = slideInHorizontally(animationSpec = tween(260, easing = TelegramEaseOutQuint)) { it },
+            exit = if (skipNextChatExitAnim) {
+                ExitTransition.None
+            } else {
+                slideOutHorizontally(animationSpec = tween(220, easing = TelegramEaseOutQuint)) { it }
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            DisposableEffect(Unit) {
+                onDispose { chatSwipeState.reset() }
+            }
+            val roomToRender = selectedRoom ?: cachedSinglePaneRoomRef[0]
+            if (roomToRender != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .telegramSwipeBack(
+                            state = chatSwipeState,
+                            enabled = {
+                                showSinglePaneChat &&
+                                    !hasSettingsSubPage &&
+                                    chatSwipeBackEnabled &&
+                                    chatBackProgress.value <= 0.001f
+                            },
+                            onBeginSlide = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            },
+                            onDismissComplete = {
+                                skipNextChatExitAnim = true
+                                store.closeRoom()
+                            },
+                        )
+                        .graphicsLayer {
+                            val swipeP = chatSwipeState.progress.coerceIn(0f, 1f)
+                            val p = chatBackProgress.value.coerceIn(0f, 1f)
+                            if (swipeP > 0.001f) {
+                                scaleX = 1f
+                                scaleY = 1f
+                                translationX = size.width * swipeP
+                                clip = false
+                            } else if (p > 0.001f) {
+                                val scale = 1f - 0.08f * p
+                                val dir = if (chatBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = size.width * 0.12f * p * dir
+                                shape = predictiveBackShape
+                                clip = true
+                            } else {
+                                scaleX = 1f
+                                scaleY = 1f
+                                translationX = 0f
+                                clip = false
+                            }
+                        }
+                        .background(pageBg)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                ) {
+                    key(roomToRender.roomId) {
+                        ChatScreen(
+                            store = store,
+                            room = roomToRender,
+                            insets = stableSystemInsets,
+                            showBack = true,
+                            onBack = { store.closeRoom() },
+                            onOpenRoomWallpaper = { rid ->
+                                settingsBackStack.add(SettingsDestination.ChatWallpaper(rid))
+                            },
+                            onSwipeBackEnabledChanged = { chatSwipeBackEnabled = it },
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = hasSettingsSubPage,
+            enter = slideInHorizontally(animationSpec = tween(260, easing = FastOutSlowInEasing)) { it },
+            exit = slideOutHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { it },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            val destToRender = currentSettingsDest ?: cachedSettingsDestRef[0]
+            if (destToRender != null) {
+                val popSettingsPage: () -> Unit = {
+                    if (settingsBackStack.isNotEmpty()) {
+                        settingsBackStack.removeAt(settingsBackStack.lastIndex)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = settingsBackProgress.value.coerceIn(0f, 1f)
+                            if (p > 0.001f) {
+                                val scale = 1f - 0.08f * p
+                                val dir = if (settingsBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = size.width * 0.12f * p * dir
+                                shape = predictiveBackShape
+                                clip = true
+                            } else {
+                                scaleX = 1f
+                                scaleY = 1f
+                                translationX = 0f
+                                clip = false
+                            }
+                        }
+                        .background(pageBg)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                ) {
+                    when (destToRender) {
+                        SettingsDestination.Bridge -> BridgeSettingsScreen(
+                            store = store,
+                            insets = stableSystemInsets,
+                            onBack = popSettingsPage,
+                        )
+                        SettingsDestination.Chat -> ChatSettingsScreen(
+                            store = store,
+                            insets = stableSystemInsets,
+                            onBack = popSettingsPage,
+                            onOpenWallpaper = { settingsBackStack.add(SettingsDestination.ChatWallpaper(null)) },
+                        )
+                        SettingsDestination.Appearance -> AppearanceSettingsScreen(
+                            store = store,
+                            insets = stableSystemInsets,
+                            onBack = popSettingsPage,
+                        )
+                        SettingsDestination.Notifications -> NotificationSettingsScreen(
+                            store = store,
+                            insets = stableSystemInsets,
+                            onBack = popSettingsPage,
+                        )
+                        SettingsDestination.Features -> FeatureSettingsScreen(
+                            store = store,
+                            insets = stableSystemInsets,
+                            onBack = popSettingsPage,
+                        )
+                        SettingsDestination.Storage -> StorageUsageScreen(
+                            store = store,
+                            insets = stableSystemInsets,
+                            onBack = popSettingsPage,
+                        )
+                        SettingsDestination.KeepAlive -> KeepAliveSettingsScreen(
+                            store = store,
+                            insets = stableSystemInsets,
+                            onBack = popSettingsPage,
+                        )
+                        is SettingsDestination.ChatWallpaper -> ChatWallpaperScreen(
+                            store = store,
+                            insets = stableSystemInsets,
+                            initialRoomId = destToRender.roomId,
+                            onBack = popSettingsPage,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val setupState = store.sessionState as? BridgeSessionState.NeedSetup
+    if (store.showLoginDialog && setupState != null) {
+        BridgeLoginDialog(
+            state = setupState,
+            onDismiss = { store.dismissLoginDialog() },
+            onSubmitLogin = { form -> store.submitBridgeLogin(form) },
+            onConfirmQrScanned = { store.confirmQrScanned() },
+            onSendSmsCode = { store.sendSmsCode() },
+            onSubmitSms = { code -> store.submitSmsCode(code) },
+            onCompleteNtVerify = { store.completeNtOrUrlVerify() },
+            onRandomDevice = { uin -> store.randomDevice(uin) },
+        )
+    }
+
+    val sliderChallenge = setupState?.sliderChallenge
+    if (sliderChallenge != null) {
+        SliderCaptchaDialog(
+            url = sliderChallenge.url,
+            onVerified = { ticket -> store.submitSliderTicket(ticket) },
+            onDismiss = { store.cancelSliderChallenge() },
+        )
+    }
+
+    val deviceChallenge = setupState?.deviceVerifyChallenge
+    if (deviceChallenge != null) {
+        DeviceVerifyDialog(
+            title = "设备安全验证",
+            subtitle = "完成验证后点击「验证完成，继续登录」",
+            url = deviceChallenge.url,
+            deviceJson = deviceChallenge.deviceJson,
+            onComplete = { store.completeDeviceVerify() },
+        )
+    }
+
+    store.pendingShare?.let { share ->
+        val summaryText = buildString {
+            if (!share.text.isNullOrBlank()) append(share.text.trim())
+            if (share.items.isNotEmpty()) {
+                if (isNotEmpty()) append(" · ")
+                append("共 ${share.items.size} 个附件 (${share.items.first().displayName})")
+            }
+        }.ifBlank { "分享内容" }
+        val previewMsg = Message(
+            id = "share-preview",
+            roomId = 0L,
+            senderId = 0L,
+            username = "",
+            content = "[系统分享] $summaryText",
+            timestamp = "",
+            time = System.currentTimeMillis(),
+        )
+        ForwardTargetDialog(
+            message = previewMsg,
+            currentRoomId = store.selectedRoomId ?: 0L,
+            rooms = store.rooms,
+            contacts = store.contacts,
+            onSelectTarget = { targetId, targetName ->
+                store.dispatchPendingShareToRoom(context, targetId, targetName)
+            },
+            onDismiss = { store.updatePendingShare(null) },
+        )
+    }
+
+    if (showSystemRequestsFromNotification) {
+        SystemRequestsDialog(
+            store = store,
+            onDismiss = { showSystemRequestsFromNotification = false },
+        )
+    }
+}

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="camera"
+        path="camera/" />
+    <cache-path
+        name="media_cache"
+        path="media_cache/" />
+    <cache-path
+        name="outgoing_video"
+        path="outgoing_video/" />
+</paths>
