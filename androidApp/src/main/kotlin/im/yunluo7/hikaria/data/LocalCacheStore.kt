@@ -20,6 +20,7 @@ import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.StickerItem
+import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -814,6 +815,7 @@ class LocalCacheStore(context: Context) : SQLiteOpenHelper(
         after: Int = 25,
     ): List<Message> = runCatching {
         val db = readableDatabase
+        var resolvedId = messageId
         var targetTime = 0L
         var targetMsg: Message? = null
         db.rawQuery(
@@ -825,15 +827,43 @@ class LocalCacheStore(context: Context) : SQLiteOpenHelper(
                 targetMsg = LocalCacheCodec.decodeMessage(cursor.getString(1))
             }
         }
+        if (targetMsg == null && MessageIdMatcher.isBase64MessageId(messageId)) {
+            // 离线回退时，回复预览里的 Milky ID 可能和本地缓存的真实消息 ID 在发送者/isSelf 上不一致
+            var matchedId: String? = null
+            db.rawQuery(
+                "SELECT message_id FROM messages WHERE room_id = ? ORDER BY time DESC, message_id DESC",
+                arrayOf(roomId.toString()),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val candidateId = cursor.getString(0)
+                    if (MessageIdMatcher.isEquivalent(candidateId, messageId)) {
+                        matchedId = candidateId
+                        break
+                    }
+                }
+            }
+            if (matchedId != null) {
+                resolvedId = matchedId
+                db.rawQuery(
+                    "SELECT time, payload_json FROM messages WHERE room_id = ? AND message_id = ? LIMIT 1",
+                    arrayOf(roomId.toString(), resolvedId),
+                ).use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        targetTime = cursor.getLong(0)
+                        targetMsg = LocalCacheCodec.decodeMessage(cursor.getString(1))
+                    }
+                }
+            }
+        }
         val target = targetMsg ?: return@runCatching emptyList()
-        val exclude = setOf(messageId)
+        val exclude = setOf(resolvedId)
         val older = if (before > 0) {
-            loadMessagesBefore(roomId, targetTime, exclude, before, beforeId = messageId)
+            loadMessagesBefore(roomId, targetTime, exclude, before, beforeId = resolvedId)
         } else {
             emptyList()
         }
         val newer = if (after > 0) {
-            loadMessagesAfter(roomId, targetTime, messageId, exclude, after)
+            loadMessagesAfter(roomId, targetTime, resolvedId, exclude, after)
         } else {
             emptyList()
         }

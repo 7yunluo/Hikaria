@@ -89,11 +89,22 @@ class MainActivity : ComponentActivity() {
             store.openSystemRequestsFromNotification()
             intent.removeExtra(BridgeNotificationManager.EXTRA_OPEN_SYSTEM_REQUESTS)
         }
-        if (!intent.hasExtra(BridgeNotificationManager.EXTRA_ROOM_ID)) return
-        val roomId = intent.getLongExtra(BridgeNotificationManager.EXTRA_ROOM_ID, 0L)
+        val extraRoomId = if (intent.hasExtra(BridgeNotificationManager.EXTRA_ROOM_ID)) {
+            intent.getLongExtra(BridgeNotificationManager.EXTRA_ROOM_ID, 0L)
+        } else {
+            0L
+        }
+        val roomId = if (extraRoomId != 0L) {
+            extraRoomId
+        } else {
+            BridgeNotificationManager.parseRoomIdFromShortcutUri(intent.dataString) ?: 0L
+        }
         if (roomId != 0L) {
             store.openRoomFromNotification(roomId)
             intent.removeExtra(BridgeNotificationManager.EXTRA_ROOM_ID)
+            if (BridgeNotificationManager.parseRoomIdFromShortcutUri(intent.dataString) != null) {
+                intent.data = null
+            }
         }
     }
 

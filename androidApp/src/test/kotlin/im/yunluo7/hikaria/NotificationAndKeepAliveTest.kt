@@ -5,9 +5,11 @@ package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
@@ -15,6 +17,7 @@ import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.service.BridgeNotificationManager
 import im.yunluo7.hikaria.service.KeepAlivePolicy
 import im.yunluo7.hikaria.service.NotificationConversationBuffer
+import im.yunluo7.hikaria.service.NotifiedImageAttachment
 import im.yunluo7.hikaria.service.NotifiedMessageEntry
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -530,5 +533,223 @@ class NotificationAndKeepAliveTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun conversationShortcutIdAndUriParsingHandleGroupsAndPrivateChats() {
+        assertEquals("group_123456", BridgeNotificationManager.conversationShortcutId(-123456L))
+        assertEquals("private_987654", BridgeNotificationManager.conversationShortcutId(987654L))
+
+        assertEquals(-123456L, BridgeNotificationManager.parseRoomIdFromShortcutUri("hikaria://room/-123456"))
+        assertEquals(987654L, BridgeNotificationManager.parseRoomIdFromShortcutUri("hikaria://room/987654?from=shortcut"))
+        assertNull(BridgeNotificationManager.parseRoomIdFromShortcutUri("hikaria://room/0"))
+        assertNull(BridgeNotificationManager.parseRoomIdFromShortcutUri("hikaria://system/abc"))
+        assertNull(BridgeNotificationManager.parseRoomIdFromShortcutUri("https://example.com/room/123"))
+        assertNull(BridgeNotificationManager.parseRoomIdFromShortcutUri(null))
+    }
+
+    @Test
+    fun extractNotificationMessageContentSplitsCaptionAndImagesAndHandlesPlaceholders() {
+        val singleImage = BridgeNotificationManager.extractNotificationMessageContent(
+            Message(
+                id = "m-img-1",
+                roomId = -1L,
+                senderId = 10L,
+                username = "Alice",
+                content = "[Image]",
+                timestamp = "12:00",
+                time = 1000L,
+                files = listOf(MessageFile(type = "image/jpeg", url = "https://example.com/a.jpg")),
+            ),
+        )
+        assertEquals("[图片]", singleImage.summaryText)
+        assertEquals("", singleImage.captionText)
+        assertEquals(1, singleImage.imageFiles.size)
+
+        val sticker = BridgeNotificationManager.extractNotificationMessageContent(
+            Message(
+                id = "m-stk-1",
+                roomId = -1L,
+                senderId = 10L,
+                username = "Alice",
+                content = "[Sticker]",
+                timestamp = "12:00",
+                time = 1000L,
+                files = listOf(MessageFile(type = "image/webp", url = "https://example.com/s.webp", isFace = true)),
+            ),
+        )
+        assertEquals("[表情]", sticker.summaryText)
+        assertEquals("", sticker.captionText)
+        assertEquals(1, sticker.imageFiles.size)
+
+        val multiImageWithCaption = BridgeNotificationManager.extractNotificationMessageContent(
+            Message(
+                id = "m-img-multi",
+                roomId = -1L,
+                senderId = 10L,
+                username = "Alice",
+                content = "看一下这几张图 [图片]",
+                timestamp = "12:01",
+                time = 2000L,
+                files = listOf(
+                    MessageFile(type = "image/png", url = "https://example.com/1.png"),
+                    MessageFile(type = "image/png", url = "https://example.com/2.png"),
+                    MessageFile(type = "image/png", url = "https://example.com/3.png"),
+                    MessageFile(type = "image/png", url = "https://example.com/4.png"),
+                ),
+            ),
+        )
+        assertEquals("看一下这几张图 [图片] ×3", multiImageWithCaption.summaryText)
+        assertEquals("看一下这几张图", multiImageWithCaption.captionText)
+        assertEquals(3, multiImageWithCaption.imageFiles.size)
+
+        val richCardWithCover = BridgeNotificationManager.extractNotificationMessageContent(
+            Message(
+                id = "m-card-1",
+                roomId = -1L,
+                senderId = 10L,
+                username = "Alice",
+                content = "[JSON]",
+                code = """{"app":"com.tencent.structmsg","meta":{"news":{"title":"新闻标题","preview":"https://example.com/cover.jpg"}}}""",
+                timestamp = "12:02",
+                time = 3000L,
+                files = listOf(MessageFile(type = "image/jpeg", url = "https://example.com/cover.jpg")),
+            ),
+        )
+        assertTrue(richCardWithCover.imageFiles.isEmpty())
+        assertTrue(richCardWithCover.summaryText.contains("新闻标题"))
+
+        val voiceMsg = BridgeNotificationManager.extractNotificationMessageContent(
+            Message(
+                id = "m-voice-1",
+                roomId = 100L,
+                senderId = 100L,
+                username = "Bob",
+                content = "",
+                timestamp = "12:03",
+                time = 4000L,
+                files = listOf(MessageFile(type = "audio/amr", url = "https://example.com/v.amr")),
+            ),
+        )
+        assertEquals("[语音]", voiceMsg.summaryText)
+        assertTrue(voiceMsg.imageFiles.isEmpty())
+
+        val emptyMsg = BridgeNotificationManager.extractNotificationMessageContent(
+            Message(
+                id = "m-empty-1",
+                roomId = 100L,
+                senderId = 100L,
+                username = "Bob",
+                content = "",
+                timestamp = "12:04",
+                time = 5000L,
+            ),
+        )
+        assertEquals("[新消息]", emptyMsg.summaryText)
+    }
+
+    @Test
+    fun sniffImageMimeTypeDetectsHeadersAndFallsBackSafely() {
+        assertEquals(
+            "image/jpeg",
+            BridgeNotificationManager.sniffImageMimeType(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()), 4),
+        )
+        assertEquals(
+            "image/png",
+            BridgeNotificationManager.sniffImageMimeType(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A), 6),
+        )
+        assertEquals(
+            "image/gif",
+            BridgeNotificationManager.sniffImageMimeType("GIF89a".toByteArray(), 6),
+        )
+        assertEquals(
+            "image/webp",
+            BridgeNotificationManager.sniffImageMimeType("RIFF\u0000\u0000\u0000\u0000WEBP".toByteArray(), 12),
+        )
+        assertEquals(
+            "image/bmp",
+            BridgeNotificationManager.sniffImageMimeType("BM\u0000\u0000".toByteArray(), 4),
+        )
+        assertEquals(
+            "image/avif",
+            BridgeNotificationManager.sniffImageMimeType("\u0000\u0000\u0000\u0018ftypavif".toByteArray(), 12),
+        )
+        assertEquals(
+            "image/heif",
+            BridgeNotificationManager.sniffImageMimeType("\u0000\u0000\u0000\u0018ftypheic".toByteArray(), 12),
+        )
+        assertEquals(
+            "image/png",
+            BridgeNotificationManager.sniffImageMimeType(byteArrayOf(1, 2, 3), 3, "image/png; charset=utf-8"),
+        )
+        assertEquals(
+            "image/jpeg",
+            BridgeNotificationManager.sniffImageMimeType(byteArrayOf(1, 2, 3), 3, "application/octet-stream"),
+        )
+    }
+
+    @Test
+    fun buildSyntheticMessageFromBridgeEventPreservesImageUrl() {
+        val withImage = BridgeNotificationManager.buildSyntheticMessageFromBridgeEvent(
+            BridgeNotifyEvent(
+                priority = 3,
+                roomId = -55L,
+                mention = MentionType.NONE,
+                isSelfMsg = false,
+                title = "测试群",
+                body = "Alice: [图片]",
+                imageUrl = "http://10.0.0.2:6789/assets/pic.png",
+            ),
+            nowMs = 123456L,
+        )
+        assertEquals("Alice", withImage.username)
+        assertEquals("[图片]", withImage.content)
+        assertEquals(1, withImage.files.size)
+        assertEquals("http://10.0.0.2:6789/assets/pic.png", withImage.files.first().url)
+
+        val withoutImage = BridgeNotificationManager.buildSyntheticMessageFromBridgeEvent(
+            BridgeNotifyEvent(
+                priority = 4,
+                roomId = 88L,
+                mention = MentionType.NONE,
+                isSelfMsg = false,
+                title = "Bob",
+                body = "在吗",
+                imageUrl = null,
+            ),
+            nowMs = 123456L,
+        )
+        assertEquals("Bob", withoutImage.username)
+        assertEquals("在吗", withoutImage.content)
+        assertTrue(withoutImage.files.isEmpty())
+    }
+
+    @Test
+    fun conversationBufferUpdateMessageImagesUpdatesInPlaceAndRespectsRemovals() {
+        val buffer = NotificationConversationBuffer(maxMessagesPerRoom = 8)
+        buffer.append(
+            NotifiedMessageEntry(
+                messageId = "msg-img-1",
+                roomId = -20L,
+                senderId = 1001L,
+                senderName = "Alice",
+                text = "[图片]",
+                timestampMs = 1000L,
+            ),
+        )
+        val attachment = listOf(
+            NotifiedImageAttachment(
+                contentUri = "content://im.yunluo7.hikaria.fileprovider/media_cache/photos/a.jpg",
+                mimeType = "image/jpeg",
+                fallbackLabel = "[图片]",
+            ),
+        )
+        assertTrue(buffer.updateMessageImages(-20L, "msg-img-1", attachment))
+        assertEquals(attachment, buffer.messagesFor(-20L).single().images)
+        assertFalse(buffer.updateMessageImages(-20L, "msg-img-1", attachment))
+        assertFalse(buffer.updateMessageImages(-20L, "missing", attachment))
+
+        buffer.removeMessage("msg-img-1")
+        assertFalse(buffer.updateMessageImages(-20L, "msg-img-1", attachment))
     }
 }

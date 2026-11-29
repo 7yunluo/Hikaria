@@ -78,6 +78,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.GroupWebApiException
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
@@ -833,6 +834,7 @@ class AppStore(
                                 effectiveNotifyMode = effectiveNotifyMode,
                                 isAppForeground = appForegroundState,
                                 selfName = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                                selfUin = selfAccount?.uin ?: 0L,
                                 notificationMode = effectiveNotificationMode,
                             )
                         }
@@ -1633,7 +1635,7 @@ class AppStore(
 
     suspend fun loadMessagesAround(roomId: Long, messageId: String): Boolean {
         val initialList = messagesByRoom[roomId].orEmpty()
-        if (initialList.any { it.id == messageId }) return true
+        if (initialList.any { MessageIdMatcher.isEquivalent(it.id, messageId) }) return true
 
         val reqGenDeferred = CompletableDeferred<Long>()
         onMain {
@@ -6368,6 +6370,7 @@ class AppStore(
                             isForegroundViewingRoom = viewingSameRoom,
                             isAppForeground = appForegroundState,
                             selfName = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                            selfUin = selfAccount?.uin ?: 0L,
                             notificationMode = effectiveNotificationMode,
                         )
                     }
