@@ -187,6 +187,7 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageButton
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.MessageReaction
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.QqWebAppTarget
 import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
@@ -3617,10 +3618,17 @@ fun ChatScreen(
                     },
                 )
                 GroupDivider()
-                RoomNotifyModeSection(
-                    room = room,
-                    onSelectMode = { mode -> store.setRoomNotifyMode(room.roomId, mode) },
-                )
+                if (store.effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
+                    RoomNotifyModeSection(
+                        room = room,
+                        onSelectMode = { mode -> store.setRoomNotifyMode(room.roomId, mode) },
+                    )
+                } else {
+                    RoomPrioritySection(
+                        room = room,
+                        onSelectPriority = { priority -> store.setRoomPriority(room.roomId, priority) },
+                    )
+                }
                 if (room.isGroup) {
                     GroupDivider()
                     BasicComponent(

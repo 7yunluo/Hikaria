@@ -75,6 +75,7 @@ import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ConnectionState
 import im.yunluo7.hikaria.model.MentionType
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.SearchTimeRange
@@ -172,11 +173,16 @@ fun RoomsScreen(
     onOpenGroupAssistant: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val rooms = remember(store.rooms, store.selectedFilter, store.roomQuery, store.chatGroups) {
+    val notificationMode = store.effectiveNotificationMode
+    val notifyPriority = store.prefsState.notifyPriority.coerceIn(1, 5)
+    val rooms = remember(store.rooms, store.selectedFilter, store.roomQuery, store.chatGroups, notificationMode) {
         store.filteredRooms()
     }
-    val assistantRooms = remember(store.rooms, store.selectedFilter, store.roomQuery) {
-        if (store.roomQuery.isBlank() && (store.selectedFilter == "全部" || store.selectedFilter == "未读")) {
+    val assistantRooms = remember(store.rooms, store.selectedFilter, store.roomQuery, notificationMode) {
+        if (notificationMode == NotificationMode.QQ_NATIVE &&
+            store.roomQuery.isBlank() &&
+            (store.selectedFilter == "全部" || store.selectedFilter == "未读")
+        ) {
             store.groupAssistantRooms()
                 .filterNot { it.isPinned }
                 .let { list ->
@@ -491,6 +497,8 @@ fun RoomsScreen(
                                 draftText = draftText,
                                 selected = room.roomId == selectedRoomId,
                                 highlighted = highlightedEntryKey == entry.key,
+                                notificationMode = notificationMode,
+                                notifyPriority = notifyPriority,
                                 onClick = { onOpenRoom(room.roomId) },
                                 onLongClick = { actionRoomId = room.roomId },
                             )
@@ -670,6 +678,7 @@ fun RoomsScreen(
         RoomActionDialog(
             room = room,
             chatGroups = store.chatGroups,
+            notificationMode = notificationMode,
             onDismiss = { actionRoomId = null },
             onTogglePin = {
                 store.togglePinRoom(room.roomId)
@@ -685,6 +694,9 @@ fun RoomsScreen(
             },
             onSetNotifyMode = { mode ->
                 store.setRoomNotifyMode(room.roomId, mode)
+            },
+            onSetPriority = { priority ->
+                store.setRoomPriority(room.roomId, priority)
             },
             onToggleGroup = { groupName ->
                 store.toggleRoomInChatGroup(groupName, room.roomId)
@@ -847,6 +859,8 @@ fun GroupAssistantScreen(
                             room = room,
                             draftText = draftText,
                             selected = room.roomId == selectedRoomId,
+                            notificationMode = store.effectiveNotificationMode,
+                            notifyPriority = store.prefsState.notifyPriority.coerceIn(1, 5),
                             onClick = { onOpenRoom(room.roomId) },
                             onLongClick = { actionRoomId = room.roomId },
                         )
@@ -955,6 +969,7 @@ fun GroupAssistantScreen(
         RoomActionDialog(
             room = room,
             chatGroups = store.chatGroups,
+            notificationMode = store.effectiveNotificationMode,
             onDismiss = { actionRoomId = null },
             onTogglePin = {
                 store.togglePinRoom(room.roomId)
@@ -970,6 +985,9 @@ fun GroupAssistantScreen(
             },
             onSetNotifyMode = { mode ->
                 store.setRoomNotifyMode(room.roomId, mode)
+            },
+            onSetPriority = { priority ->
+                store.setRoomPriority(room.roomId, priority)
             },
             onToggleGroup = { groupName ->
                 store.toggleRoomInChatGroup(groupName, room.roomId)
@@ -1158,9 +1176,13 @@ private fun RoomRow(
     draftText: String = "",
     selected: Boolean,
     highlighted: Boolean = false,
+    notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
+    notifyPriority: Int = 3,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val isRoomMuted = room.isMutedIn(notificationMode, notifyPriority)
+    val isRoomBlocked = room.isBlockedIn(notificationMode)
     val chatColors = LocalChatColors.current
     val highlightAlpha by animateFloatAsState(
         targetValue = if (highlighted) 1f else 0f,
@@ -1210,7 +1232,7 @@ private fun RoomRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (room.isBlockedGroup) {
+                if (isRoomBlocked) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
@@ -1227,7 +1249,7 @@ private fun RoomRow(
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                val hasBrightUnread = room.unreadCount > 0 && !room.isMuted && !room.isBlockedGroup
+                val hasBrightUnread = room.unreadCount > 0 && !isRoomMuted && !isRoomBlocked
                 Text(
                     text = room.lastMessage.timestamp,
                     fontSize = 12.sp,
@@ -1282,14 +1304,14 @@ private fun RoomRow(
                         tint = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.75f),
                     )
                 }
-                if (room.unreadCount > 0 && !room.isBlockedGroup) {
+                if (room.unreadCount > 0 && !isRoomBlocked) {
                     Spacer(modifier = Modifier.width(if (room.isPinned) 6.dp else 8.dp))
-                    val badgeBg = if (room.isMuted) {
+                    val badgeBg = if (isRoomMuted) {
                         MiuixTheme.colorScheme.onSurface.copy(alpha = 0.28f)
                     } else {
                         chatColors.unreadBadge
                     }
-                    val badgeFg = if (room.isMuted) {
+                    val badgeFg = if (isRoomMuted) {
                         MiuixTheme.colorScheme.surface
                     } else {
                         chatColors.onUnreadBadge
@@ -1397,22 +1419,75 @@ internal fun RoomNotifyModeSection(
     }
 }
 
+@Composable
+internal fun RoomPrioritySection(
+    room: Room,
+    onSelectPriority: (Int) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "通知优先级",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            (1..5).forEach { level ->
+                val selected = room.priority == level
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (selected) MiuixTheme.colorScheme.primary
+                            else MiuixTheme.colorScheme.surfaceContainerHigh,
+                        )
+                        .clickable { onSelectPriority(level) }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = level.toString(),
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RoomActionDialog(
     room: Room,
     chatGroups: List<ChatGroup>,
+    notificationMode: NotificationMode,
     onDismiss: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleRead: () -> Unit,
     onSetNotifyMode: (RoomNotifyMode) -> Unit,
+    onSetPriority: (Int) -> Unit,
     onToggleGroup: (String) -> Unit,
     onIgnoreRoom: () -> Unit,
 ) {
     CenteredDialog(
         show = true,
         title = room.roomName,
-        summary = "当前通知：${room.effectiveNotifyMode.label}",
+        summary = if (notificationMode == NotificationMode.QQ_NATIVE) {
+            "当前通知：${room.effectiveNotifyMode.label}"
+        } else {
+            "当前通知优先级：级别 ${room.priority}"
+        },
         onDismissRequest = onDismiss,
     ) {
         BasicComponent(
@@ -1425,10 +1500,17 @@ private fun RoomActionDialog(
             onClick = onToggleRead,
         )
         GroupDivider()
-        RoomNotifyModeSection(
-            room = room,
-            onSelectMode = onSetNotifyMode,
-        )
+        if (notificationMode == NotificationMode.QQ_NATIVE) {
+            RoomNotifyModeSection(
+                room = room,
+                onSelectMode = onSetNotifyMode,
+            )
+        } else {
+            RoomPrioritySection(
+                room = room,
+                onSelectPriority = onSetPriority,
+            )
+        }
         if (chatGroups.isNotEmpty()) {
             GroupDivider()
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {

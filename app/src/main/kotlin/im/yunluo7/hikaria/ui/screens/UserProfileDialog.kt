@@ -65,6 +65,7 @@ import coil.compose.AsyncImage
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.QqWebAppTarget
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.UserProfile
@@ -357,7 +358,24 @@ fun UserProfileDialog(
 
     val existingPrivateRoom = store.rooms.firstOrNull { !it.isGroup && it.roomId == profile.userId }
     val canEditRemark = !profile.isSelf && (profile.isFriend || existingPrivateRoom != null)
-    val isPrivateMuted = existingPrivateRoom?.isMuted == true
+    val effectiveNotificationMode = store.effectiveNotificationMode
+    val notifyPriority = store.prefsState.notifyPriority.coerceIn(1, 5)
+    val isPrivateMuted = existingPrivateRoom?.isMutedIn(effectiveNotificationMode, notifyPriority) == true
+
+    fun togglePrivateMute() {
+        if (effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
+            val nextMode = if (isPrivateMuted) RoomNotifyMode.NOTIFY else RoomNotifyMode.RECEIVE_NO_NOTIFY
+            store.setRoomNotifyMode(profile.userId, nextMode)
+        } else {
+            val nextPriority = if (isPrivateMuted) maxOf(4, notifyPriority) else 1
+            store.setRoomPriority(profile.userId, nextPriority)
+        }
+        Toast.makeText(
+            context,
+            if (isPrivateMuted) "已开启消息提醒" else "已静音该会话",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
 
     fun copyWithToast(label: String, value: String) {
         clipboard?.setPrimaryClip(ClipData.newPlainText(label, value))
@@ -476,19 +494,7 @@ fun UserProfileDialog(
                     ProfileTileAction(
                         label = if (isPrivateMuted) "取消静音" else "静音",
                         icon = if (isPrivateMuted) ProfileBellIcon else ProfileBellOffIcon,
-                        onClick = {
-                            val nextMode = if (isPrivateMuted) {
-                                RoomNotifyMode.NOTIFY
-                            } else {
-                                RoomNotifyMode.RECEIVE_NO_NOTIFY
-                            }
-                            store.setRoomNotifyMode(profile.userId, nextMode)
-                            Toast.makeText(
-                                context,
-                                if (isPrivateMuted) "已开启消息提醒" else "已静音该会话",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        },
+                        onClick = { togglePrivateMute() },
                     ),
                 )
             } else {
@@ -995,17 +1001,7 @@ fun UserProfileDialog(
                     title = if (isPrivateMuted) "开启私聊消息提醒" else "静音该私聊会话",
                     onClick = {
                         showMoreMenu = false
-                        val nextMode = if (isPrivateMuted) {
-                            RoomNotifyMode.NOTIFY
-                        } else {
-                            RoomNotifyMode.RECEIVE_NO_NOTIFY
-                        }
-                        store.setRoomNotifyMode(profile.userId, nextMode)
-                        Toast.makeText(
-                            context,
-                            if (isPrivateMuted) "已开启消息提醒" else "已静音该会话",
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                        togglePrivateMute()
                     },
                 )
             }
