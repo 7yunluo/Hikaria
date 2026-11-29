@@ -59,6 +59,9 @@ import coil.request.ImageRequest
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.ui.media.OutgoingImageOptimizer
+import im.yunluo7.hikaria.ui.media.PhotoEditState
+import im.yunluo7.hikaria.ui.media.PhotoEditorMath
+import im.yunluo7.hikaria.ui.media.PhotoEditorTab
 import im.yunluo7.hikaria.ui.media.VideoLocalMeta
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -81,7 +84,20 @@ data class PendingMediaPreviewItem(
     val sizeBytes: Long = 0L,
     val mimeType: String = "",
     val cleanupFile: File? = null,
-)
+    val sourceUri: Uri = uri,
+    val sourceCleanupFile: File? = cleanupFile,
+    val editedFile: File? = null,
+    val editState: PhotoEditState? = null,
+) {
+    val isEdited: Boolean
+        get() = editState?.hasEdits == true
+
+    fun activeUriCleanupFile(): File? = PhotoEditorMath.activeUriCleanupFile(sourceCleanupFile, editedFile)
+
+    fun unusedSourceCleanupFile(): File? = PhotoEditorMath.unusedSourceCleanupFile(sourceCleanupFile, editedFile)
+
+    fun allCleanupFiles(): List<File> = PhotoEditorMath.allCleanupFiles(cleanupFile, sourceCleanupFile, editedFile)
+}
 
 internal fun buildPendingMediaPreviewItem(
     context: Context,
@@ -121,7 +137,9 @@ fun MediaSendPreviewDialog(
     isVideoMode: Boolean,
     initialCaption: String,
     sendOriginal: Boolean,
+    initialEditorTab: PhotoEditorTab? = null,
     onToggleSendOriginal: (Boolean) -> Unit,
+    onUpdateItemAt: ((Int, PendingMediaPreviewItem) -> Unit)? = null,
     onRemoveAt: (Int) -> Unit,
     onAddMoreImages: () -> Unit,
     onConfirmSend: (String) -> Unit,
@@ -138,6 +156,9 @@ fun MediaSendPreviewDialog(
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { items.size })
     val videoMetaMap = remember { mutableStateMapOf<Uri, VideoLocalMeta>() }
     var previewPlayingItem by remember { mutableStateOf<PendingMediaPreviewItem?>(null) }
+    var activeEditorTab by remember {
+        mutableStateOf(if (!isVideoMode) initialEditorTab else null)
+    }
 
     LaunchedEffect(items.size) {
         if (items.isNotEmpty() && pagerState.currentPage >= items.size) {
@@ -338,6 +359,23 @@ fun MediaSendPreviewDialog(
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize(),
                             )
+                            if (item.isEdited) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.85f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = "已编辑",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MiuixTheme.colorScheme.onPrimary,
+                                    )
+                                }
+                            }
                             if (item.sizeBytes > 0L) {
                                 val overOrig = sendOriginal && item.sizeBytes > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
                                 val sizeHint = if (overOrig) {
@@ -420,6 +458,16 @@ fun MediaSendPreviewDialog(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
                                 )
+                                if (item.isEdited) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(3.dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(MiuixTheme.colorScheme.primary),
+                                    )
+                                }
                             }
                         }
                     }
@@ -439,6 +487,55 @@ fun MediaSendPreviewDialog(
                                     contentDescription = "继续加图",
                                     tint = Color.White,
                                     modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!isVideoMode && onUpdateItemAt != null && !currentItem.isVideo) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val editState = currentItem.editState
+                    PhotoEditorTab.entries.forEach { tab ->
+                        val hasTabEdit = when (tab) {
+                            PhotoEditorTab.CROP -> editState?.hasCropEdits == true
+                            PhotoEditorTab.DRAW -> editState?.hasDrawEdits == true
+                            PhotoEditorTab.TEXT -> editState?.hasTextEdits == true
+                            PhotoEditorTab.ADJUST -> editState?.hasAdjustEdits == true
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(
+                                    if (hasTabEdit) MiuixTheme.colorScheme.primary.copy(alpha = 0.24f)
+                                    else Color.White.copy(alpha = 0.10f),
+                                )
+                                .clickable { activeEditorTab = tab }
+                                .padding(vertical = 7.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = tab.label,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (hasTabEdit) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (hasTabEdit) MiuixTheme.colorScheme.primary else Color.White,
+                            )
+                            if (hasTabEdit) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(MiuixTheme.colorScheme.primary),
                                 )
                             }
                         }
@@ -555,6 +652,44 @@ fun MediaSendPreviewDialog(
             title = previewItem.displayName.ifBlank { "试看视频" },
             videoUrl = previewItem.uri.toString(),
             onDismiss = { previewPlayingItem = null },
+        )
+    }
+
+    val editorTab = activeEditorTab
+    if (editorTab != null && !isVideoMode && !currentItem.isVideo && onUpdateItemAt != null) {
+        val editingIndex = currentPage
+        val targetItem = currentItem
+        val isGif = targetItem.mimeType.equals("image/gif", ignoreCase = true) ||
+            (!targetItem.isEdited && targetItem.uri.toString().endsWith(".gif", ignoreCase = true))
+        PhotoEditorDialog(
+            sourceUri = targetItem.sourceUri,
+            isGif = isGif,
+            sendOriginal = sendOriginal,
+            initialEditState = targetItem.editState ?: PhotoEditState(),
+            initialTab = editorTab,
+            onConfirm = { exportResult, updatedState ->
+                if (exportResult != null && updatedState.hasEdits) {
+                    val updatedItem = targetItem.copy(
+                        uri = exportResult.uri,
+                        sizeBytes = exportResult.sizeBytes,
+                        mimeType = exportResult.mimeType,
+                        cleanupFile = exportResult.file,
+                        editedFile = exportResult.file,
+                        editState = updatedState,
+                    )
+                    onUpdateItemAt(editingIndex, updatedItem)
+                } else {
+                    val restored = buildPendingMediaPreviewItem(
+                        context = context,
+                        uri = targetItem.sourceUri,
+                        isVideo = false,
+                        cleanupFile = targetItem.sourceCleanupFile,
+                    )
+                    onUpdateItemAt(editingIndex, restored)
+                }
+                activeEditorTab = null
+            },
+            onDismiss = { activeEditorTab = null },
         )
     }
 }

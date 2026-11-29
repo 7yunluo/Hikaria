@@ -9,4 +9,7 @@
     <cache-path
         name="outgoing_video"
         path="outgoing_video/" />
+    <cache-path
+        name="edited_images"
+        path="edited_images/" />
 </paths>

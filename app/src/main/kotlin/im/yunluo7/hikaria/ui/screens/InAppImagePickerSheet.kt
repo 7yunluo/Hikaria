@@ -148,6 +148,7 @@ fun InAppImagePickerSheet(
     showCaptionAndPreview: Boolean = true,
     onSendSelected: (items: List<PendingMediaPreviewItem>, sendOriginal: Boolean, caption: String) -> Unit,
     onPreviewSelected: ((items: List<PendingMediaPreviewItem>, sendOriginal: Boolean, caption: String) -> Unit)? = null,
+    onEditSelected: ((items: List<PendingMediaPreviewItem>, sendOriginal: Boolean, caption: String) -> Unit)? = null,
     onTakePhoto: (() -> Unit)? = null,
     onFallbackSystemPicker: () -> Unit,
     onDismiss: () -> Unit,
@@ -1074,6 +1075,30 @@ fun InAppImagePickerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            if (!isVideoMode && showCaptionAndPreview && onEditSelected != null && selectedImages.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(MiuixTheme.colorScheme.surfaceContainer)
+                                        .clickable {
+                                            onEditSelected(
+                                                selectedImages.toPendingPreviewItems(),
+                                                sendOriginal,
+                                                captionText,
+                                            )
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "编辑",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+
                             if (showCaptionAndPreview && onPreviewSelected != null && selectedImages.isNotEmpty()) {
                                 Box(
                                     modifier = Modifier
