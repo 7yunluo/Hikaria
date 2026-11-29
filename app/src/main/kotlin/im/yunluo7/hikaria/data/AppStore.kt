@@ -77,6 +77,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.GroupWebApiException
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.QqReactionCatalog
@@ -1621,7 +1622,7 @@ class AppStore(
 
     suspend fun loadMessagesAround(roomId: Long, messageId: String): Boolean {
         val initialList = messagesByRoom[roomId].orEmpty()
-        if (initialList.any { it.id == messageId }) return true
+        if (initialList.any { MessageIdMatcher.isEquivalent(it.id, messageId) }) return true
 
         val reqGenDeferred = CompletableDeferred<Long>()
         onMain {

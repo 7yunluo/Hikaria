@@ -206,6 +206,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
@@ -772,9 +773,10 @@ fun ChatScreen(
     }
 
     fun scrollToMessageById(targetId: String, animated: Boolean = true): Boolean {
-        val targetIdx = displayedMessagesState.value.indexOfFirst { it.id == targetId }
-        if (targetIdx < 0) return false
-        highlightedMessageId = targetId
+        val targetMsg = displayedMessagesState.value.firstOrNull { MessageIdMatcher.isEquivalent(it.id, targetId) }
+            ?: return false
+        val resolvedTargetId = targetMsg.id
+        highlightedMessageId = resolvedTargetId
         activeScrollJob?.cancel()
         activeScrollJob = scope.launch {
             isProgrammaticScrolling = true
@@ -783,7 +785,7 @@ fun ChatScreen(
                     withFrameNanos { }
                 }
                 val curMsgs = displayedMessagesState.value
-                val curIdx = curMsgs.indexOfFirst { it.id == targetId }
+                val curIdx = curMsgs.indexOfFirst { it.id == resolvedTargetId }
                 if (curIdx >= 0) {
                     val curBottomOffset = if (!isSearchActiveState.value &&
                         (store.windowStateFor(room.roomId).let { it.hasMoreNewer || it.isLoadingNewer || it.newerLoadError != null })
@@ -923,7 +925,7 @@ fun ChatScreen(
     LaunchedEffect(pendingScrollMessageId, displayedMessages, bottomOffset, isRemoteSearchMode) {
         val targetId = pendingScrollMessageId ?: return@LaunchedEffect
         if (isRemoteSearchMode) return@LaunchedEffect
-        if (displayedMessages.any { it.id == targetId }) {
+        if (displayedMessages.any { MessageIdMatcher.isEquivalent(it.id, targetId) }) {
             pendingScrollMessageId = null
             scrollToMessageById(targetId, animated = true)
         }
@@ -1387,16 +1389,23 @@ fun ChatScreen(
                 val remoteActive = isRemoteSearchModeState.value
                 val curDisplayed = displayedMessagesState.value
                 val curAll = allMessagesState.value
-                val targetIdx = if (remoteActive) -1 else curDisplayed.indexOfFirst { it.id == replyId }
-                if (targetIdx >= 0) {
+                val matchedDisplayed = if (remoteActive) null else curDisplayed.firstOrNull {
+                    MessageIdMatcher.isEquivalent(it.id, replyId)
+                }
+                val matchedAll = if (remoteActive) curAll.firstOrNull {
+                    MessageIdMatcher.isEquivalent(it.id, replyId)
+                } else {
+                    null
+                }
+                if (matchedDisplayed != null) {
                     recordJumpOrigin(originMessageId = msg.id)
-                    scrollToMessageById(replyId, animated = true)
-                } else if (remoteActive && curAll.any { it.id == replyId }) {
+                    scrollToMessageById(matchedDisplayed.id, animated = true)
+                } else if (matchedAll != null) {
                     val preOrigin = captureJumpOrigin()
                     jumpNavigator.pushOrigin(preOrigin)
                     jumpStateVersion++
                     exitSearchMode()
-                    pendingScrollMessageId = replyId
+                    pendingScrollMessageId = matchedAll.id
                 } else {
                     val preOrigin = captureJumpOrigin(originMessageId = if (remoteActive) null else msg.id)
                     scope.launch {

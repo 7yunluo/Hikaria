@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.data
 
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.protocol.MessageIdMatcher
 
 data class RoomMessageWindow(
     val hasMoreOlder: Boolean = true,
@@ -32,6 +33,7 @@ data class AroundWindowResult(
     val overlappedExisting: Boolean,
     val hasMoreOlder: Boolean,
     val hasMoreNewer: Boolean,
+    val resolvedTargetId: String? = null,
 )
 
 object MessageWindowReducer {
@@ -200,17 +202,19 @@ object MessageWindowReducer {
         isAuthoritativeRemote: Boolean,
     ): AroundWindowResult {
         val sortedAround = sortAndDedupe(aroundPage)
-        val targetIdxInAround = sortedAround.indexOfFirst { it.id == targetMessageId }
+        val targetIdxInAround = sortedAround.indexOfFirst { MessageIdMatcher.isEquivalent(it.id, targetMessageId) }
         if (targetIdxInAround < 0) {
-            val existsInCurrent = current.any { it.id == targetMessageId }
+            val matchedInCurrent = current.firstOrNull { MessageIdMatcher.isEquivalent(it.id, targetMessageId) }
             return AroundWindowResult(
                 messages = current,
-                targetFound = existsInCurrent,
-                overlappedExisting = existsInCurrent,
+                targetFound = matchedInCurrent != null,
+                overlappedExisting = matchedInCurrent != null,
                 hasMoreOlder = currentWindow.hasMoreOlder,
                 hasMoreNewer = currentWindow.hasMoreNewer,
+                resolvedTargetId = matchedInCurrent?.id,
             )
         }
+        val resolvedTargetId = sortedAround[targetIdxInAround].id
 
         val currentSettledIds = current.asSequence()
             .filterNot { it.id.startsWith("pending-") }
@@ -246,6 +250,7 @@ object MessageWindowReducer {
                 overlappedExisting = true,
                 hasMoreOlder = nextHasMoreOlder,
                 hasMoreNewer = nextHasMoreNewer,
+                resolvedTargetId = resolvedTargetId,
             )
         }
 
@@ -263,6 +268,7 @@ object MessageWindowReducer {
             overlappedExisting = false,
             hasMoreOlder = nextHasMoreOlder,
             hasMoreNewer = nextHasMoreNewer,
+            resolvedTargetId = resolvedTargetId,
         )
     }
 
