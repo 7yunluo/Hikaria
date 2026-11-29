@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.R
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.AppTab
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.data.DEFAULT_TWO_PANE_LEFT_RATIO
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.Message
@@ -306,8 +307,8 @@ fun MainScreen(store: AppStore) {
 
     var showGroupAssistant by remember { mutableStateOf(false) }
     val showSinglePaneGroupAssistant = !twoPane && showGroupAssistant
-    LaunchedEffect(store.selectedTab) {
-        if (store.selectedTab != AppTab.ROOMS) {
+    LaunchedEffect(store.selectedTab, store.effectiveNotificationMode) {
+        if (store.selectedTab != AppTab.ROOMS || store.effectiveNotificationMode != NotificationMode.QQ_NATIVE) {
             showGroupAssistant = false
         }
     }

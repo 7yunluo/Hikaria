@@ -66,6 +66,7 @@ import im.yunluo7.hikaria.data.MIN_CHAT_FONT_SIZE_SP
 import im.yunluo7.hikaria.data.MIN_UI_SCALE
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ConnectionState
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.protocol.Ed25519Auth
 import im.yunluo7.hikaria.service.BridgeForegroundService
 import im.yunluo7.hikaria.service.BridgeNotificationManager
@@ -734,6 +735,9 @@ fun NotificationSettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = store.prefsState
+    val effectiveMode = store.effectiveNotificationMode
+    var showModeDialog by remember { mutableStateOf(false) }
+    var showPriorityDialog by remember { mutableStateOf(false) }
     var hasNotificationPermission by remember { mutableStateOf(KeepAliveHelper.hasNotificationPermission(context)) }
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -818,21 +822,48 @@ fun NotificationSettingsScreen(
 
         item(key = "notif_rules") {
             SectionGroup(title = "提醒规则") {
-                BasicComponent(
-                    title = "同步 QQ 通知设置",
-                    summary = if (store.isSyncingNotificationSettings) {
-                        "正在从 QQ 拉取群消息设置…"
-                    } else {
-                        "从 QQ 拉取群消息提醒、免打扰、群助手与屏蔽设置（仅 oicq 协议）"
-                    },
-                    startAction = { SettingIcon(MiuixIcons.Refresh) },
-                    endActions = {
-                        ValueText(if (store.isSyncingNotificationSettings) "同步中" else "立即同步")
-                    },
-                    enabled = store.isBridgeConnected && !store.isSyncingNotificationSettings,
-                    onClick = store::syncNotificationSettings,
-                )
-                GroupDivider()
+                if (store.canSwitchNotificationMode) {
+                    BasicComponent(
+                        title = "通知模式",
+                        summary = if (effectiveMode == NotificationMode.QQ_NATIVE) {
+                            "按会话的 QQ 通知设置过滤提醒并支持群助手折叠"
+                        } else {
+                            "按 Icalingua 数值优先级与全局阈值过滤消息通知"
+                        },
+                        startAction = { SettingIcon(MiuixIcons.Tune) },
+                        endActions = { ValueText(effectiveMode.label) },
+                        onClick = { showModeDialog = true },
+                    )
+                    GroupDivider()
+                }
+                if (effectiveMode == NotificationMode.PRIORITY) {
+                    val threshold = prefs.notifyPriority.coerceIn(1, 5)
+                    BasicComponent(
+                        title = "通知优先级",
+                        summary = "大等于级别 $threshold 的会话会弹出消息通知",
+                        startAction = { SettingIcon(MiuixIcons.Info) },
+                        endActions = { ValueText("级别 $threshold") },
+                        onClick = { showPriorityDialog = true },
+                    )
+                    GroupDivider()
+                }
+                if (store.canSyncNotificationSettings) {
+                    BasicComponent(
+                        title = "同步 QQ 通知设置",
+                        summary = if (store.isSyncingNotificationSettings) {
+                            "正在从 QQ 拉取群消息设置…"
+                        } else {
+                            "从 QQ 拉取群消息提醒、免打扰、群助手与屏蔽设置"
+                        },
+                        startAction = { SettingIcon(MiuixIcons.Refresh) },
+                        endActions = {
+                            ValueText(if (store.isSyncingNotificationSettings) "同步中" else "立即同步")
+                        },
+                        enabled = store.isBridgeConnected && !store.isSyncingNotificationSettings,
+                        onClick = store::syncNotificationSettings,
+                    )
+                    GroupDivider()
+                }
                 GlassSwitchPreference(
                     title = "前台时提醒其他会话",
                     summary = "应用在前台打开时，仍为其他非当前聊天的会话弹出通知",
@@ -892,6 +923,68 @@ fun NotificationSettingsScreen(
                     },
                 )
             }
+        }
+    }
+
+    CenteredDialog(
+        show = showModeDialog,
+        title = "选择通知模式",
+        onDismissRequest = { showModeDialog = false },
+    ) {
+        NotificationMode.entries.forEachIndexed { idx, mode ->
+            if (idx > 0) GroupDivider()
+            val selected = effectiveMode == mode
+            BasicComponent(
+                title = mode.label,
+                summary = if (mode == NotificationMode.QQ_NATIVE) {
+                    "按允许提醒 / 免打扰 / 群助手 / 屏蔽管理会话"
+                } else {
+                    "按 1–5 通知优先级与全局阈值过滤提醒"
+                },
+                endActions = {
+                    if (selected) {
+                        Icon(
+                            imageVector = MiuixIcons.Ok,
+                            contentDescription = "已选中",
+                            tint = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                },
+                onClick = {
+                    store.setNotificationMode(mode)
+                    showModeDialog = false
+                },
+            )
+        }
+    }
+
+    CenteredDialog(
+        show = showPriorityDialog,
+        title = "全局通知优先级",
+        summary = "大等于所选优先级的会话会弹出通知",
+        onDismissRequest = { showPriorityDialog = false },
+    ) {
+        val current = prefs.notifyPriority.coerceIn(1, 5)
+        (1..5).forEach { level ->
+            if (level > 1) GroupDivider()
+            BasicComponent(
+                title = "级别 $level",
+                endActions = {
+                    if (current == level) {
+                        Icon(
+                            imageVector = MiuixIcons.Ok,
+                            contentDescription = "已选中",
+                            tint = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                },
+                onClick = {
+                    store.setNotifyPriority(level)
+                    showPriorityDialog = false
+                },
+            )
         }
     }
 }

@@ -34,6 +34,7 @@ import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.SystemRequest
@@ -108,6 +109,7 @@ object BridgeNotificationManager {
         effectivePriority: Int? = null,
         effectiveNotifyMode: RoomNotifyMode? = null,
         isAppForeground: Boolean = false,
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ): Boolean {
         if (!prefs.notificationsEnabled || message.isSelf || message.system || message.deleted || isForegroundViewingRoom) {
             return false
@@ -118,6 +120,13 @@ object BridgeNotificationManager {
         val isGroup = room?.isGroup ?: (message.roomId < 0L)
         val defaultPriority = if (isGroup) 2 else 4
         val priority = effectivePriority ?: room?.priority ?: defaultPriority
+        val mention = messageMention
+            ?: if (message.mention != MentionType.NONE) message.mention else (room?.mention ?: MentionType.NONE)
+        if (notificationMode == NotificationMode.PRIORITY) {
+            return priority >= prefs.notifyPriority.coerceIn(1, 5) ||
+                mention == MentionType.ME ||
+                (mention == MentionType.ALL && !prefs.disableAtAll)
+        }
         val notifyMode = (effectiveNotifyMode
             ?: room?.effectiveNotifyMode
             ?: RoomNotifyMode.fromCode(null, isGroup = isGroup, fallbackPriority = priority))
@@ -128,8 +137,6 @@ object BridgeNotificationManager {
         if (notifyMode == RoomNotifyMode.NOTIFY) {
             return true
         }
-        val mention = messageMention
-            ?: if (message.mention != MentionType.NONE) message.mention else (room?.mention ?: MentionType.NONE)
         return when (mention) {
             MentionType.ME -> true
             MentionType.ALL -> !prefs.disableAtAll
@@ -242,6 +249,7 @@ object BridgeNotificationManager {
         effectiveNotifyMode: RoomNotifyMode? = null,
         isAppForeground: Boolean = false,
         selfName: String = "我",
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ) {
         if (!shouldNotifyIncomingMessage(
                 room = room,
@@ -252,6 +260,7 @@ object BridgeNotificationManager {
                 effectivePriority = effectivePriority,
                 effectiveNotifyMode = effectiveNotifyMode,
                 isAppForeground = isAppForeground,
+                notificationMode = notificationMode,
             )
         ) {
             return
@@ -331,6 +340,7 @@ object BridgeNotificationManager {
         isForegroundViewingRoom: Boolean,
         isAppForeground: Boolean = false,
         selfName: String = "我",
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ) {
         val isGroup = event.roomId < 0L
         val sepIdx = if (isGroup) event.body.indexOf(": ") else -1
@@ -359,6 +369,7 @@ object BridgeNotificationManager {
             effectiveNotifyMode = event.notifyMode,
             isAppForeground = isAppForeground,
             selfName = selfName,
+            notificationMode = notificationMode,
         )
     }
 

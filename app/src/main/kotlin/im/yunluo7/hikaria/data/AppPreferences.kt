@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.BridgeConfig
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.PaletteSeeds
 import im.yunluo7.hikaria.ui.theme.ThemeMode
@@ -33,7 +34,8 @@ data class AppPreferencesState(
     val colorSource: ColorSource = ColorSource.SYSTEM,
     val seedColor: Int = PaletteSeeds.DEFAULT,
     val liquidGlassEnabled: Boolean = true,
-    val notifyPriority: Int = 2,
+    val notificationMode: NotificationMode? = null,
+    val notifyPriority: Int = 3,
     val disableAtAll: Boolean = false,
     val removeGroupEmotes: Boolean = false,
     val backgroundKeepAlive: Boolean = true,
@@ -74,7 +76,8 @@ class AppPreferences(context: Context) {
         colorSource = ColorSource.fromId(prefs.getString(KEY_COLOR_SOURCE, ColorSource.SYSTEM.id)),
         seedColor = prefs.getInt(KEY_SEED_COLOR, PaletteSeeds.DEFAULT),
         liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true),
-        notifyPriority = prefs.getInt(KEY_NOTIFY_PRIORITY, 2).coerceIn(1, 5),
+        notificationMode = NotificationMode.fromId(prefs.getString(KEY_NOTIFICATION_MODE, null)),
+        notifyPriority = prefs.getInt(KEY_NOTIFY_PRIORITY, 3).coerceIn(1, 5),
         disableAtAll = prefs.getBoolean(KEY_DISABLE_AT_ALL, false),
         removeGroupEmotes = prefs.getBoolean(KEY_REMOVE_GROUP_EMOTES, false),
         backgroundKeepAlive = prefs.getBoolean(KEY_BACKGROUND_KEEP_ALIVE, true),
@@ -119,7 +122,11 @@ class AppPreferences(context: Context) {
             .putString(KEY_COLOR_SOURCE, state.colorSource.id)
             .putInt(KEY_SEED_COLOR, state.seedColor)
             .putBoolean(KEY_LIQUID_GLASS, state.liquidGlassEnabled)
-            .putInt(KEY_NOTIFY_PRIORITY, state.notifyPriority)
+            .apply {
+                if (state.notificationMode != null) putString(KEY_NOTIFICATION_MODE, state.notificationMode.id)
+                else remove(KEY_NOTIFICATION_MODE)
+            }
+            .putInt(KEY_NOTIFY_PRIORITY, state.notifyPriority.coerceIn(1, 5))
             .putBoolean(KEY_DISABLE_AT_ALL, state.disableAtAll)
             .putBoolean(KEY_REMOVE_GROUP_EMOTES, state.removeGroupEmotes)
             .putBoolean(KEY_BACKGROUND_KEEP_ALIVE, state.backgroundKeepAlive)
@@ -213,6 +220,7 @@ class AppPreferences(context: Context) {
         const val KEY_COLOR_SOURCE = "color_source"
         const val KEY_SEED_COLOR = "seed_color"
         const val KEY_LIQUID_GLASS = "liquid_glass"
+        const val KEY_NOTIFICATION_MODE = "notification_mode"
         const val KEY_NOTIFY_PRIORITY = "notify_priority"
         const val KEY_DISABLE_AT_ALL = "disable_at_all"
         const val KEY_REMOVE_GROUP_EMOTES = "remove_group_emotes"

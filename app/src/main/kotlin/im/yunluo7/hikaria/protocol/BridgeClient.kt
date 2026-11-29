@@ -81,6 +81,7 @@ interface BridgeCallbacks {
     fun onSystemRequestReceived(request: SystemRequest) = Unit
     fun onNotifyEvent(event: BridgeNotifyEvent) = Unit
     fun onNotifyMessage(title: String, message: String) = Unit
+    fun onNotificationCapabilitiesChanged(supportsNotifyMode: Boolean, supportsNotificationSync: Boolean) = Unit
     fun onReconnecting(attempt: Int) = Unit
     fun onAuthFailed(reason: String)
     fun onConnectionError(reason: String)
@@ -150,6 +151,12 @@ class BridgeClient(
     @Volatile
     private var historyCursor: Boolean = false
 
+    @Volatile
+    private var supportsNotifyMode: Boolean = false
+
+    @Volatile
+    private var supportsNotificationSync: Boolean = false
+
     val currentBaseUrl: String get() = baseUrl
     val currentSelfUin: Long get() = selfUin
     val isConnected: Boolean get() = socket?.connected() == true
@@ -214,6 +221,8 @@ class BridgeClient(
         socket = null
         reconnectAttemptListener = null
         selfUin = 0L
+        supportsNotifyMode = false
+        supportsNotificationSync = false
         if (current != null && listener != null) {
             current.io()?.off(Manager.EVENT_RECONNECT_ATTEMPT, listener)
         }
@@ -270,6 +279,9 @@ class BridgeClient(
             val cap = args.firstOrNull() as? JSONObject
             searchCursor = cap?.optBoolean("searchCursor", false) == true
             historyCursor = cap?.optBoolean("historyCursor", false) == true
+            supportsNotifyMode = cap?.optBoolean("notifyMode", false) == true
+            supportsNotificationSync = cap?.optBoolean("syncNotificationSettings", false) == true
+            callbacks.onNotificationCapabilitiesChanged(supportsNotifyMode, supportsNotificationSync)
         }
 
         s.on("authFailed") {

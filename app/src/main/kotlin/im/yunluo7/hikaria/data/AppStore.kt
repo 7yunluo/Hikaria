@@ -42,6 +42,7 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.MessageReaction
 import im.yunluo7.hikaria.model.MessageSearchCursor
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.QqOnlineStatus
 import im.yunluo7.hikaria.model.ReplyPreview
@@ -299,6 +300,35 @@ class AppStore(
 
     var isSyncingNotificationSettings by mutableStateOf(false)
         private set
+
+    var bridgeNotificationCapabilitiesKnown by mutableStateOf(false)
+        private set
+
+    var supportsBridgeNotifyMode by mutableStateOf(false)
+        private set
+
+    var supportsBridgeNotificationSync by mutableStateOf(false)
+        private set
+
+    val canSwitchNotificationMode: Boolean
+        get() = !bridgeNotificationCapabilitiesKnown || supportsBridgeNotifyMode
+
+    val canSyncNotificationSettings: Boolean
+        get() = effectiveNotificationMode == NotificationMode.QQ_NATIVE &&
+            (!bridgeNotificationCapabilitiesKnown || supportsBridgeNotificationSync)
+
+    val effectiveNotificationMode: NotificationMode
+        get() {
+            if (bridgeNotificationCapabilitiesKnown && !supportsBridgeNotifyMode) {
+                return NotificationMode.PRIORITY
+            }
+            prefsState.notificationMode?.let { return it }
+            return if (bridgeNotificationCapabilitiesKnown) {
+                if (supportsBridgeNotificationSync) NotificationMode.QQ_NATIVE else NotificationMode.PRIORITY
+            } else {
+                NotificationMode.QQ_NATIVE
+            }
+        }
 
     var isRefreshingRooms by mutableStateOf(false)
         private set
@@ -745,6 +775,7 @@ class AppStore(
                                 effectiveNotifyMode = effectiveNotifyMode,
                                 isAppForeground = appForegroundState,
                                 selfName = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                                notificationMode = effectiveNotificationMode,
                             )
                         }
                     }
@@ -915,6 +946,15 @@ class AppStore(
                     }
                 }
 
+                override fun onNotificationCapabilitiesChanged(
+                    supportsNotifyMode: Boolean,
+                    supportsNotificationSync: Boolean,
+                ) = onMain {
+                    bridgeNotificationCapabilitiesKnown = true
+                    supportsBridgeNotifyMode = supportsNotifyMode
+                    supportsBridgeNotificationSync = supportsNotificationSync
+                }
+
                 override fun onReconnecting(attempt: Int) = onMain {
                     if (sessionState !is BridgeSessionState.Connected && sessionState !is BridgeSessionState.AuthFailed) {
                         sessionState = BridgeSessionState.Connecting
@@ -942,6 +982,9 @@ class AppStore(
                     selfProfile = null
                     qqOfflineReason = null
                     isReLoggingInQq = false
+                    bridgeNotificationCapabilitiesKnown = false
+                    supportsBridgeNotifyMode = false
+                    supportsBridgeNotificationSync = false
                     if (sessionState !is BridgeSessionState.AuthFailed) {
                         sessionState = BridgeSessionState.Disconnected
                     }
@@ -1755,10 +1798,13 @@ class AppStore(
     fun filteredRooms(): List<Room> {
         val q = roomQuery.trim().lowercase()
         val group = chatGroups.firstOrNull { it.name == selectedFilter }
-        val hideAssistantInFlatList = q.isEmpty() && (selectedFilter == "全部" || selectedFilter == "未读")
+        val mode = effectiveNotificationMode
+        val hideAssistantInFlatList = mode == NotificationMode.QQ_NATIVE &&
+            q.isEmpty() &&
+            (selectedFilter == "全部" || selectedFilter == "未读")
         return rooms
             .filter { room ->
-                if (hideAssistantInFlatList && room.isInGroupAssistant && !room.isPinned) {
+                if (hideAssistantInFlatList && room.isInGroupAssistantIn(mode) && !room.isPinned) {
                     return@filter false
                 }
                 val matchesFilter = when {
@@ -1777,17 +1823,28 @@ class AppStore(
             .sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
     }
 
-    fun groupAssistantRooms(): List<Room> = rooms
-        .filter { it.isInGroupAssistant }
-        .sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
+    fun groupAssistantRooms(): List<Room> {
+        val mode = effectiveNotificationMode
+        if (mode != NotificationMode.QQ_NATIVE) return emptyList()
+        return rooms
+            .filter { it.isInGroupAssistantIn(mode) }
+            .sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
+    }
 
     fun messagesFor(roomId: Long): List<Message> = messagesByRoom[roomId].orEmpty()
 
-    fun totalUnreadCount(): Int = rooms.filterNot { it.isBlockedGroup }.sumOf { it.unreadCount }
+    fun totalUnreadCount(): Int {
+        val mode = effectiveNotificationMode
+        return rooms.filterNot { it.isBlockedIn(mode) }.sumOf { it.unreadCount }
+    }
 
     /** 底部“聊天”标签未读气泡计数：对齐 Telegram，仅统计启用通知（亮色气泡）的未读会话数。 */
-    fun notifyUnreadSessionCount(): Int = rooms.count { room ->
-        room.unreadCount > 0 && !room.isMuted && !room.isBlockedGroup
+    fun notifyUnreadSessionCount(): Int {
+        val mode = effectiveNotificationMode
+        val threshold = prefsState.notifyPriority.coerceIn(1, 5)
+        return rooms.count { room ->
+            room.unreadCount > 0 && !room.isMutedIn(mode, threshold) && !room.isBlockedIn(mode)
+        }
     }
 
     fun loadInitialMessages(roomId: Long) {
@@ -5209,6 +5266,7 @@ class AppStore(
     fun setColorSource(source: ColorSource) = updatePrefs { it.copy(colorSource = source) }
     fun setSeedColor(seed: Int) = updatePrefs { it.copy(seedColor = seed, colorSource = ColorSource.CUSTOM) }
     fun setLiquidGlassEnabled(enabled: Boolean) = updatePrefs { it.copy(liquidGlassEnabled = enabled) }
+    fun setNotificationMode(mode: NotificationMode) = updatePrefs { it.copy(notificationMode = mode) }
     fun setNotifyPriority(priority: Int) = updatePrefs { it.copy(notifyPriority = priority.coerceIn(1, 5)) }
     fun setDisableAtAll(disabled: Boolean) = updatePrefs { it.copy(disableAtAll = disabled) }
     fun setRemoveGroupEmotes(enabled: Boolean) = updatePrefs { it.copy(removeGroupEmotes = enabled) }
@@ -5957,6 +6015,7 @@ class AppStore(
                             isForegroundViewingRoom = viewingSameRoom,
                             isAppForeground = appForegroundState,
                             selfName = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                            notificationMode = effectiveNotificationMode,
                         )
                     }
                 }
