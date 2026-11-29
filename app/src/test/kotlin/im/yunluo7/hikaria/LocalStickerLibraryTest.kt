@@ -3,12 +3,13 @@
 
 package im.yunluo7.hikaria
 
+import im.yunluo7.hikaria.data.DEFAULT_LOCAL_STICKER_PACK_ID
+import im.yunluo7.hikaria.data.DEFAULT_LOCAL_STICKER_PACK_NAME
+import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_PACK_PREFIX
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_RECENT
-import im.yunluo7.hikaria.data.LocalStickerEntry
-import im.yunluo7.hikaria.data.LocalStickerIndex
-import im.yunluo7.hikaria.data.LocalStickerIndexCodec
 import im.yunluo7.hikaria.data.LocalStickerLibrary
-import im.yunluo7.hikaria.data.LocalStickerPack
+import im.yunluo7.hikaria.data.LocalStickerState
+import im.yunluo7.hikaria.data.LocalStickerStateCodec
 import im.yunluo7.hikaria.data.RecentStickerEntry
 import im.yunluo7.hikaria.data.deleteLastComposerToken
 import im.yunluo7.hikaria.data.extensionForStickerMime
@@ -21,37 +22,35 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
 
 class LocalStickerLibraryTest {
 
+    private fun newTestLibrary(tempDir: File): Pair<File, LocalStickerLibrary> {
+        val stickersDir = File(tempDir, "stickers")
+        val stateFile = File(tempDir, "local_sticker_state.json")
+        return stickersDir to LocalStickerLibrary(stickersDir, stateFile)
+    }
+
     @Test
-    fun indexCodecRoundTripsAndHandlesMalformedJson() {
-        val sample = LocalStickerIndex(
+    fun stateCodecRoundTripsIncludingRootPackRecentsAndHandlesMalformedJson() {
+        val sample = LocalStickerState(
             recentFaceIds = listOf(14, 109, 66),
-            packs = listOf(
-                LocalStickerPack(
-                    id = "pack1",
-                    name = "猫猫表情",
-                    createdAt = 1000L,
-                    updatedAt = 2000L,
-                    stickers = listOf(
-                        LocalStickerEntry(
-                            id = "s1",
-                            fileName = "s1.webp",
-                            mimeType = "image/webp",
-                            addedAt = 1500L,
-                        ),
-                    ),
-                ),
+            recentStickers = listOf(
+                RecentStickerEntry.Remote(url = "https://example.com/a.gif", thumbnailUrl = "https://example.com/a_t.png", usedAt = 200L),
+                RecentStickerEntry.Local(packId = DEFAULT_LOCAL_STICKER_PACK_ID, stickerId = "root.webp", fileName = "root.webp", mimeType = "image/webp", usedAt = 150L),
+                RecentStickerEntry.Local(packId = "猫猫表情", stickerId = "s1.webp", fileName = "s1.webp", mimeType = "image/webp", usedAt = 100L),
             ),
+            lastPanelTabKey = EMOJI_PANEL_TAB_RECENT,
+            packOrder = listOf(DEFAULT_LOCAL_STICKER_PACK_ID, "猫猫表情"),
         )
-        val encoded = LocalStickerIndexCodec.encode(sample)
-        val decoded = LocalStickerIndexCodec.decode(encoded)
+        val encoded = LocalStickerStateCodec.encode(sample)
+        val decoded = LocalStickerStateCodec.decode(encoded)
         assertEquals(sample, decoded)
 
-        assertEquals(LocalStickerIndex(), LocalStickerIndexCodec.decode(""))
-        assertEquals(LocalStickerIndex(), LocalStickerIndexCodec.decode("{bad json"))
+        assertEquals(LocalStickerState(), LocalStickerStateCodec.decode(""))
+        assertEquals(LocalStickerState(), LocalStickerStateCodec.decode("{bad json"))
     }
 
     @Test
@@ -97,16 +96,21 @@ class LocalStickerLibraryTest {
 
         assertEquals("本地表情", normalizePackName("   "))
         assertEquals("FunBox 表情包", normalizePackName("  FunBox   表情包 "))
+        assertEquals("a_b_c", normalizePackName("a/b:c"))
         assertEquals(24, normalizePackName("a".repeat(40)).length)
     }
 
     @Test
-    fun localStickerLibraryCrudPersistsAcrossReload() {
+    fun localStickerLibraryCrudPersistsAsIcalinguaDirectoriesWithoutIndexJson() {
         val tempDir = Files.createTempDirectory("local_sticker_test_").toFile()
         try {
-            val lib = LocalStickerLibrary(tempDir)
+            val (stickersDir, lib) = newTestLibrary(tempDir)
             val (_, pack1) = lib.createPack("第一组")
             val (_, pack2) = lib.createPack("第二组")
+            assertEquals("第一组", pack1.id)
+            assertEquals("第二组", pack2.id)
+            assertTrue(File(stickersDir, "第一组").isDirectory)
+            assertTrue(File(stickersDir, "第二组").isDirectory)
 
             val pngHeader = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
             val (_, entry) = lib.saveBytesToPack(
@@ -117,22 +121,170 @@ class LocalStickerLibraryTest {
             )
             assertTrue(lib.stickerFile(pack1.id, entry.fileName).exists())
 
-            lib.renamePack(pack1.id, "日常表情")
-            lib.movePack(pack2.id, -1)
-            lib.recordRecentFace(66)
+            lib.renamePack("第一组", "日常表情")
+            assertFalse(File(stickersDir, "第一组").exists())
+            assertTrue(File(stickersDir, "日常表情").isDirectory)
 
-            val reloaded = LocalStickerLibrary(tempDir).loadIndex()
+            lib.movePack("第二组", -1)
+            lib.recordRecentFace(66)
+            lib.recordRecentLocalSticker("日常表情", entry)
+
+            // stickers 目录内绝不能有 index.json 或状态文件，避免 Syncthing 冲突
+            assertFalse(File(stickersDir, "index.json").exists())
+            assertFalse(File(stickersDir, "local_sticker_state.json").exists())
+            assertFalse(File(stickersDir, "packs").exists())
+
+            val reloaded = LocalStickerLibrary(stickersDir, File(tempDir, "local_sticker_state.json")).loadIndex()
             assertEquals(listOf(66), reloaded.recentFaceIds)
-            assertEquals(listOf(pack2.id, pack1.id), reloaded.packs.map { it.id })
+            assertEquals(listOf("第二组", "日常表情"), reloaded.packs.map { it.id })
             assertEquals("日常表情", reloaded.packs[1].name)
             assertEquals(1, reloaded.packs[1].stickers.size)
 
-            lib.deleteSticker(pack1.id, entry.id)
-            assertFalse(lib.stickerFile(pack1.id, entry.fileName).exists())
-            assertEquals(0, lib.loadIndex().packs.first { it.id == pack1.id }.stickers.size)
+            lib.deleteSticker("日常表情", entry.id)
+            assertFalse(lib.stickerFile("日常表情", entry.fileName).exists())
+            assertEquals(0, lib.loadIndex().packs.first { it.id == "日常表情" }.stickers.size)
 
-            lib.deletePack(pack2.id)
-            assertEquals(listOf(pack1.id), lib.loadIndex().packs.map { it.id })
+            lib.deletePack("第二组")
+            assertFalse(File(stickersDir, "第二组").exists())
+            assertEquals(listOf("日常表情"), lib.loadIndex().packs.map { it.id })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun readsIcalinguaDirectoryLayoutDirectlyAndProtectsDefaultRootPack() {
+        val tempDir = Files.createTempDirectory("icalingua_layout_test_").toFile()
+        try {
+            val (stickersDir, lib) = newTestLibrary(tempDir)
+            stickersDir.mkdirs()
+
+            val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            val gif = "GIF89a123".toByteArray()
+            val webp = "RIFF1234WEBP".toByteArray()
+
+            File(stickersDir, "root_newer.png").apply {
+                writeBytes(png)
+                setLastModified(20_000L)
+            }
+            File(stickersDir, "legacy_no_ext").apply {
+                writeBytes(gif)
+                setLastModified(10_000L)
+            }
+            File(stickersDir, ".DS_Store").writeBytes(png)
+            File(stickersDir, ".nomedia").writeText("")
+            File(stickersDir, ".stignore").writeText("*.tmp")
+            File(stickersDir, ".syncthing.abc.tmp").writeBytes(png)
+            File(stickersDir, "~syncthing~root_newer.png.tmp").writeBytes(png)
+            File(stickersDir, "notes.txt").writeText("ignored")
+            File(stickersDir, ".stfolder").mkdirs()
+
+            val catDir = File(stickersDir, "猫猫").apply { mkdirs() }
+            File(catDir, "cat.webp").writeBytes(webp)
+            File(catDir, ".DS_Store").writeBytes(png)
+            val emptyDir = File(stickersDir, "空分组").apply { mkdirs() }
+            assertTrue(emptyDir.isDirectory)
+
+            val loaded = lib.loadIndex()
+            assertEquals(listOf("", "猫猫", "空分组"), loaded.packs.map { it.id })
+            assertEquals(DEFAULT_LOCAL_STICKER_PACK_NAME, loaded.packs[0].name)
+            assertEquals(listOf("root_newer.png", "legacy_no_ext"), loaded.packs[0].stickers.map { it.fileName })
+            assertEquals("image/gif", loaded.packs[0].stickers[1].mimeType)
+            assertEquals(listOf("cat.webp"), loaded.packs[1].stickers.map { it.fileName })
+
+            val (afterSave, savedRoot) = lib.saveBytesToPack(png, "added.png", "image/png", targetPackId = null, prepend = true)
+            assertTrue(File(stickersDir, savedRoot.fileName).exists())
+            assertEquals(savedRoot.fileName, afterSave.packs[0].stickers.first().fileName)
+            lib.recordRecentLocalSticker(DEFAULT_LOCAL_STICKER_PACK_ID, savedRoot)
+            val afterRecent = LocalStickerLibrary(stickersDir, File(tempDir, "local_sticker_state.json")).loadIndex()
+            assertEquals(1, afterRecent.recentStickers.size)
+
+            var renameFailed = false
+            runCatching { lib.renamePack(DEFAULT_LOCAL_STICKER_PACK_ID, "新名字") }
+                .onFailure { renameFailed = true }
+            assertTrue(renameFailed)
+
+            val afterDeleteDefault = lib.deletePack(DEFAULT_LOCAL_STICKER_PACK_ID)
+            assertEquals(listOf("猫猫", "空分组"), afterDeleteDefault.packs.map { it.id })
+            assertTrue(File(stickersDir, "猫猫/cat.webp").exists())
+            assertTrue(File(stickersDir, ".stfolder").isDirectory)
+            assertTrue(File(stickersDir, ".stignore").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun worksThroughSymlinkedStickersDir() {
+        val tempDir = Files.createTempDirectory("symlink_sticker_test_").toFile()
+        try {
+            val externalIcalinguaDir = File(tempDir, "icalingua_stickers").apply { mkdirs() }
+            val animeDir = File(externalIcalinguaDir, "番剧").apply { mkdirs() }
+            val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            File(animeDir, "01.png").writeBytes(png)
+
+            val symlinkPath = File(tempDir, "hikaria_local_stickers").toPath()
+            Files.createSymbolicLink(symlinkPath, externalIcalinguaDir.toPath())
+
+            val lib = LocalStickerLibrary(symlinkPath.toFile(), File(tempDir, "local_sticker_state.json"))
+            val idx = lib.loadIndex()
+            assertEquals(listOf("番剧"), idx.packs.map { it.id })
+            assertEquals(listOf("01.png"), idx.packs[0].stickers.map { it.fileName })
+
+            val (_, saved) = lib.saveBytesToPack(png, "02.png", "image/png", targetPackId = "番剧", prepend = true)
+            assertTrue(File(animeDir, saved.fileName).exists())
+            assertFalse(File(externalIcalinguaDir, "index.json").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun migratesLegacyIndexJsonAndPacksIntoIcalinguaDirectories() {
+        val tempDir = Files.createTempDirectory("legacy_migrate_test_").toFile()
+        try {
+            val (stickersDir, lib) = newTestLibrary(tempDir)
+            val legacyPacks = File(stickersDir, "packs").apply { mkdirs() }
+            val packDir = File(legacyPacks, "uuidpack01").apply { mkdirs() }
+            val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            File(packDir, "a1.png").writeBytes(png)
+            File(packDir, "a2.png").writeBytes(png)
+
+            val legacyJson = """
+                {
+                  "recentFaceIds": [14, 66],
+                  "recentStickers": [
+                    {"type": "local", "packId": "uuidpack01", "stickerId": "s1", "fileName": "a1.png", "mimeType": "image/png", "usedAt": 500}
+                  ],
+                  "packs": [
+                    {
+                      "id": "uuidpack01",
+                      "name": "老版本合集",
+                      "createdAt": 1000,
+                      "updatedAt": 2000,
+                      "stickers": [
+                        {"id": "s1", "fileName": "a1.png", "mimeType": "image/png", "addedAt": 1100},
+                        {"id": "s2", "fileName": "a2.png", "mimeType": "image/png", "addedAt": 1200}
+                      ]
+                    }
+                  ],
+                  "lastPanelTabKey": "pack:uuidpack01"
+                }
+            """.trimIndent()
+            File(stickersDir, "index.json").writeText(legacyJson)
+
+            val migrated = lib.loadIndex()
+            assertFalse(File(stickersDir, "index.json").exists())
+            assertFalse(File(stickersDir, "packs").exists())
+            assertTrue(File(stickersDir, "老版本合集/a1.png").exists())
+            assertTrue(File(stickersDir, "老版本合集/a2.png").exists())
+            assertEquals(listOf("老版本合集"), migrated.packs.map { it.id })
+            assertEquals(listOf("a1.png", "a2.png"), migrated.packs[0].stickers.map { it.fileName })
+            assertEquals(listOf(14, 66), migrated.recentFaceIds)
+            assertEquals("${EMOJI_PANEL_TAB_PACK_PREFIX}老版本合集", migrated.lastPanelTabKey)
+            val localRecent = migrated.recentStickers.single() as RecentStickerEntry.Local
+            assertEquals("老版本合集", localRecent.packId)
+            assertEquals("a1.png", localRecent.stickerId)
         } finally {
             tempDir.deleteRecursively()
         }
@@ -142,7 +294,7 @@ class LocalStickerLibraryTest {
     fun saveBytesToPackSupportsPrependToHeadAndNewPackCreation() {
         val tempDir = Files.createTempDirectory("local_sticker_prepend_test_").toFile()
         try {
-            val lib = LocalStickerLibrary(tempDir)
+            val (_, lib) = newTestLibrary(tempDir)
             val (_, pack) = lib.createPack("合集A")
             val pngHeader = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
 
@@ -171,15 +323,15 @@ class LocalStickerLibraryTest {
 
     @Test
     fun recentStickersCodecAndLibraryCrudAndPruningWork() {
-        val sample = LocalStickerIndex(
+        val sample = LocalStickerState(
             recentFaceIds = listOf(14),
             recentStickers = listOf(
                 RecentStickerEntry.Remote(url = "https://example.com/a.gif", thumbnailUrl = "https://example.com/a_t.png", usedAt = 200L),
-                RecentStickerEntry.Local(packId = "p1", stickerId = "s1", fileName = "s1.webp", mimeType = "image/webp", usedAt = 100L),
+                RecentStickerEntry.Local(packId = "p1", stickerId = "s1.webp", fileName = "s1.webp", mimeType = "image/webp", usedAt = 100L),
             ),
             lastPanelTabKey = EMOJI_PANEL_TAB_RECENT,
         )
-        assertEquals(sample, LocalStickerIndexCodec.decode(LocalStickerIndexCodec.encode(sample)))
+        assertEquals(sample, LocalStickerStateCodec.decode(LocalStickerStateCodec.encode(sample)))
 
         var recents = emptyList<RecentStickerEntry>()
         for (i in 1..5) {
@@ -197,7 +349,7 @@ class LocalStickerLibraryTest {
 
         val tempDir = Files.createTempDirectory("local_recent_sticker_test_").toFile()
         try {
-            val lib = LocalStickerLibrary(tempDir)
+            val (_, lib) = newTestLibrary(tempDir)
             val (_, pack1) = lib.createPack("合集1")
             val (_, pack2) = lib.createPack("合集2")
             val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)

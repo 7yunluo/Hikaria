@@ -9,9 +9,9 @@ import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_QQ_FACE
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_RECENT
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_ROAMING
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_SEARCH
-import im.yunluo7.hikaria.data.LocalStickerIndex
-import im.yunluo7.hikaria.data.LocalStickerIndexCodec
 import im.yunluo7.hikaria.data.LocalStickerPack
+import im.yunluo7.hikaria.data.LocalStickerState
+import im.yunluo7.hikaria.data.LocalStickerStateCodec
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.QqSuperEmojiLottiePaths
@@ -79,18 +79,19 @@ class EmojiPanelAndSuperEmojiTest {
     }
 
     @Test
-    fun localStickerIndexCodecPreservesAndDefaultsLastPanelTabKey() {
-        val index = LocalStickerIndex(
+    fun localStickerStateCodecPreservesAndDefaultsLastPanelTabKey() {
+        val state = LocalStickerState(
             recentFaceIds = listOf(14, 317),
-            packs = listOf(pack("abc")),
             lastPanelTabKey = "${EMOJI_PANEL_TAB_PACK_PREFIX}abc",
+            packOrder = listOf("abc"),
         )
-        val encoded = LocalStickerIndexCodec.encode(index)
-        val decoded = LocalStickerIndexCodec.decode(encoded)
+        val encoded = LocalStickerStateCodec.encode(state)
+        val decoded = LocalStickerStateCodec.decode(encoded)
         assertEquals("${EMOJI_PANEL_TAB_PACK_PREFIX}abc", decoded.lastPanelTabKey)
         assertEquals(listOf(14, 317), decoded.recentFaceIds)
+        assertEquals(listOf("abc"), decoded.packOrder)
 
-        val legacyDecoded = LocalStickerIndexCodec.decode("""{"recentFaceIds":[14],"packs":[]}""")
+        val legacyDecoded = LocalStickerStateCodec.decode("""{"recentFaceIds":[14]}""")
         assertEquals(EMOJI_PANEL_TAB_QQ_FACE, legacyDecoded.lastPanelTabKey)
     }
 

@@ -762,6 +762,7 @@ internal fun TelegramEmojiStickerPanel(
                 value = renamePackInput,
                 onValueChange = { renamePackInput = it },
                 label = "表情包名称",
+                enabled = activeManagePack.id.isNotEmpty(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -831,7 +832,7 @@ internal fun TelegramEmojiStickerPanel(
                     TextButton(
                         text = "保存名称",
                         colors = ButtonDefaults.textButtonColorsPrimary(),
-                        enabled = renamePackInput.isNotBlank(),
+                        enabled = activeManagePack.id.isNotEmpty() && renamePackInput.isNotBlank(),
                         onClick = {
                             onRenameLocalPack(activeManagePack.id, renamePackInput)
                             managingPackId = null
