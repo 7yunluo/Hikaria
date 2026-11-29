@@ -4,9 +4,16 @@
 package im.yunluo7.hikaria.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -31,6 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,14 +49,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.SpanStyle
@@ -80,6 +91,7 @@ import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
@@ -93,6 +105,7 @@ import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.Messages
 import top.yukonga.miuix.kmp.icon.extended.Ok
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -198,6 +211,68 @@ fun RoomsScreen(
         selectedSearchRange != SearchTimeRange.ALL ||
         searchSenderQq.isNotBlank()
 
+    val connectedSession = store.sessionState as? BridgeSessionState.Connected
+    val showQqOfflineBanner = connectedSession != null && !connectedSession.account.online
+    // !isSearchMode && entries.isNotEmpty() 时：search(0), [qq_offline_banner], filters, rooms_top_spacer
+    val entryStartLazyIndex = 3 + if (showQqOfflineBanner) 1 else 0
+
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val visibleEntryRange by remember(listState, entryStartLazyIndex, entries.size, isSearchMode) {
+        derivedStateOf {
+            if (isSearchMode || entries.isEmpty()) {
+                IntRange.EMPTY
+            } else {
+                val info = listState.layoutInfo
+                val contentBottom = (info.viewportEndOffset - info.afterContentPadding).coerceAtLeast(0)
+                val endLazyIndex = entryStartLazyIndex + entries.size
+                val entryItems = info.visibleItemsInfo.filter { it.index in entryStartLazyIndex until endLazyIndex }
+                if (entryItems.isEmpty()) {
+                    IntRange.EMPTY
+                } else {
+                    val mostlyVisible = entryItems.filter { item ->
+                        val top = maxOf(item.offset, 0)
+                        val bottom = minOf(item.offset + item.size, contentBottom)
+                        item.size > 0 && (bottom - top) * 3 >= item.size
+                    }
+                    val active = mostlyVisible.ifEmpty { entryItems }
+                    val first = (active.first().index - entryStartLazyIndex).coerceIn(0, entries.lastIndex)
+                    val last = (active.last().index - entryStartLazyIndex).coerceIn(first, entries.lastIndex)
+                    first..last
+                }
+            }
+        }
+    }
+    val notificationTracker = remember(store.selectedFilter) { RoomListNotificationTracker() }
+    var trackerRevision by remember(store.selectedFilter) { mutableIntStateOf(0) }
+    LaunchedEffect(entries, store.prefsState, visibleEntryRange, isSearchMode, notificationTracker) {
+        if (notificationTracker.observe(entries, store.prefsState, visibleEntryRange, isSearchMode)) {
+            trackerRevision += 1
+        }
+    }
+    val notificationBanner = remember(
+        entries,
+        store.prefsState,
+        visibleEntryRange,
+        isSearchMode,
+        trackerRevision,
+        notificationTracker,
+    ) {
+        notificationTracker.resolve(entries, store.prefsState, visibleEntryRange, isSearchMode)
+    }
+    var lastRenderedBanner by remember { mutableStateOf<RoomListNotificationBanner?>(null) }
+    LaunchedEffect(notificationBanner) {
+        if (notificationBanner != null) lastRenderedBanner = notificationBanner
+    }
+    var highlightedEntryKey by remember { mutableStateOf<String?>(null) }
+    var highlightSeq by remember { mutableIntStateOf(0) }
+    LaunchedEffect(highlightSeq) {
+        if (highlightSeq > 0) {
+            delay(1400L)
+            highlightedEntryKey = null
+        }
+    }
+
     LaunchedEffect(store.roomQuery, selectedSearchRange, searchSenderQq, searchTriggerSeq) {
         val kw = store.roomQuery.trim()
         val senderId = searchSenderQq.trim().toLongOrNull()?.takeIf { it > 0L }
@@ -222,15 +297,17 @@ fun RoomsScreen(
         )
     }
 
+    Box(modifier = modifier.fillMaxSize()) {
     PullToRefresh(
         isRefreshing = store.isRefreshingRooms,
         onRefresh = { store.syncRoomsAndHistory() },
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = topPadding),
         color = MiuixTheme.colorScheme.onBackgroundVariant,
         refreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成"),
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .nestedScroll(collapse.connection),
@@ -253,8 +330,7 @@ fun RoomsScreen(
             )
         }
 
-        val connectedSession = store.sessionState as? BridgeSessionState.Connected
-        if (connectedSession != null && !connectedSession.account.online) {
+        if (showQqOfflineBanner) {
             item(key = "qq_offline_banner") {
                 GlassCard(
                     modifier = Modifier
@@ -414,6 +490,7 @@ fun RoomsScreen(
                                 room = room,
                                 draftText = draftText,
                                 selected = room.roomId == selectedRoomId,
+                                highlighted = highlightedEntryKey == entry.key,
                                 onClick = { onOpenRoom(room.roomId) },
                                 onLongClick = { actionRoomId = room.roomId },
                             )
@@ -421,6 +498,7 @@ fun RoomsScreen(
                         is RoomListEntry.GroupAssistant -> {
                             GroupAssistantEntryRow(
                                 entry = entry,
+                                highlighted = highlightedEntryKey == entry.key,
                                 onClick = onOpenGroupAssistant,
                             )
                         }
@@ -543,6 +621,49 @@ fun RoomsScreen(
             }
         }
         }
+    }
+
+    AnimatedVisibility(
+        visible = notificationBanner != null,
+        enter = fadeIn() + slideInVertically { -it / 2 },
+        exit = fadeOut() + slideOutVertically { -it / 2 },
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = topPadding + 8.dp, start = 16.dp, end = 16.dp),
+    ) {
+        val shownBanner = notificationBanner ?: lastRenderedBanner
+        if (shownBanner != null) {
+            RoomNotificationJumpPill(
+                banner = shownBanner,
+                onJump = {
+                    if (entries.isNotEmpty()) {
+                        val targetEntryIdx = entries.indexOfFirst { it.key == shownBanner.targetEntryKey }
+                            .takeIf { it >= 0 } ?: shownBanner.targetIndex.coerceIn(0, entries.lastIndex)
+                        highlightedEntryKey = shownBanner.targetEntryKey
+                        highlightSeq += 1
+                        val lazyIdx = entryStartLazyIndex + targetEntryIdx
+                        // 若上方仍有其他未读使胶囊继续保留，额外多向上滚一行避免悬浮胶囊遮挡刚定位到的目标行
+                        val scrollIdx = if (
+                            shownBanner.direction == RoomBannerDirection.UP &&
+                            shownBanner.offscreenRoomCount > 1 &&
+                            targetEntryIdx > 0
+                        ) {
+                            (lazyIdx - 1).coerceAtLeast(entryStartLazyIndex)
+                        } else {
+                            lazyIdx
+                        }
+                        coroutineScope.launch {
+                            listState.animateScrollToItem(scrollIdx)
+                        }
+                    }
+                },
+                onDismiss = {
+                    notificationTracker.dismiss(shownBanner)
+                    trackerRevision += 1
+                },
+            )
+        }
+    }
     }
 
     actionRoom?.let { room ->
@@ -864,9 +985,15 @@ fun GroupAssistantScreen(
 @Composable
 private fun GroupAssistantEntryRow(
     entry: RoomListEntry.GroupAssistant,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
 ) {
     val chatColors = LocalChatColors.current
+    val highlightAlpha by animateFloatAsState(
+        targetValue = if (highlighted) 1f else 0f,
+        animationSpec = tween(durationMillis = if (highlighted) 180 else 550),
+        label = "android_assistant_row_highlight",
+    )
     val latest = entry.latestRoom
     val totalUnread = entry.totalUnread
     val hasMentionMe = entry.hasMentionMe
@@ -875,6 +1002,10 @@ private fun GroupAssistantEntryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(
+                if (highlightAlpha > 0.01f) MiuixTheme.colorScheme.primary.copy(alpha = 0.16f * highlightAlpha)
+                else Color.Transparent,
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1026,14 +1157,25 @@ private fun RoomRow(
     room: Room,
     draftText: String = "",
     selected: Boolean,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val chatColors = LocalChatColors.current
-    val rowBg = if (selected) {
+    val highlightAlpha by animateFloatAsState(
+        targetValue = if (highlighted) 1f else 0f,
+        animationSpec = tween(durationMillis = if (highlighted) 180 else 550),
+        label = "android_room_row_highlight",
+    )
+    val baseBg = if (selected) {
         MiuixTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
     } else {
         Color.Transparent
+    }
+    val rowBg = if (highlightAlpha > 0.01f) {
+        MiuixTheme.colorScheme.primary.copy(alpha = 0.16f * highlightAlpha).compositeOver(baseBg)
+    } else {
+        baseBg
     }
     Row(
         modifier = Modifier
@@ -1334,6 +1476,79 @@ private fun RoomActionDialog(
                 text = "关闭",
                 colors = ButtonDefaults.textButtonColorsPrimary(),
                 onClick = onDismiss,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RoomNotificationJumpPill(
+    banner: RoomListNotificationBanner,
+    onJump: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val chatColors = LocalChatColors.current
+    val accent = if (banner.hasMentionMe) chatColors.mentionAccent else MiuixTheme.colorScheme.primary
+    val tintAlpha = if (banner.hasMentionMe) 0.16f else 0.14f
+    val bg = accent
+        .copy(alpha = tintAlpha)
+        .compositeOver(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f))
+
+    Row(
+        modifier = Modifier
+            .shadow(6.dp, CircleShape)
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, accent.copy(alpha = 0.35f), CircleShape)
+            .clickable(onClick = onJump)
+            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(accent),
+        )
+        Text(
+            text = formatRoomNotificationBannerText(banner),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (banner.hasMentionMe) chatColors.mentionAccent else MiuixTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (banner.totalUnreadCount > 0) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (banner.hasMentionMe) chatColors.mentionAccent else chatColors.unreadBadge)
+                    .padding(horizontal = 7.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (banner.totalUnreadCount > 99) "99+" else banner.totalUnreadCount.toString(),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = chatColors.onUnreadBadge,
+                    maxLines = 1,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = MiuixIcons.Close,
+                contentDescription = "忽略提示",
+                tint = MiuixTheme.colorScheme.onBackgroundVariant,
+                modifier = Modifier.size(14.dp),
             )
         }
     }
