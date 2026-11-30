@@ -84,6 +84,7 @@ interface BridgeCallbacks {
     fun onSyncRead(roomId: Long)
     fun onOnlineStateChanged(online: Boolean, offlineReason: String?)
     fun onServerNotice(text: String, isError: Boolean)
+    fun onSendMessageFailed(roomId: Long, fileHash: String?, error: String) = Unit
     fun onSystemRequestReceived(request: SystemRequest) = Unit
     fun onNotifyEvent(event: BridgeNotifyEvent) = Unit
     fun onNotifyMessage(title: String, message: String) = Unit
@@ -481,6 +482,16 @@ class BridgeClient(
             args.firstOrNull()?.takeUnless { it == JSONObject.NULL }?.toString()?.takeIf { it.isNotBlank() }?.let {
                 callbacks.onServerNotice(it, isError = true)
             }
+        }
+
+        s.on("sendMessageFailed") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val roomId = obj.optLong("roomId", 0L)
+            if (roomId == 0L) return@on
+            val fileHash = obj.optString("fileHash", "").takeIf { it.isNotBlank() && it != "null" }
+            val error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+            callbacks.onSendMessageFailed(roomId, fileHash, error)
         }
 
         s.on("notifyError") { args ->
@@ -889,6 +900,7 @@ class BridgeClient(
         fileName: String,
         file: File,
         mimeType: String = "application/octet-stream",
+        onFileHashReady: ((String) -> Unit)? = null,
         onProgress: (Float) -> Unit,
     ): Result<Unit> {
         val totalSize = file.length()
@@ -903,6 +915,7 @@ class BridgeClient(
             content = "",
             uploadedFile = Triple(fileHash, effectiveMime, totalSize),
         )
+        onFileHashReady?.invoke(fileHash)
         activeSocket.emit("sendMessage", payload)
         return Result.success(Unit)
     }
@@ -990,6 +1003,7 @@ class BridgeClient(
         fileName: String,
         fileBytes: ByteArray,
         mimeType: String = "application/octet-stream",
+        onFileHashReady: ((String) -> Unit)? = null,
         onProgress: (Float) -> Unit,
     ): Result<Unit> {
         val totalSize = fileBytes.size.toLong()
@@ -1003,6 +1017,7 @@ class BridgeClient(
             content = "",
             uploadedFile = Triple(fileHash, effectiveMime, totalSize),
         )
+        onFileHashReady?.invoke(fileHash)
         activeSocket.emit("sendMessage", payload)
         return Result.success(Unit)
     }

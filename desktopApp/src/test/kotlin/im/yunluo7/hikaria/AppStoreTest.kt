@@ -1746,4 +1746,48 @@ class AppStoreTest {
         store.applyRemoveMessages(roomId, listOf(keepMsg.id))
         assertTrue(store.messagesFor(roomId).none { it.id == keepMsg.id })
     }
+
+    @Test
+    fun handleSendMessageFailedMarksMatchingPendingVideoAsFailedAndClearsProgress() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor()
+        val tempFile = Files.createTempFile("hikaria-video-fail-", ".mp4").toFile().apply {
+            writeBytes(ByteArray(2048) { (it % 173).toByte() })
+        }
+        val store = AppStore(mainDispatcher = { block -> mainExecutor.execute(block) })
+        try {
+            val roomId = -98241021L
+            store.bridgeConnectedOverrideForTest = true
+            val uploadSubmitted = CompletableDeferred<Unit>()
+            store.videoChunkSender = { _, _, _, _, _ ->
+                uploadSubmitted.complete(Unit)
+                Result.success(Unit)
+            }
+
+            store.sendVideoFiles(roomId, listOf(tempFile), sendOriginal = true)
+            withTimeout(5_000L) { uploadSubmitted.await() }
+
+            val pendingIdDeferred = CompletableDeferred<String>()
+            mainExecutor.execute {
+                val pendingId = store.messagesFor(roomId).lastOrNull()?.id.orEmpty()
+                store.registerPendingUploadHash("deadbeef-hash", roomId, pendingId)
+                pendingIdDeferred.complete(pendingId)
+            }
+            val pendingId = withTimeout(5_000L) { pendingIdDeferred.await() }
+            assertTrue(pendingId.startsWith("pending-"))
+
+            val afterFail = CompletableDeferred<Pair<SendStatus?, Boolean>>()
+            mainExecutor.execute {
+                store.handleSendMessageFailed(roomId, "deadbeef-hash", "send feed not all success. failed_count=1(-1002)")
+                val status = store.messagesFor(roomId).firstOrNull { it.id == pendingId }?.sendStatus
+                afterFail.complete(status to store.pendingVideoProgress.containsKey(pendingId))
+            }
+            val (status, hasProgress) = withTimeout(5_000L) { afterFail.await() }
+            assertEquals(SendStatus.FAILED, status)
+            assertFalse(hasProgress)
+        } finally {
+            store.close()
+            mainExecutor.shutdownNow()
+            tempFile.delete()
+        }
+    }
 }

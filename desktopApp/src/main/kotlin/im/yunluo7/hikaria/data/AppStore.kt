@@ -464,6 +464,7 @@ class AppStore(
     private val groupEssenceMutationEpoch = ConcurrentHashMap<Long, Long>()
     private val groupMemberCounts = mutableMapOf<Long, Int>()
     private val pendingOutgoingMeta = ConcurrentHashMap<String, PendingOutgoingPayload>()
+    private val pendingUploadHashes = ConcurrentHashMap<String, Pair<Long, String>>()
     private val pendingSendJobs = ConcurrentHashMap<String, Job>()
     private val pendingTimeoutJobs = ConcurrentHashMap<String, Job>()
     private val fallbackRenewTimestamp = mutableMapOf<String, Long>()
@@ -517,9 +518,14 @@ class AppStore(
     private fun cleanupSettledPendingTracking(pendingId: String) {
         pendingSendJobs.remove(pendingId)
         pendingTimeoutJobs.remove(pendingId)?.cancel()
+        removePendingUploadHashesFor(pendingId)
         if (pendingVideoProgress.containsKey(pendingId)) {
             pendingVideoProgress = pendingVideoProgress - pendingId
         }
+    }
+
+    private fun removePendingUploadHashesFor(pendingId: String) {
+        pendingUploadHashes.entries.removeIf { it.value.second == pendingId }
     }
 
     /** 乐观消息被服务端回显替换后仍沿用原 pending key，避免 LazyColumn key 切换导致动画闪烁。 */
@@ -1014,6 +1020,10 @@ class AppStore(
                     if (shouldShowServerNotice(text, isError, prefsState.showFetchMessageToast)) {
                         emitToast(text)
                     }
+                }
+
+                override fun onSendMessageFailed(roomId: Long, fileHash: String?, error: String) = onMain {
+                    handleSendMessageFailed(roomId, fileHash, error)
                 }
 
                 override fun onSystemRequestReceived(request: SystemRequest) = onMain {
@@ -2957,12 +2967,35 @@ class AppStore(
         val removed = pendingOutgoingMeta.remove(pendingId)
         pendingSendJobs.remove(pendingId)?.cancel()
         pendingTimeoutJobs.remove(pendingId)?.cancel()
+        removePendingUploadHashesFor(pendingId)
         if (removed is PendingOutgoingPayload.Video) {
             removed.stagedTempFile?.let { path -> runCatching { File(path).delete() } }
         }
         pendingVideoProgress = pendingVideoProgress - pendingId
         val current = messagesByRoom[roomId] ?: return
         messagesByRoom = messagesByRoom + (roomId to current.filterNot { it.id == pendingId })
+    }
+
+    internal fun registerPendingUploadHash(fileHash: String, roomId: Long, pendingId: String) {
+        if (fileHash.isNotBlank()) {
+            pendingUploadHashes[fileHash] = roomId to pendingId
+        }
+    }
+
+    internal fun handleSendMessageFailed(roomId: Long, fileHash: String?, @Suppress("UNUSED_PARAMETER") error: String) {
+        val mapped = fileHash?.let { pendingUploadHashes.remove(it) }?.takeIf { it.first == roomId }?.second
+        val targetPendingId = mapped ?: messagesByRoom[roomId].orEmpty().firstOrNull { msg ->
+            msg.id.startsWith("pending-") &&
+                msg.isSelf &&
+                msg.sendStatus == SendStatus.SENDING &&
+                msg.files.any { !it.isImage && !it.isAudio }
+        }?.id ?: return
+        removePendingUploadHashesFor(targetPendingId)
+        pendingTimeoutJobs.remove(targetPendingId)?.cancel()
+        if (pendingVideoProgress.containsKey(targetPendingId)) {
+            pendingVideoProgress = pendingVideoProgress - targetPendingId
+        }
+        markPendingFailed(roomId, targetPendingId)
     }
 
     private fun updatePendingStatus(roomId: Long, pendingId: String, status: SendStatus) {
@@ -4248,6 +4281,7 @@ class AppStore(
                 fileName = uploadName,
                 file = uploadFile,
                 mimeType = uploadMime,
+                onFileHashReady = { hash -> pendingUploadHashes[hash] = roomId to pendingId },
                 onProgress = onUploadProgress,
             )
 

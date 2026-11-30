@@ -448,6 +448,7 @@ class AppStore(
     private val groupEssenceMutationEpoch = ConcurrentHashMap<Long, Long>()
     private val groupMemberCounts = mutableMapOf<Long, Int>()
     private val pendingOutgoingMeta = mutableMapOf<String, PendingOutgoingPayload>()
+    private val pendingUploadHashes = ConcurrentHashMap<String, Pair<Long, String>>()
     private val fallbackRenewTimestamp = mutableMapOf<String, Long>()
     private val deferredIncomingByRoom = mutableMapOf<Long, MutableList<Message>>()
     private val liveTailCacheByRoom = mutableMapOf<Long, List<Message>>()
@@ -988,6 +989,10 @@ class AppStore(
                     if (shouldShowServerNotice(text, isError, prefsState.showFetchMessageToast)) {
                         emitToast(text)
                     }
+                }
+
+                override fun onSendMessageFailed(roomId: Long, fileHash: String?, error: String) = onMain {
+                    handleSendMessageFailed(roomId, fileHash, error)
                 }
 
                 override fun onSystemRequestReceived(request: SystemRequest) = onMain {
@@ -2307,7 +2312,10 @@ class AppStore(
         } else {
             messagesByRoom[roomId].orEmpty()
                 .filter { it.id.startsWith("pending-") }
-                .forEach { pendingOutgoingMeta.remove(it.id) }
+                .forEach {
+                    pendingOutgoingMeta.remove(it.id)
+                    removePendingUploadHashesFor(it.id)
+                }
             deferredIncomingByRoom.remove(roomId)
             liveTailCacheByRoom.remove(roomId)
             if (pendingFetch != null) {
@@ -2457,6 +2465,7 @@ class AppStore(
             if (idxToDrop >= 0) {
                 val dropped = existing[idxToDrop]
                 val removedMeta = pendingOutgoingMeta.remove(dropped.id)
+                removePendingUploadHashesFor(dropped.id)
                 if (pendingVideoProgress.containsKey(dropped.id)) {
                     pendingVideoProgress = pendingVideoProgress - dropped.id
                 }
@@ -2509,6 +2518,7 @@ class AppStore(
             val matchedMsg = fetched.firstOrNull { f -> f.isSelf && matchesPendingMessage(m, f) }
             if (matchedMsg != null) {
                 val removedMeta = pendingOutgoingMeta.remove(m.id)
+                removePendingUploadHashesFor(m.id)
                 if (pendingVideoProgress.containsKey(m.id)) {
                     pendingVideoProgress = pendingVideoProgress - m.id
                 }
@@ -2958,6 +2968,7 @@ class AppStore(
                             fileName = uploadName,
                             file = uploadFile,
                             mimeType = uploadMime,
+                            onFileHashReady = { hash -> pendingUploadHashes[hash] = roomId to pendingId },
                         ) { ratio ->
                             onMain {
                                 pendingVideoProgress = pendingVideoProgress + (pendingId to ("上传中" to ratio.coerceIn(0f, 1f)))
@@ -2996,11 +3007,37 @@ class AppStore(
 
     fun deletePendingMessage(roomId: Long, pendingId: String) {
         pendingOutgoingMeta.remove(pendingId)
+        removePendingUploadHashesFor(pendingId)
         if (pendingVideoProgress.containsKey(pendingId)) {
             pendingVideoProgress = pendingVideoProgress - pendingId
         }
         val current = messagesByRoom[roomId] ?: return
         messagesByRoom = messagesByRoom + (roomId to current.filterNot { it.id == pendingId })
+    }
+
+    private fun removePendingUploadHashesFor(pendingId: String) {
+        pendingUploadHashes.entries.removeIf { it.value.second == pendingId }
+    }
+
+    internal fun registerPendingUploadHash(fileHash: String, roomId: Long, pendingId: String) {
+        if (fileHash.isNotBlank()) {
+            pendingUploadHashes[fileHash] = roomId to pendingId
+        }
+    }
+
+    internal fun handleSendMessageFailed(roomId: Long, fileHash: String?, @Suppress("UNUSED_PARAMETER") error: String) {
+        val mapped = fileHash?.let { pendingUploadHashes.remove(it) }?.takeIf { it.first == roomId }?.second
+        val targetPendingId = mapped ?: messagesByRoom[roomId].orEmpty().firstOrNull { msg ->
+            msg.id.startsWith("pending-") &&
+                msg.isSelf &&
+                msg.sendStatus == SendStatus.SENDING &&
+                msg.files.any { !it.isImage && !it.isAudio }
+        }?.id ?: return
+        removePendingUploadHashesFor(targetPendingId)
+        if (pendingVideoProgress.containsKey(targetPendingId)) {
+            pendingVideoProgress = pendingVideoProgress - targetPendingId
+        }
+        markPendingFailed(roomId, targetPendingId)
     }
 
     private fun updatePendingStatus(roomId: Long, pendingId: String, status: SendStatus) {
@@ -4204,6 +4241,7 @@ class AppStore(
                         fileName = prepared.fileName,
                         file = uploadFile,
                         mimeType = prepared.mimeType,
+                        onFileHashReady = { hash -> pendingUploadHashes[hash] = roomId to task.pendingId },
                     ) { ratio ->
                         onMain {
                             pendingVideoProgress = pendingVideoProgress + (
