@@ -47,6 +47,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +85,7 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MessageWindowReducer
+import im.yunluo7.hikaria.data.RoomMessageWindow
 import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
@@ -96,6 +98,7 @@ import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
@@ -118,6 +121,7 @@ import im.yunluo7.hikaria.ui.media.prewarmBundledQqFaceBitmaps
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -341,6 +345,9 @@ fun WindowScope.ChatPane(
     var isNavigatingJump by remember(room.roomId) { mutableStateOf(false) }
     var readyRoomId by remember(room.roomId) { mutableStateOf<Long?>(null) }
     var isProgrammaticScrolling by remember(room.roomId) { mutableStateOf(false) }
+    var activeScrollJob by remember(room.roomId) { mutableStateOf<Job?>(null) }
+    var activeScrollToken by remember(room.roomId) { mutableIntStateOf(0) }
+    var jumpRequestSeq by remember(room.roomId) { mutableLongStateOf(0L) }
     var menuAnchor by remember(room.roomId) { mutableStateOf<DesktopMessageMenuAnchor?>(null) }
     var pendingDeleteMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     var senderHistoryTarget by remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
@@ -352,13 +359,75 @@ fun WindowScope.ChatPane(
     val mediaCache = LocalMediaCache.current
 
     val messagesState = rememberUpdatedState(messages)
-    val windowStateRef = rememberUpdatedState(windowState)
-    val readyRoomIdState = rememberUpdatedState(readyRoomId)
-    val isProgrammaticState = rememberUpdatedState(isProgrammaticScrolling)
+
+    fun computeDesktopBottomOffset(win: RoomMessageWindow): Int =
+        1 + if (win.hasMoreNewer || win.isLoadingNewer || win.newerLoadError != null) 1 else 0
 
     val hasLoadNewerRow = windowState.hasMoreNewer || windowState.isLoadingNewer || windowState.newerLoadError != null
-    val bottomOffset = 1 + if (hasLoadNewerRow) 1 else 0
+    val bottomOffset = computeDesktopBottomOffset(windowState)
     val bottomOffsetState = rememberUpdatedState(bottomOffset)
+
+    suspend fun scrollToLazyIndexDistanceAware(
+        lazyIdx: Int,
+        animated: Boolean,
+        centerInViewport: Boolean,
+    ) {
+        if (listState.layoutInfo.viewportSize.height == 0) {
+            withFrameNanos { }
+        }
+        val centerOffset = if (centerInViewport) {
+            -(listState.layoutInfo.viewportSize.height / 3).coerceAtLeast(0)
+        } else {
+            0
+        }
+        val boundedLazyIdx = lazyIdx.coerceAtLeast(0)
+        if (MessageWindowReducer.shouldAnimateScrollJump(boundedLazyIdx, listState.firstVisibleItemIndex, animated)) {
+            listState.animateScrollToItem(boundedLazyIdx, centerOffset)
+        } else {
+            listState.scrollToItem(boundedLazyIdx, centerOffset)
+        }
+    }
+
+    suspend fun scrollToTargetAfterWindowUpdate(
+        targetId: String,
+        waitForFrame: Boolean,
+        animated: Boolean = true,
+        highlight: Boolean = true,
+    ): Boolean {
+        if (waitForFrame) {
+            withFrameNanos { }
+        }
+        val currentMsgs = store.messagesFor(room.roomId)
+        val idx = currentMsgs.indexOfFirst { MessageIdMatcher.isEquivalent(it.id, targetId) }
+        if (idx < 0) return false
+        val resolvedMsg = currentMsgs[idx]
+        val bOff = computeDesktopBottomOffset(store.windowStateFor(room.roomId))
+        val lazyIdx = ChatListScrollMath.chronoToLazyIndex(idx, currentMsgs.size, bOff)
+        if (highlight) {
+            highlightedMessageId = resolvedMsg.id
+        }
+        scrollToLazyIndexDistanceAware(
+            lazyIdx = lazyIdx,
+            animated = animated,
+            centerInViewport = true,
+        )
+        return true
+    }
+
+    suspend fun returnToLatestAndScrollBottom(animatedWhenAlreadyLatest: Boolean) {
+        val wasDetached = store.windowStateFor(room.roomId).hasMoreNewer
+        if (wasDetached) {
+            store.returnToLatest(room.roomId)
+            withFrameNanos { }
+        }
+        if (store.messagesFor(room.roomId).isNotEmpty()) {
+            scrollToLazyIndexDistanceAware(
+                lazyIdx = 0,
+                animated = !wasDetached && animatedWhenAlreadyLatest,
+                centerInViewport = false,
+            )
+        }
+    }
     val transitionController = remember(room.roomId) { MessageEnterTransitionController() }
     val dissolveController = remember(room.roomId) { MessageDissolveController() }
     DisposableEffect(room.roomId) {
@@ -384,7 +453,7 @@ fun WindowScope.ChatPane(
     val isAtBottom by remember(room.roomId) {
         derivedStateOf {
             val msgs = messagesState.value
-            val win = windowStateRef.value
+            val win = store.windowStateFor(room.roomId)
             ChatListScrollMath.computeIsAtBottom(
                 newestVisibleChronoIndex = newestVisibleChronoIndex,
                 firstVisibleLazyIndex = listState.firstVisibleItemIndex,
@@ -424,10 +493,18 @@ fun WindowScope.ChatPane(
 
     // 打开/切换会话时停在底部或恢复上次阅读锚点
     LaunchedEffect(room.roomId, messages.isNotEmpty(), windowState.isInitialLoading) {
-        if (readyRoomId == room.roomId || windowState.isInitialLoading || messages.isEmpty()) {
+        if (readyRoomId == room.roomId ||
+            windowState.isInitialLoading ||
+            messages.isEmpty() ||
+            store.pendingJumpTarget?.first == room.roomId ||
+            isNavigatingJump ||
+            isProgrammaticScrolling
+        ) {
             return@LaunchedEffect
         }
         val saved = savedRoomAnchors[room.roomId]
+        val token = ++activeScrollToken
+        activeScrollJob?.cancel()
         isProgrammaticScrolling = true
         try {
             if (saved != null && !saved.wasAtBottom) {
@@ -442,7 +519,9 @@ fun WindowScope.ChatPane(
                 listState.scrollToItem(0)
             }
         } finally {
-            isProgrammaticScrolling = false
+            if (activeScrollToken == token) {
+                isProgrammaticScrolling = false
+            }
             readyRoomId = room.roomId
         }
     }
@@ -460,51 +539,67 @@ fun WindowScope.ChatPane(
 
     // 新消息到来时（处于底部或自己发送）保持在最底部
     var previousTailId by remember(room.roomId) { mutableStateOf<String?>(null) }
-    LaunchedEffect(room.roomId, messages.lastOrNull()?.id) {
+    var wasDetachedWindow by remember(room.roomId) { mutableStateOf(false) }
+    LaunchedEffect(room.roomId, messages.lastOrNull()?.id, windowState.hasMoreNewer) {
         val newTail = messages.lastOrNull()
         val tailId = newTail?.id
         if (tailId != null && tailId != previousTailId) {
             val wasNull = previousTailId == null
             previousTailId = tailId
-            if (!wasNull && readyRoomId == room.roomId) {
-                if ((isAtBottom && !windowState.hasMoreNewer) || newTail.isSelf) {
+            val jumpInProgress = isProgrammaticScrolling ||
+                isNavigatingJump ||
+                windowState.isJumping ||
+                store.pendingJumpTarget?.first == room.roomId
+            if (!wasNull &&
+                readyRoomId == room.roomId &&
+                !jumpInProgress &&
+                !wasDetachedWindow &&
+                !windowState.hasMoreNewer
+            ) {
+                if (isAtBottom || newTail.isSelf) {
+                    val token = ++activeScrollToken
+                    activeScrollJob?.cancel()
                     isProgrammaticScrolling = true
                     try {
                         if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
                             listState.scrollToItem(0)
                         }
                     } finally {
-                        isProgrammaticScrolling = false
+                        if (activeScrollToken == token) {
+                            isProgrammaticScrolling = false
+                        }
                     }
                 } else {
                     jumpNavigator.onIncomingMessages(listOf(newTail), isAtBottom = false)
                 }
             }
         }
+        wasDetachedWindow = windowState.hasMoreNewer
     }
 
     // 处理从全局搜索或外部打开的跳转目标
-    LaunchedEffect(room.roomId, store.pendingJumpTarget, messages.size) {
+    LaunchedEffect(room.roomId, store.pendingJumpTarget) {
         val targetId = store.consumePendingJumpTarget(room.roomId) ?: return@LaunchedEffect
+        val reqSeq = ++jumpRequestSeq
+        val token = ++activeScrollToken
+        activeScrollJob?.cancel()
+        isNavigatingJump = true
         isProgrammaticScrolling = true
         try {
-            val idx = messages.indexOfFirst { it.id == targetId }
-            if (idx >= 0) {
-                val bOff = 1 + if (windowState.hasMoreNewer || windowState.isLoadingNewer || windowState.newerLoadError != null) 1 else 0
-                listState.animateScrollToItem(ChatListScrollMath.chronoToLazyIndex(idx, messages.size, bOff))
-                highlightedMessageId = targetId
-            } else if (store.loadMessagesAround(room.roomId, targetId)) {
-                val after = store.messagesFor(room.roomId)
-                val winAfter = store.windowStateFor(room.roomId)
-                val bOff = 1 + if (winAfter.hasMoreNewer || winAfter.isLoadingNewer || winAfter.newerLoadError != null) 1 else 0
-                val newIdx = after.indexOfFirst { it.id == targetId }
-                if (newIdx >= 0) {
-                    listState.scrollToItem(ChatListScrollMath.chronoToLazyIndex(newIdx, after.size, bOff))
-                    highlightedMessageId = targetId
-                }
+            val localMatch = store.messagesFor(room.roomId).firstOrNull {
+                MessageIdMatcher.isEquivalent(it.id, targetId)
+            }
+            if (localMatch != null) {
+                scrollToTargetAfterWindowUpdate(localMatch.id, waitForFrame = false)
+            } else if (store.loadMessagesAround(room.roomId, targetId) && jumpRequestSeq == reqSeq) {
+                scrollToTargetAfterWindowUpdate(targetId, waitForFrame = true)
             }
         } finally {
-            isProgrammaticScrolling = false
+            readyRoomId = room.roomId
+            if (activeScrollToken == token) {
+                isProgrammaticScrolling = false
+                isNavigatingJump = false
+            }
         }
     }
 
@@ -520,10 +615,11 @@ fun WindowScope.ChatPane(
     LaunchedEffect(room.roomId) {
         snapshotFlow {
             val msgs = messagesState.value
-            val win = windowStateRef.value
+            val win = store.windowStateFor(room.roomId)
             val bOff = bottomOffsetState.value
-            val roomReady = readyRoomIdState.value == room.roomId
-            val programmatic = isProgrammaticState.value
+            val roomReady = readyRoomId == room.roomId
+            val programmatic = isProgrammaticScrolling
+            val jumping = win.isJumping || isNavigatingJump
             if (msgs.isEmpty() || listState.layoutInfo.visibleItemsInfo.isEmpty()) {
                 null
             } else {
@@ -550,7 +646,7 @@ fun WindowScope.ChatPane(
                         isProgrammaticScrolling = programmatic,
                         isInitialLoading = win.isInitialLoading,
                         isLoadingOlder = win.isLoadingOlder,
-                        isJumping = win.isJumping,
+                        isJumping = jumping,
                         hasMoreOlder = win.hasMoreOlder,
                         olderLoadError = win.olderLoadError,
                         oldestVisibleChronoIndex = oldestVis,
@@ -561,7 +657,7 @@ fun WindowScope.ChatPane(
                         isProgrammaticScrolling = programmatic,
                         isInitialLoading = win.isInitialLoading,
                         isLoadingNewer = win.isLoadingNewer,
-                        isJumping = win.isJumping,
+                        isJumping = jumping,
                         hasMoreNewer = win.hasMoreNewer,
                         newerLoadError = win.newerLoadError,
                         newestVisibleChronoIndex = newestVis,
@@ -623,91 +719,95 @@ fun WindowScope.ChatPane(
                 wasAtBottom = isAtBottom,
             ),
         )
-        scope.launch {
-            isNavigatingJump = true
-            isProgrammaticScrolling = true
+        val reqSeq = ++jumpRequestSeq
+        val token = ++activeScrollToken
+        activeScrollJob?.cancel()
+        isNavigatingJump = true
+        isProgrammaticScrolling = true
+        activeScrollJob = scope.launch {
             try {
                 val currentMsgs = store.messagesFor(room.roomId)
-                val localIdx = currentMsgs.indexOfFirst { it.id == targetId }
-                if (localIdx >= 0) {
-                    val winNow = store.windowStateFor(room.roomId)
-                    val bOff = 1 + if (winNow.hasMoreNewer || winNow.isLoadingNewer || winNow.newerLoadError != null) 1 else 0
-                    listState.animateScrollToItem(ChatListScrollMath.chronoToLazyIndex(localIdx, currentMsgs.size, bOff))
-                    highlightedMessageId = targetId
+                val localMatch = currentMsgs.firstOrNull { MessageIdMatcher.isEquivalent(it.id, targetId) }
+                if (localMatch != null) {
+                    scrollToTargetAfterWindowUpdate(localMatch.id, waitForFrame = false)
                 } else if (store.loadMessagesAround(room.roomId, targetId)) {
-                    val after = store.messagesFor(room.roomId)
-                    val winAfter = store.windowStateFor(room.roomId)
-                    val bOff = 1 + if (winAfter.hasMoreNewer || winAfter.isLoadingNewer || winAfter.newerLoadError != null) 1 else 0
-                    val loadedIdx = after.indexOfFirst { it.id == targetId }
-                    if (loadedIdx >= 0) {
-                        listState.scrollToItem(ChatListScrollMath.chronoToLazyIndex(loadedIdx, after.size, bOff))
-                        highlightedMessageId = targetId
+                    if (jumpRequestSeq == reqSeq) {
+                        scrollToTargetAfterWindowUpdate(targetId, waitForFrame = true)
                     }
                 } else {
                     store.emitLocalToast("未找到目标消息")
                 }
             } finally {
-                isProgrammaticScrolling = false
-                isNavigatingJump = false
+                if (activeScrollToken == token) {
+                    isProgrammaticScrolling = false
+                    isNavigatingJump = false
+                }
             }
         }
     }
 
     fun jumpBackOrBottom() {
         val origin = jumpNavigator.popOrigin()
-        scope.launch {
-            isProgrammaticScrolling = true
+        val reqSeq = ++jumpRequestSeq
+        val token = ++activeScrollToken
+        activeScrollJob?.cancel()
+        isNavigatingJump = true
+        isProgrammaticScrolling = true
+        activeScrollJob = scope.launch {
             try {
                 if (origin != null) {
                     if (origin.wasAtBottom) {
-                        store.returnToLatest(room.roomId)
-                        if (store.messagesFor(room.roomId).isNotEmpty()) {
-                            listState.scrollToItem(0)
-                        }
+                        returnToLatestAndScrollBottom(animatedWhenAlreadyLatest = false)
                     } else if (!origin.anchorMessageId.isNullOrBlank()) {
                         val currentMsgs = store.messagesFor(room.roomId)
-                        val idx = currentMsgs.indexOfFirst { it.id == origin.anchorMessageId }
-                        if (idx >= 0) {
-                            val winNow = store.windowStateFor(room.roomId)
-                            val bOff = 1 + if (winNow.hasMoreNewer || winNow.isLoadingNewer || winNow.newerLoadError != null) 1 else 0
-                            listState.animateScrollToItem(ChatListScrollMath.chronoToLazyIndex(idx, currentMsgs.size, bOff))
-                        } else if (store.loadMessagesAround(room.roomId, origin.anchorMessageId)) {
-                            val after = store.messagesFor(room.roomId)
-                            val winAfter = store.windowStateFor(room.roomId)
-                            val bOff = 1 + if (winAfter.hasMoreNewer || winAfter.isLoadingNewer || winAfter.newerLoadError != null) 1 else 0
-                            val loadedIdx = after.indexOfFirst { it.id == origin.anchorMessageId }
-                            if (loadedIdx >= 0) {
-                                listState.scrollToItem(ChatListScrollMath.chronoToLazyIndex(loadedIdx, after.size, bOff))
-                            }
+                        val localMatch = currentMsgs.firstOrNull {
+                            MessageIdMatcher.isEquivalent(it.id, origin.anchorMessageId)
                         }
+                        if (localMatch != null) {
+                            scrollToTargetAfterWindowUpdate(localMatch.id, waitForFrame = false, highlight = false)
+                        } else if (store.loadMessagesAround(room.roomId, origin.anchorMessageId)) {
+                            if (jumpRequestSeq == reqSeq) {
+                                val jumped = scrollToTargetAfterWindowUpdate(
+                                    origin.anchorMessageId,
+                                    waitForFrame = true,
+                                    highlight = false,
+                                )
+                                if (!jumped) {
+                                    returnToLatestAndScrollBottom(animatedWhenAlreadyLatest = false)
+                                }
+                            }
+                        } else {
+                            returnToLatestAndScrollBottom(animatedWhenAlreadyLatest = false)
+                        }
+                    } else {
+                        returnToLatestAndScrollBottom(animatedWhenAlreadyLatest = true)
                     }
                 } else {
-                    store.returnToLatest(room.roomId)
-                    if (store.messagesFor(room.roomId).isNotEmpty()) {
-                        listState.animateScrollToItem(0)
-                    }
+                    returnToLatestAndScrollBottom(animatedWhenAlreadyLatest = true)
                 }
             } finally {
-                isProgrammaticScrolling = false
+                if (activeScrollToken == token) {
+                    isProgrammaticScrolling = false
+                    isNavigatingJump = false
+                }
             }
         }
     }
 
     fun highlightReplyTarget(targetId: String) {
         if (targetId.isBlank()) return
-        scope.launch {
-            isProgrammaticScrolling = true
+        jumpRequestSeq++
+        val token = ++activeScrollToken
+        activeScrollJob?.cancel()
+        isProgrammaticScrolling = true
+        activeScrollJob = scope.launch {
             try {
-                val currentMsgs = store.messagesFor(room.roomId)
-                val localIdx = currentMsgs.indexOfFirst { it.id == targetId }
-                if (localIdx >= 0) {
-                    val winNow = store.windowStateFor(room.roomId)
-                    val bOff = 1 + if (winNow.hasMoreNewer || winNow.isLoadingNewer || winNow.newerLoadError != null) 1 else 0
-                    listState.animateScrollToItem(ChatListScrollMath.chronoToLazyIndex(localIdx, currentMsgs.size, bOff))
-                    highlightedMessageId = targetId
-                }
+                scrollToTargetAfterWindowUpdate(targetId, waitForFrame = false)
             } finally {
-                isProgrammaticScrolling = false
+                if (activeScrollToken == token) {
+                    isProgrammaticScrolling = false
+                    isNavigatingJump = false
+                }
             }
         }
     }
@@ -880,6 +980,9 @@ fun WindowScope.ChatPane(
                     }
                 },
         ) {
+            val suppressPlacementAnim = isProgrammaticScrolling ||
+                isNavigatingJump ||
+                windowState.isJumping
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -961,10 +1064,14 @@ fun WindowScope.ChatPane(
                             )
                             .animateItem(
                                 fadeInSpec = null,
-                                placementSpec = tween(
-                                    durationMillis = MessageSendTransitionSpec.LIST_PUSH_DURATION_MS,
-                                    easing = MessageSendTransitionSpec.DefaultInterpolator,
-                                ),
+                                placementSpec = if (suppressPlacementAnim) {
+                                    null
+                                } else {
+                                    tween(
+                                        durationMillis = MessageSendTransitionSpec.LIST_PUSH_DURATION_MS,
+                                        easing = MessageSendTransitionSpec.DefaultInterpolator,
+                                    )
+                                },
                                 fadeOutSpec = null,
                             )
                             .fillMaxWidth(),

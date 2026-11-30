@@ -986,6 +986,9 @@ fun ChatScreen(
     var jumpStateVersion by jumpStateVersionState
     var isProgrammaticScrolling by remember(room.roomId) { mutableStateOf(false) }
     var activeScrollJob by remember(room.roomId) { mutableStateOf<Job?>(null) }
+    var activeScrollToken by remember(room.roomId) { mutableIntStateOf(0) }
+    var activeJumpLoads by remember(room.roomId) { mutableIntStateOf(0) }
+    var jumpRequestSeq by remember(room.roomId) { mutableLongStateOf(0L) }
     var knownMessageIds by remember(room.roomId) { mutableStateOf<Set<String>>(emptySet()) }
     val unreadTracker = remember(room.roomId) { UnreadAboveTracker() }
     val unreadTrackerVersionState = remember(room.roomId) { mutableIntStateOf(0) }
@@ -1039,9 +1042,10 @@ fun ChatScreen(
             ?: return false
         val resolvedTargetId = targetMsg.id
         highlightedMessageId = resolvedTargetId
+        val token = ++activeScrollToken
         activeScrollJob?.cancel()
+        isProgrammaticScrolling = true
         activeScrollJob = scope.launch {
-            isProgrammaticScrolling = true
             try {
                 if (listState.layoutInfo.viewportSize.height == 0) {
                     withFrameNanos { }
@@ -1061,17 +1065,70 @@ fun ChatScreen(
                     val itemIdx = MessageWindowReducer.chronoToListIndex(curIdx, curMsgs.size, curBottomOffset)
                         .coerceAtLeast(0)
                     val centerOffset = -(listState.layoutInfo.viewportSize.height / 3).coerceAtLeast(0)
-                    if (animated) {
+                    if (MessageWindowReducer.shouldAnimateScrollJump(itemIdx, listState.firstVisibleItemIndex, animated)) {
                         listState.animateScrollToItem(itemIdx, centerOffset)
                     } else {
                         listState.scrollToItem(itemIdx, centerOffset)
                     }
                 }
             } finally {
-                isProgrammaticScrolling = false
+                if (activeScrollToken == token) {
+                    isProgrammaticScrolling = false
+                }
             }
         }
         return true
+    }
+
+    fun scrollToBottomReturningToLatest() {
+        val token = ++activeScrollToken
+        activeScrollJob?.cancel()
+        isProgrammaticScrolling = true
+        activeScrollJob = scope.launch {
+            try {
+                if (store.windowStateFor(room.roomId).hasMoreNewer) {
+                    activeJumpLoads++
+                    try {
+                        store.returnToLatest(room.roomId)
+                        withFrameNanos { }
+                    } finally {
+                        activeJumpLoads = (activeJumpLoads - 1).coerceAtLeast(0)
+                    }
+                    listState.scrollToItem(0)
+                } else if (MessageWindowReducer.shouldAnimateScrollJump(0, listState.firstVisibleItemIndex, animated = true)) {
+                    listState.animateScrollToItem(0)
+                } else {
+                    listState.scrollToItem(0)
+                }
+            } finally {
+                if (activeScrollToken == token) {
+                    isProgrammaticScrolling = false
+                }
+            }
+        }
+    }
+
+    suspend fun loadAroundAndScheduleScroll(
+        targetId: String,
+        beforeSchedule: () -> Unit = {},
+        onFailure: suspend () -> Unit = {},
+    ): Boolean {
+        val reqSeq = ++jumpRequestSeq
+        activeJumpLoads++
+        return try {
+            val loaded = store.loadMessagesAround(room.roomId, targetId)
+            if (loaded) {
+                if (jumpRequestSeq == reqSeq) {
+                    beforeSchedule()
+                    pendingScrollMessageId = targetId
+                }
+            } else {
+                onFailure()
+            }
+            loaded
+        } finally {
+            activeJumpLoads = (activeJumpLoads - 1).coerceAtLeast(0)
+        }
     }
 
     fun jumpToSearchMatch(index: Int) {
@@ -1082,14 +1139,12 @@ fun ChatScreen(
         val target = matches[boundedIndex]
         lastJumpedSearchMatchId = matches.firstOrNull()?.id
         highlightedMessageId = target.id
-        if (allMessagesState.value.any { it.id == target.id }) {
+        if (allMessagesState.value.any { MessageIdMatcher.isEquivalent(it.id, target.id) }) {
+            jumpRequestSeq++
             scrollToMessageById(target.id, animated = true)
         } else {
             scope.launch {
-                val loaded = store.loadMessagesAround(room.roomId, target.id)
-                if (loaded) {
-                    pendingScrollMessageId = target.id
-                }
+                loadAroundAndScheduleScroll(target.id)
             }
         }
         if (boundedIndex >= matches.lastIndex - 2 && store.remoteSearchHasMore && !store.isSearchingRemote) {
@@ -1162,27 +1217,31 @@ fun ChatScreen(
     LaunchedEffect(room.roomId, store.pendingJumpTarget) {
         val targetId = store.consumePendingJumpTarget(room.roomId) ?: return@LaunchedEffect
         exitSearchMode()
-        val exists = allMessages.any { it.id == targetId }
+        val curAll = allMessagesState.value
+        val exists = curAll.any { MessageIdMatcher.isEquivalent(it.id, targetId) }
         if (exists) {
+            jumpRequestSeq++
             scrolledRoomId = room.roomId
-            lastNewestMsgId = allMessages.lastOrNull()?.id
-            knownMessageIds = allMessages.mapTo(HashSet()) { it.id }
+            lastNewestMsgId = curAll.lastOrNull()?.id
+            knownMessageIds = curAll.mapTo(HashSet()) { it.id }
             wasDetachedWindow = store.windowStateFor(room.roomId).hasMoreNewer
-            previousTailMsgId = allMessages.lastOrNull()?.id
+            previousTailMsgId = curAll.lastOrNull()?.id
             pendingScrollMessageId = targetId
         } else {
-            val loaded = store.loadMessagesAround(room.roomId, targetId)
-            if (loaded) {
-                scrolledRoomId = room.roomId
-                wasDetachedWindow = store.windowStateFor(room.roomId).hasMoreNewer
-                val refreshed = store.messagesFor(room.roomId)
-                lastNewestMsgId = refreshed.lastOrNull()?.id
-                previousTailMsgId = refreshed.lastOrNull()?.id
-                knownMessageIds = refreshed.mapTo(HashSet()) { it.id }
-                pendingScrollMessageId = targetId
-            } else {
-                Toast.makeText(context, "未能定位该历史消息", Toast.LENGTH_SHORT).show()
-            }
+            loadAroundAndScheduleScroll(
+                targetId = targetId,
+                beforeSchedule = {
+                    scrolledRoomId = room.roomId
+                    wasDetachedWindow = store.windowStateFor(room.roomId).hasMoreNewer
+                    val refreshed = store.messagesFor(room.roomId)
+                    lastNewestMsgId = refreshed.lastOrNull()?.id
+                    previousTailMsgId = refreshed.lastOrNull()?.id
+                    knownMessageIds = refreshed.mapTo(HashSet()) { it.id }
+                },
+                onFailure = {
+                    Toast.makeText(context, "未能定位该历史消息", Toast.LENGTH_SHORT).show()
+                },
+            )
         }
     }
 
@@ -1190,41 +1249,71 @@ fun ChatScreen(
         val targetId = pendingScrollMessageId ?: return@LaunchedEffect
         if (isRemoteSearchMode) return@LaunchedEffect
         if (displayedMessages.any { MessageIdMatcher.isEquivalent(it.id, targetId) }) {
-            pendingScrollMessageId = null
-            scrollToMessageById(targetId, animated = true)
+            val token = ++activeScrollToken
+            activeScrollJob?.cancel()
+            isProgrammaticScrolling = true
+            var handedOffToScrollJob = false
+            try {
+                withFrameNanos { }
+                pendingScrollMessageId = null
+                handedOffToScrollJob = scrollToMessageById(targetId, animated = true)
+            } finally {
+                if (!handedOffToScrollJob && activeScrollToken == token) {
+                    isProgrammaticScrolling = false
+                }
+            }
         }
     }
 
-    LaunchedEffect(room.roomId, displayedMessages, windowState.hasMoreNewer, isSearchActive, isRemoteSearchMode) {
+    LaunchedEffect(
+        room.roomId,
+        displayedMessages,
+        windowState.hasMoreNewer,
+        isSearchActive,
+        isRemoteSearchMode,
+        activeJumpLoads,
+    ) {
         if (isRemoteSearchMode || displayedMessages.isEmpty()) return@LaunchedEffect
         val currentIds = displayedMessages.mapTo(HashSet()) { it.id }
         val newest = displayedMessages.last()
+        val windowJumpPending = activeJumpLoads > 0 ||
+            pendingScrollMessageId != null ||
+            windowState.isJumping ||
+            store.pendingJumpTarget?.first == room.roomId
         if (scrolledRoomId != room.roomId &&
             pendingScrollMessageId == null &&
+            activeJumpLoads == 0 &&
             store.pendingJumpTarget?.first != room.roomId
         ) {
+            val token = ++activeScrollToken
+            activeScrollJob?.cancel()
             isProgrammaticScrolling = true
             try {
                 listState.scrollToItem(0)
                 jumpNavigator.clearAll()
                 jumpStateVersion++
             } finally {
-                isProgrammaticScrolling = false
+                if (activeScrollToken == token) {
+                    isProgrammaticScrolling = false
+                }
             }
             scrolledRoomId = room.roomId
             lastNewestMsgId = newest.id
             knownMessageIds = currentIds
             wasDetachedWindow = windowState.hasMoreNewer
             previousTailMsgId = newest.id
-        } else {
+        } else if (scrolledRoomId == room.roomId) {
             if (wasDetachedWindow &&
                 !isProgrammaticScrolling &&
+                !windowJumpPending &&
                 previousTailMsgId != null &&
                 newest.id != previousTailMsgId &&
                 listState.firstVisibleItemIndex <= 1
             ) {
                 val anchorChrono = displayedMessages.indexOfFirst { it.id == previousTailMsgId }
                 if (anchorChrono >= 0) {
+                    val token = ++activeScrollToken
+                    activeScrollJob?.cancel()
                     isProgrammaticScrolling = true
                     try {
                         val anchorItemIdx = MessageWindowReducer.chronoToListIndex(
@@ -1234,19 +1323,28 @@ fun ChatScreen(
                         ).coerceAtLeast(0)
                         listState.scrollToItem(anchorItemIdx, 0)
                     } finally {
-                        isProgrammaticScrolling = false
+                        if (activeScrollToken == token) {
+                            isProgrammaticScrolling = false
+                        }
                     }
                 }
-            } else if (!isSearchActive && !windowState.hasMoreNewer && !wasDetachedWindow && newest.id != lastNewestMsgId) {
+            } else if (!isSearchActive &&
+                !windowState.hasMoreNewer &&
+                !wasDetachedWindow &&
+                !windowJumpPending &&
+                newest.id != lastNewestMsgId
+            ) {
                 val newlyAdded = displayedMessages.filter { it.id !in knownMessageIds }
                 val nowMs = System.currentTimeMillis()
                 val isOnlyPokeNotices = newlyAdded.isNotEmpty() &&
                     newlyAdded.all { isPokeNoticeMessage(it, nowMs, lastPokeSentAtMs) }
                 val nearBottom = listState.firstVisibleItemIndex <= bottomOffset + 2
                 if (isOnlyPokeNotices) {
-                    if (listState.firstVisibleItemIndex <= 1 && previousTailMsgId != null) {
+                    if (!isProgrammaticScrolling && listState.firstVisibleItemIndex <= 1 && previousTailMsgId != null) {
                         val anchorChrono = displayedMessages.indexOfFirst { it.id == previousTailMsgId }
                         if (anchorChrono >= 0) {
+                            val token = ++activeScrollToken
+                            activeScrollJob?.cancel()
                             isProgrammaticScrolling = true
                             try {
                                 val anchorItemIdx = MessageWindowReducer.chronoToListIndex(
@@ -1256,11 +1354,15 @@ fun ChatScreen(
                                 ).coerceAtLeast(0)
                                 listState.scrollToItem(anchorItemIdx, listState.firstVisibleItemScrollOffset)
                             } finally {
-                                isProgrammaticScrolling = false
+                                if (activeScrollToken == token) {
+                                    isProgrammaticScrolling = false
+                                }
                             }
                         }
                     }
-                } else if (newest.isSelf || nearBottom) {
+                } else if (!isProgrammaticScrolling && (newest.isSelf || nearBottom)) {
+                    val token = ++activeScrollToken
+                    activeScrollJob?.cancel()
                     isProgrammaticScrolling = true
                     try {
                         val atExactBottom = listState.firstVisibleItemIndex == 0 &&
@@ -1271,7 +1373,9 @@ fun ChatScreen(
                         jumpNavigator.clearAll()
                         jumpStateVersion++
                     } finally {
-                        isProgrammaticScrolling = false
+                        if (activeScrollToken == token) {
+                            isProgrammaticScrolling = false
+                        }
                     }
                 } else if (newlyAdded.isNotEmpty()) {
                     jumpNavigator.onIncomingMessages(newlyAdded, isAtBottom = false)
@@ -1353,21 +1457,24 @@ fun ChatScreen(
                 val newestVis = computeNewestVisibleChronoIndex(listState, total, bottomOff)
                 val oldestVis = computeOldestVisibleChronoIndex(listState, total, bottomOff)
                 val atBottom = computeIsAtBottom(listState, total, bottomOff, win.hasMoreNewer)
+                val jumpGuardActive = isProgrammaticScrolling ||
+                    activeJumpLoads > 0 ||
+                    pendingScrollMessageId != null ||
+                    win.isJumping ||
+                    store.pendingJumpTarget?.first == room.roomId
                 val shouldOlder = scrolledRoomId == room.roomId &&
-                    !isProgrammaticScrolling &&
+                    !jumpGuardActive &&
                     oldestVis in 0..MessageWindowReducer.PREFETCH_OLDER_THRESHOLD &&
                     win.hasMoreOlder &&
                     !win.isLoadingOlder &&
                     !win.isInitialLoading &&
-                    !win.isJumping &&
                     win.olderLoadError == null
                 val shouldNewer = scrolledRoomId == room.roomId &&
-                    !isProgrammaticScrolling &&
+                    !jumpGuardActive &&
                     newestVis >= 0 &&
                     (total - 1 - newestVis) <= MessageWindowReducer.PREFETCH_NEWER_THRESHOLD &&
                     win.hasMoreNewer &&
                     !win.isLoadingNewer &&
-                    !win.isJumping &&
                     win.newerLoadError == null
                 ViewportTick(
                     oldestVis = oldestVis,
@@ -1667,9 +1774,11 @@ fun ChatScreen(
                     null
                 }
                 if (matchedDisplayed != null) {
+                    jumpRequestSeq++
                     recordJumpOrigin(originMessageId = msg.id)
                     scrollToMessageById(matchedDisplayed.id, animated = true)
                 } else if (matchedAll != null) {
+                    jumpRequestSeq++
                     val preOrigin = captureJumpOrigin()
                     jumpNavigator.pushOrigin(preOrigin)
                     jumpStateVersion++
@@ -1678,39 +1787,51 @@ fun ChatScreen(
                 } else {
                     val preOrigin = captureJumpOrigin(originMessageId = if (remoteActive) null else msg.id)
                     scope.launch {
-                        val found = store.loadMessagesAround(room.roomId, replyId)
-                        if (found) {
-                            jumpNavigator.pushOrigin(preOrigin)
-                            jumpStateVersion++
-                            exitSearchMode()
-                            pendingScrollMessageId = replyId
-                        } else {
-                            Toast.makeText(context, "未在云端记录中找到原消息", Toast.LENGTH_SHORT).show()
-                        }
+                        loadAroundAndScheduleScroll(
+                            targetId = replyId,
+                            beforeSchedule = {
+                                jumpNavigator.pushOrigin(preOrigin)
+                                jumpStateVersion++
+                                exitSearchMode()
+                            },
+                            onFailure = {
+                                Toast.makeText(context, "未在云端记录中找到原消息", Toast.LENGTH_SHORT).show()
+                            },
+                        )
                     }
                 }
             },
             onLocateInContext = { msg ->
                 val preOrigin = captureJumpOrigin()
-                scope.launch {
-                    val existsLocally = allMessagesState.value.any { it.id == msg.id }
-                    val ok = existsLocally || store.loadMessagesAround(room.roomId, msg.id)
-                    if (ok) {
-                        jumpNavigator.pushOrigin(preOrigin)
-                        jumpStateVersion++
-                        val matches = searchMatchesState.value
-                        val matchIdx = matches.indexOfFirst { it.id == msg.id }.coerceAtLeast(0)
-                        currentSearchMatchIndex = matchIdx
-                        lastJumpedSearchMatchId = matches.firstOrNull()?.id
-                        searchListViewMode = false
-                        highlightedMessageId = msg.id
-                        if (allMessagesState.value.any { it.id == msg.id }) {
-                            scrollToMessageById(msg.id, animated = true)
-                        } else {
-                            pendingScrollMessageId = msg.id
-                        }
+                val applyLocateUiState = {
+                    jumpNavigator.pushOrigin(preOrigin)
+                    jumpStateVersion++
+                    val matches = searchMatchesState.value
+                    val matchIdx = matches.indexOfFirst { it.id == msg.id }.coerceAtLeast(0)
+                    currentSearchMatchIndex = matchIdx
+                    lastJumpedSearchMatchId = matches.firstOrNull()?.id
+                    searchListViewMode = false
+                    highlightedMessageId = msg.id
+                }
+                val wasRemoteSearch = isRemoteSearchModeState.value
+                val existsLocally = allMessagesState.value.any { MessageIdMatcher.isEquivalent(it.id, msg.id) }
+                if (existsLocally) {
+                    jumpRequestSeq++
+                    applyLocateUiState()
+                    if (wasRemoteSearch) {
+                        pendingScrollMessageId = msg.id
                     } else {
-                        Toast.makeText(context, "未能定位该消息上下文", Toast.LENGTH_SHORT).show()
+                        scrollToMessageById(msg.id, animated = true)
+                    }
+                } else {
+                    scope.launch {
+                        loadAroundAndScheduleScroll(
+                            targetId = msg.id,
+                            beforeSchedule = applyLocateUiState,
+                            onFailure = {
+                                Toast.makeText(context, "未能定位该消息上下文", Toast.LENGTH_SHORT).show()
+                            },
+                        )
                     }
                 }
             },
@@ -2065,6 +2186,10 @@ fun ChatScreen(
                     val plusOneMessageIds = remember(displayedMessages) {
                         MessageRepeatPolicy.computePlusOneMessageIds(displayedMessages)
                     }
+                    val suppressPlacementAnim = isProgrammaticScrolling ||
+                        activeJumpLoads > 0 ||
+                        pendingScrollMessageId != null ||
+                        windowState.isJumping
                     LazyColumn(
                         state = listState,
                         reverseLayout = true,
@@ -2160,10 +2285,14 @@ fun ChatScreen(
                                     )
                                     .animateItem(
                                         fadeInSpec = null,
-                                        placementSpec = tween(
-                                            durationMillis = MessageSendTransitionSpec.LIST_PUSH_DURATION_MS,
-                                            easing = MessageSendTransitionSpec.DefaultInterpolator,
-                                        ),
+                                        placementSpec = if (suppressPlacementAnim) {
+                                            null
+                                        } else {
+                                            tween(
+                                                durationMillis = MessageSendTransitionSpec.LIST_PUSH_DURATION_MS,
+                                                easing = MessageSendTransitionSpec.DefaultInterpolator,
+                                            )
+                                        },
                                         fadeOutSpec = null,
                                     )
                                     .fillMaxWidth()
@@ -2424,36 +2553,32 @@ fun ChatScreen(
                                     resolvedId = unreadTracker.resolveTargetMessageId(curMsgs)
                                 }
                                 if (!resolvedId.isNullOrBlank()) {
-                                    val existsLocally = curMsgs.any { it.id == resolvedId }
-                                    if (existsLocally) {
+                                    val existsLocally = curMsgs.any { MessageIdMatcher.isEquivalent(it.id, resolvedId) }
+                                    val dismissUnreadAndPushOrigin = {
                                         jumpNavigator.pushOrigin(preOrigin)
                                         jumpStateVersion++
                                         unreadTracker.dismiss()
                                         unreadTrackerVersion++
                                         store.dismissRoomUnreadBanner(room.roomId)
+                                    }
+                                    if (existsLocally) {
+                                        jumpRequestSeq++
+                                        dismissUnreadAndPushOrigin()
                                         scrollToMessageById(resolvedId, animated = true)
                                     } else {
-                                        val loaded = store.loadMessagesAround(room.roomId, resolvedId)
-                                        if (loaded) {
-                                            jumpNavigator.pushOrigin(preOrigin)
-                                            jumpStateVersion++
-                                            unreadTracker.dismiss()
-                                            unreadTrackerVersion++
-                                            store.dismissRoomUnreadBanner(room.roomId)
-                                            pendingScrollMessageId = resolvedId
-                                        } else {
-                                            val fallbackIdx = (unreadTracker.resolveAnchorIndex(curMsgs) ?: 0)
-                                                .coerceIn(0, curMsgs.lastIndex.coerceAtLeast(0))
-                                            val fallbackId = curMsgs.getOrNull(fallbackIdx)?.id
-                                            if (!fallbackId.isNullOrBlank()) {
-                                                jumpNavigator.pushOrigin(preOrigin)
-                                                jumpStateVersion++
-                                                unreadTracker.dismiss()
-                                                unreadTrackerVersion++
-                                                store.dismissRoomUnreadBanner(room.roomId)
-                                                scrollToMessageById(fallbackId, animated = true)
-                                            }
-                                        }
+                                        loadAroundAndScheduleScroll(
+                                            targetId = resolvedId,
+                                            beforeSchedule = dismissUnreadAndPushOrigin,
+                                            onFailure = {
+                                                val fallbackIdx = (unreadTracker.resolveAnchorIndex(curMsgs) ?: 0)
+                                                    .coerceIn(0, curMsgs.lastIndex.coerceAtLeast(0))
+                                                val fallbackId = curMsgs.getOrNull(fallbackIdx)?.id
+                                                if (!fallbackId.isNullOrBlank()) {
+                                                    dismissUnreadAndPushOrigin()
+                                                    scrollToMessageById(fallbackId, animated = true)
+                                                }
+                                            },
+                                        )
                                     }
                                 }
                             } finally {
@@ -2723,67 +2848,37 @@ fun ChatScreen(
                 onTap = {
                     val origin = jumpNavigator.popOrigin()
                     jumpStateVersion++
-                    scope.launch {
-                        isProgrammaticScrolling = true
-                        try {
-                            if (origin == null || origin.wasAtBottom) {
-                                jumpNavigator.clearAll()
-                                jumpStateVersion++
-                                if (windowState.hasMoreNewer) {
-                                    store.returnToLatest(room.roomId)
-                                    listState.scrollToItem(0)
-                                } else {
-                                    listState.animateScrollToItem(0)
-                                }
-                            } else {
-                                val targetId = origin.anchorMessageId
-                                val targetIdx = targetId?.let { id ->
-                                    displayedMessagesState.value.indexOfFirst { it.id == id }
-                                } ?: -1
-                                if (targetIdx >= 0 && targetId != null) {
-                                    highlightedMessageId = targetId
-                                    val itemIdx = MessageWindowReducer.chronoToListIndex(
-                                        chronoIdx = targetIdx,
-                                        messageCount = displayedMessagesState.value.size,
-                                        bottomOffset = bottomOffset,
-                                    ).coerceAtLeast(0)
-                                    val centerOffset = -(listState.layoutInfo.viewportSize.height / 3).coerceAtLeast(0)
-                                    listState.animateScrollToItem(itemIdx, centerOffset)
-                                } else if (!targetId.isNullOrBlank()) {
-                                    val loaded = store.loadMessagesAround(room.roomId, targetId)
-                                    if (loaded) {
-                                        pendingScrollMessageId = targetId
-                                    } else {
-                                        if (windowState.hasMoreNewer) {
-                                            store.returnToLatest(room.roomId)
-                                        }
-                                        listState.scrollToItem(0)
-                                    }
-                                } else {
-                                    listState.animateScrollToItem(0)
-                                }
+                    if (origin == null || origin.wasAtBottom) {
+                        jumpRequestSeq++
+                        jumpNavigator.clearAll()
+                        jumpStateVersion++
+                        scrollToBottomReturningToLatest()
+                    } else {
+                        val targetId = origin.anchorMessageId
+                        val targetMsg = targetId?.let { id ->
+                            displayedMessagesState.value.firstOrNull { MessageIdMatcher.isEquivalent(it.id, id) }
+                        }
+                        if (targetMsg != null) {
+                            jumpRequestSeq++
+                            scrollToMessageById(targetMsg.id, animated = true)
+                        } else if (!targetId.isNullOrBlank()) {
+                            scope.launch {
+                                loadAroundAndScheduleScroll(
+                                    targetId = targetId,
+                                    onFailure = { scrollToBottomReturningToLatest() },
+                                )
                             }
-                        } finally {
-                            isProgrammaticScrolling = false
+                        } else {
+                            jumpRequestSeq++
+                            scrollToBottomReturningToLatest()
                         }
                     }
                 },
                 onLongPress = {
+                    jumpRequestSeq++
                     jumpNavigator.clearAll()
                     jumpStateVersion++
-                    scope.launch {
-                        isProgrammaticScrolling = true
-                        try {
-                            if (windowState.hasMoreNewer) {
-                                store.returnToLatest(room.roomId)
-                                listState.scrollToItem(0)
-                            } else {
-                                listState.animateScrollToItem(0)
-                            }
-                        } finally {
-                            isProgrammaticScrolling = false
-                        }
-                    }
+                    scrollToBottomReturningToLatest()
                 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -4908,16 +5003,26 @@ fun ChatScreen(
                 store = store,
                 onLocateMessage = { targetId ->
                     val preOrigin = captureJumpOrigin()
-                    scope.launch {
-                        val exists = allMessages.any { it.id == targetId }
-                        val ok = exists || store.loadMessagesAround(room.roomId, targetId)
-                        if (ok) {
-                            jumpNavigator.pushOrigin(preOrigin)
-                            jumpStateVersion++
-                            exitSearchMode()
-                            pendingScrollMessageId = targetId
-                        } else {
-                            Toast.makeText(context, "未能定位该消息上下文", Toast.LENGTH_SHORT).show()
+                    val exists = allMessagesState.value.any { MessageIdMatcher.isEquivalent(it.id, targetId) }
+                    if (exists) {
+                        jumpRequestSeq++
+                        jumpNavigator.pushOrigin(preOrigin)
+                        jumpStateVersion++
+                        exitSearchMode()
+                        pendingScrollMessageId = targetId
+                    } else {
+                        scope.launch {
+                            loadAroundAndScheduleScroll(
+                                targetId = targetId,
+                                beforeSchedule = {
+                                    jumpNavigator.pushOrigin(preOrigin)
+                                    jumpStateVersion++
+                                    exitSearchMode()
+                                },
+                                onFailure = {
+                                    Toast.makeText(context, "未能定位该消息上下文", Toast.LENGTH_SHORT).show()
+                                },
+                            )
                         }
                     }
                 },

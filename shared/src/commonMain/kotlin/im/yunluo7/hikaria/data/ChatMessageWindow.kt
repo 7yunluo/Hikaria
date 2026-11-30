@@ -47,6 +47,7 @@ object MessageWindowReducer {
     const val MIN_TRIM_SAFE_MARGIN = 60
     const val PREFETCH_OLDER_THRESHOLD = 10
     const val PREFETCH_NEWER_THRESHOLD = 8
+    const val ANIMATED_SCROLL_MAX_DISTANCE = 50
 
     val MESSAGE_ORDER: Comparator<Message> = compareBy<Message>({ it.time }, { it.id })
 
@@ -342,4 +343,14 @@ object MessageWindowReducer {
 
     fun listToChronoIndex(listIdx: Int, messageCount: Int, bottomOffset: Int): Int =
         (messageCount - 1) - (listIdx - bottomOffset)
+
+    fun shouldAnimateScrollJump(
+        targetListIndex: Int,
+        firstVisibleListIndex: Int,
+        animated: Boolean = true,
+        maxAnimatedDistance: Int = ANIMATED_SCROLL_MAX_DISTANCE,
+    ): Boolean {
+        if (!animated || targetListIndex < 0 || firstVisibleListIndex < 0) return false
+        return abs(targetListIndex - firstVisibleListIndex) <= maxAnimatedDistance
+    }
 }

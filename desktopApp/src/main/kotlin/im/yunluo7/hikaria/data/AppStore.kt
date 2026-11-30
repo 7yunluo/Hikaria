@@ -1707,7 +1707,7 @@ class AppStore(
 
     suspend fun loadMessagesAround(roomId: Long, messageId: String): Boolean {
         val initialList = messagesByRoom[roomId].orEmpty()
-        if (initialList.any { it.id == messageId }) return true
+        if (initialList.any { MessageIdMatcher.isEquivalent(it.id, messageId) }) return true
 
         val reqGenDeferred = CompletableDeferred<Long>()
         onMain {

@@ -333,4 +333,36 @@ class ChatMessageWindowTest {
         assertEquals(listOf(idLater), preferredRecalled.map { it.id })
         assertTrue(preferredRecalled.first().deleted)
     }
+
+    @Test
+    fun shouldAnimateScrollJumpRespectsDistanceThresholdAndFlags() {
+        assertTrue(MessageWindowReducer.shouldAnimateScrollJump(targetListIndex = 20, firstVisibleListIndex = 0))
+        assertTrue(
+            MessageWindowReducer.shouldAnimateScrollJump(
+                targetListIndex = MessageWindowReducer.ANIMATED_SCROLL_MAX_DISTANCE,
+                firstVisibleListIndex = 0,
+            ),
+        )
+        assertTrue(
+            MessageWindowReducer.shouldAnimateScrollJump(
+                targetListIndex = 10,
+                firstVisibleListIndex = 10 + MessageWindowReducer.ANIMATED_SCROLL_MAX_DISTANCE,
+            ),
+        )
+        assertFalse(
+            MessageWindowReducer.shouldAnimateScrollJump(
+                targetListIndex = MessageWindowReducer.ANIMATED_SCROLL_MAX_DISTANCE + 1,
+                firstVisibleListIndex = 0,
+            ),
+        )
+        assertFalse(
+            MessageWindowReducer.shouldAnimateScrollJump(
+                targetListIndex = 0,
+                firstVisibleListIndex = MessageWindowReducer.ANIMATED_SCROLL_MAX_DISTANCE + 1,
+            ),
+        )
+        assertFalse(MessageWindowReducer.shouldAnimateScrollJump(targetListIndex = 5, firstVisibleListIndex = 0, animated = false))
+        assertFalse(MessageWindowReducer.shouldAnimateScrollJump(targetListIndex = -1, firstVisibleListIndex = 0))
+        assertFalse(MessageWindowReducer.shouldAnimateScrollJump(targetListIndex = 5, firstVisibleListIndex = -1))
+    }
 }

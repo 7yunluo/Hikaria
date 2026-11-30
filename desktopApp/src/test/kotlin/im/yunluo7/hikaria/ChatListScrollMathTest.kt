@@ -128,4 +128,47 @@ class ChatListScrollMathTest {
             ),
         )
     }
+
+    @Test
+    fun prefetchNewerSuppressesDuringProgrammaticScrollOrJumpAndTriggersNearNewest() {
+        assertFalse(
+            ChatListScrollMath.shouldPrefetchNewer(
+                roomReady = true,
+                isProgrammaticScrolling = true,
+                isInitialLoading = false,
+                isLoadingNewer = false,
+                isJumping = false,
+                hasMoreNewer = true,
+                newerLoadError = null,
+                newestVisibleChronoIndex = 29,
+                messageCount = 30,
+            ),
+        )
+        assertFalse(
+            ChatListScrollMath.shouldPrefetchNewer(
+                roomReady = true,
+                isProgrammaticScrolling = false,
+                isInitialLoading = false,
+                isLoadingNewer = false,
+                isJumping = true,
+                hasMoreNewer = true,
+                newerLoadError = null,
+                newestVisibleChronoIndex = 29,
+                messageCount = 30,
+            ),
+        )
+        assertTrue(
+            ChatListScrollMath.shouldPrefetchNewer(
+                roomReady = true,
+                isProgrammaticScrolling = false,
+                isInitialLoading = false,
+                isLoadingNewer = false,
+                isJumping = false,
+                hasMoreNewer = true,
+                newerLoadError = null,
+                newestVisibleChronoIndex = 25,
+                messageCount = 30,
+            ),
+        )
+    }
 }
