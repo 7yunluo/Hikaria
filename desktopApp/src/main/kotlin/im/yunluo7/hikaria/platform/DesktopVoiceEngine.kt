@@ -827,6 +827,8 @@ object DesktopVoicePlaybackController {
 class DesktopVoiceRecorder {
     var mode by mutableStateOf(VoiceRecordingMode.IDLE)
         private set
+    val isRecording: Boolean
+        get() = mode.isCapturing
     var elapsedMs by mutableLongStateOf(0L)
         private set
     var currentAmplitude by mutableFloatStateOf(0f)
@@ -848,8 +850,30 @@ class DesktopVoiceRecorder {
     private var activeExternalProc: Process? = null
     private var captureSession = 0L
 
-    fun start(initialMode: VoiceRecordingMode = VoiceRecordingMode.HOLD_RECORDING): Result<Unit> = runCatching {
-        cancel()
+    fun enterReady() {
+        if (DesktopVoicePlaybackController.isPreviewMode) {
+            DesktopVoicePlaybackController.stop()
+        }
+        stopCaptureLoop()
+        resetStateTo(VoiceRecordingMode.READY)
+    }
+
+    fun discardToReady() {
+        if (DesktopVoicePlaybackController.isPreviewMode) {
+            DesktopVoicePlaybackController.stop()
+        }
+        stopCaptureLoop()
+        resetStateTo(VoiceRecordingMode.READY)
+    }
+
+    fun start(
+        initialMode: VoiceRecordingMode = VoiceRecordingMode.HOLD_RECORDING,
+        returnToReadyOnFailure: Boolean = false,
+    ): Result<Unit> = runCatching {
+        if (DesktopVoicePlaybackController.isPreviewMode) {
+            DesktopVoicePlaybackController.stop()
+        }
+        stopCaptureLoop()
         synchronized(pcmLock) {
             pcmBuffer.reset()
         }
@@ -862,7 +886,8 @@ class DesktopVoiceRecorder {
         mode = initialMode
         startCaptureLoop().getOrThrow()
     }.onFailure {
-        cancel()
+        stopCaptureLoop()
+        resetStateTo(if (returnToReadyOnFailure) VoiceRecordingMode.READY else VoiceRecordingMode.IDLE)
     }
 
     fun lock() {
@@ -902,10 +927,11 @@ class DesktopVoiceRecorder {
         val rawPcm = synchronized(pcmLock) { pcmBuffer.toByteArray() }
         val shorts = VoiceWaveformCodec.pcm16BytesToShorts(rawPcm)
         val durMs = (shorts.size.toLong() * 1000L) / VOICE_SAMPLE_RATE
-        resetStateOnly()
         if (durMs < MIN_VOICE_RECORD_MS || shorts.isEmpty()) {
+            resetStateTo(VoiceRecordingMode.READY)
             error("录音时间太短")
         }
+        resetStateTo(VoiceRecordingMode.IDLE)
         val wavBytes = VoiceWaveformCodec.encodePcm16MonoWav(rawPcm, VOICE_SAMPLE_RATE)
         val waveform = VoiceWaveformCodec.computeWaveformFromPcm16(shorts, barCount = 100)
         val pcm = DecodedPcm(shorts, VOICE_SAMPLE_RATE, durMs)
@@ -923,10 +949,10 @@ class DesktopVoiceRecorder {
             DesktopVoicePlaybackController.stop()
         }
         stopCaptureLoop()
-        resetStateOnly()
+        resetStateTo(VoiceRecordingMode.IDLE)
     }
 
-    private fun resetStateOnly() {
+    private fun resetStateTo(targetMode: VoiceRecordingMode) {
         synchronized(pcmLock) {
             pcmBuffer.reset()
         }
@@ -936,7 +962,7 @@ class DesktopVoiceRecorder {
         elapsedMs = 0L
         currentAmplitude = 0f
         liveAmplitudes = emptyList()
-        mode = VoiceRecordingMode.IDLE
+        mode = targetMode
     }
 
     private fun startCaptureLoop(): Result<Unit> {
@@ -972,7 +998,7 @@ class DesktopVoiceRecorder {
                         if (now - lastUiPush >= 35L) {
                             lastUiPush = now
                             postToMain {
-                                if (captureSession == mySession && mode != VoiceRecordingMode.IDLE) {
+                                if (captureSession == mySession && mode.isCapturing) {
                                     elapsedMs = totalDurationMs
                                     currentAmplitude = amp
                                     liveAmplitudes = (liveAmplitudes + amp).takeLast(48)
@@ -1029,7 +1055,7 @@ class DesktopVoiceRecorder {
                     if (now - lastUiPush >= 35L) {
                         lastUiPush = now
                         postToMain {
-                            if (captureSession == mySession && mode != VoiceRecordingMode.IDLE) {
+                            if (captureSession == mySession && mode.isCapturing) {
                                 elapsedMs = totalDurationMs
                                 currentAmplitude = amp
                                 liveAmplitudes = (liveAmplitudes + amp).takeLast(48)

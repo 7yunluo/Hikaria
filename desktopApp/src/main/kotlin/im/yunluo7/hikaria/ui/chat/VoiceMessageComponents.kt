@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +53,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.model.Message
@@ -515,6 +517,73 @@ fun VoiceRecordingLiveWaveform(
                     size = Size(barWidthPx, h),
                     cornerRadius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun VoiceMicHoldOverlay(
+    amplitude: Float,
+    dragUpFraction: Float,
+    cancelHighlight: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val cancelRed = Color(0xFFEF4444)
+    val lockOffsetDp = (-68f + (dragUpFraction.coerceIn(0f, 1f) * 14f)).dp
+
+    Box(
+        modifier = modifier.size(46.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!cancelHighlight) {
+            val pillShape = RoundedCornerShape(18.dp)
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(0, lockOffsetDp.roundToPx()) }
+                    .size(width = 36.dp, height = 46.dp)
+                    .clip(pillShape)
+                    .background(liuli.acrylicElevated.copy(alpha = if (liuli.hasWallpaper) 0.86f else 0.94f))
+                    .border(0.75.dp, liuli.hairline, pillShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    VoiceLockIcon(
+                        tint = liuli.brand,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "↑",
+                        fontSize = 10.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                }
+            }
+        }
+
+        val haloSize = 46.dp + (amplitude.coerceIn(0f, 1f) * 26f).dp
+        val activeCircleColor = if (cancelHighlight) cancelRed else liuli.brand
+        Box(
+            modifier = Modifier
+                .size(haloSize)
+                .clip(CircleShape)
+                .background(activeCircleColor.copy(alpha = 0.24f)),
+        )
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(activeCircleColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (cancelHighlight) {
+                VoiceTrashIcon(tint = Color.White, modifier = Modifier.size(22.dp))
+            } else {
+                VoiceMicIcon(tint = liuli.onBrand, modifier = Modifier.size(22.dp))
             }
         }
     }

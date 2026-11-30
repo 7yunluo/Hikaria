@@ -41,6 +41,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -75,6 +76,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +110,7 @@ import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
 import im.yunluo7.hikaria.protocol.VoiceRecordingMode
 import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
 import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.voiceStandbyPressGesture
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
@@ -115,6 +118,7 @@ import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
@@ -379,7 +383,10 @@ fun ChatComposer(
         if (voiceRecorder.mode != VoiceRecordingMode.IDLE) {
             showAttachPanel = false
         }
-        if (voiceRecorder.mode == VoiceRecordingMode.LOCKED || voiceRecorder.mode == VoiceRecordingMode.PAUSED_PREVIEW) {
+        if (voiceRecorder.mode == VoiceRecordingMode.READY ||
+            voiceRecorder.mode == VoiceRecordingMode.LOCKED ||
+            voiceRecorder.mode == VoiceRecordingMode.PAUSED_PREVIEW
+        ) {
             runCatching { recordingFocusRequester.requestFocus() }
         }
     }
@@ -592,7 +599,7 @@ fun ChatComposer(
         }
     }
 
-    fun startVoiceRecording() {
+    fun enterVoiceStandby() {
         showAttachPanel = false
         if (showStickerPanel) {
             onToggleStickerPanel()
@@ -601,34 +608,58 @@ fun ChatComposer(
             store.emitLocalToast("Bridge 未连接，无法发送语音")
             return
         }
-        fun beginRecorder() {
-            DesktopVoicePlaybackController.stop()
-            voiceRecorder.start(VoiceRecordingMode.LOCKED).onFailure { err ->
-                store.emitLocalToast(err.message ?: "无法开启录音")
-            }
+        DesktopVoicePlaybackController.stop()
+        voiceRecorder.enterReady()
+    }
+
+    fun beginVoiceCapture(targetMode: VoiceRecordingMode): Boolean {
+        if (!store.isBridgeConnected) {
+            store.emitLocalToast("Bridge 未连接，无法发送语音")
+            return false
         }
         if (DesktopPlatform.isMacOs()) {
             when (MacOsAudioPermission.checkStatus()) {
                 MacOsMicAuthStatus.NOT_DETERMINED -> {
                     MacOsAudioPermission.requestAccess { granted ->
                         if (granted) {
-                            beginRecorder()
+                            if (targetMode == VoiceRecordingMode.LOCKED) {
+                                DesktopVoicePlaybackController.stop()
+                                voiceRecorder.start(
+                                    initialMode = VoiceRecordingMode.LOCKED,
+                                    returnToReadyOnFailure = true,
+                                ).onFailure { err ->
+                                    store.emitLocalToast(err.message ?: "无法开启录音")
+                                }
+                            } else {
+                                if (voiceRecorder.mode == VoiceRecordingMode.IDLE) {
+                                    voiceRecorder.enterReady()
+                                }
+                                store.emitLocalToast("已获得麦克风权限，点击或长按即可开始录音")
+                            }
                         } else {
                             store.emitLocalToast("未获得麦克风权限，请在系统设置 → 隐私与安全性 → 麦克风 中允许 Hikaria")
                             MacOsAudioPermission.openMicrophoneSettings()
                         }
                     }
-                    return
+                    return false
                 }
                 MacOsMicAuthStatus.DENIED, MacOsMicAuthStatus.RESTRICTED -> {
                     store.emitLocalToast("麦克风权限已被拒绝，正在打开系统设置 → 隐私与安全性 → 麦克风")
                     MacOsAudioPermission.openMicrophoneSettings()
-                    return
+                    return false
                 }
                 MacOsMicAuthStatus.AUTHORIZED, MacOsMicAuthStatus.UNAVAILABLE -> Unit
             }
         }
-        beginRecorder()
+        DesktopVoicePlaybackController.stop()
+        val res = voiceRecorder.start(
+            initialMode = targetMode,
+            returnToReadyOnFailure = true,
+        )
+        res.onFailure { err ->
+            store.emitLocalToast(err.message ?: "无法开启录音")
+        }
+        return res.isSuccess
     }
 
     // 同步外部插入表情文本
@@ -1114,8 +1145,24 @@ fun ChatComposer(
                     DesktopComposerActionChip("视频", onClick = ::pickVideos)
                     DesktopComposerActionChip("粘贴图片", onClick = ::pasteClipboardMedia)
                     DesktopComposerActionChip("文件", onClick = ::pickFiles)
-                    DesktopComposerActionChip("语音", onClick = ::startVoiceRecording)
+                    DesktopComposerActionChip("语音", onClick = ::enterVoiceStandby)
                 }
+            }
+        }
+
+        var isHoldGestureActive by remember(room.roomId) { mutableStateOf(false) }
+        var holdInCancelZone by remember(room.roomId) { mutableStateOf(false) }
+        var holdLockFraction by remember(room.roomId) { mutableFloatStateOf(0f) }
+        var showHoldOverlay by remember(room.roomId) { mutableStateOf(false) }
+        val density = LocalDensity.current
+        val exitZoneWidthPx = with(density) { 44.dp.toPx() }
+
+        LaunchedEffect(isHoldGestureActive, room.roomId) {
+            if (isHoldGestureActive) {
+                delay(150L)
+                showHoldOverlay = true
+            } else {
+                showHoldOverlay = false
             }
         }
 
@@ -1151,18 +1198,28 @@ fun ChatComposer(
                                         true
                                     }
                                     Key.Enter, Key.NumPadEnter -> {
-                                        sendVoiceRecording()
-                                        true
-                                    }
-                                    Key.Spacebar -> {
-                                        if (recMode == VoiceRecordingMode.LOCKED) {
-                                            voiceRecorder.pause()
-                                            true
-                                        } else if (recMode == VoiceRecordingMode.PAUSED_PREVIEW) {
-                                            voiceRecorder.previewPcm?.let { DesktopVoicePlaybackController.togglePreview(it) }
+                                        if (recMode == VoiceRecordingMode.LOCKED || recMode == VoiceRecordingMode.PAUSED_PREVIEW) {
+                                            sendVoiceRecording()
                                             true
                                         } else {
                                             false
+                                        }
+                                    }
+                                    Key.Spacebar -> {
+                                        when (recMode) {
+                                            VoiceRecordingMode.READY -> {
+                                                beginVoiceCapture(VoiceRecordingMode.LOCKED)
+                                                true
+                                            }
+                                            VoiceRecordingMode.LOCKED -> {
+                                                voiceRecorder.pause()
+                                                true
+                                            }
+                                            VoiceRecordingMode.PAUSED_PREVIEW -> {
+                                                voiceRecorder.previewPcm?.let { DesktopVoicePlaybackController.togglePreview(it) }
+                                                true
+                                            }
+                                            else -> false
                                         }
                                     }
                                     else -> false
@@ -1176,7 +1233,129 @@ fun ChatComposer(
             verticalAlignment = Alignment.Bottom,
         ) {
             when (recMode) {
-                VoiceRecordingMode.HOLD_RECORDING,
+                VoiceRecordingMode.READY,
+                VoiceRecordingMode.HOLD_RECORDING -> {
+                    GlassPanel(
+                        shape = pillShape,
+                        opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .voiceStandbyPressGesture(
+                                        key = room.roomId,
+                                        mode = recMode,
+                                        shouldIgnoreDown = { pos ->
+                                            recMode == VoiceRecordingMode.READY && pos.x < exitZoneWidthPx
+                                        },
+                                        onBeginHoldCapture = { beginVoiceCapture(VoiceRecordingMode.HOLD_RECORDING) },
+                                        onLock = { voiceRecorder.lock() },
+                                        onDiscardToReady = { voiceRecorder.discardToReady() },
+                                        onSend = { sendVoiceRecording() },
+                                        onHoldStateChanged = { active, inCancel, _, lockFrac ->
+                                            isHoldGestureActive = active
+                                            holdInCancelZone = inCancel
+                                            holdLockFraction = lockFrac
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (recMode == VoiceRecordingMode.READY) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        VoiceMicIcon(
+                                            tint = liuli.brand,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "点击或长按开始录音",
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = liuli.onGlass,
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .alpha(pulseAlpha)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFEF4444)),
+                                        )
+                                        Text(
+                                            text = VoiceWaveformCodec.formatRecordingTimer(voiceRecorder.elapsedMs),
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = liuli.onGlass,
+                                        )
+                                        if (holdInCancelZone) {
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            VoiceTrashIcon(
+                                                tint = Color(0xFFEF4444),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = "松开取消录音",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Color(0xFFEF4444),
+                                            )
+                                        } else {
+                                            VoiceRecordingLiveWaveform(
+                                                amplitudes = voiceRecorder.liveAmplitudes,
+                                                barColor = liuli.brand,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                text = "← 取消  ↑ 锁定",
+                                                fontSize = 11.sp,
+                                                color = liuli.onGlassSecondary,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (recMode == VoiceRecordingMode.READY) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 7.dp)
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .clickable { voiceRecorder.cancel() },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = MiuixIcons.Close,
+                                        contentDescription = "退出录音",
+                                        tint = liuli.onGlassSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 VoiceRecordingMode.LOCKED -> {
                     GlassPanel(
                         shape = pillShape,
@@ -1215,7 +1394,7 @@ fun ChatComposer(
                                 modifier = Modifier
                                     .size(32.dp)
                                     .clip(CircleShape)
-                                    .clickable { voiceRecorder.cancel() },
+                                    .clickable { voiceRecorder.discardToReady() },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 VoiceTrashIcon(tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
@@ -1270,7 +1449,7 @@ fun ChatComposer(
                                 modifier = Modifier
                                     .size(32.dp)
                                     .clip(CircleShape)
-                                    .clickable { voiceRecorder.cancel() },
+                                    .clickable { voiceRecorder.discardToReady() },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 VoiceTrashIcon(tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
@@ -1523,34 +1702,81 @@ fun ChatComposer(
                 }
             }
 
-            val isVoiceSend = recMode == VoiceRecordingMode.LOCKED ||
-                recMode == VoiceRecordingMode.PAUSED_PREVIEW ||
-                recMode == VoiceRecordingMode.HOLD_RECORDING
-            val sendEnabled = isVoiceSend || canSend
-            GlassPanel(
-                shape = CircleShape,
-                opacityOverride = if (sendEnabled) 0.94f else maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
-                modifier = Modifier.size(46.dp),
-            ) {
+            if (recMode == VoiceRecordingMode.READY || recMode == VoiceRecordingMode.HOLD_RECORDING || isHoldGestureActive) {
                 Box(
                     modifier = Modifier
                         .size(46.dp)
-                        .clip(CircleShape)
-                        .background(if (sendEnabled) liuli.brand else Color.Transparent)
-                        .clickable(
-                            enabled = sendEnabled,
-                            onClick = {
-                                if (isVoiceSend) sendVoiceRecording() else sendCurrentPayload()
+                        .voiceStandbyPressGesture(
+                            key = room.roomId,
+                            mode = recMode,
+                            onBeginHoldCapture = { beginVoiceCapture(VoiceRecordingMode.HOLD_RECORDING) },
+                            onLock = { voiceRecorder.lock() },
+                            onDiscardToReady = { voiceRecorder.discardToReady() },
+                            onSend = { sendVoiceRecording() },
+                            onHoldStateChanged = { active, inCancel, _, lockFrac ->
+                                isHoldGestureActive = active
+                                holdInCancelZone = inCancel
+                                holdLockFraction = lockFrac
                             },
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = MiuixIcons.Send,
-                        contentDescription = if (isVoiceSend) "发送语音" else "发送",
-                        tint = if (sendEnabled) liuli.onBrand else liuli.onGlassSecondary.copy(alpha = 0.70f),
-                        modifier = Modifier.size(20.dp),
-                    )
+                    if (recMode == VoiceRecordingMode.HOLD_RECORDING && showHoldOverlay) {
+                        VoiceMicHoldOverlay(
+                            amplitude = voiceRecorder.currentAmplitude,
+                            dragUpFraction = holdLockFraction,
+                            cancelHighlight = holdInCancelZone,
+                        )
+                    } else {
+                        GlassPanel(
+                            shape = CircleShape,
+                            opacityOverride = 0.94f,
+                            modifier = Modifier.size(46.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(liuli.brand),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                VoiceMicIcon(
+                                    tint = liuli.onBrand,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val isVoiceSend = recMode == VoiceRecordingMode.LOCKED ||
+                    recMode == VoiceRecordingMode.PAUSED_PREVIEW
+                val sendEnabled = isVoiceSend || canSend
+                GlassPanel(
+                    shape = CircleShape,
+                    opacityOverride = if (sendEnabled) 0.94f else maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
+                    modifier = Modifier.size(46.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(if (sendEnabled) liuli.brand else Color.Transparent)
+                            .clickable(
+                                enabled = sendEnabled,
+                                onClick = {
+                                    if (isVoiceSend) sendVoiceRecording() else sendCurrentPayload()
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = MiuixIcons.Send,
+                            contentDescription = if (isVoiceSend) "发送语音" else "发送",
+                            tint = if (sendEnabled) liuli.onBrand else liuli.onGlassSecondary.copy(alpha = 0.70f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }

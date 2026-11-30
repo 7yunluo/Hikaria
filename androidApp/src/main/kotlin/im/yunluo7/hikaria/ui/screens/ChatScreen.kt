@@ -95,6 +95,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -234,6 +235,7 @@ import im.yunluo7.hikaria.ui.components.computeMessageGrouping
 import im.yunluo7.hikaria.ui.components.rememberChatWallpaperStyle
 import im.yunluo7.hikaria.ui.components.edgeFadeBackground
 import im.yunluo7.hikaria.ui.components.glassPillSurface
+import im.yunluo7.hikaria.ui.components.voiceStandbyPressGesture
 import im.yunluo7.hikaria.ui.media.AndroidAudioDecoder
 import im.yunluo7.hikaria.ui.media.PhotoEditorTab
 import im.yunluo7.hikaria.ui.media.PickerMediaType
@@ -477,6 +479,11 @@ fun ChatScreen(
         exitSearchMode()
     }
 
+    BackHandler(enabled = voiceRecorder.mode != VoiceRecordingMode.IDLE) {
+        if (voicePlayer.isPreviewMode) voicePlayer.stop()
+        voiceRecorder.cancel()
+    }
+
     BackHandler(enabled = showStickerPanel || showAttachPanel) {
         showStickerPanel = false
         showAttachPanel = false
@@ -484,7 +491,7 @@ fun ChatScreen(
 
     val canSwipeBack = !multiSelectMode &&
         !showSearch &&
-        !voiceRecorder.isRecording &&
+        voiceRecorder.mode == VoiceRecordingMode.IDLE &&
         menuAnchor == null &&
         galleryState == null &&
         stickerViewerState == null
@@ -538,7 +545,7 @@ fun ChatScreen(
         store.startReply(target)
         showAttachPanel = false
         showStickerPanel = false
-        if (!voiceRecorder.isRecording) {
+        if (voiceRecorder.mode == VoiceRecordingMode.IDLE) {
             scope.launch {
                 runCatching { composerFocusRequester.requestFocus() }
                 keyboardController?.show()
@@ -566,9 +573,10 @@ fun ChatScreen(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            voiceRecorder.start(VoiceRecordingMode.LOCKED).onFailure { err ->
-                Toast.makeText(context, err.message ?: "无法开启录音", Toast.LENGTH_SHORT).show()
+            if (voiceRecorder.mode == VoiceRecordingMode.IDLE) {
+                voiceRecorder.enterReady()
             }
+            Toast.makeText(context, "已获得麦克风权限，点击或长按即可开始录音", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(context, "未授予麦克风权限，无法录制语音", Toast.LENGTH_SHORT).show()
         }
@@ -1492,7 +1500,7 @@ fun ChatScreen(
                     }
                     showAttachPanel = false
                     showStickerPanel = false
-                    if (!voiceRecorder.isRecording) {
+                    if (voiceRecorder.mode == VoiceRecordingMode.IDLE) {
                         scope.launch {
                             runCatching { composerFocusRequester.requestFocus() }
                             keyboardController?.show()
@@ -2888,20 +2896,37 @@ fun ChatScreen(
                             Toast.makeText(context, "Bridge 未连接，无法发文件", Toast.LENGTH_SHORT).show()
                         }
                     },
-                    onStartVoiceRecord = {
+                    onEnterVoiceReady = {
                         showAttachPanel = false
                         showStickerPanel = false
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
                         if (!store.isBridgeConnected) {
                             Toast.makeText(context, "Bridge 未连接，无法发送语音", Toast.LENGTH_SHORT).show()
-                        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                        } else {
+                            voicePlayer.stop()
+                            voiceRecorder.enterReady()
+                        }
+                    },
+                    onBeginVoiceCapture = { targetMode ->
+                        if (!store.isBridgeConnected) {
+                            Toast.makeText(context, "Bridge 未连接，无法发送语音", Toast.LENGTH_SHORT).show()
+                            false
+                        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
                             PackageManager.PERMISSION_GRANTED
                         ) {
+                            recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            false
+                        } else {
                             voicePlayer.stop()
-                            voiceRecorder.start(VoiceRecordingMode.LOCKED).onFailure { err ->
+                            val res = voiceRecorder.start(
+                                initialMode = targetMode,
+                                returnToReadyOnFailure = true,
+                            )
+                            res.onFailure { err ->
                                 Toast.makeText(context, err.message ?: "无法开启录音", Toast.LENGTH_SHORT).show()
                             }
-                        } else {
-                            recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            res.isSuccess
                         }
                     },
                 )
@@ -5283,7 +5308,8 @@ private fun ChatComposer(
     onTakePhoto: () -> Unit,
     onPasteImage: () -> Unit,
     onPickFile: () -> Unit,
-    onStartVoiceRecord: () -> Unit,
+    onEnterVoiceReady: () -> Unit,
+    onBeginVoiceCapture: (VoiceRecordingMode) -> Boolean,
     inputFocusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     Column(
@@ -5541,7 +5567,7 @@ private fun ChatComposer(
                     ComposerActionChip("拍照", onClick = onTakePhoto)
                     ComposerActionChip("粘贴图片", onClick = onPasteImage)
                     ComposerActionChip("文件", onClick = onPickFile)
-                    ComposerActionChip("语音", onClick = onStartVoiceRecord)
+                    ComposerActionChip("语音", onClick = onEnterVoiceReady)
                 }
             }
         }
@@ -5551,6 +5577,23 @@ private fun ChatComposer(
         val pillShape = RoundedCornerShape(24.dp)
         val canSend = draft.isNotBlank()
         val recMode = voiceRecorder.mode
+
+        var isHoldGestureActive by remember(roomId) { mutableStateOf(false) }
+        var holdInCancelZone by remember(roomId) { mutableStateOf(false) }
+        var holdLockFraction by remember(roomId) { mutableFloatStateOf(0f) }
+        var showHoldOverlay by remember(roomId) { mutableStateOf(false) }
+        val haptics = LocalHapticFeedback.current
+        val density = LocalDensity.current
+        val exitZoneWidthPx = with(density) { 44.dp.toPx() }
+
+        LaunchedEffect(isHoldGestureActive, roomId) {
+            if (isHoldGestureActive) {
+                delay(150L)
+                showHoldOverlay = true
+            } else {
+                showHoldOverlay = false
+            }
+        }
 
         val pulseAlpha = if (recMode == VoiceRecordingMode.HOLD_RECORDING || recMode == VoiceRecordingMode.LOCKED) {
             val transition = rememberInfiniteTransition(label = "android_rec_dot")
@@ -5574,7 +5617,135 @@ private fun ChatComposer(
             verticalAlignment = Alignment.Bottom,
         ) {
             when (recMode) {
-                VoiceRecordingMode.HOLD_RECORDING,
+                VoiceRecordingMode.READY,
+                VoiceRecordingMode.HOLD_RECORDING -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .glassPillSurface(
+                                shape = pillShape,
+                                backdrop = backdrop,
+                            )
+                            .clip(pillShape),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .voiceStandbyPressGesture(
+                                    key = roomId,
+                                    mode = recMode,
+                                    shouldIgnoreDown = { pos ->
+                                        recMode == VoiceRecordingMode.READY && pos.x < exitZoneWidthPx
+                                    },
+                                    onBeginHoldCapture = { onBeginVoiceCapture(VoiceRecordingMode.HOLD_RECORDING) },
+                                    onLock = { voiceRecorder.lock() },
+                                    onDiscardToReady = { voiceRecorder.discardToReady() },
+                                    onSend = {
+                                        if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                                        onSendVoiceRecord()
+                                    },
+                                    onHoldStateChanged = { active, inCancel, _, lockFrac ->
+                                        isHoldGestureActive = active
+                                        holdInCancelZone = inCancel
+                                        holdLockFraction = lockFrac
+                                    },
+                                    onLockedByDrag = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (recMode == VoiceRecordingMode.READY) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    VoiceMicIcon(
+                                        tint = MiuixTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "点击或长按开始录音",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .alpha(pulseAlpha)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFEF4444)),
+                                    )
+                                    Text(
+                                        text = VoiceWaveformCodec.formatRecordingTimer(voiceRecorder.elapsedMs),
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                    )
+                                    if (holdInCancelZone) {
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        VoiceTrashIcon(
+                                            tint = Color(0xFFEF4444),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "松开取消录音",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color(0xFFEF4444),
+                                        )
+                                    } else {
+                                        VoiceRecordingLiveWaveform(
+                                            amplitudes = voiceRecorder.liveAmplitudes,
+                                            barColor = MiuixTheme.colorScheme.primary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = "← 取消  ↑ 锁定",
+                                            fontSize = 11.sp,
+                                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (recMode == VoiceRecordingMode.READY) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .padding(start = 7.dp)
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                                        voiceRecorder.cancel()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Close,
+                                    contentDescription = "退出录音",
+                                    tint = MiuixTheme.colorScheme.onBackgroundVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 VoiceRecordingMode.LOCKED -> {
                     Row(
                         modifier = Modifier
@@ -5611,7 +5782,7 @@ private fun ChatComposer(
                             modifier = Modifier
                                 .size(32.dp)
                                 .clip(CircleShape)
-                                .clickable { voiceRecorder.cancel() },
+                                .clickable { voiceRecorder.discardToReady() },
                             contentAlignment = Alignment.Center,
                         ) {
                             VoiceTrashIcon(tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
@@ -5658,7 +5829,7 @@ private fun ChatComposer(
                                 .clip(CircleShape)
                                 .clickable {
                                     if (voicePlayer.isPreviewMode) voicePlayer.stop()
-                                    voiceRecorder.cancel()
+                                    voiceRecorder.discardToReady()
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -5874,46 +6045,100 @@ private fun ChatComposer(
                 }
             }
 
-            val isVoiceSend = recMode == VoiceRecordingMode.LOCKED ||
-                recMode == VoiceRecordingMode.PAUSED_PREVIEW ||
-                recMode == VoiceRecordingMode.HOLD_RECORDING
-            val sendEnabled = isVoiceSend || canSend
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .glassPillSurface(
-                        shape = CircleShape,
-                        backdrop = backdrop,
-                        accentTint = if (sendEnabled) {
-                            MiuixTheme.colorScheme.primary.copy(alpha = if (backdrop != null) 0.88f else 1f)
-                        } else {
-                            null
-                        },
-                    )
-                    .clip(CircleShape)
-                    .clickable(
-                        enabled = sendEnabled,
-                        onClick = {
-                            if (isVoiceSend) {
+            if (recMode == VoiceRecordingMode.READY || recMode == VoiceRecordingMode.HOLD_RECORDING || isHoldGestureActive) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .voiceStandbyPressGesture(
+                            key = roomId,
+                            mode = recMode,
+                            onBeginHoldCapture = { onBeginVoiceCapture(VoiceRecordingMode.HOLD_RECORDING) },
+                            onLock = { voiceRecorder.lock() },
+                            onDiscardToReady = { voiceRecorder.discardToReady() },
+                            onSend = {
                                 if (voicePlayer.isPreviewMode) voicePlayer.stop()
                                 onSendVoiceRecord()
-                            } else {
-                                onSend()
-                            }
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Send,
-                    contentDescription = if (isVoiceSend) "发送语音" else "发送",
-                    tint = if (sendEnabled) {
-                        MiuixTheme.colorScheme.onPrimary
+                            },
+                            onHoldStateChanged = { active, inCancel, _, lockFrac ->
+                                isHoldGestureActive = active
+                                holdInCancelZone = inCancel
+                                holdLockFraction = lockFrac
+                            },
+                            onLockedByDrag = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (recMode == VoiceRecordingMode.HOLD_RECORDING && showHoldOverlay) {
+                        VoiceMicHoldOverlay(
+                            amplitude = voiceRecorder.currentAmplitude,
+                            dragUpFraction = holdLockFraction,
+                            backdrop = backdrop,
+                            cancelHighlight = holdInCancelZone,
+                        )
                     } else {
-                        MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.7f)
-                    },
-                    modifier = Modifier.size(20.dp),
-                )
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .glassPillSurface(
+                                    shape = CircleShape,
+                                    backdrop = backdrop,
+                                    accentTint = MiuixTheme.colorScheme.primary.copy(
+                                        alpha = if (backdrop != null) 0.88f else 1f,
+                                    ),
+                                )
+                                .clip(CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            VoiceMicIcon(
+                                tint = MiuixTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                val isVoiceSend = recMode == VoiceRecordingMode.LOCKED ||
+                    recMode == VoiceRecordingMode.PAUSED_PREVIEW
+                val sendEnabled = isVoiceSend || canSend
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .glassPillSurface(
+                            shape = CircleShape,
+                            backdrop = backdrop,
+                            accentTint = if (sendEnabled) {
+                                MiuixTheme.colorScheme.primary.copy(alpha = if (backdrop != null) 0.88f else 1f)
+                            } else {
+                                null
+                            },
+                        )
+                        .clip(CircleShape)
+                        .clickable(
+                            enabled = sendEnabled,
+                            onClick = {
+                                if (isVoiceSend) {
+                                    if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                                    onSendVoiceRecord()
+                                } else {
+                                    onSend()
+                                }
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = MiuixIcons.Send,
+                        contentDescription = if (isVoiceSend) "发送语音" else "发送",
+                        tint = if (sendEnabled) {
+                            MiuixTheme.colorScheme.onPrimary
+                        } else {
+                            MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.7f)
+                        },
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }

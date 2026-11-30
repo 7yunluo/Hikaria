@@ -540,58 +540,67 @@ fun VoiceMicHoldOverlay(
     amplitude: Float,
     dragUpFraction: Float,
     backdrop: LayerBackdrop?,
+    cancelHighlight: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val primary = MiuixTheme.colorScheme.primary
     val onPrimary = MiuixTheme.colorScheme.onPrimary
+    val cancelRed = Color(0xFFEF4444)
     val lockOffsetDp = (-68f + (dragUpFraction.coerceIn(0f, 1f) * 14f)).dp
 
     Box(
         modifier = modifier.size(46.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(0, lockOffsetDp.roundToPx()) }
-                .size(width = 36.dp, height = 46.dp)
-                .glassPillSurface(
-                    shape = RoundedCornerShape(18.dp),
-                    backdrop = backdrop,
-                )
-                .clip(RoundedCornerShape(18.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+        if (!cancelHighlight) {
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(0, lockOffsetDp.roundToPx()) }
+                    .size(width = 36.dp, height = 46.dp)
+                    .glassPillSurface(
+                        shape = RoundedCornerShape(18.dp),
+                        backdrop = backdrop,
+                    )
+                    .clip(RoundedCornerShape(18.dp)),
+                contentAlignment = Alignment.Center,
             ) {
-                VoiceLockIcon(
-                    tint = primary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = "↑",
-                    fontSize = 10.sp,
-                    color = MiuixTheme.colorScheme.onBackgroundVariant,
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    VoiceLockIcon(
+                        tint = primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "↑",
+                        fontSize = 10.sp,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    )
+                }
             }
         }
 
         val haloSize = 46.dp + (amplitude.coerceIn(0f, 1f) * 26f).dp
+        val activeCircleColor = if (cancelHighlight) cancelRed else primary
         Box(
             modifier = Modifier
                 .size(haloSize)
                 .clip(CircleShape)
-                .background(primary.copy(alpha = 0.24f)),
+                .background(activeCircleColor.copy(alpha = 0.24f)),
         )
         Box(
             modifier = Modifier
                 .size(54.dp)
                 .clip(CircleShape)
-                .background(primary),
+                .background(activeCircleColor),
             contentAlignment = Alignment.Center,
         ) {
-            VoiceMicIcon(tint = onPrimary, modifier = Modifier.size(22.dp))
+            if (cancelHighlight) {
+                VoiceTrashIcon(tint = Color.White, modifier = Modifier.size(22.dp))
+            } else {
+                VoiceMicIcon(tint = onPrimary, modifier = Modifier.size(22.dp))
+            }
         }
     }
 }

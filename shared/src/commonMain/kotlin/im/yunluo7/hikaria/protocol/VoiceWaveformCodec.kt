@@ -22,9 +22,71 @@ const val MAX_VOICE_RECORD_MS = 300_000L
 
 enum class VoiceRecordingMode {
     IDLE,
+    READY,
     HOLD_RECORDING,
     LOCKED,
     PAUSED_PREVIEW,
+    ;
+
+    val isCapturing: Boolean
+        get() = this == HOLD_RECORDING || this == LOCKED
+
+    val isActiveSession: Boolean
+        get() = this != IDLE
+}
+
+enum class VoiceHoldReleaseAction {
+    LOCK_FOR_HANDS_FREE,
+    SEND,
+    CANCEL_TO_READY,
+}
+
+data class VoiceHoldDragFeedback(
+    val cancelFraction: Float,
+    val lockFraction: Float,
+    val inCancelZone: Boolean,
+    val shouldLockNow: Boolean,
+)
+
+object VoiceRecordingGesturePolicy {
+    const val TAP_TO_LOCK_MAX_DURATION_MS = 280L
+    const val TAP_MAX_SLOP_DP = 24f
+    const val CANCEL_SWIPE_THRESHOLD_DP = 84f
+    const val LOCK_SWIPE_THRESHOLD_DP = 56f
+
+    fun evaluateDrag(
+        dragX: Float,
+        dragY: Float,
+        cancelThresholdPx: Float,
+        lockThresholdPx: Float,
+    ): VoiceHoldDragFeedback {
+        val leftDist = if (dragX < 0f) -dragX else 0f
+        val upDist = if (dragY < 0f) -dragY else 0f
+        val safeCancel = cancelThresholdPx.coerceAtLeast(1f)
+        val safeLock = lockThresholdPx.coerceAtLeast(1f)
+        val cancelFraction = (leftDist / safeCancel).coerceIn(0f, 1f)
+        val lockFraction = (upDist / safeLock).coerceIn(0f, 1f)
+        val inCancelZone = leftDist >= safeCancel && leftDist > upDist
+        val shouldLockNow = upDist >= safeLock && upDist >= leftDist
+        return VoiceHoldDragFeedback(
+            cancelFraction = cancelFraction,
+            lockFraction = lockFraction,
+            inCancelZone = inCancelZone,
+            shouldLockNow = shouldLockNow,
+        )
+    }
+
+    fun resolveRelease(
+        heldDurationMs: Long,
+        dragDistancePx: Float,
+        tapSlopPx: Float,
+        inCancelZone: Boolean,
+    ): VoiceHoldReleaseAction = when {
+        inCancelZone -> VoiceHoldReleaseAction.CANCEL_TO_READY
+        heldDurationMs < TAP_TO_LOCK_MAX_DURATION_MS && dragDistancePx <= tapSlopPx ->
+            VoiceHoldReleaseAction.LOCK_FOR_HANDS_FREE
+        else -> VoiceHoldReleaseAction.SEND
+    }
 }
 
 data class DecodedPcm(

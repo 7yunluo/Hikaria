@@ -6,10 +6,12 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.data.LocalCacheCodec
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.platform.DesktopVoiceRecorder
 import im.yunluo7.hikaria.platform.PcmTimeStretcher
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.VOICE_SAMPLE_RATE
 import im.yunluo7.hikaria.protocol.VoicePlaybackSpeed
+import im.yunluo7.hikaria.protocol.VoiceRecordingMode
 import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -296,5 +298,31 @@ class VoiceLogicTest {
         }
         val streamRatio = (totalOutBytes / 2).toDouble() / samples.size.toDouble()
         assertTrue("Stream 1.5x ratio was $streamRatio", streamRatio in 0.58..0.75)
+    }
+
+    @Test
+    fun desktopVoiceRecorderStandbyStateTransitionsDoNotCaptureUntilStart() {
+        val recorder = DesktopVoiceRecorder()
+        assertEquals(VoiceRecordingMode.IDLE, recorder.mode)
+        assertFalse(recorder.isRecording)
+
+        recorder.enterReady()
+        assertEquals(VoiceRecordingMode.READY, recorder.mode)
+        assertFalse(recorder.isRecording)
+        assertEquals(0L, recorder.elapsedMs)
+
+        recorder.discardToReady()
+        assertEquals(VoiceRecordingMode.READY, recorder.mode)
+        assertFalse(recorder.isRecording)
+
+        val tooShort = recorder.finishForSend()
+        assertTrue(tooShort.isFailure)
+        assertEquals("录音时间太短", tooShort.exceptionOrNull()?.message)
+        assertEquals(VoiceRecordingMode.READY, recorder.mode)
+        assertFalse(recorder.isRecording)
+
+        recorder.cancel()
+        assertEquals(VoiceRecordingMode.IDLE, recorder.mode)
+        assertFalse(recorder.isRecording)
     }
 }
