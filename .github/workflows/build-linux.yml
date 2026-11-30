@@ -39,10 +39,21 @@ jobs:
       - name: Verify JDK 25 patch version
         run: java -version
 
-      - name: Install Debian packaging prerequisites
+      - name: Install Linux packaging & Skiko runtime prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y fakeroot dpkg
+          sudo apt-get install -y \
+            fakeroot \
+            dpkg \
+            libgl1 \
+            libglx-mesa0 \
+            libx11-6 \
+            libxext6 \
+            libxi6 \
+            libxrender1 \
+            libxtst6 \
+            libfontconfig1 \
+            libfreetype6
 
       - name: Run shared & desktop unit tests
         run: ./gradlew :shared:desktopTest :desktopApp:test -Phikaria.desktopOnly=true --no-daemon --console=plain
@@ -80,7 +91,7 @@ jobs:
               PKGEXT=.pkg.tar.zst \
               PKGDEST=/tmp/arch-out \
               BUILDDIR=/tmp/arch-stage/src-build \
-              makepkg -f --noconfirm
+              makepkg -fd --noconfirm
             "
             mkdir -p /work/desktopApp/build/distributions
             cp -v /tmp/arch-out/hikaria-desktop-*.pkg.tar.zst /work/desktopApp/build/distributions/
