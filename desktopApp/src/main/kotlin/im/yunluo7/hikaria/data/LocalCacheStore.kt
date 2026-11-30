@@ -15,6 +15,7 @@ import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.StickerItem
+import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
@@ -679,6 +680,59 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
                 c.autoCommit = false
                 try {
                     insertMessagesIntoDb(c, roomId, persistable)
+                    c.commit()
+                } catch (t: Throwable) {
+                    runCatching { c.rollback() }
+                    throw t
+                } finally {
+                    runCatching { c.autoCommit = prevAutoCommit }
+                }
+            }
+        }
+    }
+
+    fun deleteRoomMessages(roomId: Long, messageIds: Collection<String>) {
+        val targetIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (targetIds.isEmpty()) return
+        synchronized(dbLock) {
+            runCatching {
+                val c = conn()
+                val prevAutoCommit = c.autoCommit
+                c.autoCommit = false
+                try {
+                    val exactRemoved = HashSet<String>()
+                    c.prepareStatement("DELETE FROM messages WHERE room_id = ? AND message_id = ?").use { ps ->
+                        for (id in targetIds) {
+                            ps.setLong(1, roomId)
+                            ps.setString(2, id)
+                            if (ps.executeUpdate() > 0) exactRemoved.add(id)
+                        }
+                    }
+                    val unresolved = targetIds.filter { it !in exactRemoved }
+                    if (unresolved.isNotEmpty()) {
+                        val extraIds = mutableListOf<String>()
+                        c.prepareStatement("SELECT message_id FROM messages WHERE room_id = ?").use { ps ->
+                            ps.setLong(1, roomId)
+                            ps.executeQuery().use { rs ->
+                                while (rs.next()) {
+                                    val candidate = rs.getString(1) ?: continue
+                                    if (unresolved.any { MessageIdMatcher.isDuplicateMessageId(candidate, it) }) {
+                                        extraIds.add(candidate)
+                                    }
+                                }
+                            }
+                        }
+                        if (extraIds.isNotEmpty()) {
+                            c.prepareStatement("DELETE FROM messages WHERE room_id = ? AND message_id = ?").use { ps ->
+                                for (id in extraIds) {
+                                    ps.setLong(1, roomId)
+                                    ps.setString(2, id)
+                                    ps.addBatch()
+                                }
+                                ps.executeBatch()
+                            }
+                        }
+                    }
                     c.commit()
                 } catch (t: Throwable) {
                     runCatching { c.rollback() }

@@ -78,6 +78,7 @@ interface BridgeCallbacks {
     fun onAddMessage(roomId: Long, message: Message)
     fun onSetMessages(roomId: Long, messages: List<Message>)
     fun onDeleteMessage(messageId: String)
+    fun onRemoveMessages(roomId: Long, messageIds: List<String>) = Unit
     fun onRenewMessage(roomId: Long, messageId: String, partialObj: JSONObject)
     fun onRenewMessageUrl(messageId: String, url: String)
     fun onSyncRead(roomId: Long)
@@ -401,6 +402,25 @@ class BridgeClient(
             if (socket !== s) return@on
             val msgId = args.firstOrNull()?.takeUnless { it == JSONObject.NULL }?.toString() ?: return@on
             callbacks.onDeleteMessage(msgId)
+        }
+
+        s.on("removeMessages") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val roomId = obj.optLong("roomId", 0L)
+            val arr = obj.optJSONArray("messageIds") ?: return@on
+            val ids = buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val raw = arr.opt(i)
+                    if (raw != null && raw != JSONObject.NULL) {
+                        val sId = raw.toString()
+                        if (sId.isNotEmpty()) add(sId)
+                    }
+                }
+            }
+            if (ids.isNotEmpty()) {
+                callbacks.onRemoveMessages(roomId, ids)
+            }
         }
 
         s.on("renewMessage") { args ->
@@ -1904,6 +1924,42 @@ class BridgeClient(
 
     fun deleteMessage(roomId: Long, messageId: String) {
         socket?.takeIf { it.connected() }?.emit("deleteMessage", roomId, messageId)
+    }
+
+    suspend fun removeMessages(roomId: Long, messageIds: List<String>): Result<List<String>> {
+        val normalizedIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (normalizedIds.isEmpty()) return Result.success(emptyList())
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val payload = JSONObject().apply {
+            put("roomId", roomId)
+            put("messageIds", JSONArray(normalizedIds))
+        }
+        val ack = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<AckResult<JSONObject?>> { cont ->
+                s.emit(
+                    "removeMessages",
+                    payload,
+                    Ack { ackArgs ->
+                        val obj = ackArgs.firstOrNull() as? JSONObject
+                        if (cont.isActive) cont.resume(AckResult(obj))
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("删除消息超时"))
+        val obj = ack.value ?: return Result.failure(IllegalStateException("Bridge 未返回删除结果"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error").ifBlank { "删除消息失败" }))
+        }
+        val arr = obj.optJSONArray("removedIds")
+        val removed = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val v = arr.opt(i)?.takeUnless { it == JSONObject.NULL }?.toString()
+                    if (!v.isNullOrBlank()) add(v)
+                }
+            }
+        }
+        return Result.success(removed)
     }
 
     fun addRoom(room: Room) {

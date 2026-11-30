@@ -693,6 +693,51 @@ class LocalCacheStore(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    fun deleteRoomMessages(roomId: Long, messageIds: Collection<String>) {
+        val targetIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (targetIds.isEmpty()) return
+        runCatching {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                val exactRemoved = HashSet<String>()
+                for (id in targetIds) {
+                    val count = db.delete(
+                        "messages",
+                        "room_id = ? AND message_id = ?",
+                        arrayOf(roomId.toString(), id),
+                    )
+                    if (count > 0) exactRemoved.add(id)
+                }
+                val unresolved = targetIds.filter { it !in exactRemoved }
+                if (unresolved.isNotEmpty()) {
+                    val extraIds = mutableListOf<String>()
+                    db.rawQuery(
+                        "SELECT message_id FROM messages WHERE room_id = ?",
+                        arrayOf(roomId.toString()),
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val candidate = cursor.getString(0) ?: continue
+                            if (unresolved.any { MessageIdMatcher.isDuplicateMessageId(candidate, it) }) {
+                                extraIds.add(candidate)
+                            }
+                        }
+                    }
+                    for (id in extraIds) {
+                        db.delete(
+                            "messages",
+                            "room_id = ? AND message_id = ?",
+                            arrayOf(roomId.toString(), id),
+                        )
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
     private fun sanitizeMessageForDb(msg: Message): Message {
         val hasBadDirect = msg.files.any { MediaCacheManager.isInlineDataUri(it.url) || it.url.length > MediaCacheManager.MAX_SOURCE_URL_LENGTH }
         val hasBadReply = msg.replyTo?.files?.any { MediaCacheManager.isInlineDataUri(it.url) || it.url.length > MediaCacheManager.MAX_SOURCE_URL_LENGTH } == true

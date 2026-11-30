@@ -953,6 +953,10 @@ class AppStore(
                     notificationHook?.onRecalledMessage(messageId)
                 }
 
+                override fun onRemoveMessages(roomId: Long, messageIds: List<String>) = onMain {
+                    applyRemoveMessages(roomId, messageIds)
+                }
+
                 override fun onRenewMessage(roomId: Long, messageId: String, partialObj: JSONObject) = onMain {
                     applyRenewMessage(roomId, messageId, partialObj)
                 }
@@ -4969,6 +4973,157 @@ class AppStore(
             messagesByRoom = messagesByRoom + (roomId to updated)
             persistRoomMessages(roomId, listOf(updatedMsg!!))
         }
+    }
+
+    fun removeMessages(roomId: Long, messageIds: List<String>) {
+        val normalizedIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (normalizedIds.isEmpty()) return
+        val pendingIds = normalizedIds.filter { it.startsWith("pending-") }
+        val serverIds = normalizedIds.filterNot { it.startsWith("pending-") }
+        pendingIds.forEach { deletePendingMessage(roomId, it) }
+        if (serverIds.isEmpty()) return
+
+        applyRemoveMessages(roomId, serverIds)
+        if (bridgeClient.isConnected) {
+            ioScope.launch {
+                val res = bridgeClient.removeMessages(roomId, serverIds)
+                res.onFailure { err ->
+                    onMain { emitToast(err.message ?: "删除消息失败") }
+                }
+            }
+        }
+    }
+
+    internal fun applyRemoveMessages(roomId: Long, messageIds: List<String>) {
+        val targetIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (targetIds.isEmpty()) return
+
+        fun matchesAny(candidateId: String): Boolean =
+            candidateId.isNotBlank() && targetIds.any { MessageIdMatcher.isDuplicateMessageId(candidateId, it) }
+
+        val candidateRoomIds = if (roomId != 0L) {
+            listOf(roomId)
+        } else {
+            (messagesByRoom.keys + deferredIncomingByRoom.keys + liveTailCacheByRoom.keys).distinct()
+        }
+
+        val removedByRoom = LinkedHashMap<Long, MutableSet<String>>()
+        val nextMap = LinkedHashMap<Long, List<Message>>(messagesByRoom)
+        var anyMapChanged = false
+        var updatedRoomsList = rooms
+        var roomsChanged = false
+
+        for (rid in candidateRoomIds) {
+            val currentList = nextMap[rid]
+            if (currentList != null) {
+                val prevLast = currentList.lastOrNull()
+                val kept = ArrayList<Message>(currentList.size)
+                val removedIdsInRoom = removedByRoom.getOrPut(rid) { LinkedHashSet() }
+                for (msg in currentList) {
+                    if (matchesAny(msg.id)) {
+                        removedIdsInRoom.add(msg.id)
+                    } else {
+                        kept.add(msg)
+                    }
+                }
+                if (removedIdsInRoom.isNotEmpty()) {
+                    anyMapChanged = true
+                    nextMap[rid] = kept
+                    if (prevLast != null && prevLast.id in removedIdsInRoom) {
+                        val roomIdx = updatedRoomsList.indexOfFirst { it.roomId == rid }
+                        if (roomIdx >= 0) {
+                            val currentRoom = updatedRoomsList[roomIdx]
+                            val nextLast = kept.lastOrNull()
+                            val nextSummary = buildLastMessageFromMessage(nextLast)
+                            updatedRoomsList = updatedRoomsList.toMutableList().apply {
+                                set(roomIdx, currentRoom.copy(lastMessage = nextSummary))
+                            }
+                            roomsChanged = true
+                        }
+                    }
+                }
+            }
+            deferredIncomingByRoom[rid]?.let { buf ->
+                val beforeSize = buf.size
+                val removedSet = removedByRoom.getOrPut(rid) { LinkedHashSet() }
+                buf.removeAll { msg ->
+                    val hit = matchesAny(msg.id)
+                    if (hit) removedSet.add(msg.id)
+                    hit
+                }
+                if (buf.size != beforeSize && buf.isEmpty()) {
+                    deferredIncomingByRoom.remove(rid)
+                }
+            }
+            liveTailCacheByRoom[rid]?.let { tail ->
+                val removedSet = removedByRoom.getOrPut(rid) { LinkedHashSet() }
+                val filtered = tail.filterNot { msg ->
+                    val hit = matchesAny(msg.id)
+                    if (hit) removedSet.add(msg.id)
+                    hit
+                }
+                if (filtered.size != tail.size) {
+                    liveTailCacheByRoom[rid] = filtered
+                }
+            }
+        }
+
+        if (anyMapChanged) {
+            messagesByRoom = nextMap
+        }
+        if (roomsChanged) {
+            rooms = updatedRoomsList
+            persistRooms(updatedRoomsList)
+        }
+        targetIds.forEach { targetId ->
+            notificationHook?.onRecalledMessage(targetId)
+        }
+        val cache = cacheStore
+        if (cache != null) {
+            val deletionMap = LinkedHashMap<Long, List<String>>()
+            for (rid in candidateRoomIds) {
+                val idsForRoom = (removedByRoom[rid].orEmpty() + targetIds).distinct()
+                if (idsForRoom.isNotEmpty()) deletionMap[rid] = idsForRoom
+            }
+            if (deletionMap.isNotEmpty()) {
+                ioScope.launch {
+                    for ((rid, ids) in deletionMap) {
+                        cache.deleteRoomMessages(rid, ids)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildLastMessageFromMessage(message: Message?): LastMessage {
+        if (message == null) return LastMessage()
+        val preview = if (message.deleted) {
+            "[已撤回的消息]"
+        } else {
+            val plain = MessageFormatter.toPlainPreviewText(message.content, message.code, message.isMarkdown).trim()
+            if (plain.isNotEmpty()) {
+                plain
+            } else {
+                val first = message.files.firstOrNull()
+                when {
+                    first?.isImage == true -> "[图片]"
+                    first?.isVideo == true -> "[视频]"
+                    first?.isAudio == true -> "[语音]"
+                    first != null -> "[文件] ${first.name.orEmpty()}".trim()
+                    else -> ""
+                }
+            }
+        }
+        return LastMessage(
+            content = preview,
+            timestamp = message.timestamp.take(5),
+            username = when {
+                message.system -> ""
+                message.isSelf -> "您"
+                else -> MessageFormatter.localizeLastMessageUsername(message.username)
+            },
+            userId = message.senderId.takeIf { it != 0L },
+        )
     }
 
     fun repeatMessage(roomId: Long, message: Message): Boolean {

@@ -200,11 +200,14 @@ import im.yunluo7.hikaria.model.MessageReaction
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.QqWebAppTarget
 import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.ui.animation.MessageDissolveController
+import im.yunluo7.hikaria.ui.animation.MessageDissolveOverlay
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
 import im.yunluo7.hikaria.ui.animation.ReplyTransitionSnapshot
 import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
 import im.yunluo7.hikaria.ui.animation.isFreshOutgoingMessage
+import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
 import im.yunluo7.hikaria.ui.animation.rememberMessageBottomEnterModifier
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.SearchTimeRange
@@ -540,6 +543,7 @@ fun ChatScreen(
     var pendingMultiForward by remember { mutableStateOf<Pair<List<Message>, Boolean>?>(null) }
     var multiSelectMode by remember(room.roomId) { mutableStateOf(false) }
     val selectedMessageIds = remember(room.roomId) { mutableStateMapOf<String, Boolean>() }
+    var pendingDeleteMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     var roomMediaWallMode by remember { mutableStateOf<RoomMediaWallMode?>(null) }
     var showGroupManagementDialog by remember { mutableStateOf(false) }
     var showGroupAnnouncementsDialog by remember { mutableStateOf(false) }
@@ -963,6 +967,7 @@ fun ChatScreen(
     val showHistoryStartMarker = !isSearchActive && !hasLoadOlderRow && displayedMessages.isNotEmpty()
     val bottomOffset = if (isSearchActive) 0 else computeAndroidBottomOffset(hasLoadNewerRow)
     val transitionController = remember(room.roomId) { MessageEnterTransitionController() }
+    val dissolveController = remember(room.roomId) { MessageDissolveController() }
     DisposableEffect(room.roomId) {
         onDispose { transitionController.clearAll() }
     }
@@ -1755,31 +1760,7 @@ fun ChatScreen(
                 }
             },
             onLongClick = { msg, bounds ->
-                if (!msg.system) {
-                    val currentAntiRecall = store.prefsState.antiRecallEnabled
-                    val canOpenMenu = if (!msg.deleted) {
-                        true
-                    } else if (shouldRenderAsRecalledBubble(msg, currentAntiRecall)) {
-                        val copyText = MessageTextPostProcessor.processPlainPreviewText(
-                            MessageFormatter.toPlainPreviewText(
-                                RecallInfoFormatter.sanitizePreservedBody(msg),
-                                msg.code,
-                                isMarkdown = msg.isMarkdown,
-                            ),
-                            store.prefsState.chatTextDisplayOptions,
-                        ).trim()
-                        val hasSaveableImage = msg.files.any { it.isImage && it.url.isNotBlank() }
-                        copyText.isNotEmpty() ||
-                            hasSaveableImage ||
-                            !msg.code.isNullOrBlank() ||
-                            (room.isGroup && msg.senderId > 0L)
-                    } else {
-                        false
-                    }
-                    if (canOpenMenu) {
-                        menuAnchor = MessageMenuAnchor(message = msg, boundsInRoot = bounds)
-                    }
-                }
+                menuAnchor = MessageMenuAnchor(message = msg, boundsInRoot = bounds)
             },
         )
     }
@@ -1871,8 +1852,11 @@ fun ChatScreen(
         )
     }
 
+    var rootLayoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     SideEffect {
-        transitionController.listTopY = with(density) { listTopPadding.toPx() }
+        val topPx = with(density) { listTopPadding.toPx() }
+        transitionController.listTopY = topPx
+        rootLayoutCoords?.let { dissolveController.updateListTop(it, topPx) }
     }
     Box(
         modifier = modifier
@@ -1883,7 +1867,12 @@ fun ChatScreen(
                     chatContainerHeightDp = measured
                 }
             }
-            .onGloballyPositioned { transitionController.containerCoords = it }
+            .onGloballyPositioned {
+                rootLayoutCoords = it
+                transitionController.containerCoords = it
+                dissolveController.updateContainerCoords(it)
+                dissolveController.updateListTop(it, with(density) { listTopPadding.toPx() })
+            }
             .background(pageBg),
     ) {
         Box(
@@ -2162,6 +2151,10 @@ fun ChatScreen(
                             val stableKey = store.stableMessageKey(msg)
                             Column(
                                 modifier = Modifier
+                                    .messageDissolveCapture(
+                                        stableKey = stableKey,
+                                        controller = dissolveController,
+                                    )
                                     .animateItem(
                                         fadeInSpec = null,
                                         placementSpec = tween(
@@ -2902,6 +2895,12 @@ fun ChatScreen(
                             pendingMultiForward = chosen to true
                         }
                     },
+                    onDelete = {
+                        val chosen = allMessages.filter { selectedMessageIds.containsKey(it.id) }
+                        if (chosen.isNotEmpty()) {
+                            pendingDeleteMessages = chosen
+                        }
+                    },
                     onCancel = {
                         multiSelectMode = false
                         selectedMessageIds.clear()
@@ -3417,6 +3416,8 @@ fun ChatScreen(
             },
         )
 
+        MessageDissolveOverlay(controller = dissolveController)
+
         val chatSelfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
             ?: store.selfAccount?.uin
             ?: 0L
@@ -3539,6 +3540,10 @@ fun ChatScreen(
                 } else {
                     store.recallMessage(room.roomId, msg.id)
                 }
+                menuAnchor = null
+            },
+            onDelete = { msg ->
+                pendingDeleteMessages = listOf(msg)
                 menuAnchor = null
             },
         )
@@ -4189,6 +4194,47 @@ fun ChatScreen(
                             val url = targetUrl
                             pendingExternalButtonUrl = null
                             openExternalUrl(context, url)
+                        },
+                    )
+                }
+            }
+        }
+
+        pendingDeleteMessages?.let { targets ->
+            val count = targets.size
+            CenteredDialog(
+                show = true,
+                title = "删除消息",
+                summary = if (count == 1) {
+                    "确定删除这条消息吗？删除后将从本地和服务端记录中彻底移除且无法恢复（不会撤回对方已收到的消息）。"
+                } else {
+                    "确定删除选中的 $count 条消息吗？删除后将从本地和服务端记录中彻底移除且无法恢复（不会撤回对方已收到的消息）。"
+                },
+                onDismissRequest = { pendingDeleteMessages = null },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(text = "取消", onClick = { pendingDeleteMessages = null })
+                    TextButton(
+                        text = "删除",
+                        colors = ButtonDefaults.textButtonColors(
+                            textColor = MiuixTheme.colorScheme.error,
+                        ),
+                        onClick = {
+                            pendingDeleteMessages = null
+                            multiSelectMode = false
+                            selectedMessageIds.clear()
+                            val ids = targets.map { it.id }.filter { it.isNotBlank() }.distinct()
+                            val keys = targets.map { store.stableMessageKey(it) }.filter { it.isNotBlank() }.distinct()
+                            val densityPx = density.density
+                            scope.launch {
+                                dissolveController.dissolveAndCommit(keys, densityPx) {
+                                    store.removeMessages(room.roomId, ids)
+                                }
+                            }
                         },
                     )
                 }
@@ -5277,18 +5323,63 @@ internal fun MessageRow(
     }
 
     if (message.system || (message.deleted && !showAsRecalledBubble)) {
-        Box(
+        var pillCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (multiSelectMode) Modifier.clickable(onClick = onToggleSelect) else Modifier)
                 .padding(vertical = 6.dp),
-            contentAlignment = Alignment.Center,
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (multiSelectMode) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isSelected) MiuixTheme.colorScheme.primary
+                            else MiuixTheme.colorScheme.surfaceContainerHigh,
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            color = if (isSelected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine,
+                            shape = CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isSelected) {
+                        Text(
+                            text = "✓",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MiuixTheme.colorScheme.onPrimary,
+                        )
+                    }
+                }
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
+                    .onGloballyPositioned { pillCoords = it }
                     .clip(CircleShape)
                     .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f))
+                    .then(
+                        if (!multiSelectMode) {
+                            Modifier.combinedClickable(
+                                onClick = {},
+                                onLongClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val bounds = pillCoords?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
+                                    onLongClick(bounds)
+                                },
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
                 Text(
@@ -5303,7 +5394,7 @@ internal fun MessageRow(
                     fontSize = 12.sp,
                     color = MiuixTheme.colorScheme.onBackgroundVariant,
                 )
-                if (canReEditRecalled) {
+                if (canReEditRecalled && !multiSelectMode) {
                     Text(
                         text = "重新编辑",
                         fontSize = 12.sp,
@@ -6884,7 +6975,11 @@ private fun ChatComposer(
 }
 
 @Composable
-private fun ComposerActionChip(label: String, onClick: () -> Unit) {
+private fun ComposerActionChip(
+    label: String,
+    textColor: Color = MiuixTheme.colorScheme.onSurface,
+    onClick: () -> Unit,
+) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
@@ -6895,7 +6990,7 @@ private fun ComposerActionChip(label: String, onClick: () -> Unit) {
         Text(
             text = label,
             fontSize = 13.sp,
-            color = MiuixTheme.colorScheme.onSurface,
+            color = textColor,
         )
     }
 }
@@ -6907,6 +7002,7 @@ private fun MultiSelectBottomBar(
     onCopy: () -> Unit,
     onForward: () -> Unit,
     onMergedForward: () -> Unit,
+    onDelete: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val pillShape = RoundedCornerShape(24.dp)
@@ -6925,7 +7021,7 @@ private fun MultiSelectBottomBar(
                 .clip(pillShape)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = "已选 $selectedCount 条",
@@ -6934,7 +7030,12 @@ private fun MultiSelectBottomBar(
                 color = MiuixTheme.colorScheme.onSurface,
                 maxLines = 1,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+            ) {
                 ComposerActionChip("复制") {
                     if (selectedCount > 0) onCopy()
                 }
@@ -6943,6 +7044,9 @@ private fun MultiSelectBottomBar(
                 }
                 ComposerActionChip("合并转发") {
                     if (selectedCount > 0) onMergedForward()
+                }
+                ComposerActionChip("删除", textColor = MiuixTheme.colorScheme.error) {
+                    if (selectedCount > 0) onDelete()
                 }
                 ComposerActionChip("取消", onClick = onCancel)
             }

@@ -4,9 +4,12 @@
 package im.yunluo7.hikaria.ui.chat
 
 import top.yukonga.miuix.kmp.icon.extended.Send
+import im.yunluo7.hikaria.ui.animation.MessageDissolveController
+import im.yunluo7.hikaria.ui.animation.MessageDissolveOverlay
 import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
+import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -103,6 +106,7 @@ import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.dialogs.DesktopCardSourceDialog
+import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSaveToStickerPackDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSenderMessagesDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardTargetRequest
@@ -338,6 +342,7 @@ fun WindowScope.ChatPane(
     var readyRoomId by remember(room.roomId) { mutableStateOf<Long?>(null) }
     var isProgrammaticScrolling by remember(room.roomId) { mutableStateOf(false) }
     var menuAnchor by remember(room.roomId) { mutableStateOf<DesktopMessageMenuAnchor?>(null) }
+    var pendingDeleteMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     var senderHistoryTarget by remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
     var viewingCardSource by remember(room.roomId) { mutableStateOf<String?>(null) }
     var pendingSaveStickerTarget by remember(room.roomId) { mutableStateOf<Triple<String, String?, java.io.File?>?>(null) }
@@ -355,6 +360,7 @@ fun WindowScope.ChatPane(
     val bottomOffset = 1 + if (hasLoadNewerRow) 1 else 0
     val bottomOffsetState = rememberUpdatedState(bottomOffset)
     val transitionController = remember(room.roomId) { MessageEnterTransitionController() }
+    val dissolveController = remember(room.roomId) { MessageDissolveController() }
     DisposableEffect(room.roomId) {
         onDispose { transitionController.clearAll() }
     }
@@ -735,7 +741,10 @@ fun WindowScope.ChatPane(
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .onGloballyPositioned { transitionController.containerCoords = it },
+            .onGloballyPositioned {
+                transitionController.containerCoords = it
+                dissolveController.updateContainerCoords(it)
+            },
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             TransparentChatHeader(
@@ -860,7 +869,10 @@ fun WindowScope.ChatPane(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .onGloballyPositioned { transitionController.updateListTop(it) }
+                .onGloballyPositioned {
+                    transitionController.updateListTop(it)
+                    dissolveController.updateListTop(it)
+                }
                 .onSizeChanged { size ->
                     val measured = with(density) { size.height.toDp().value }
                     if (measured > 0f && kotlin.math.abs(measured - messageViewportHeightDp) >= 1f) {
@@ -943,6 +955,10 @@ fun WindowScope.ChatPane(
 
                     Column(
                         modifier = Modifier
+                            .messageDissolveCapture(
+                                stableKey = stableKey,
+                                controller = dissolveController,
+                            )
                             .animateItem(
                                 fadeInSpec = null,
                                 placementSpec = tween(
@@ -1226,6 +1242,17 @@ fun WindowScope.ChatPane(
                             },
                         )
                         TextButton(
+                            text = "删除",
+                            colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
+                            enabled = selectedIds.isNotEmpty(),
+                            onClick = {
+                                val chosen = messages.filter { it.id in selectedIds }
+                                if (chosen.isNotEmpty()) {
+                                    pendingDeleteMessages = chosen
+                                }
+                            },
+                        )
+                        TextButton(
                             text = "合并转发",
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                             enabled = selectedIds.isNotEmpty(),
@@ -1296,6 +1323,8 @@ fun WindowScope.ChatPane(
                 )
             },
         )
+
+        MessageDissolveOverlay(controller = dissolveController)
 
         LaunchedEffect(menuAnchor?.message?.id, room.roomId, selfGroupRole) {
             val anchorMsg = menuAnchor?.message
@@ -1603,6 +1632,10 @@ fun WindowScope.ChatPane(
                 val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
                 store.recallMessage(targetRoomId, msg.id)
             },
+            onDelete = { msg ->
+                menuAnchor = null
+                pendingDeleteMessages = listOf(msg)
+            },
             onSetEssence = { msg, isSet ->
                 menuAnchor = null
                 val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
@@ -1685,6 +1718,44 @@ fun WindowScope.ChatPane(
                 },
                 onDismiss = { pendingSaveStickerTarget = null },
             )
+        }
+
+        pendingDeleteMessages?.let { targets ->
+            val count = targets.size
+            DesktopModalDialog(
+                title = "删除消息",
+                subtitle = if (count == 1) {
+                    "确定删除这条消息吗？删除后将从本地和服务端记录中彻底移除且无法恢复（不会撤回对方已收到的消息）。"
+                } else {
+                    "确定删除选中的 $count 条消息吗？删除后将从本地和服务端记录中彻底移除且无法恢复（不会撤回对方已收到的消息）。"
+                },
+                onDismiss = { pendingDeleteMessages = null },
+                width = 380.dp,
+                footer = {
+                    TextButton(
+                        text = "取消",
+                        onClick = { pendingDeleteMessages = null },
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        text = "删除",
+                        colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
+                        onClick = {
+                            pendingDeleteMessages = null
+                            selectionMode = false
+                            selectedIds.clear()
+                            val ids = targets.map { it.id }.filter { it.isNotBlank() }.distinct()
+                            val keys = targets.map { store.stableMessageKey(it) }.filter { it.isNotBlank() }.distinct()
+                            val densityPx = density.density
+                            scope.launch {
+                                dissolveController.dissolveAndCommit(keys, densityPx) {
+                                    store.removeMessages(room.roomId, ids)
+                                }
+                            }
+                        },
+                    )
+                },
+            ) {}
         }
     }
 }

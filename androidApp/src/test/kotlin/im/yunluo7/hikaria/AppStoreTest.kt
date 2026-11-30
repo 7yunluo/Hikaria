@@ -1345,4 +1345,66 @@ class AppStoreTest {
         assertEquals(listOf("srv-msg-stable"), reconciled.map { it.id })
         assertEquals("pending-3001", store.stableMessageKey(reconciled.single()))
     }
+
+    @Test
+    fun removeMessagesDeletesNormalRecalledSystemMessagesAndUpdatesLastMessage() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+        store.openRoom(roomId)
+        val baseMsgs = store.messagesFor(roomId)
+        assertTrue(baseMsgs.isNotEmpty())
+
+        val sysMsg = Message(
+            id = "sys-rm-1",
+            roomId = roomId,
+            senderId = 0L,
+            username = "",
+            content = "系统通知",
+            timestamp = "15:00",
+            time = 1800000001000L,
+            system = true,
+        )
+        val recalledMsg = Message(
+            id = "rec-rm-2",
+            roomId = roomId,
+            senderId = 1002L,
+            username = "测试成员",
+            content = "撤回内容",
+            timestamp = "15:01",
+            time = 1800000002000L,
+            deleted = true,
+            recallInfo = "测试成员撤回了一条消息",
+        )
+        val keepMsg = Message(
+            id = "keep-msg-3",
+            roomId = roomId,
+            senderId = 1003L,
+            username = "保留者",
+            content = "保留的消息",
+            timestamp = "15:02",
+            time = 1800000003000L,
+        )
+        val latestMsg = Message(
+            id = "latest-rm-4",
+            roomId = roomId,
+            senderId = 1004L,
+            username = "最新发言者",
+            content = "即将删除的最新消息",
+            timestamp = "15:03",
+            time = 1800000004000L,
+        )
+        store.applySetMessages(roomId, baseMsgs + listOf(sysMsg, recalledMsg, keepMsg, latestMsg))
+
+        store.removeMessages(roomId, listOf(sysMsg.id, recalledMsg.id, latestMsg.id))
+        val afterRemove = store.messagesFor(roomId)
+        assertTrue(afterRemove.none { it.id in setOf(sysMsg.id, recalledMsg.id, latestMsg.id) })
+        assertTrue(afterRemove.any { it.id == keepMsg.id })
+
+        val updatedRoom = store.rooms.first { it.roomId == roomId }
+        assertEquals("保留的消息", updatedRoom.lastMessage.content)
+        assertEquals("保留者", updatedRoom.lastMessage.username)
+
+        store.applyRemoveMessages(roomId, listOf(keepMsg.id))
+        assertTrue(store.messagesFor(roomId).none { it.id == keepMsg.id })
+    }
 }

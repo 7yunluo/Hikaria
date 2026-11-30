@@ -188,6 +188,7 @@ internal fun MessageContextMenu(
     onFetchHistoryFrom: ((Message) -> Unit)? = null,
     onSetEssence: ((Message, Boolean) -> Unit)? = null,
     onRecall: (Message) -> Unit,
+    onDelete: ((Message) -> Unit)? = null,
     selfRole: GroupRoleRank = GroupRoleRank.MEMBER,
     groupMembersById: Map<Long, GroupMember> = emptyMap(),
     resolveEssenceState: (Message) -> MessageEssenceState = { MessageEssenceState.UNKNOWN },
@@ -596,129 +597,177 @@ internal fun MessageContextMenu(
                             .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                             .border(0.5.dp, MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.65f), menuShape),
                     ) {
-                        if (!readOnlyMode && !msg.deleted) {
-                            MessageMenuRow(
-                                icon = MiuixIcons.Reply,
-                                label = "回复",
-                                onClick = { if (anchor != null) onReply(msg) },
-                            )
-                        }
-                        if (!readOnlyMode && canRepeat) {
-                            MessageMenuCustomRow(
-                                label = "复读",
-                                onClick = { if (anchor != null) onRepeat(msg) },
-                                iconContent = {
-                                    PlusOneIcon(
-                                        tint = MiuixTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                },
-                            )
-                        }
-                        if (hasCopyableText) {
-                            MessageMenuRow(
-                                icon = MiuixIcons.Copy,
-                                label = "复制",
-                                onClick = { if (anchor != null) onCopy(msg, copyText) },
-                            )
-                        }
-                        if (canSaveImage) {
-                            MessageMenuRow(
-                                icon = MiuixIcons.Download,
-                                label = if (isStickerMessage) "保存表情" else "保存图片",
-                                onClick = { if (anchor != null) onSaveImage(msg) },
-                            )
-                            if (onSaveToLocalStickers != null) {
+                        if (msg.system) {
+                            if (hasCopyableText) {
                                 MessageMenuRow(
-                                    icon = MiuixIcons.Favorites,
-                                    label = "存到表情库",
-                                    onClick = { if (anchor != null) onSaveToLocalStickers(msg) },
+                                    icon = MiuixIcons.Copy,
+                                    label = "复制",
+                                    onClick = { if (anchor != null) onCopy(msg, copyText) },
                                 )
                             }
-                        }
-                        if (!msg.deleted) {
-                            MessageMenuRow(
-                                icon = MiuixIcons.Forward,
-                                label = "转发",
-                                onClick = { if (anchor != null) onForward(msg) },
-                            )
                             if (!readOnlyMode) {
                                 MessageMenuRow(
                                     icon = MiuixIcons.SelectAll,
                                     label = "多选",
                                     onClick = { if (anchor != null) onMultiSelect(msg) },
                                 )
+                                if (onDelete != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(0.5.dp)
+                                            .background(MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f)),
+                                    )
+                                    MessageMenuRow(
+                                        icon = MiuixIcons.Delete,
+                                        label = "删除",
+                                        tint = dangerColor,
+                                        onClick = { if (anchor != null) onDelete(msg) },
+                                    )
+                                }
+                            }
+                        } else {
+                            if (!readOnlyMode && !msg.deleted) {
                                 MessageMenuRow(
-                                    icon = MiuixIcons.Messages,
-                                    label = "从此条标为未读",
-                                    onClick = { if (anchor != null) onMarkUnreadFrom(msg) },
+                                    icon = MiuixIcons.Reply,
+                                    label = "回复",
+                                    onClick = { if (anchor != null) onReply(msg) },
                                 )
                             }
-                        }
-                        if (!readOnlyMode && isGroup && msg.senderId > 0L) {
-                            MessageMenuRow(
-                                icon = MiuixIcons.Filter,
-                                label = "只看TA的发言",
-                                onClick = { if (anchor != null) onFilterBySender(msg) },
-                            )
-                        }
-                        if (!readOnlyMode && onSetEssence != null && GroupManagementPolicy.canManageEssence(isGroup, msg, selfRole)) {
-                            when (resolveEssenceState(msg)) {
-                                MessageEssenceState.ESSENCE -> {
-                                    MessageMenuRow(
-                                        icon = MiuixIcons.Unpin,
-                                        label = "移出精华",
-                                        onClick = { if (anchor != null) onSetEssence(msg, false) },
-                                    )
-                                }
-                                MessageEssenceState.NOT_ESSENCE -> {
+                            if (!readOnlyMode && canRepeat) {
+                                MessageMenuCustomRow(
+                                    label = "复读",
+                                    onClick = { if (anchor != null) onRepeat(msg) },
+                                    iconContent = {
+                                        PlusOneIcon(
+                                            tint = MiuixTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                )
+                            }
+                            if (hasCopyableText) {
+                                MessageMenuRow(
+                                    icon = MiuixIcons.Copy,
+                                    label = "复制",
+                                    onClick = { if (anchor != null) onCopy(msg, copyText) },
+                                )
+                            }
+                            if (canSaveImage) {
+                                MessageMenuRow(
+                                    icon = MiuixIcons.Download,
+                                    label = if (isStickerMessage) "保存表情" else "保存图片",
+                                    onClick = { if (anchor != null) onSaveImage(msg) },
+                                )
+                                if (onSaveToLocalStickers != null) {
                                     MessageMenuRow(
                                         icon = MiuixIcons.Favorites,
-                                        label = "设为精华",
-                                        onClick = { if (anchor != null) onSetEssence(msg, true) },
-                                    )
-                                }
-                                MessageEssenceState.UNKNOWN -> {
-                                    MessageMenuRow(
-                                        icon = MiuixIcons.Favorites,
-                                        label = "设为精华",
-                                        onClick = { if (anchor != null) onSetEssence(msg, true) },
-                                    )
-                                    MessageMenuRow(
-                                        icon = MiuixIcons.Unpin,
-                                        label = "移出精华",
-                                        onClick = { if (anchor != null) onSetEssence(msg, false) },
+                                        label = "存到表情库",
+                                        onClick = { if (anchor != null) onSaveToLocalStickers(msg) },
                                     )
                                 }
                             }
-                        }
-                        if (!msg.code.isNullOrBlank() && onViewCardSource != null) {
-                            MessageMenuRow(
-                                icon = MiuixIcons.Info,
-                                label = "查看卡片源码",
-                                onClick = { if (anchor != null) onViewCardSource(msg) },
-                            )
-                        }
-                        if (!readOnlyMode && !msg.deleted && onFetchHistoryFrom != null && CloudHistoryPolicy.isValidCloudAnchorMessageId(msg.id)) {
-                            MessageMenuRow(
-                                icon = MiuixIcons.Refresh,
-                                label = "补拉云端历史",
-                                onClick = { if (anchor != null) onFetchHistoryFrom(msg) },
-                            )
-                        }
-                        if (!readOnlyMode && (canRecall || isPending)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(0.5.dp)
-                                    .background(MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f)),
-                            )
-                            MessageMenuRow(
-                                icon = if (isPending) MiuixIcons.Delete else MiuixIcons.Undo,
-                                label = if (isPending) "删除失败消息" else "撤回",
-                                tint = dangerColor,
-                                onClick = { if (anchor != null) onRecall(msg) },
-                            )
+                            if (!msg.deleted) {
+                                MessageMenuRow(
+                                    icon = MiuixIcons.Forward,
+                                    label = "转发",
+                                    onClick = { if (anchor != null) onForward(msg) },
+                                )
+                                if (!readOnlyMode) {
+                                    MessageMenuRow(
+                                        icon = MiuixIcons.SelectAll,
+                                        label = "多选",
+                                        onClick = { if (anchor != null) onMultiSelect(msg) },
+                                    )
+                                    MessageMenuRow(
+                                        icon = MiuixIcons.Messages,
+                                        label = "从此条标为未读",
+                                        onClick = { if (anchor != null) onMarkUnreadFrom(msg) },
+                                    )
+                                }
+                            } else if (!readOnlyMode) {
+                                MessageMenuRow(
+                                    icon = MiuixIcons.SelectAll,
+                                    label = "多选",
+                                    onClick = { if (anchor != null) onMultiSelect(msg) },
+                                )
+                            }
+                            if (!readOnlyMode && isGroup && msg.senderId > 0L) {
+                                MessageMenuRow(
+                                    icon = MiuixIcons.Filter,
+                                    label = "只看TA的发言",
+                                    onClick = { if (anchor != null) onFilterBySender(msg) },
+                                )
+                            }
+                            if (!readOnlyMode && onSetEssence != null && GroupManagementPolicy.canManageEssence(isGroup, msg, selfRole)) {
+                                when (resolveEssenceState(msg)) {
+                                    MessageEssenceState.ESSENCE -> {
+                                        MessageMenuRow(
+                                            icon = MiuixIcons.Unpin,
+                                            label = "移出精华",
+                                            onClick = { if (anchor != null) onSetEssence(msg, false) },
+                                        )
+                                    }
+                                    MessageEssenceState.NOT_ESSENCE -> {
+                                        MessageMenuRow(
+                                            icon = MiuixIcons.Favorites,
+                                            label = "设为精华",
+                                            onClick = { if (anchor != null) onSetEssence(msg, true) },
+                                        )
+                                    }
+                                    MessageEssenceState.UNKNOWN -> {
+                                        MessageMenuRow(
+                                            icon = MiuixIcons.Favorites,
+                                            label = "设为精华",
+                                            onClick = { if (anchor != null) onSetEssence(msg, true) },
+                                        )
+                                        MessageMenuRow(
+                                            icon = MiuixIcons.Unpin,
+                                            label = "移出精华",
+                                            onClick = { if (anchor != null) onSetEssence(msg, false) },
+                                        )
+                                    }
+                                }
+                            }
+                            if (!msg.code.isNullOrBlank() && onViewCardSource != null) {
+                                MessageMenuRow(
+                                    icon = MiuixIcons.Info,
+                                    label = "查看卡片源码",
+                                    onClick = { if (anchor != null) onViewCardSource(msg) },
+                                )
+                            }
+                            if (!readOnlyMode && !msg.deleted && onFetchHistoryFrom != null && CloudHistoryPolicy.isValidCloudAnchorMessageId(msg.id)) {
+                                MessageMenuRow(
+                                    icon = MiuixIcons.Refresh,
+                                    label = "补拉云端历史",
+                                    onClick = { if (anchor != null) onFetchHistoryFrom(msg) },
+                                )
+                            }
+                            val canDeleteMsg = !readOnlyMode && !isPending && onDelete != null
+                            if (!readOnlyMode && (canRecall || isPending || canDeleteMsg)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(0.5.dp)
+                                        .background(MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f)),
+                                )
+                                if (canRecall || isPending) {
+                                    MessageMenuRow(
+                                        icon = if (isPending) MiuixIcons.Delete else MiuixIcons.Undo,
+                                        label = if (isPending) "删除失败消息" else "撤回",
+                                        tint = dangerColor,
+                                        onClick = { if (anchor != null) onRecall(msg) },
+                                    )
+                                }
+                                if (canDeleteMsg) {
+                                    MessageMenuRow(
+                                        icon = MiuixIcons.Delete,
+                                        label = "删除",
+                                        tint = dangerColor,
+                                        onClick = { if (anchor != null) onDelete(msg) },
+                                    )
+                                }
+                            }
                         }
                     }
                 },

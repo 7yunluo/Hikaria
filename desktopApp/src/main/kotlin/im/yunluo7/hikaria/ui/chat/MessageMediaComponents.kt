@@ -760,12 +760,24 @@ fun DesktopMessageRow(
     }
 
     if (message.system || (message.deleted && !showAsRecalledBubble)) {
-        Box(
+        var pillCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
+        val sysSelectionMode by rememberUpdatedState(selectionMode)
+        val sysOnOpenContextMenu by rememberUpdatedState(onOpenContextMenu)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (selectionMode) Modifier.clickable(onClick = onToggleSelect) else Modifier)
                 .padding(vertical = 6.dp),
-            contentAlignment = Alignment.Center,
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (selectionMode) {
+                SelectionCheckCircle(
+                    selected = isSelected,
+                    onClick = onToggleSelect,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+            }
             val sysText = if (message.deleted) {
                 RecallInfoFormatter.formatRecallNotice(message, selfUin)
             } else {
@@ -776,6 +788,23 @@ fun DesktopMessageRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
+                    .onGloballyPositioned { pillCoords = it }
+                    .onPointerEvent(PointerEventType.Press) { event ->
+                        if (event.buttons.isSecondaryPressed && !sysSelectionMode) {
+                            event.changes.forEach { it.consume() }
+                            val coords = pillCoords?.takeIf { it.isAttached }
+                            val boundsInRoot = coords?.boundsInRoot() ?: Rect.Zero
+                            val localPos = event.changes.firstOrNull()?.position ?: Offset.Zero
+                            val pointerInRoot = coords?.localToRoot(localPos) ?: boundsInRoot.center
+                            sysOnOpenContextMenu(
+                                DesktopMessageMenuAnchor(
+                                    message = message,
+                                    messageBoundsInRoot = boundsInRoot,
+                                    pointerInRoot = pointerInRoot,
+                                ),
+                            )
+                        }
+                    }
                     .clip(CircleShape)
                     .background(liuli.acrylicBase.copy(alpha = if (liuli.hasWallpaper) 0.62f else 0.78f))
                     .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -785,7 +814,7 @@ fun DesktopMessageRow(
                     fontSize = 12.sp,
                     color = liuli.onGlassSecondary,
                 )
-                if (canReEditRecalled) {
+                if (canReEditRecalled && !selectionMode) {
                     Text(
                         text = "重新编辑",
                         fontSize = 12.sp,

@@ -450,6 +450,7 @@ internal fun DesktopMessageContextMenu(
     onViewCardSource: (Message) -> Unit,
     onFetchHistoryFrom: (Message) -> Unit,
     onRecall: (Message) -> Unit,
+    onDelete: (Message) -> Unit = {},
     onSetEssence: (Message, Boolean) -> Unit = { _, _ -> },
     onRetryPending: (Message) -> Unit,
     onDeletePending: (Message) -> Unit,
@@ -950,6 +951,33 @@ internal fun DesktopMessageContextMenu(
                                     },
                                 )
                             }
+                        } else if (msg.system) {
+                            if (hasCopyableText) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.Copy,
+                                    label = "复制",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onCopy(msg, copyText) },
+                                )
+                            }
+                            if (!readOnlyMode) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.SelectAll,
+                                    label = "多选",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onMultiSelect(msg) },
+                                )
+                                DesktopContextMenuDivider(liuli.hairline)
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.Delete,
+                                    label = "删除",
+                                    textColor = dangerColor,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onDelete(msg) },
+                                )
+                            }
                         } else {
                             if (targetGenericFile != null && fileActions.isNotEmpty()) {
                                 fileActions.forEach { action ->
@@ -1130,6 +1158,14 @@ internal fun DesktopMessageContextMenu(
                                     onClick = { if (anchor != null) onMarkUnreadFrom(msg) },
                                 )
                             }
+                        } else if (!readOnlyMode) {
+                            DesktopContextMenuRow(
+                                icon = MiuixIcons.SelectAll,
+                                label = "多选",
+                                textColor = liuli.onGlass,
+                                hoverBg = liuli.hoverOverlay,
+                                onClick = { if (anchor != null) onMultiSelect(msg) },
+                            )
                         }
                         if (!readOnlyMode && isGroup && msg.senderId > 0L) {
                             DesktopContextMenuRow(
@@ -1196,7 +1232,8 @@ internal fun DesktopMessageContextMenu(
                                 onClick = { if (anchor != null) onFetchHistoryFrom(msg) },
                             )
                         }
-                        if (!readOnlyMode && (pendingActions.isNotEmpty() || canRecall)) {
+                        val canDeleteMsg = !readOnlyMode && pendingActions.isEmpty()
+                        if (!readOnlyMode && (pendingActions.isNotEmpty() || canRecall || canDeleteMsg)) {
                             DesktopContextMenuDivider(liuli.hairline)
                         }
                         pendingActions.forEach { pendingAction ->
@@ -1237,6 +1274,15 @@ internal fun DesktopMessageContextMenu(
                                 textColor = dangerColor,
                                 hoverBg = liuli.hoverOverlay,
                                 onClick = { if (anchor != null) onRecall(msg) },
+                            )
+                        }
+                        if (canDeleteMsg) {
+                            DesktopContextMenuRow(
+                                icon = MiuixIcons.Delete,
+                                label = "删除",
+                                textColor = dangerColor,
+                                hoverBg = liuli.hoverOverlay,
+                                onClick = { if (anchor != null) onDelete(msg) },
                             )
                         }
                         }
