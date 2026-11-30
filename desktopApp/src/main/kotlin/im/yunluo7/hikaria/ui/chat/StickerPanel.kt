@@ -127,6 +127,7 @@ import top.yukonga.miuix.kmp.icon.extended.Favorites
 import top.yukonga.miuix.kmp.icon.extended.Folder
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.Paste
+import top.yukonga.miuix.kmp.icon.extended.Pin
 import top.yukonga.miuix.kmp.icon.extended.Recent
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Search
@@ -140,6 +141,8 @@ private const val PAGE_ROAMING_STAMPS = 1
 private const val PAGE_RECENT_STICKERS = 2
 private const val PAGE_STICKER_SEARCH = 3
 private const val PAGE_LOCAL_START = 4
+
+internal fun shouldAutoCloseEmojiPanelAfterSend(isPinned: Boolean): Boolean = !isPinned
 
 internal fun computeDesktopMaxEmojiPanelHeightDp(
     viewportHeightDp: Float,
@@ -518,13 +521,17 @@ fun StickerPanel(
         val targetUrl = sticker.url.ifBlank { sticker.thumbnailUrl }
         val thumbUrl = sticker.thumbnailUrl.ifBlank { targetUrl }
         if (targetUrl.isNotBlank() && store.sendSticker(roomId, targetUrl, thumbUrl)) {
-            onClose()
+            if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
+                onClose()
+            }
         }
     }
 
     fun sendLocalSticker(pack: LocalStickerPack, entry: LocalStickerEntry) {
         if (store.sendLocalSticker(roomId, pack.id, entry)) {
-            onClose()
+            if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
+                onClose()
+            }
         }
     }
 
@@ -952,64 +959,84 @@ fun StickerPanel(
 
                 Spacer(modifier = Modifier.width(4.dp))
 
-                when {
-                    pagerState.currentPage == PAGE_QQ_FACE -> {
-                        TabActionIconButton(
-                            tooltip = "退格",
-                            onClick = onBackspace,
-                        ) {
-                            ComposerBackspaceIcon(
-                                tint = liuli.onGlass,
-                                modifier = Modifier.size(20.dp),
-                            )
+                val isEmojiPanelPinned = store.prefsState.emojiPanelPinned
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when {
+                        pagerState.currentPage == PAGE_QQ_FACE -> {
+                            TabActionIconButton(
+                                tooltip = "退格",
+                                onClick = onBackspace,
+                            ) {
+                                ComposerBackspaceIcon(
+                                    tint = liuli.onGlass,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        pagerState.currentPage == PAGE_ROAMING_STAMPS -> {
+                            TabActionIconButton(
+                                tooltip = "刷新收藏表情",
+                                onClick = { store.loadRoamingStamps(forceRefresh = true) },
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Refresh,
+                                    contentDescription = "刷新收藏表情",
+                                    tint = liuli.onGlass,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        pagerState.currentPage == PAGE_RECENT_STICKERS && validRecentStickers.isNotEmpty() -> {
+                            TabActionIconButton(
+                                tooltip = "清空最近使用",
+                                onClick = { showClearRecentDialog = true },
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Delete,
+                                    contentDescription = "清空最近使用",
+                                    tint = liuli.onGlass,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        pagerState.currentPage >= PAGE_LOCAL_START && localPacks.isNotEmpty() -> {
+                            val packIdx = (pagerState.currentPage - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
+                            val activePack = localPacks[packIdx]
+                            TabActionIconButton(
+                                tooltip = "管理表情包",
+                                onClick = {
+                                    renamePackInput = activePack.name
+                                    managingPackId = activePack.id
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Settings,
+                                    contentDescription = "管理表情包",
+                                    tint = liuli.onGlass,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
 
-                    pagerState.currentPage == PAGE_ROAMING_STAMPS -> {
-                        TabActionIconButton(
-                            tooltip = "刷新收藏表情",
-                            onClick = { store.loadRoamingStamps(forceRefresh = true) },
-                        ) {
-                            Icon(
-                                imageVector = MiuixIcons.Refresh,
-                                contentDescription = "刷新收藏表情",
-                                tint = liuli.onGlass,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-
-                    pagerState.currentPage == PAGE_RECENT_STICKERS && validRecentStickers.isNotEmpty() -> {
-                        TabActionIconButton(
-                            tooltip = "清空最近使用",
-                            onClick = { showClearRecentDialog = true },
-                        ) {
-                            Icon(
-                                imageVector = MiuixIcons.Delete,
-                                contentDescription = "清空最近使用",
-                                tint = liuli.onGlass,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-
-                    pagerState.currentPage >= PAGE_LOCAL_START && localPacks.isNotEmpty() -> {
-                        val packIdx = (pagerState.currentPage - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
-                        val activePack = localPacks[packIdx]
-                        TabActionIconButton(
-                            tooltip = "管理表情包",
-                            onClick = {
-                                renamePackInput = activePack.name
-                                managingPackId = activePack.id
-                            },
-                        ) {
-                            Icon(
-                                imageVector = MiuixIcons.Settings,
-                                contentDescription = "管理表情包",
-                                tint = liuli.onGlass,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
+                    // 图钉固定在最右侧，避免切换标签页时位置跳动
+                    TabActionIconButton(
+                        tooltip = if (isEmojiPanelPinned) "取消固定面板" else "固定面板（发送表情后不关闭）",
+                        active = isEmojiPanelPinned,
+                        onClick = { store.toggleEmojiPanelPinned() },
+                    ) {
+                        Icon(
+                            imageVector = MiuixIcons.Pin,
+                            contentDescription = if (isEmojiPanelPinned) "取消固定面板" else "固定面板",
+                            tint = if (isEmojiPanelPinned) liuli.brand else liuli.onGlassSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }
@@ -2236,11 +2263,17 @@ private fun TabScrollArrowButton(
 @Composable
 private fun TabActionIconButton(
     tooltip: String,
+    active: Boolean = false,
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
     var hovered by remember { mutableStateOf(false) }
+    val bg = when {
+        active -> liuli.brand.copy(alpha = 0.16f)
+        hovered -> liuli.hoverOverlay
+        else -> Color.Transparent
+    }
     TooltipArea(
         tooltip = {
             GlassPanel(elevated = true, shape = RoundedCornerShape(8.dp)) {
@@ -2259,7 +2292,18 @@ private fun TabActionIconButton(
             modifier = Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (hovered) liuli.hoverOverlay else Color.Transparent)
+                .background(bg)
+                .then(
+                    if (active) {
+                        Modifier.border(
+                            1.dp,
+                            liuli.brand.copy(alpha = 0.30f),
+                            RoundedCornerShape(10.dp),
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
                 .onPointerEvent(PointerEventType.Enter) { hovered = true }
                 .onPointerEvent(PointerEventType.Exit) { hovered = false }
                 .clickable(onClick = onClick),

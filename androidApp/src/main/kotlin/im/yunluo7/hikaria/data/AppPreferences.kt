@@ -73,6 +73,7 @@ data class AppPreferencesState(
     val recentReactionKeys: List<String> = emptyList(),
     val twoPaneLeftRatio: Float = DEFAULT_TWO_PANE_LEFT_RATIO,
     val emojiPanelHeightDp: Float = DEFAULT_EMOJI_PANEL_HEIGHT_DP,
+    val emojiPanelPinned: Boolean = false,
     val bridgeStickerSync: Boolean = false,
     val showMessageSeconds: Boolean = true,
     val composerPlaceholder: String = "",
@@ -143,6 +144,7 @@ class AppPreferences(context: Context) {
         emojiPanelHeightDp = sanitizeEmojiPanelHeightDp(
             prefs.getFloat(KEY_EMOJI_PANEL_HEIGHT_DP, DEFAULT_EMOJI_PANEL_HEIGHT_DP),
         ),
+        emojiPanelPinned = prefs.getBoolean(KEY_EMOJI_PANEL_PINNED, false),
         bridgeStickerSync = prefs.getBoolean(KEY_BRIDGE_STICKER_SYNC, false),
         showMessageSeconds = prefs.getBoolean(KEY_SHOW_MESSAGE_SECONDS, true),
         composerPlaceholder = sanitizeComposerPlaceholder(prefs.getString(KEY_COMPOSER_PLACEHOLDER, "") ?: ""),
@@ -188,6 +190,7 @@ class AppPreferences(context: Context) {
             .putString(KEY_RECENT_REACTION_KEYS, encodeRecentReactionKeys(state.recentReactionKeys))
             .putFloat(KEY_TWO_PANE_LEFT_RATIO, sanitizeTwoPaneLeftRatio(state.twoPaneLeftRatio))
             .putFloat(KEY_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(state.emojiPanelHeightDp))
+            .putBoolean(KEY_EMOJI_PANEL_PINNED, state.emojiPanelPinned)
             .putBoolean(KEY_BRIDGE_STICKER_SYNC, state.bridgeStickerSync)
             .putBoolean(KEY_SHOW_MESSAGE_SECONDS, state.showMessageSeconds)
             .putString(KEY_COMPOSER_PLACEHOLDER, sanitizeComposerPlaceholder(state.composerPlaceholder))
@@ -309,6 +312,7 @@ class AppPreferences(context: Context) {
         const val KEY_RECENT_REACTION_KEYS = "recent_reaction_keys"
         const val KEY_TWO_PANE_LEFT_RATIO = "two_pane_left_ratio"
         const val KEY_EMOJI_PANEL_HEIGHT_DP = "emoji_panel_height_dp"
+        const val KEY_EMOJI_PANEL_PINNED = "emoji_panel_pinned"
         const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
         const val KEY_SHOW_MESSAGE_SECONDS = "show_message_seconds"
         const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"

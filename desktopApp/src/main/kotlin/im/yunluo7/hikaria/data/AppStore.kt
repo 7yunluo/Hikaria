@@ -5718,6 +5718,15 @@ class AppStore(
         updatePrefs { it.copy(emojiPanelHeightDp = sanitized) }
     }
 
+    fun setEmojiPanelPinned(pinned: Boolean) {
+        if (prefsState.emojiPanelPinned == pinned) return
+        updatePrefs { it.copy(emojiPanelPinned = pinned) }
+    }
+
+    fun toggleEmojiPanelPinned() {
+        setEmojiPanelPinned(!prefsState.emojiPanelPinned)
+    }
+
     fun setRightSidePanelExpanded(expanded: Boolean) = updatePrefs { it.copy(rightSidePanelExpanded = expanded) }
     fun toggleRightSidePanel() = updatePrefs { it.copy(rightSidePanelExpanded = !it.rightSidePanelExpanded) }
     fun setCloseToTray(enabled: Boolean) = updatePrefs { it.copy(closeToTray = enabled) }

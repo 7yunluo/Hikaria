@@ -1203,7 +1203,9 @@ fun main() {
                                                 if (lottieCode != null) {
                                                     store.recordRecentQqFace(faceId)
                                                     store.sendMessage(selectedRoom.roomId, lottieCode)
-                                                    onClose()
+                                                    if (!store.prefsState.emojiPanelPinned) {
+                                                        onClose()
+                                                    }
                                                 }
                                             },
                                             onClose = onClose,

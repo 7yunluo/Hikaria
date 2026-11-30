@@ -3195,6 +3195,8 @@ fun ChatScreen(
                     onResizeEmojiPanelHeightFinished = {
                         store.setEmojiPanelHeightDp(emojiPanelHeightDp)
                     },
+                    isEmojiPanelPinned = store.prefsState.emojiPanelPinned,
+                    onToggleEmojiPanelPinned = { store.toggleEmojiPanelPinned() },
                     onInputFocused = {
                         val wasStickerOpen = showStickerPanel
                         closeStickerPanel(immediately = wasStickerOpen)
@@ -3224,7 +3226,9 @@ fun ChatScreen(
                         val lottieCode = QqFaceCatalog.buildSuperEmojiMessage(faceId)
                         if (lottieCode != null && store.sendMessage(room.roomId, lottieCode)) {
                             store.recordRecentQqFace(faceId)
-                            closeStickerPanel(immediately = false)
+                            if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
+                                closeStickerPanel(immediately = false)
+                            }
                         }
                     },
                     onBackspaceDraft = {
@@ -3236,7 +3240,9 @@ fun ChatScreen(
                         val url = sticker.url.ifBlank { sticker.thumbnailUrl }
                         val thumb = sticker.thumbnailUrl.ifBlank { url }
                         if (url.isNotBlank() && store.sendSticker(room.roomId, url, thumb)) {
-                            closeStickerPanel(immediately = false)
+                            if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
+                                closeStickerPanel(immediately = false)
+                            }
                         }
                     },
                     onSaveRemoteStickerToLocal = { sticker, targetPackId, newPackName, prepend ->
@@ -3250,7 +3256,9 @@ fun ChatScreen(
                     },
                     onSendLocalSticker = { pack, entry ->
                         if (store.sendLocalSticker(room.roomId, pack.id, entry)) {
-                            closeStickerPanel(immediately = false)
+                            if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
+                                closeStickerPanel(immediately = false)
+                            }
                         }
                     },
                     onDeleteLocalSticker = { packId, stickerId ->
@@ -5926,6 +5934,8 @@ private fun ChatComposer(
     maxEmojiPanelHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
     onResizeEmojiPanelHeightDeltaDp: (Float) -> Unit = {},
     onResizeEmojiPanelHeightFinished: () -> Unit = {},
+    isEmojiPanelPinned: Boolean = false,
+    onToggleEmojiPanelPinned: () -> Unit = {},
     onInputFocused: () -> Unit,
     recentFaceIds: List<Int>,
     recentStickers: List<RecentStickerEntry>,
@@ -6212,6 +6222,8 @@ private fun ChatComposer(
                 maxHeightDp = maxEmojiPanelHeightDp,
                 onResizeHeightDeltaDp = onResizeEmojiPanelHeightDeltaDp,
                 onResizeHeightFinished = onResizeEmojiPanelHeightFinished,
+                isPinned = isEmojiPanelPinned,
+                onTogglePinned = onToggleEmojiPanelPinned,
                 onEnsureRoamingStampsLoaded = onEnsureRoamingStampsLoaded,
                 onTabChanged = onEmojiTabChanged,
                 onSelectQqFace = onSelectQqFace,

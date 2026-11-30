@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria
 
 import androidx.compose.ui.unit.dp
+import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.DEFAULT_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_LOCAL_EMPTY
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_PACK_PREFIX
@@ -29,6 +30,7 @@ import im.yunluo7.hikaria.ui.screens.computeStickerPanelListTranslationPx
 import im.yunluo7.hikaria.ui.screens.encodeEmojiPanelTabKey
 import im.yunluo7.hikaria.ui.screens.resolveEmojiPanelPage
 import im.yunluo7.hikaria.ui.screens.resolveStickerPanelBottomSpace
+import im.yunluo7.hikaria.ui.screens.shouldAutoCloseEmojiPanelAfterSend
 import im.yunluo7.hikaria.ui.screens.shouldDeferStickerPanelForIme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -520,5 +522,12 @@ class EmojiPanelAndSuperEmojiTest {
                 minReservedInsetBottomDp = settledOpen.reservedHandoffInsetDp,
             ),
         )
+    }
+
+    @Test
+    fun emojiPanelPinDefaultsFalseAndControlsAutoClose() {
+        assertFalse(AppPreferencesState().emojiPanelPinned)
+        assertTrue(shouldAutoCloseEmojiPanelAfterSend(isPinned = false))
+        assertFalse(shouldAutoCloseEmojiPanelAfterSend(isPinned = true))
     }
 }

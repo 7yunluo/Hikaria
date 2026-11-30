@@ -5615,6 +5615,15 @@ class AppStore(
         updatePrefs { it.copy(emojiPanelHeightDp = sanitized) }
     }
 
+    fun setEmojiPanelPinned(pinned: Boolean) {
+        if (prefsState.emojiPanelPinned == pinned) return
+        updatePrefs { it.copy(emojiPanelPinned = pinned) }
+    }
+
+    fun toggleEmojiPanelPinned() {
+        setEmojiPanelPinned(!prefsState.emojiPanelPinned)
+    }
+
     fun setEnterToSend(enabled: Boolean) = updatePrefs { it.copy(enterToSend = enabled) }
     fun setLoadOriginalImagesByDefault(enabled: Boolean) = updatePrefs {
         it.copy(loadOriginalImagesByDefault = enabled)

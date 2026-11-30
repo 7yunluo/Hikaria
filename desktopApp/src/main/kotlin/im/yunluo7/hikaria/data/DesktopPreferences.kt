@@ -96,6 +96,7 @@ data class AppPreferencesState(
     val rightSidePanelWidthDp: Float = DEFAULT_RIGHT_PANEL_WIDTH_DP,
     val rightSidePanelExpanded: Boolean = true,
     val emojiPanelHeightDp: Float = DEFAULT_EMOJI_PANEL_HEIGHT_DP,
+    val emojiPanelPinned: Boolean = false,
     val closeToTray: Boolean = true,
     val markdownEnabled: Boolean = true,
     val voicePlaybackSpeed: Float = 1.0f,
@@ -207,6 +208,7 @@ class DesktopPreferences(
                 emojiPanelHeightDp = sanitizeEmojiPanelHeightDp(
                     obj.optDouble(KEY_EMOJI_PANEL_HEIGHT_DP, DEFAULT_EMOJI_PANEL_HEIGHT_DP.toDouble()).toFloat(),
                 ),
+                emojiPanelPinned = obj.optBoolean(KEY_EMOJI_PANEL_PINNED, false),
                 closeToTray = obj.optBoolean(KEY_CLOSE_TO_TRAY, true),
                 markdownEnabled = obj.optBoolean(KEY_MARKDOWN_ENABLED, true),
                 voicePlaybackSpeed = normalizeVoiceSpeed(obj.optDouble(KEY_VOICE_PLAYBACK_SPEED, 1.0).toFloat()),
@@ -274,6 +276,7 @@ class DesktopPreferences(
         put(KEY_RIGHT_PANEL_WIDTH_DP, state.rightSidePanelWidthDp.coerceIn(MIN_RIGHT_PANEL_WIDTH_DP, MAX_RIGHT_PANEL_WIDTH_DP).toDouble())
         put(KEY_RIGHT_PANEL_EXPANDED, state.rightSidePanelExpanded)
         put(KEY_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(state.emojiPanelHeightDp).toDouble())
+        put(KEY_EMOJI_PANEL_PINNED, state.emojiPanelPinned)
         put(KEY_CLOSE_TO_TRAY, state.closeToTray)
         put(KEY_MARKDOWN_ENABLED, state.markdownEnabled)
         put(KEY_VOICE_PLAYBACK_SPEED, normalizeVoiceSpeed(state.voicePlaybackSpeed).toDouble())
@@ -411,6 +414,7 @@ class DesktopPreferences(
         const val KEY_RIGHT_PANEL_WIDTH_DP = "right_panel_width_dp"
         const val KEY_RIGHT_PANEL_EXPANDED = "right_panel_expanded"
         const val KEY_EMOJI_PANEL_HEIGHT_DP = "emoji_panel_height_dp"
+        const val KEY_EMOJI_PANEL_PINNED = "emoji_panel_pinned"
         const val KEY_CLOSE_TO_TRAY = "close_to_tray"
         const val KEY_MARKDOWN_ENABLED = "markdown_enabled"
         const val KEY_VOICE_PLAYBACK_SPEED = "voice_playback_speed"
