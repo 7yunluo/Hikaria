@@ -16,12 +16,35 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        val keystorePath = providers.gradleProperty("hikaria.android.keystorePath")
+            .orElse(providers.environmentVariable("ANDROID_KEYSTORE_PATH"))
+            .orNull
+            ?.trim()
+            .orEmpty()
+        val keystoreFile = keystorePath.takeIf { it.isNotEmpty() }?.let { file(it) }
+        if (keystoreFile != null && keystoreFile.isFile) {
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = providers.gradleProperty("hikaria.android.keystorePassword")
+                    .orElse(providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD"))
+                    .orNull
+                keyAlias = providers.gradleProperty("hikaria.android.keyAlias")
+                    .orElse(providers.environmentVariable("ANDROID_KEY_ALIAS"))
+                    .orNull
+                keyPassword = providers.gradleProperty("hikaria.android.keyPassword")
+                    .orElse(providers.environmentVariable("ANDROID_KEY_PASSWORD"))
+                    .orNull
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Fall back to debug keystore until a dedicated release keystore is configured
-            signingConfig = signingConfigs.getByName("debug")
+            // Use configured release keystore when present, otherwise fall back to local debug keystore
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
