@@ -99,6 +99,7 @@ import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopTrayMenuBuilder
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.platform.DesktopVoicePlayer
+import im.yunluo7.hikaria.platform.LinuxSkikoFrameLimiterGuard
 import im.yunluo7.hikaria.platform.LinuxStatusNotifierTray
 import im.yunluo7.hikaria.platform.TrayAction
 import im.yunluo7.hikaria.platform.TrayIconRenderer
@@ -177,6 +178,7 @@ import java.beans.PropertyChangeListener
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.SwingUtilities
 
 private fun loadBundledAppIconPainter(): BitmapPainter? = runCatching {
     DesktopPlatform::class.java.getResourceAsStream("/icons/hikaria.png")?.use { stream ->
@@ -243,6 +245,7 @@ private fun MenuScope.renderTrayMenuNodes(
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
     MacOsAppLifecycle.configurePreLaunchSystemProperties()
+    LinuxSkikoFrameLimiterGuard.install()
     application {
         val paths = remember { DesktopPaths.default().apply { ensureDirectories() } }
         val prefs = remember { DesktopPreferences(paths.prefsFile) }
@@ -828,6 +831,8 @@ fun main() {
 
             DisposableEffect(window) {
                 awtWindowRef = window
+                LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
+                SwingUtilities.invokeLater { LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window) }
                 window.minimumSize = Dimension(820, 560)
                 fun syncMonitorHint() {
                     val gc = window.graphicsConfiguration ?: return
