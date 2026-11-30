@@ -13,6 +13,7 @@ import android.util.Base64
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,12 +41,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.ui.components.CenteredDialog
+import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -71,6 +74,7 @@ fun BridgeLoginDialog(
     var protocol by remember(state.savedForm.protocol) {
         mutableIntStateOf(if (state.savedForm.protocol == 0) 64 else state.savedForm.protocol)
     }
+    var autologin by remember { mutableStateOf(true) }
     var loginTabIndex by remember {
         mutableIntStateOf(if (state.savedForm.password.isNotBlank() && state.qrCodeBase64 == null) 1 else 0)
     }
@@ -220,6 +224,36 @@ fun BridgeLoginDialog(
                     onSelect = { idx -> protocols.getOrNull(idx)?.let { protocol = it.first } },
                 )
 
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MiuixTheme.colorScheme.surface)
+                        .clickable { autologin = !autologin }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Bridge 启动时自动登录",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Bridge 重启后自动登录此 QQ",
+                            fontSize = 11.5.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                    GlassSwitch(
+                        checked = autologin,
+                        onCheckedChange = { autologin = it },
+                    )
+                }
+
                 val qrBase64 = state.qrCodeBase64?.takeIf { it.isNotBlank() }
                 if (loginTabIndex == 0 && qrBase64 != null) {
                     val bitmap = remember(qrBase64) { decodeDataUriBitmap(qrBase64) }
@@ -316,6 +350,7 @@ fun BridgeLoginDialog(
                                         username = uin.trim(),
                                         password = nextPassword,
                                         protocol = protocol,
+                                        autologin = autologin,
                                         useNT = true,
                                     ),
                                 )
