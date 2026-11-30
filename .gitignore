@@ -4,6 +4,7 @@ build/
 local.properties
 .idea/
 .claude/
+/CLAUDE.md
 *.iml
 *.log
 *.keystore
@@ -16,3 +17,4 @@ desktopApp/packaging/arch/src/
 desktopApp/packaging/windows/installer/target/
 desktopApp/packaging/app-resources/macos/*.dylib
 *.pkg.tar.*
+docs/
