@@ -41,7 +41,7 @@ esac
 
 if [[ -z "$VERSION" ]]; then
   VERSION="$(sed -n 's/^[[:space:]]*packageVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$DESKTOP_DIR/build.gradle.kts" | head -n 1)"
-  VERSION="${VERSION:-0.2.0}"
+  VERSION="${VERSION:-0.3.0}"
 fi
 
 cd "$REPO_ROOT"

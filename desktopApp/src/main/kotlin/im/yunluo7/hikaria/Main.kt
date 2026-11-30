@@ -1778,7 +1778,7 @@ fun main() {
                         if (showAboutDialog) {
                             DesktopModalDialog(
                                 title = "关于 Hikaria 琉光",
-                                subtitle = "Version 0.2.0",
+                                subtitle = "Version 0.3.0",
                                 onDismiss = { showAboutDialog = false },
                                 width = 420.dp,
                             ) {

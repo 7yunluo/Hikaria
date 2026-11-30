@@ -1,6 +1,6 @@
 # Maintainer: 7yunluo
 pkgname=hikaria-desktop
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Hikaria 琉光桌面客户端 (Compose Multiplatform + Miuix)'
 arch=('x86_64' 'aarch64')
