@@ -119,6 +119,7 @@ import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Favorites
 import top.yukonga.miuix.kmp.icon.extended.Folder
 import top.yukonga.miuix.kmp.icon.extended.Image
+import top.yukonga.miuix.kmp.icon.extended.Pin
 import top.yukonga.miuix.kmp.icon.extended.Recent
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Search
@@ -135,6 +136,8 @@ private const val PAGE_LOCAL_START = 4
 
 internal const val EMOJI_PANEL_HEIGHT_DP = 310
 internal const val EMOJI_PANEL_BOTTOM_PADDING_DP = 8
+
+internal fun shouldAutoCloseEmojiPanelAfterSend(isPinned: Boolean): Boolean = !isPinned
 
 internal fun computeEffectiveMaxEmojiPanelHeightDp(
     containerHeightDp: Float,
@@ -392,6 +395,8 @@ internal fun EmojiStickerPanel(
     maxHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
     onResizeHeightDeltaDp: (Float) -> Unit = {},
     onResizeHeightFinished: () -> Unit = {},
+    isPinned: Boolean = false,
+    onTogglePinned: () -> Unit = {},
     onEnsureRoamingStampsLoaded: () -> Unit = {},
     onTabChanged: (String) -> Unit = {},
     onSelectQqFace: (Int) -> Unit,
@@ -779,64 +784,101 @@ internal fun EmojiStickerPanel(
 
                 Spacer(modifier = Modifier.width(4.dp))
 
-                when {
-                    pagerState.currentPage == PAGE_QQ_FACE -> {
-                        IconButton(
-                            onClick = onBackspace,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            ComposerBackspaceIcon(
-                                tint = MiuixTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(20.dp),
-                            )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when {
+                        pagerState.currentPage == PAGE_QQ_FACE -> {
+                            IconButton(
+                                onClick = onBackspace,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                ComposerBackspaceIcon(
+                                    tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        pagerState.currentPage == PAGE_ROAMING_STAMPS -> {
+                            IconButton(
+                                onClick = onRefreshStamps,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Refresh,
+                                    contentDescription = "刷新收藏表情",
+                                    tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+
+                        pagerState.currentPage == PAGE_RECENT_STICKERS && validRecentStickers.isNotEmpty() -> {
+                            IconButton(
+                                onClick = { showClearRecentDialog = true },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Delete,
+                                    contentDescription = "清空最近使用",
+                                    tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+
+                        pagerState.currentPage >= PAGE_LOCAL_START && localPacks.isNotEmpty() -> {
+                            val packIdx = (pagerState.currentPage - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
+                            val activePack = localPacks[packIdx]
+                            IconButton(
+                                onClick = {
+                                    renamePackInput = activePack.name
+                                    managingPackId = activePack.id
+                                },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Settings,
+                                    contentDescription = "管理表情包",
+                                    tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
                         }
                     }
 
-                    pagerState.currentPage == PAGE_ROAMING_STAMPS -> {
-                        IconButton(
-                            onClick = onRefreshStamps,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                imageVector = MiuixIcons.Refresh,
-                                contentDescription = "刷新收藏表情",
-                                tint = MiuixTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp),
+                    // 图钉固定在最右侧，避免切换标签页时位置跳动
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isPinned) MiuixTheme.colorScheme.primaryContainer else Color.Transparent)
+                            .then(
+                                if (isPinned) {
+                                    Modifier.border(
+                                        1.dp,
+                                        MiuixTheme.colorScheme.primary.copy(alpha = 0.25f),
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                } else {
+                                    Modifier
+                                },
                             )
-                        }
-                    }
-
-                    pagerState.currentPage == PAGE_RECENT_STICKERS && validRecentStickers.isNotEmpty() -> {
-                        IconButton(
-                            onClick = { showClearRecentDialog = true },
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                imageVector = MiuixIcons.Delete,
-                                contentDescription = "清空最近使用",
-                                tint = MiuixTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                    }
-
-                    pagerState.currentPage >= PAGE_LOCAL_START && localPacks.isNotEmpty() -> {
-                        val packIdx = (pagerState.currentPage - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
-                        val activePack = localPacks[packIdx]
-                        IconButton(
-                            onClick = {
-                                renamePackInput = activePack.name
-                                managingPackId = activePack.id
+                            .clickable(onClick = onTogglePinned),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = MiuixIcons.Pin,
+                            contentDescription = if (isPinned) "取消固定面板" else "固定面板",
+                            tint = if (isPinned) {
+                                MiuixTheme.colorScheme.primary
+                            } else {
+                                MiuixTheme.colorScheme.onBackgroundVariant
                             },
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                imageVector = MiuixIcons.Settings,
-                                contentDescription = "管理表情包",
-                                tint = MiuixTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
+                            modifier = Modifier.size(19.dp),
+                        )
                     }
                 }
             }

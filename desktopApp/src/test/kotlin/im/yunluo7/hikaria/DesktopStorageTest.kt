@@ -21,6 +21,7 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.platform.DesktopPaths
 import im.yunluo7.hikaria.ui.chat.computeDesktopMaxEmojiPanelHeightDp
+import im.yunluo7.hikaria.ui.chat.shouldAutoCloseEmojiPanelAfterSend
 import im.yunluo7.hikaria.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -132,6 +133,23 @@ class DesktopStorageTest {
         assertTrue(recovered.followSystemUiScale)
         assertEquals(VideoPlaybackMode.INTERNAL, recovered.videoPlaybackMode)
         assertEquals(DEFAULT_EMOJI_PANEL_HEIGHT_DP, recovered.emojiPanelHeightDp, 0.001f)
+        assertFalse(recovered.emojiPanelPinned)
+    }
+
+    @Test
+    fun desktopEmojiPanelPinPersistsAndControlsAutoClose() {
+        val prefsFile = File(tempFolder.root, "emoji-pin-prefs.json")
+        val prefs = DesktopPreferences(prefsFile)
+        assertFalse(prefs.load().emojiPanelPinned)
+
+        prefs.save(AppPreferencesState(emojiPanelPinned = true))
+        assertTrue(prefs.load().emojiPanelPinned)
+
+        prefs.save(AppPreferencesState(emojiPanelPinned = false))
+        assertFalse(prefs.load().emojiPanelPinned)
+
+        assertTrue(shouldAutoCloseEmojiPanelAfterSend(isPinned = false))
+        assertFalse(shouldAutoCloseEmojiPanelAfterSend(isPinned = true))
     }
 
     @Test
