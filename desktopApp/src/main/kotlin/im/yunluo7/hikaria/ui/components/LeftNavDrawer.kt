@@ -5,6 +5,7 @@ package im.yunluo7.hikaria.ui.components
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,8 +44,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.ui.dialogs.buildAccountContextMenuItems
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.theme.LeftNavMode
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
@@ -61,11 +64,15 @@ import top.yukonga.miuix.kmp.icon.extended.Settings
 @Composable
 fun LeftNavPinnedIsland(
     store: AppStore,
+    accountRegistry: AccountRegistryState = AccountRegistryState(),
     onOpenSelfProfile: () -> Unit,
     onOpenContacts: () -> Unit,
     onOpenGlobalSearch: () -> Unit,
     onOpenGroupManager: () -> Unit,
     onOpenSettings: () -> Unit,
+    onSwitchAccount: (String) -> Unit = {},
+    onOpenAddAccount: () -> Unit = {},
+    onOpenManageAccounts: () -> Unit = {},
     onFilterSelected: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -77,11 +84,15 @@ fun LeftNavPinnedIsland(
     ) {
         LeftNavColumnContent(
             store = store,
+            accountRegistry = accountRegistry,
             onOpenSelfProfile = onOpenSelfProfile,
             onOpenContacts = onOpenContacts,
             onOpenGlobalSearch = onOpenGlobalSearch,
             onOpenGroupManager = onOpenGroupManager,
             onOpenSettings = onOpenSettings,
+            onSwitchAccount = onSwitchAccount,
+            onOpenAddAccount = onOpenAddAccount,
+            onOpenManageAccounts = onOpenManageAccounts,
             onFilterSelected = onFilterSelected,
         )
     }
@@ -92,11 +103,15 @@ fun LeftNavPinnedIsland(
 fun BoxScope.LeftNavAutoHideOverlay(
     mode: LeftNavMode,
     store: AppStore,
+    accountRegistry: AccountRegistryState = AccountRegistryState(),
     onOpenSelfProfile: () -> Unit,
     onOpenContacts: () -> Unit,
     onOpenGlobalSearch: () -> Unit,
     onOpenGroupManager: () -> Unit,
     onOpenSettings: () -> Unit,
+    onSwitchAccount: (String) -> Unit = {},
+    onOpenAddAccount: () -> Unit = {},
+    onOpenManageAccounts: () -> Unit = {},
     onFilterSelected: () -> Unit = {},
 ) {
     if (mode != LeftNavMode.AUTO_HIDE) return
@@ -183,11 +198,15 @@ fun BoxScope.LeftNavAutoHideOverlay(
         ) {
             LeftNavColumnContent(
                 store = store,
+                accountRegistry = accountRegistry,
                 onOpenSelfProfile = onOpenSelfProfile,
                 onOpenContacts = onOpenContacts,
                 onOpenGlobalSearch = onOpenGlobalSearch,
                 onOpenGroupManager = onOpenGroupManager,
                 onOpenSettings = onOpenSettings,
+                onSwitchAccount = onSwitchAccount,
+                onOpenAddAccount = onOpenAddAccount,
+                onOpenManageAccounts = onOpenManageAccounts,
                 onFilterSelected = onFilterSelected,
             )
         }
@@ -197,16 +216,21 @@ fun BoxScope.LeftNavAutoHideOverlay(
 @Composable
 private fun LeftNavColumnContent(
     store: AppStore,
+    accountRegistry: AccountRegistryState,
     onOpenSelfProfile: () -> Unit,
     onOpenContacts: () -> Unit,
     onOpenGlobalSearch: () -> Unit,
     onOpenGroupManager: () -> Unit,
     onOpenSettings: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onOpenAddAccount: () -> Unit,
+    onOpenManageAccounts: () -> Unit,
     onFilterSelected: () -> Unit = {},
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
     val self = store.selfAccount
+    val activeProfile = accountRegistry.active
     val isConnected = store.sessionState is BridgeSessionState.Connected
     val totalUnread = store.totalUnreadCount()
 
@@ -217,20 +241,31 @@ private fun LeftNavColumnContent(
             .padding(vertical = 10.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(contentAlignment = Alignment.BottomEnd) {
-            ChatAvatar(
-                id = self?.uin ?: 0L,
-                name = self?.nick ?: "Hikaria",
-                isGroup = false,
-                size = 40.dp,
-                onClick = onOpenSelfProfile,
-            )
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(if (isConnected) chatColors.onlineGreen else chatColors.offlineGray),
-            )
+        ContextMenuArea(
+            items = {
+                buildAccountContextMenuItems(
+                    registry = accountRegistry,
+                    onSwitchAccount = onSwitchAccount,
+                    onOpenAddAccount = onOpenAddAccount,
+                    onOpenManageAccounts = onOpenManageAccounts,
+                )
+            },
+        ) {
+            Box(contentAlignment = Alignment.BottomEnd) {
+                ChatAvatar(
+                    id = self?.uin?.takeIf { it > 0L } ?: activeProfile.uin,
+                    name = self?.nick?.ifBlank { activeProfile.displayName } ?: activeProfile.displayName,
+                    isGroup = false,
+                    size = 40.dp,
+                    onClick = onOpenSelfProfile,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (isConnected) chatColors.onlineGreen else chatColors.offlineGray),
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))

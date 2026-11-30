@@ -9,6 +9,8 @@ import android.content.Intent
 import android.os.PowerManager
 import androidx.core.app.RemoteInput
 import im.yunluo7.hikaria.HikariaApplication
+import im.yunluo7.hikaria.data.LEGACY_ACCOUNT_ID
+import im.yunluo7.hikaria.data.isValidAccountId
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +25,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (intent == null) return
         val appCtx = context.applicationContext
         val app = appCtx as? HikariaApplication ?: return
+        val targetAccountId = intent.getStringExtra(BridgeNotificationManager.EXTRA_ACCOUNT_ID)
+            ?.takeIf(::isValidAccountId)
+            ?: LEGACY_ACCOUNT_ID
         val store = app.store
 
         when (intent.action) {
@@ -41,7 +46,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             ACTION_DISMISSED -> {
                 val roomId = intent.getLongExtra(BridgeNotificationManager.EXTRA_ROOM_ID, 0L)
                 if (roomId != 0L) {
-                    BridgeNotificationManager.handleNotificationDismissed(appCtx, roomId)
+                    BridgeNotificationManager.handleNotificationDismissed(appCtx, roomId, targetAccountId)
                 }
             }
             ACTION_MARK_READ -> {
@@ -50,10 +55,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pendingResult = goAsync()
                 actionScope.launch {
                     try {
-                        withContext(Dispatchers.Main) {
-                            store.markRoomRead(roomId)
+                        if (app.accountRegistry.activeId == targetAccountId) {
+                            withContext(Dispatchers.Main) {
+                                store.markRoomRead(roomId)
+                            }
                         }
-                        BridgeNotificationManager.cancelRoomNotification(appCtx, roomId)
+                        BridgeNotificationManager.cancelRoomNotification(appCtx, roomId, targetAccountId)
                     } finally {
                         pendingResult.finish()
                     }
@@ -62,13 +69,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
             ACTION_INLINE_REPLY -> {
                 val roomId = intent.getLongExtra(BridgeNotificationManager.EXTRA_ROOM_ID, 0L)
                 if (roomId == 0L) return
+                if (app.accountRegistry.activeId != targetAccountId) {
+                    BridgeNotificationManager.repostRoomNotificationSilently(appCtx, roomId, targetAccountId)
+                    return
+                }
                 val text = RemoteInput.getResultsFromIntent(intent)
                     ?.getCharSequence(KEY_REPLY_TEXT)
                     ?.toString()
                     ?.trim()
                     .orEmpty()
                 if (text.isEmpty()) {
-                    BridgeNotificationManager.repostRoomNotificationSilently(appCtx, roomId)
+                    BridgeNotificationManager.repostRoomNotificationSilently(appCtx, roomId, targetAccountId)
                     return
                 }
 
@@ -100,13 +111,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             withContext(Dispatchers.Main) {
                                 store.markRoomRead(roomId)
                             }
-                            BridgeNotificationManager.cancelRoomNotification(appCtx, roomId)
+                            BridgeNotificationManager.cancelRoomNotification(appCtx, roomId, targetAccountId)
                         } else {
-                            BridgeNotificationManager.repostRoomNotificationSilently(appCtx, roomId)
+                            BridgeNotificationManager.repostRoomNotificationSilently(appCtx, roomId, targetAccountId)
                             val roomName = withContext(Dispatchers.Main) {
                                 store.rooms.firstOrNull { it.roomId == roomId }?.roomName
                             }
-                            BridgeNotificationManager.notifyInlineReplyFailed(appCtx, roomId, roomName)
+                            BridgeNotificationManager.notifyInlineReplyFailed(appCtx, roomId, roomName, targetAccountId)
                         }
                     } finally {
                         if (wakeLock?.isHeld == true) {

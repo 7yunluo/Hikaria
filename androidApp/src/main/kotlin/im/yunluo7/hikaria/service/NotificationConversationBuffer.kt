@@ -3,6 +3,13 @@
 
 package im.yunluo7.hikaria.service
 
+import im.yunluo7.hikaria.data.LEGACY_ACCOUNT_ID
+
+data class AccountRoomKey(
+    val accountId: String,
+    val roomId: Long,
+)
+
 data class NotifiedImageAttachment(
     val contentUri: String,
     val mimeType: String,
@@ -19,16 +26,18 @@ data class NotifiedMessageEntry(
     val isSelf: Boolean = false,
     val captionText: String = "",
     val images: List<NotifiedImageAttachment> = emptyList(),
+    val accountId: String = LEGACY_ACCOUNT_ID,
 )
 
 class NotificationConversationBuffer(
     private val maxMessagesPerRoom: Int = MAX_MESSAGES_PER_ROOM,
 ) {
     private val lock = Any()
-    private val entriesByRoom = linkedMapOf<Long, MutableList<NotifiedMessageEntry>>()
+    private val entriesByRoom = linkedMapOf<AccountRoomKey, MutableList<NotifiedMessageEntry>>()
 
     fun append(entry: NotifiedMessageEntry): List<NotifiedMessageEntry> = synchronized(lock) {
-        val list = entriesByRoom.getOrPut(entry.roomId) { mutableListOf() }
+        val key = AccountRoomKey(entry.accountId, entry.roomId)
+        val list = entriesByRoom.getOrPut(key) { mutableListOf() }
         if (entry.messageId.isNotBlank()) {
             val existingIdx = list.indexOfFirst { it.messageId == entry.messageId }
             if (existingIdx >= 0) {
@@ -47,10 +56,17 @@ class NotificationConversationBuffer(
         roomId: Long,
         messageId: String,
         images: List<NotifiedImageAttachment>,
+    ): Boolean = updateMessageImages(LEGACY_ACCOUNT_ID, roomId, messageId, images)
+
+    fun updateMessageImages(
+        accountId: String,
+        roomId: Long,
+        messageId: String,
+        images: List<NotifiedImageAttachment>,
     ): Boolean {
         if (messageId.isBlank()) return false
         return synchronized(lock) {
-            val list = entriesByRoom[roomId] ?: return false
+            val list = entriesByRoom[AccountRoomKey(accountId, roomId)] ?: return false
             val idx = list.indexOfFirst { it.messageId == messageId }
             if (idx < 0) return false
             val existing = list[idx]
@@ -60,15 +76,18 @@ class NotificationConversationBuffer(
         }
     }
 
-    fun removeMessage(messageId: String): Set<Long> {
+    fun removeMessage(messageId: String): Set<Long> =
+        removeMessageForKeys(messageId).mapTo(linkedSetOf()) { it.roomId }
+
+    fun removeMessageForKeys(messageId: String): Set<AccountRoomKey> {
         if (messageId.isBlank()) return emptySet()
         return synchronized(lock) {
-            val affected = linkedSetOf<Long>()
+            val affected = linkedSetOf<AccountRoomKey>()
             val iter = entriesByRoom.entries.iterator()
             while (iter.hasNext()) {
-                val (roomId, list) = iter.next()
+                val (key, list) = iter.next()
                 if (list.removeAll { it.messageId == messageId }) {
-                    affected.add(roomId)
+                    affected.add(key)
                     if (list.isEmpty()) {
                         iter.remove()
                     }
@@ -78,17 +97,39 @@ class NotificationConversationBuffer(
         }
     }
 
-    fun clearRoom(roomId: Long) {
+    fun clearRoom(roomId: Long) = clearRoom(LEGACY_ACCOUNT_ID, roomId)
+
+    fun clearRoom(accountId: String, roomId: Long) {
         synchronized(lock) {
-            entriesByRoom.remove(roomId)
+            entriesByRoom.remove(AccountRoomKey(accountId, roomId))
         }
     }
 
-    fun messagesFor(roomId: Long): List<NotifiedMessageEntry> = synchronized(lock) {
-        entriesByRoom[roomId]?.toList().orEmpty()
+    fun clearAccount(accountId: String): Set<Long> = synchronized(lock) {
+        val removedRooms = linkedSetOf<Long>()
+        val iter = entriesByRoom.entries.iterator()
+        while (iter.hasNext()) {
+            val (key, _) = iter.next()
+            if (key.accountId == accountId) {
+                removedRooms.add(key.roomId)
+                iter.remove()
+            }
+        }
+        removedRooms
+    }
+
+    fun messagesFor(roomId: Long): List<NotifiedMessageEntry> =
+        messagesFor(LEGACY_ACCOUNT_ID, roomId)
+
+    fun messagesFor(accountId: String, roomId: Long): List<NotifiedMessageEntry> = synchronized(lock) {
+        entriesByRoom[AccountRoomKey(accountId, roomId)]?.toList().orEmpty()
     }
 
     fun activeRoomIds(): Set<Long> = synchronized(lock) {
+        entriesByRoom.keys.mapTo(linkedSetOf()) { it.roomId }
+    }
+
+    fun activeKeys(): Set<AccountRoomKey> = synchronized(lock) {
         entriesByRoom.keys.toSet()
     }
 

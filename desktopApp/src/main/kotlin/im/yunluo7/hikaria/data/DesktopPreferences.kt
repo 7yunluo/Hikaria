@@ -127,17 +127,24 @@ data class AppPreferencesState(
 
 class DesktopPreferences(
     private val prefsFile: File,
+    private val globalPrefsFile: File = prefsFile,
 ) {
     private val ioLock = Any()
+    private val isSplitMode: Boolean get() = prefsFile.absolutePath != globalPrefsFile.absolutePath
 
     fun load(): AppPreferencesState = synchronized(ioLock) {
-        if (!prefsFile.exists() || !prefsFile.isFile) {
-            return AppPreferencesState()
+        val obj = if (!isSplitMode) {
+            readJsonObjectOrNull(prefsFile) ?: return AppPreferencesState()
+        } else {
+            val globalObj = readJsonObjectOrNull(globalPrefsFile) ?: JSONObject()
+            val accountObj = readJsonObjectOrNull(prefsFile) ?: JSONObject()
+            mergeGlobalAndAccountJson(globalObj, accountObj)
         }
-        val raw = runCatching { prefsFile.readText(Charsets.UTF_8) }.getOrNull() ?: return AppPreferencesState()
-        if (raw.isBlank()) return AppPreferencesState()
+        return decodeState(obj)
+    }
+
+    private fun decodeState(obj: JSONObject): AppPreferencesState {
         return runCatching {
-            val obj = JSONObject(raw)
             val serverUrl = obj.optString(KEY_SERVER_URL, BridgeConfig.DEFAULT_BRIDGE_URL)
                 .takeIf { it.isNotBlank() } ?: BridgeConfig.DEFAULT_BRIDGE_URL
             val privateKey = obj.optString(KEY_PRIVATE_KEY, "")
@@ -230,12 +237,58 @@ class DesktopPreferences(
 
     fun save(state: AppPreferencesState) = synchronized(ioLock) {
         val json = encodeState(state)
-        writeAtomically(json.toString(2))
+        if (!isSplitMode) {
+            writeAtomically(prefsFile, json.toString(2))
+            return@synchronized
+        }
+        val existingGlobal = readJsonObjectOrNull(globalPrefsFile) ?: JSONObject()
+        val globalOut = JSONObject(existingGlobal.toString())
+        val accountOut = JSONObject()
+        val keys = json.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = json.opt(key)
+            if (AccountScopedPreferenceKeys.isAccountScoped(key)) {
+                accountOut.put(key, value)
+            } else {
+                globalOut.put(key, value)
+            }
+        }
+        if (!json.has(KEY_NOTIFICATION_MODE)) {
+            accountOut.remove(KEY_NOTIFICATION_MODE)
+        }
+        writeAtomically(globalPrefsFile, globalOut.toString(2))
+        writeAtomically(prefsFile, accountOut.toString(2))
     }
 
     fun saveLastCacheCleanupMs(ts: Long) = synchronized(ioLock) {
-        val current = load()
-        save(current.copy(lastCacheCleanupMs = ts))
+        if (!isSplitMode) {
+            val current = load()
+            save(current.copy(lastCacheCleanupMs = ts))
+            return@synchronized
+        }
+        val accountObj = readJsonObjectOrNull(prefsFile) ?: JSONObject()
+        accountObj.put(KEY_LAST_CACHE_CLEANUP_MS, ts)
+        writeAtomically(prefsFile, accountObj.toString(2))
+    }
+
+    private fun readJsonObjectOrNull(file: File): JSONObject? {
+        if (!file.exists() || !file.isFile) return null
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        return runCatching { JSONObject(raw) }.getOrNull()
+    }
+
+    private fun mergeGlobalAndAccountJson(globalObj: JSONObject, accountObj: JSONObject): JSONObject {
+        val merged = JSONObject(globalObj.toString())
+        AccountScopedPreferenceKeys.KEYS.forEach { merged.remove(it) }
+        val accountKeys = accountObj.keys()
+        while (accountKeys.hasNext()) {
+            val key = accountKeys.next()
+            if (AccountScopedPreferenceKeys.isAccountScoped(key)) {
+                merged.put(key, accountObj.opt(key))
+            }
+        }
+        return merged
     }
 
     private fun encodeState(state: AppPreferencesState): JSONObject = JSONObject().apply {
@@ -359,16 +412,16 @@ class DesktopPreferences(
             MessageTextPostProcessor.normalizeBlockedWords(words).forEach { put(it) }
         }
 
-    private fun writeAtomically(content: String) {
-        prefsFile.parentFile?.mkdirs()
-        val tmpFile = File(prefsFile.parentFile, "${prefsFile.name}.tmp")
+    private fun writeAtomically(targetFile: File, content: String) {
+        targetFile.parentFile?.mkdirs()
+        val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
         try {
             FileOutputStream(tmpFile).use { out ->
                 out.write(content.toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
-            if (!tmpFile.renameTo(prefsFile)) {
-                tmpFile.copyTo(prefsFile, overwrite = true)
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
                 tmpFile.delete()
             }
         } catch (t: Throwable) {
@@ -377,60 +430,76 @@ class DesktopPreferences(
         }
     }
 
-    private companion object {
-        const val KEY_THEME_MODE = "theme_mode"
-        const val KEY_COLOR_SOURCE = "color_source"
-        const val KEY_SEED_COLOR = "seed_color"
-        const val KEY_LIQUID_GLASS = "liquid_glass"
-        const val KEY_NOTIFICATION_MODE = "notification_mode"
-        const val KEY_NOTIFY_PRIORITY = "notify_priority"
-        const val KEY_DISABLE_AT_ALL = "disable_at_all"
-        const val KEY_REMOVE_GROUP_EMOTES = "remove_group_emotes"
-        const val KEY_BACKGROUND_KEEP_ALIVE = "background_keep_alive"
-        const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
-        const val KEY_NOTIFY_FOREGROUND_OTHER_ROOM = "notify_foreground_other_room"
-        const val KEY_NOTIFY_SYSTEM_REQUESTS = "notify_system_requests"
-        const val KEY_SHOW_FETCH_MESSAGE_TOAST = "show_fetch_message_toast"
-        const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
-        const val KEY_HAS_PROMPTED_NOTIF_PERM = "has_prompted_notif_perm"
-        const val KEY_SERVER_URL = "bridge_server_url"
-        const val KEY_PRIVATE_KEY = "bridge_private_key"
-        const val KEY_KEEP_MEDIA = "cache_keep_media"
-        const val KEY_MAX_CACHE_SIZE = "cache_max_size"
-        const val KEY_LAST_CACHE_CLEANUP_MS = "cache_last_cleanup_ms"
-        const val KEY_SHOW_SELF_AVATAR_IN_CHAT = "show_self_avatar_in_chat"
-        const val KEY_ANTI_RECALL_ENABLED = "anti_recall_enabled"
-        const val KEY_CHAT_FONT_SIZE_SP = "chat_font_size_sp"
-        const val KEY_UI_SCALE = "ui_scale"
-        const val KEY_FOLLOW_SYSTEM_UI_SCALE = "follow_system_ui_scale"
-        const val KEY_ENTER_TO_SEND = "enter_to_send"
-        const val KEY_WINDOW_WIDTH_DP = "window_width_dp"
-        const val KEY_WINDOW_HEIGHT_DP = "window_height_dp"
-        const val KEY_GLOBAL_CHAT_WALLPAPER = "global_chat_wallpaper"
-        const val KEY_ROOM_CHAT_WALLPAPERS = "room_chat_wallpapers"
-        const val KEY_TITLE_BAR_MODE = "title_bar_mode"
-        const val KEY_LEFT_NAV_MODE = "left_nav_mode"
-        const val KEY_SENDER_NAME_COLOR_MODE = "sender_name_color_mode"
-        const val KEY_COLOR_ROLES = "color_roles"
-        const val KEY_GLASS_SETTINGS = "glass_settings"
-        const val KEY_ROOMS_PANE_WIDTH_DP = "rooms_pane_width_dp"
-        const val KEY_RIGHT_PANEL_WIDTH_DP = "right_panel_width_dp"
-        const val KEY_RIGHT_PANEL_EXPANDED = "right_panel_expanded"
-        const val KEY_EMOJI_PANEL_HEIGHT_DP = "emoji_panel_height_dp"
-        const val KEY_EMOJI_PANEL_PINNED = "emoji_panel_pinned"
-        const val KEY_CLOSE_TO_TRAY = "close_to_tray"
-        const val KEY_MARKDOWN_ENABLED = "markdown_enabled"
-        const val KEY_VOICE_PLAYBACK_SPEED = "voice_playback_speed"
-        const val KEY_PLAYED_VOICE_IDS = "played_voice_ids"
-        const val KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT = "load_original_images_by_default"
-        const val KEY_VIDEO_PLAYBACK_MODE = "video_playback_mode"
-        const val KEY_CUSTOM_FFMPEG_PATH = "custom_ffmpeg_path"
-        const val KEY_RECENT_REACTION_KEYS = "recent_reaction_keys"
-        const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
-        const val KEY_SHOW_MESSAGE_SECONDS = "show_message_seconds"
-        const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"
-        const val KEY_PANGU_ENABLED = "pangu_enabled"
-        const val KEY_BLOCKED_WORDS = "blocked_words"
-        const val KEY_ANIMATED_EMOJI_ENABLED = "animated_emoji_enabled"
+    companion object {
+        fun stripAccountScopedKeys(file: File) {
+            if (!file.exists() || !file.isFile) return
+            val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
+            var changed = false
+            AccountScopedPreferenceKeys.KEYS.forEach { key ->
+                if (obj.has(key)) {
+                    obj.remove(key)
+                    changed = true
+                }
+            }
+            if (changed) {
+                DesktopPreferences(file).writeAtomically(file, obj.toString(2))
+            }
+        }
+
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_COLOR_SOURCE = "color_source"
+        private const val KEY_SEED_COLOR = "seed_color"
+        private const val KEY_LIQUID_GLASS = "liquid_glass"
+        private const val KEY_NOTIFICATION_MODE = "notification_mode"
+        private const val KEY_NOTIFY_PRIORITY = "notify_priority"
+        private const val KEY_DISABLE_AT_ALL = "disable_at_all"
+        private const val KEY_REMOVE_GROUP_EMOTES = "remove_group_emotes"
+        private const val KEY_BACKGROUND_KEEP_ALIVE = "background_keep_alive"
+        private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
+        private const val KEY_NOTIFY_FOREGROUND_OTHER_ROOM = "notify_foreground_other_room"
+        private const val KEY_NOTIFY_SYSTEM_REQUESTS = "notify_system_requests"
+        private const val KEY_SHOW_FETCH_MESSAGE_TOAST = "show_fetch_message_toast"
+        private const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
+        private const val KEY_HAS_PROMPTED_NOTIF_PERM = "has_prompted_notif_perm"
+        private const val KEY_SERVER_URL = "bridge_server_url"
+        private const val KEY_PRIVATE_KEY = "bridge_private_key"
+        private const val KEY_KEEP_MEDIA = "cache_keep_media"
+        private const val KEY_MAX_CACHE_SIZE = "cache_max_size"
+        private const val KEY_LAST_CACHE_CLEANUP_MS = "cache_last_cleanup_ms"
+        private const val KEY_SHOW_SELF_AVATAR_IN_CHAT = "show_self_avatar_in_chat"
+        private const val KEY_ANTI_RECALL_ENABLED = "anti_recall_enabled"
+        private const val KEY_CHAT_FONT_SIZE_SP = "chat_font_size_sp"
+        private const val KEY_UI_SCALE = "ui_scale"
+        private const val KEY_FOLLOW_SYSTEM_UI_SCALE = "follow_system_ui_scale"
+        private const val KEY_ENTER_TO_SEND = "enter_to_send"
+        private const val KEY_WINDOW_WIDTH_DP = "window_width_dp"
+        private const val KEY_WINDOW_HEIGHT_DP = "window_height_dp"
+        private const val KEY_GLOBAL_CHAT_WALLPAPER = "global_chat_wallpaper"
+        private const val KEY_ROOM_CHAT_WALLPAPERS = "room_chat_wallpapers"
+        private const val KEY_TITLE_BAR_MODE = "title_bar_mode"
+        private const val KEY_LEFT_NAV_MODE = "left_nav_mode"
+        private const val KEY_SENDER_NAME_COLOR_MODE = "sender_name_color_mode"
+        private const val KEY_COLOR_ROLES = "color_roles"
+        private const val KEY_GLASS_SETTINGS = "glass_settings"
+        private const val KEY_ROOMS_PANE_WIDTH_DP = "rooms_pane_width_dp"
+        private const val KEY_RIGHT_PANEL_WIDTH_DP = "right_panel_width_dp"
+        private const val KEY_RIGHT_PANEL_EXPANDED = "right_panel_expanded"
+        private const val KEY_EMOJI_PANEL_HEIGHT_DP = "emoji_panel_height_dp"
+        private const val KEY_EMOJI_PANEL_PINNED = "emoji_panel_pinned"
+        private const val KEY_CLOSE_TO_TRAY = "close_to_tray"
+        private const val KEY_MARKDOWN_ENABLED = "markdown_enabled"
+        private const val KEY_VOICE_PLAYBACK_SPEED = "voice_playback_speed"
+        private const val KEY_PLAYED_VOICE_IDS = "played_voice_ids"
+        private const val KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT = "load_original_images_by_default"
+        private const val KEY_VIDEO_PLAYBACK_MODE = "video_playback_mode"
+        private const val KEY_CUSTOM_FFMPEG_PATH = "custom_ffmpeg_path"
+        private const val KEY_RECENT_REACTION_KEYS = "recent_reaction_keys"
+        private const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
+        private const val KEY_SHOW_MESSAGE_SECONDS = "show_message_seconds"
+        private const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"
+        private const val KEY_PANGU_ENABLED = "pangu_enabled"
+        private const val KEY_BLOCKED_WORDS = "blocked_words"
+        private const val KEY_ANIMATED_EMOJI_ENABLED = "animated_emoji_enabled"
     }
 }

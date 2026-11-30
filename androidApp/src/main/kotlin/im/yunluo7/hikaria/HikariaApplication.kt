@@ -4,6 +4,9 @@
 package im.yunluo7.hikaria
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -12,11 +15,17 @@ import coil3.gif.AnimatedImageDecoder
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import im.yunluo7.hikaria.data.AccountProfile
+import im.yunluo7.hikaria.data.AccountRegistryCodec
+import im.yunluo7.hikaria.data.AccountRegistryState
+import im.yunluo7.hikaria.data.AndroidAccountPaths
+import im.yunluo7.hikaria.data.AndroidAccountRegistryStore
 import im.yunluo7.hikaria.data.AppPreferences
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.LocalCacheStore
 import im.yunluo7.hikaria.data.MediaCacheManager
+import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.protocol.Ed25519Auth
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.service.BridgeKeepAliveWorker
@@ -30,40 +39,206 @@ import im.yunluo7.hikaria.ui.media.ResilientGifDecoder
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+
+class AccountContext(
+    val accountId: String,
+    val paths: AndroidAccountPaths,
+    val prefs: AppPreferences,
+    val cacheStore: LocalCacheStore,
+    val mediaCache: MediaCacheManager,
+    val store: AppStore,
+) {
+    fun close() {
+        store.close()
+        mediaCache.close()
+        cacheStore.close()
+    }
+}
 
 class HikariaApplication : Application(), SingletonImageLoader.Factory {
 
-    val appPreferences: AppPreferences by lazy {
-        AppPreferences(applicationContext)
+    private val contextLock = Any()
+    private val cleanupExecutor = Executors.newSingleThreadExecutor()
+
+    val registryStore: AndroidAccountRegistryStore by lazy {
+        AndroidAccountRegistryStore(applicationContext)
     }
 
-    val initialPrefsState: AppPreferencesState by lazy {
-        appPreferences.load()
+    var accountRegistry by mutableStateOf(AccountRegistryState())
+        private set
+
+    var activeAccountContext by mutableStateOf<AccountContext?>(null)
+        private set
+
+    val appPreferences: AppPreferences
+        get() = ensureAccountContextInitialized().prefs
+
+    val initialPrefsState: AppPreferencesState
+        get() = ensureAccountContextInitialized().store.prefsState
+
+    val localCacheStore: LocalCacheStore
+        get() = ensureAccountContextInitialized().cacheStore
+
+    val mediaCacheManager: MediaCacheManager
+        get() = ensureAccountContextInitialized().mediaCache
+
+    val store: AppStore
+        get() = ensureAccountContextInitialized().store
+
+    fun ensureAccountContextInitialized(): AccountContext {
+        activeAccountContext?.let { return it }
+        synchronized(contextLock) {
+            activeAccountContext?.let { return it }
+            val loaded = registryStore.load()
+            accountRegistry = loaded
+            val ctx = buildAccountContext(loaded.activeId)
+            activeAccountContext = ctx
+            return ctx
+        }
     }
 
-    val localCacheStore: LocalCacheStore by lazy {
-        LocalCacheStore(applicationContext)
-    }
-
-    val mediaCacheManager: MediaCacheManager by lazy {
-        MediaCacheManager(applicationContext, localCacheStore)
-    }
-
-    val store: AppStore by lazy {
-        AppStore(
-            prefs = appPreferences,
+    private fun buildAccountContext(accountId: String): AccountContext {
+        val paths = AndroidAccountPaths(applicationContext, accountId)
+        val prefs = AppPreferences(applicationContext, accountId)
+        val initialPrefs = prefs.load()
+        val cacheStore = LocalCacheStore(applicationContext, paths.cacheDbName)
+        val mediaCache = MediaCacheManager(applicationContext, cacheStore, paths.mediaCacheDir)
+        val store = AppStore(
+            prefs = prefs,
             appContext = applicationContext,
-            injectedCacheStore = localCacheStore,
-            injectedMediaCache = mediaCacheManager,
-            initialPrefsState = initialPrefsState,
+            injectedCacheStore = cacheStore,
+            injectedMediaCache = mediaCache,
+            initialPrefsState = initialPrefs,
+            accountId = accountId,
+            accountPaths = paths,
+            onAccountIdentityChanged = ::updateAccountIdentity,
         )
+        return AccountContext(
+            accountId = accountId,
+            paths = paths,
+            prefs = prefs,
+            cacheStore = cacheStore,
+            mediaCache = mediaCache,
+            store = store,
+        )
+    }
+
+    fun switchAccount(accountId: String, connectImmediately: Boolean = true): AppStore {
+        synchronized(contextLock) {
+            val current = ensureAccountContextInitialized()
+            if (accountRegistry.find(accountId) == null) return current.store
+            if (current.accountId == accountId) {
+                if (connectImmediately) current.store.connectIfConfigured()
+                return current.store
+            }
+            val wasForeground = current.store.appForegroundState
+            current.close()
+            val nextRegistry = accountRegistry.withActive(accountId)
+            accountRegistry = nextRegistry
+            registryStore.save(nextRegistry)
+            val nextCtx = buildAccountContext(accountId)
+            activeAccountContext = nextCtx
+            if (wasForeground) {
+                nextCtx.store.setAppInForeground(true)
+            }
+            if (connectImmediately) {
+                nextCtx.store.connectIfConfigured()
+            }
+            nextCtx.store.syncForegroundService()
+            return nextCtx.store
+        }
+    }
+
+    fun addAccount(
+        serverUrl: String,
+        privateKey: String,
+        label: String = "",
+        activate: Boolean = true,
+    ): AccountProfile {
+        val cleanUrl = serverUrl.trim().ifEmpty { BridgeConfig.DEFAULT_BRIDGE_URL }
+        val cleanKey = privateKey.trim()
+        val cleanLabel = label.replace("\n", " ").trim().take(AccountRegistryState.MAX_LABEL_LENGTH)
+        val profile = synchronized(contextLock) {
+            ensureAccountContextInitialized()
+            val newId = AccountRegistryCodec.newAccountId(accountRegistry.accounts.map { it.id })
+            val newPrefs = AppPreferences(applicationContext, newId)
+            val baseState = newPrefs.load()
+            newPrefs.save(
+                baseState.copy(
+                    bridgeConfig = BridgeConfig(serverUrl = cleanUrl, privateKey = cleanKey),
+                ),
+            )
+            val created = AccountProfile(
+                id = newId,
+                label = cleanLabel,
+                serverUrl = cleanUrl,
+                createdAtMs = System.currentTimeMillis(),
+            )
+            val nextRegistry = accountRegistry.withAdded(created, activate = false)
+            accountRegistry = nextRegistry
+            registryStore.save(nextRegistry)
+            created
+        }
+        if (activate) {
+            switchAccount(profile.id, connectImmediately = true)
+        }
+        return profile
+    }
+
+    fun renameAccount(accountId: String, label: String) {
+        synchronized(contextLock) {
+            ensureAccountContextInitialized()
+            val nextRegistry = accountRegistry.withRenamed(accountId, label)
+            if (nextRegistry != accountRegistry) {
+                accountRegistry = nextRegistry
+                registryStore.save(nextRegistry)
+            }
+        }
+    }
+
+    fun removeAccount(accountId: String): Boolean {
+        val removed = synchronized(contextLock) {
+            ensureAccountContextInitialized()
+            val nextRegistry = accountRegistry.withRemoved(accountId)
+            if (nextRegistry == accountRegistry) return false
+            accountRegistry = nextRegistry
+            registryStore.save(nextRegistry)
+            true
+        }
+        if (removed) {
+            BridgeNotificationManager.cancelAllForAccount(applicationContext, accountId)
+            cleanupExecutor.execute {
+                AndroidAccountPaths.deleteAccountStorage(applicationContext, accountId)
+            }
+        }
+        return removed
+    }
+
+    private fun updateAccountIdentity(
+        accountId: String,
+        uin: Long,
+        nick: String,
+        serverUrl: String,
+    ) {
+        synchronized(contextLock) {
+            var next = accountRegistry
+                .withIdentity(accountId, uin, nick)
+            if (serverUrl.isNotBlank()) {
+                next = next.withServerUrl(accountId, serverUrl)
+            }
+            if (next != accountRegistry) {
+                accountRegistry = next
+                registryStore.save(next)
+            }
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
         BridgeNotificationManager.ensureChannels(this)
-        val initialPrefs = initialPrefsState
+        val initialPrefs = ensureAccountContextInitialized().store.prefsState
         if (initialPrefs.backgroundKeepAlive &&
             initialPrefs.bridgeConfig.serverUrl.isNotBlank() &&
             Ed25519Auth.isValidPrivateKeyHex(initialPrefs.bridgeConfig.privateKey)
@@ -111,7 +286,7 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
                 add(ResilientGifDecoder.Factory())
                 add(AnimatedImageDecoder.Factory())
                 add(CachedMediaImageKeyer())
-                add(CachedMediaImageFetcher.Factory(mediaCacheManager))
+                add(CachedMediaImageFetcher.Factory { this@HikariaApplication.mediaCacheManager })
                 add(LocalVideoThumbnailKeyer())
                 add(LocalVideoThumbnailFetcher.Factory(this@HikariaApplication))
             }

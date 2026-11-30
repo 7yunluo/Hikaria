@@ -56,6 +56,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import im.yunluo7.hikaria.HikariaApplication
+import im.yunluo7.hikaria.data.AccountProfile
+import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
@@ -78,6 +81,7 @@ import im.yunluo7.hikaria.service.BridgeNotificationManager
 import im.yunluo7.hikaria.service.KeepAliveHelper
 import im.yunluo7.hikaria.ui.components.BackButton
 import im.yunluo7.hikaria.ui.components.CenteredDialog
+import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.ChatWallpaperBackground
 import im.yunluo7.hikaria.ui.components.CollapsibleTopBar
 import im.yunluo7.hikaria.ui.components.GlassSwitchPreference
@@ -112,8 +116,11 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Add
 import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.CloudFill
+import top.yukonga.miuix.kmp.icon.extended.Delete
+import top.yukonga.miuix.kmp.icon.extended.Edit
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Messages
@@ -129,6 +136,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
 
 sealed interface SettingsDestination {
+    data object Accounts : SettingsDestination
     data object Bridge : SettingsDestination
     data object Chat : SettingsDestination
     data object Appearance : SettingsDestination
@@ -358,6 +366,216 @@ fun ChatPreviewCard(
                         color = chatColors.onMyBubble,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun AccountsSettingsScreen(
+    insets: WindowInsets,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val app = context.applicationContext as? HikariaApplication
+    val registry = app?.accountRegistry ?: AccountRegistryState()
+    var showAddDialog by remember { mutableStateOf(false) }
+    var renamingAccount by remember { mutableStateOf<AccountProfile?>(null) }
+    var deletingAccount by remember { mutableStateOf<AccountProfile?>(null) }
+
+    SettingsSubPageScaffold(
+        title = "账号管理",
+        insets = insets,
+        onBack = onBack,
+    ) {
+        item(key = "accounts_add_group") {
+            SectionGroup(title = "多账号") {
+                BasicComponent(
+                    title = "添加新账号",
+                    summary = "独立存储聊天缓存、壁纸与 Bridge 凭证；长按主页顶部状态栏可快速切换",
+                    startAction = { SettingIcon(MiuixIcons.Add) },
+                    endActions = { ValueText("添加") },
+                    onClick = { showAddDialog = true },
+                )
+            }
+        }
+
+        item(key = "accounts_list_group") {
+            val canDeleteAny = registry.accounts.size > 1
+            SectionGroup(title = "已保存账号 (${registry.accounts.size})") {
+                registry.accounts.forEachIndexed { idx, profile ->
+                    if (idx > 0) {
+                        GroupDivider()
+                    }
+                    val isActive = profile.id == registry.activeId
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (profile.uin > 0L) {
+                                ChatAvatar(
+                                    id = profile.uin,
+                                    name = profile.displayName,
+                                    isGroup = false,
+                                    size = 40.dp,
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = profile.displayName.take(1).uppercase(),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MiuixTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = profile.displayName,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                    )
+                                    if (isActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "当前",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MiuixTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = profile.subtitle,
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (!isActive) {
+                                TextButton(
+                                    text = "切换",
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    minHeight = 34.dp,
+                                    onClick = { app?.switchAccount(profile.id) },
+                                )
+                            }
+                            TextButton(
+                                text = "重命名",
+                                minHeight = 34.dp,
+                                onClick = { renamingAccount = profile },
+                            )
+                            if (!isActive && canDeleteAny) {
+                                TextButton(
+                                    text = "删除",
+                                    minHeight = 34.dp,
+                                    onClick = { deletingAccount = profile },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddDialog && app != null) {
+        AddAccountDialog(
+            onDismiss = { showAddDialog = false },
+            onAdd = { serverUrl, privateKey, label ->
+                showAddDialog = false
+                app.addAccount(serverUrl, privateKey, label, activate = true)
+            },
+        )
+    }
+
+    val renameTarget = renamingAccount
+    if (renameTarget != null && app != null) {
+        var labelInput by remember(renameTarget.id) { mutableStateOf(renameTarget.label) }
+        CenteredDialog(
+            show = true,
+            title = "重命名账号",
+            summary = "留空将自动使用 QQ 昵称或 QQ 号显示",
+            onDismissRequest = { renamingAccount = null },
+        ) {
+            TextField(
+                value = labelInput,
+                onValueChange = { labelInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "账号备注名（可选）",
+                useLabelAsPlaceholder = true,
+                singleLine = true,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(text = "取消", onClick = { renamingAccount = null })
+                TextButton(
+                    text = "保存",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        app.renameAccount(renameTarget.id, labelInput)
+                        renamingAccount = null
+                    },
+                )
+            }
+        }
+    }
+
+    val deleteTarget = deletingAccount
+    if (deleteTarget != null && app != null) {
+        CenteredDialog(
+            show = true,
+            title = "删除账号",
+            summary = "确定删除「${deleteTarget.displayName}」？该账号的本地缓存与凭证将被清理且不可恢复。",
+            onDismissRequest = { deletingAccount = null },
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(text = "取消", onClick = { deletingAccount = null })
+                TextButton(
+                    text = "删除",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        app.removeAccount(deleteTarget.id)
+                        deletingAccount = null
+                    },
+                )
             }
         }
     }

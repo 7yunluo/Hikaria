@@ -20,8 +20,10 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,21 +64,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.R
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.AppTab
@@ -177,10 +184,16 @@ private val ContactsTabIcon: ImageVector by lazy {
 private val PanelEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 private val PanelExitEasing = CubicBezierEasing(0.2f, 0f, 0.6f, 1f)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MainScreen(store: AppStore) {
     val context = LocalContext.current
+    val app = context.applicationContext as? HikariaApplication
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    var accountMenuAnchorBounds by remember { mutableStateOf<Rect?>(null) }
+    var topBarAccountBounds by remember { mutableStateOf(Rect.Zero) }
+    var showAddAccountDialog by remember { mutableStateOf(false) }
     val withLocalNetwork = rememberLocalNetworkAction {
         Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bridge", Toast.LENGTH_SHORT).show()
     }
@@ -476,7 +489,13 @@ fun MainScreen(store: AppStore) {
 
         val roomsTopBarActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
             val selfAccount = store.selfAccount
+            val activeProfile = app?.accountRegistry?.active
+            val openAccountSwitcher = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                accountMenuAnchorBounds = topBarAccountBounds
+            }
             Row(
+                modifier = Modifier.onGloballyPositioned { topBarAccountBounds = it.boundsInRoot() },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -484,16 +503,25 @@ fun MainScreen(store: AppStore) {
                     sessionState = store.sessionState,
                     connectionState = store.connectionState,
                     onClick = onStatusPillClick,
+                    onLongClick = openAccountSwitcher,
                 )
-                if (selfAccount != null && selfAccount.uin > 0L) {
+                val avatarUin = selfAccount?.uin?.takeIf { it > 0L }
+                    ?: activeProfile?.uin?.takeIf { it > 0L }
+                if (avatarUin != null) {
+                    val avatarName = selfAccount?.nick?.ifBlank { activeProfile?.displayName.orEmpty() }
+                        ?: activeProfile?.displayName
+                        ?: avatarUin.toString()
                     ChatAvatar(
-                        id = selfAccount.uin,
-                        name = selfAccount.nick.ifBlank { selfAccount.uin.toString() },
+                        id = avatarUin,
+                        name = avatarName,
                         isGroup = false,
                         size = 30.dp,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .clickable(onClick = onStatusPillClick),
+                            .combinedClickable(
+                                onClick = onStatusPillClick,
+                                onLongClick = openAccountSwitcher,
+                            ),
                     )
                 }
             }
@@ -1201,6 +1229,10 @@ fun MainScreen(store: AppStore) {
                         ),
                 ) {
                     when (destToRender) {
+                        SettingsDestination.Accounts -> AccountsSettingsScreen(
+                            insets = stableSystemInsets,
+                            onBack = popSettingsPage,
+                        )
                         SettingsDestination.Bridge -> BridgeSettingsScreen(
                             store = store,
                             insets = stableSystemInsets,
@@ -1246,6 +1278,23 @@ fun MainScreen(store: AppStore) {
                     }
                 }
             }
+        }
+
+        if (app != null) {
+            AccountContextMenu(
+                anchorBoundsInRoot = accountMenuAnchorBounds,
+                registry = app.accountRegistry,
+                onSwitchAccount = { targetId -> app.switchAccount(targetId) },
+                onAddAccount = { showAddAccountDialog = true },
+                onManageAccounts = {
+                    store.selectTab(AppTab.SETTINGS)
+                    if (settingsBackStack.lastOrNull() != SettingsDestination.Accounts) {
+                        settingsBackStack.clear()
+                        settingsBackStack.add(SettingsDestination.Accounts)
+                    }
+                },
+                onDismiss = { accountMenuAnchorBounds = null },
+            )
         }
     }
 
@@ -1316,6 +1365,16 @@ fun MainScreen(store: AppStore) {
         SystemRequestsDialog(
             store = store,
             onDismiss = { showSystemRequestsFromNotification = false },
+        )
+    }
+
+    if (showAddAccountDialog && app != null) {
+        AddAccountDialog(
+            onDismiss = { showAddAccountDialog = false },
+            onAdd = { serverUrl, privateKey, label ->
+                showAddAccountDialog = false
+                app.addAccount(serverUrl, privateKey, label, activate = true)
+            },
         )
     }
 }

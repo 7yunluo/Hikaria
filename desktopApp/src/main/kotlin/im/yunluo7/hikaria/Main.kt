@@ -67,7 +67,11 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
+import im.yunluo7.hikaria.data.AccountProfile
+import im.yunluo7.hikaria.data.AccountRegistryCodec
+import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.DesktopAccountRegistryStore
 import im.yunluo7.hikaria.data.DesktopPreferences
 import im.yunluo7.hikaria.data.MAX_RIGHT_PANEL_WIDTH_DP
 import im.yunluo7.hikaria.data.MAX_ROOMS_PANE_WIDTH_DP
@@ -75,6 +79,7 @@ import im.yunluo7.hikaria.data.MAX_UI_SCALE
 import im.yunluo7.hikaria.data.MIN_RIGHT_PANEL_WIDTH_DP
 import im.yunluo7.hikaria.data.MIN_ROOMS_PANE_WIDTH_DP
 import im.yunluo7.hikaria.data.MIN_UI_SCALE
+import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.GroupMember
@@ -123,6 +128,7 @@ import im.yunluo7.hikaria.ui.components.RightSidePanel
 import im.yunluo7.hikaria.ui.components.WallpaperLayer
 import im.yunluo7.hikaria.ui.components.WindowControlsOverlay
 import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
+import im.yunluo7.hikaria.ui.dialogs.AddAccountDialog
 import im.yunluo7.hikaria.ui.dialogs.BridgeLoginDialog
 import im.yunluo7.hikaria.ui.dialogs.ChatGroupManagerDialog
 import im.yunluo7.hikaria.ui.dialogs.ContactsDialog
@@ -142,6 +148,7 @@ import im.yunluo7.hikaria.ui.dialogs.GroupManagementDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupProfileDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupMemberCustomMuteDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupMemberManageDialog
+import im.yunluo7.hikaria.ui.dialogs.SETTINGS_TAB_ACCOUNTS
 import im.yunluo7.hikaria.ui.dialogs.SettingsDialog
 import im.yunluo7.hikaria.ui.dialogs.UserProfileDialog
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
@@ -248,10 +255,20 @@ fun main() {
     MacOsAppLifecycle.configurePreLaunchSystemProperties()
     LinuxSkikoFrameLimiterGuard.install()
     application {
-        val paths = remember { DesktopPaths.default().apply { ensureDirectories() } }
-        val prefs = remember { DesktopPreferences(paths.prefsFile) }
+        val basePaths = remember { DesktopPaths.default().apply { ensureDirectories() } }
+        val registryStore = remember { DesktopAccountRegistryStore(basePaths.accountsRegistryFile) }
+        var accountRegistry by remember {
+            mutableStateOf(registryStore.load(DesktopPreferences(basePaths.globalPrefsFile)))
+        }
+        val activeAccountId = accountRegistry.activeId
+        val paths = remember(activeAccountId) {
+            basePaths.forAccount(activeAccountId).apply { ensureDirectories() }
+        }
+        val prefs = remember(paths) {
+            DesktopPreferences(prefsFile = paths.prefsFile, globalPrefsFile = paths.globalPrefsFile)
+        }
         val iconPainter = remember { loadBundledAppIconPainter() }
-        val imageLoader = remember { DesktopImageLoaderHolder.getOrCreate(paths.cacheDir) }
+        val imageLoader = remember { DesktopImageLoaderHolder.getOrCreate(basePaths.cacheDir) }
 
         val awtTraySupported = remember { runCatching { SystemTray.isSupported() }.getOrDefault(false) }
         val isLinuxOs = remember { LinuxStatusNotifierTray.isLinuxOs() }
@@ -272,6 +289,8 @@ fun main() {
         var isWindowVisible by remember { mutableStateOf(true) }
         var awtWindowRef by remember { mutableStateOf<java.awt.Window?>(null) }
         var storeRef by remember { mutableStateOf<AppStore?>(null) }
+        var pendingNotificationRoom by remember { mutableStateOf<Pair<String, Long>?>(null) }
+        var showAddAccountDialog by remember { mutableStateOf(false) }
 
         val notificationService = remember {
             DesktopNotificationService(
@@ -294,15 +313,31 @@ fun main() {
                 onMacBackgroundRoomNotification = { macTray?.requestAttention(critical = false) },
             )
         }
-        val store = remember {
+        val store = remember(activeAccountId) {
             AppStore(
                 prefs = prefs,
                 paths = paths,
                 notificationHook = notificationService,
+                accountId = activeAccountId,
+                onAccountIdentityChanged = { id, uin, nick, url ->
+                    var next = accountRegistry.withIdentity(id, uin, nick)
+                    if (url.isNotBlank()) {
+                        next = next.withServerUrl(id, url)
+                    }
+                    if (next != accountRegistry) {
+                        accountRegistry = next
+                        registryStore.save(next)
+                    }
+                },
             ).also {
                 storeRef = it
                 DesktopVoicePlaybackController.initSpeed(it.prefsState.voicePlaybackSpeed)
                 DesktopVideoEngine.setCustomFfmpegPath(it.prefsState.customFfmpegPath)
+            }
+        }
+        DisposableEffect(store) {
+            onDispose {
+                store.close()
             }
         }
 
@@ -348,6 +383,7 @@ fun main() {
     var isDraggingFilesOver by remember { mutableStateOf(false) }
 
     fun hasAnyModalOpen(): Boolean = showSettingsTab != null ||
+        showAddAccountDialog ||
         showAboutDialog ||
         showContactsDialog ||
         showGlobalSearch ||
@@ -407,17 +443,110 @@ fun main() {
         }
     }
 
+    fun switchAccount(targetId: String) {
+        if (targetId == activeAccountId || accountRegistry.find(targetId) == null) return
+        val nextRegistry = accountRegistry.withActive(targetId)
+        accountRegistry = nextRegistry
+        registryStore.save(nextRegistry)
+        showSettingsTab = null
+    }
+
+    fun addAccount(serverUrl: String, privateKey: String, label: String) {
+        val cleanUrl = serverUrl.trim().ifEmpty { BridgeConfig.DEFAULT_BRIDGE_URL }
+        val cleanKey = privateKey.trim()
+        val cleanLabel = label.replace("\n", " ").trim().take(AccountRegistryState.MAX_LABEL_LENGTH)
+        val newId = AccountRegistryCodec.newAccountId(accountRegistry.accounts.map { it.id })
+        val newPaths = basePaths.forAccount(newId).apply { ensureDirectories() }
+        val newPrefs = DesktopPreferences(prefsFile = newPaths.prefsFile, globalPrefsFile = newPaths.globalPrefsFile)
+        val baseState = newPrefs.load()
+        newPrefs.save(
+            baseState.copy(
+                bridgeConfig = BridgeConfig(serverUrl = cleanUrl, privateKey = cleanKey),
+            ),
+        )
+        val created = AccountProfile(
+            id = newId,
+            label = cleanLabel,
+            serverUrl = cleanUrl,
+            createdAtMs = System.currentTimeMillis(),
+        )
+        val nextRegistry = accountRegistry.withAdded(created, activate = true)
+        accountRegistry = nextRegistry
+        registryStore.save(nextRegistry)
+        showAddAccountDialog = false
+        showSettingsTab = null
+    }
+
+    fun renameAccount(targetId: String, label: String) {
+        val nextRegistry = accountRegistry.withRenamed(targetId, label)
+        if (nextRegistry != accountRegistry) {
+            accountRegistry = nextRegistry
+            registryStore.save(nextRegistry)
+        }
+    }
+
+    fun deleteAccount(targetId: String): Boolean {
+        val nextRegistry = accountRegistry.withRemoved(targetId)
+        if (nextRegistry == accountRegistry) return false
+        accountRegistry = nextRegistry
+        registryStore.save(nextRegistry)
+        basePaths.deleteAccountStorage(targetId)
+        return true
+    }
+
+    LaunchedEffect(activeAccountId) {
+        pendingAttachments.forEach { it.cleanupTempFile?.delete() }
+        pendingAttachments.clear()
+        DesktopVoicePlaybackController.stop()
+        DesktopVoicePlayer.stop()
+        externalMentionRequest = null
+        showSessionSearch = false
+        showStickerPanel = false
+        showContactsDialog = false
+        showGlobalSearch = false
+        showGroupManager = false
+        showGroupAssistant = false
+        groupManagementRoomId = null
+        managingGroupMember = null
+        customMuteGroupMember = null
+        groupAnnouncementsRoomId = null
+        groupEssenceRoomId = null
+        groupAlbumRoomId = null
+        groupHonorRoomId = null
+        groupActiveDataRoomId = null
+        groupFilesRoomId = null
+        mediaGalleryRoomId = null
+        forwardCardDialog = null
+        forwardTargetRequest = null
+        profileTarget = null
+        groupProfileRoomId = null
+        viewerState = null
+        videoViewerTarget = null
+        isDraggingFilesOver = false
+        toastMessage = null
+    }
+
     LaunchedEffect(store, notificationService) {
         notificationService.bindRuntimeHandlers(
             mediaCacheProvider = { store.mediaCache },
-            onOpenRoom = { roomId -> showMainWindow(roomId = roomId) },
-            onMarkRoomRead = { roomId ->
-                if (roomId != 0L) {
+            onOpenRoom = { notifAccountId, roomId ->
+                if (notifAccountId != activeAccountId && accountRegistry.find(notifAccountId) != null) {
+                    if (roomId != 0L) {
+                        pendingNotificationRoom = notifAccountId to roomId
+                    }
+                    switchAccount(notifAccountId)
+                    showMainWindow()
+                } else {
+                    showMainWindow(roomId = roomId)
+                }
+            },
+            onMarkRoomRead = { notifAccountId, roomId ->
+                if (notifAccountId == store.accountId && roomId != 0L) {
                     store.markRoomRead(roomId)
                 }
             },
-            onReplyRoom = { roomId, reply ->
-                if (roomId != 0L && reply.isNotBlank()) {
+            onReplyRoom = { notifAccountId, roomId, reply ->
+                if (notifAccountId == store.accountId && roomId != 0L && reply.isNotBlank()) {
                     store.markRoomRead(roomId)
                     store.sendMessageFromNotification(roomId, reply)
                 }
@@ -425,9 +554,14 @@ fun main() {
         )
     }
 
-    LaunchedEffect(Unit) {
-        store.setAppInForeground(true)
+    LaunchedEffect(store) {
+        store.setAppInForeground(isWindowVisible && isWindowFocused)
         store.connectIfConfigured()
+        val pending = pendingNotificationRoom
+        if (pending != null && pending.first == store.accountId && pending.second != 0L) {
+            pendingNotificationRoom = null
+            store.openRoom(pending.second)
+        }
     }
 
     LaunchedEffect(store.selectedFilter) {
@@ -1053,6 +1187,7 @@ fun main() {
                     LocalDesktopImageLoader provides imageLoader,
                     LocalLoadOriginalImagesByDefault provides prefsState.loadOriginalImagesByDefault,
                 ) {
+                    key(activeAccountId) {
                     val windowShape = if (applyWindowRounding) RoundedCornerShape(14.dp) else RectangleShape
                     val windowOutlineColor = if (liuli.isDark) {
                         Color.White.copy(alpha = 0.14f)
@@ -1121,11 +1256,15 @@ fun main() {
                             if (prefsState.leftNavMode == LeftNavMode.PINNED) {
                                 LeftNavPinnedIsland(
                                     store = store,
+                                    accountRegistry = accountRegistry,
                                     onOpenSelfProfile = openSelfProfile,
                                     onOpenContacts = { showContactsDialog = true },
                                     onOpenGlobalSearch = { showGlobalSearch = true },
                                     onOpenGroupManager = { showGroupManager = true },
                                     onOpenSettings = { showSettingsTab = 0 },
+                                    onSwitchAccount = ::switchAccount,
+                                    onOpenAddAccount = { showAddAccountDialog = true },
+                                    onOpenManageAccounts = { showSettingsTab = SETTINGS_TAB_ACCOUNTS },
                                     onFilterSelected = { showGroupAssistant = false },
                                 )
                                 Box(modifier = Modifier.width(8.dp))
@@ -1133,12 +1272,16 @@ fun main() {
 
                             RoomsPane(
                                 store = store,
+                                accountRegistry = accountRegistry,
                                 showGroupAssistant = showGroupAssistant,
                                 onOpenGroupAssistant = { showGroupAssistant = true },
                                 onCloseGroupAssistant = { showGroupAssistant = false },
                                 onOpenSelfProfile = openSelfProfile,
                                 onOpenBridgeConfig = { showSettingsTab = 0 },
                                 onOpenGroupManager = { showGroupManager = true },
+                                onSwitchAccount = ::switchAccount,
+                                onOpenAddAccount = { showAddAccountDialog = true },
+                                onOpenManageAccounts = { showSettingsTab = SETTINGS_TAB_ACCOUNTS },
                                 isUndecorated = isUndecorated || safeInsets.isFusedTitleBar,
                                 onToggleWindowMaximize = ::toggleWindowMaximize,
                                 onRestoreBeforeDrag = ::restoreWindowBeforeDrag,
@@ -1259,11 +1402,15 @@ fun main() {
                         LeftNavAutoHideOverlay(
                             mode = prefsState.leftNavMode,
                             store = store,
+                            accountRegistry = accountRegistry,
                             onOpenSelfProfile = openSelfProfile,
                             onOpenContacts = { showContactsDialog = true },
                             onOpenGlobalSearch = { showGlobalSearch = true },
                             onOpenGroupManager = { showGroupManager = true },
                             onOpenSettings = { showSettingsTab = 0 },
+                            onSwitchAccount = ::switchAccount,
+                            onOpenAddAccount = { showAddAccountDialog = true },
+                            onOpenManageAccounts = { showSettingsTab = SETTINGS_TAB_ACCOUNTS },
                             onFilterSelected = { showGroupAssistant = false },
                         )
 
@@ -1357,6 +1504,11 @@ fun main() {
                             SettingsDialog(
                                 store = store,
                                 paths = paths,
+                                accountRegistry = accountRegistry,
+                                onSwitchAccount = ::switchAccount,
+                                onOpenAddAccount = { showAddAccountDialog = true },
+                                onRenameAccount = ::renameAccount,
+                                onDeleteAccount = ::deleteAccount,
                                 initialTab = settingsTab,
                                 detectedDisplayScale = detectedDisplayScale,
                                 onRedetectDisplayScale = { scaleDetectSeq += 1 },
@@ -1367,6 +1519,13 @@ fun main() {
                                     }
                                 },
                                 onDismiss = { showSettingsTab = null },
+                            )
+                        }
+
+                        if (showAddAccountDialog) {
+                            AddAccountDialog(
+                                onDismiss = { showAddAccountDialog = false },
+                                onAdd = ::addAccount,
                             )
                         }
 
@@ -1643,6 +1802,7 @@ fun main() {
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

@@ -23,6 +23,7 @@ interface DesktopNotificationHook {
         isAppForeground: Boolean,
         selfName: String,
         notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
+        accountId: String = LEGACY_ACCOUNT_ID,
     ) = Unit
 
     fun onBridgeNotifyEvent(
@@ -33,10 +34,11 @@ interface DesktopNotificationHook {
         isAppForeground: Boolean,
         selfName: String,
         notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
+        accountId: String = LEGACY_ACCOUNT_ID,
     ) = Unit
 
     fun onRecalledMessage(messageId: String) = Unit
-    fun onCancelRoomNotification(roomId: Long) = Unit
+    fun onCancelRoomNotification(roomId: Long, accountId: String = LEGACY_ACCOUNT_ID) = Unit
     fun onSystemRequest(request: SystemRequest, prefs: AppPreferencesState) = Unit
     fun onServerAlert(title: String, message: String, prefs: AppPreferencesState) = Unit
     fun onEvictAvatar(avatarUrl: String) = Unit

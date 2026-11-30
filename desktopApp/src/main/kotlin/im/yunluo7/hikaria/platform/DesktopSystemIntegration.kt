@@ -10,6 +10,7 @@ import androidx.compose.ui.window.Notification
 import androidx.compose.ui.window.TrayState
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.DesktopNotificationHook
+import im.yunluo7.hikaria.data.LEGACY_ACCOUNT_ID
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
@@ -341,19 +342,20 @@ class DesktopNotificationService(
 ) : DesktopNotificationHook {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val activeNotifRooms = ConcurrentHashMap<Long, Long>()
+    private val activeNotifRooms = ConcurrentHashMap<Long, Pair<String, Long>>()
+    private val lastNotifAccountByRoom = ConcurrentHashMap<Long, String>()
 
     @Volatile
     private var mediaCacheProvider: () -> MediaCacheManager? = { null }
 
     @Volatile
-    private var onOpenRoom: (Long) -> Unit = {}
+    private var onOpenRoom: (String, Long) -> Unit = { _, _ -> }
 
     @Volatile
-    private var onMarkRoomRead: (Long) -> Unit = {}
+    private var onMarkRoomRead: (String, Long) -> Unit = { _, _ -> }
 
     @Volatile
-    private var onReplyRoom: (Long, String) -> Unit = { _, _ -> }
+    private var onReplyRoom: (String, Long, String) -> Unit = { _, _, _ -> }
 
     @Volatile
     private var monitorProcess: Process? = null
@@ -402,9 +404,9 @@ class DesktopNotificationService(
 
     fun bindRuntimeHandlers(
         mediaCacheProvider: () -> MediaCacheManager?,
-        onOpenRoom: (Long) -> Unit,
-        onMarkRoomRead: (Long) -> Unit,
-        onReplyRoom: (Long, String) -> Unit,
+        onOpenRoom: (String, Long) -> Unit,
+        onMarkRoomRead: (String, Long) -> Unit,
+        onReplyRoom: (String, Long, String) -> Unit,
     ) {
         this.mediaCacheProvider = mediaCacheProvider
         this.onOpenRoom = onOpenRoom
@@ -412,9 +414,18 @@ class DesktopNotificationService(
         this.onReplyRoom = onReplyRoom
         if (isMac) {
             MacOsNotificationBackend.init(
-                onOpenRoom = onOpenRoom,
-                onMarkRoomRead = onMarkRoomRead,
-                onReplyRoom = onReplyRoom,
+                onOpenRoom = { roomId ->
+                    val accId = lastNotifAccountByRoom[roomId] ?: LEGACY_ACCOUNT_ID
+                    onOpenRoom(accId, roomId)
+                },
+                onMarkRoomRead = { roomId ->
+                    val accId = lastNotifAccountByRoom[roomId] ?: LEGACY_ACCOUNT_ID
+                    onMarkRoomRead(accId, roomId)
+                },
+                onReplyRoom = { roomId, reply ->
+                    val accId = lastNotifAccountByRoom[roomId] ?: LEGACY_ACCOUNT_ID
+                    onReplyRoom(accId, roomId, reply)
+                },
                 onPermissionChanged = onPermissionChanged,
             )
         } else {
@@ -460,18 +471,18 @@ class DesktopNotificationService(
     private fun handleSignalLine(line: String) {
         when (val sig = FreedesktopNotificationCodec.parseMonitorSignalLine(line)) {
             is FreedesktopNotificationSignal.ActionInvoked -> {
-                val roomId = activeNotifRooms[sig.id] ?: return
+                val (accountId, roomId) = activeNotifRooms[sig.id] ?: return
                 when (sig.actionKey) {
-                    "default" -> SwingUtilities.invokeLater { onOpenRoom(roomId) }
-                    "read" -> SwingUtilities.invokeLater { onMarkRoomRead(roomId) }
+                    "default" -> SwingUtilities.invokeLater { onOpenRoom(accountId, roomId) }
+                    "read" -> SwingUtilities.invokeLater { onMarkRoomRead(accountId, roomId) }
                 }
             }
 
             is FreedesktopNotificationSignal.NotificationReplied -> {
-                val roomId = activeNotifRooms[sig.id] ?: return
+                val (accountId, roomId) = activeNotifRooms[sig.id] ?: return
                 val reply = sig.replyText.trim()
                 if (reply.isNotEmpty()) {
-                    SwingUtilities.invokeLater { onReplyRoom(roomId, reply) }
+                    SwingUtilities.invokeLater { onReplyRoom(accountId, roomId, reply) }
                 }
             }
 
@@ -494,6 +505,7 @@ class DesktopNotificationService(
         isAppForeground: Boolean,
         selfName: String,
         notificationMode: NotificationMode,
+        accountId: String,
     ) {
         val focused = isWindowFocusedProvider()
         val effectiveViewing = focused && isForegroundViewingRoom
@@ -533,6 +545,7 @@ class DesktopNotificationService(
         val imageUrl = message.files.firstOrNull { it.isImage && it.url.isNotBlank() }?.url
         val targetRoomId = room?.roomId ?: message.roomId
         dispatchRoomNotification(
+            accountId = accountId,
             roomId = targetRoomId,
             messageId = message.id,
             title = title,
@@ -549,6 +562,7 @@ class DesktopNotificationService(
         isAppForeground: Boolean,
         selfName: String,
         notificationMode: NotificationMode,
+        accountId: String,
     ) {
         val focused = isWindowFocusedProvider()
         if (!DesktopNotificationPolicy.shouldNotifyBridgeEvent(
@@ -565,6 +579,7 @@ class DesktopNotificationService(
         val summary = room?.roomName?.ifBlank { null } ?: event.title.ifBlank { "Hikaria 琉光" }
         val body = MessageTextPostProcessor.processPlainPreviewText(event.body, prefs.chatTextDisplayOptions)
         dispatchRoomNotification(
+            accountId = accountId,
             roomId = event.roomId,
             messageId = null,
             title = summary,
@@ -579,7 +594,7 @@ class DesktopNotificationService(
         }
     }
 
-    override fun onCancelRoomNotification(roomId: Long) {
+    override fun onCancelRoomNotification(roomId: Long, accountId: String) {
         if (isMac) {
             MacOsNotificationBackend.cancelByRoomId(roomId)
         }
@@ -598,6 +613,7 @@ class DesktopNotificationService(
     }
 
     private fun dispatchRoomNotification(
+        accountId: String,
         roomId: Long,
         messageId: String?,
         title: String,
@@ -607,6 +623,9 @@ class DesktopNotificationService(
         val cleanTitle = title.take(80)
         val cleanBody = body.take(240)
         if (cleanBody.isBlank()) return
+        if (roomId != 0L) {
+            lastNotifAccountByRoom[roomId] = accountId
+        }
 
         if (isMac) {
             scope.launch {
@@ -663,9 +682,9 @@ class DesktopNotificationService(
                     }
                 }.getOrNull()
                 if (notifId != null && notifId > 0L && roomId != 0L) {
-                    activeNotifRooms[notifId] = roomId
+                    activeNotifRooms[notifId] = accountId to roomId
                 } else {
-                    dispatchNotifySendFallback(roomId, cleanTitle, cleanBody, iconPath)
+                    dispatchNotifySendFallback(accountId, roomId, cleanTitle, cleanBody, iconPath)
                 }
             }
             return
@@ -674,7 +693,7 @@ class DesktopNotificationService(
         if (hasNotifySend) {
             scope.launch {
                 val iconPath = resolveAvatarFilePath(roomId) ?: "hikaria"
-                dispatchNotifySendFallback(roomId, cleanTitle, cleanBody, iconPath)
+                dispatchNotifySendFallback(accountId, roomId, cleanTitle, cleanBody, iconPath)
             }
             return
         }
@@ -745,6 +764,7 @@ class DesktopNotificationService(
     }
 
     private fun dispatchNotifySendFallback(
+        accountId: String,
         roomId: Long,
         title: String,
         body: String,
@@ -778,8 +798,8 @@ class DesktopNotificationService(
             val chosen = proc.inputStream.bufferedReader().readText().trim()
             proc.waitFor()
             when (chosen) {
-                "read" -> if (roomId != 0L) SwingUtilities.invokeLater { onMarkRoomRead(roomId) }
-                "default" -> if (roomId != 0L) SwingUtilities.invokeLater { onOpenRoom(roomId) }
+                "read" -> if (roomId != 0L) SwingUtilities.invokeLater { onMarkRoomRead(accountId, roomId) }
+                "default" -> if (roomId != 0L) SwingUtilities.invokeLater { onOpenRoom(accountId, roomId) }
             }
         }
     }
@@ -844,6 +864,7 @@ class DesktopNotificationService(
         runCatching { monitorProcess?.destroyForcibly() }
         monitorProcess = null
         activeNotifRooms.clear()
+        lastNotifAccountByRoom.clear()
         if (isMac) {
             MacOsNotificationBackend.close()
         }

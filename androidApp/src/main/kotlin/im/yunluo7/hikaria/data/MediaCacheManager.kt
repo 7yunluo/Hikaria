@@ -17,6 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -88,9 +89,9 @@ internal class SingleFlightDownloadCoordinator(
 class MediaCacheManager(
     context: Context,
     private val store: LocalCacheStore,
+    val mediaRootDir: File = File(context.applicationContext.cacheDir, "media_cache"),
 ) {
     private val appContext: Context = context.applicationContext
-    val mediaRootDir: File = File(appContext.cacheDir, "media_cache")
 
     private val defaultHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -132,6 +133,12 @@ class MediaCacheManager(
 
     init {
         bgScope.launch { ensureIndexLoaded() }
+    }
+
+    fun close() {
+        bgScope.cancel()
+        ntPicUrlRefresher = null
+        onMediaUrlRefreshed = null
     }
 
     private fun ensureIndexLoaded() {

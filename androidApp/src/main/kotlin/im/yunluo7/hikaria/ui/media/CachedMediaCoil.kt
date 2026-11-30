@@ -86,11 +86,15 @@ class CachedMediaImageFetcher(
         )
     }
 
-    class Factory(private val mediaCache: MediaCacheManager) : Fetcher.Factory<CachedMediaImage> {
+    class Factory(
+        private val mediaCacheProvider: () -> MediaCacheManager,
+    ) : Fetcher.Factory<CachedMediaImage> {
+        constructor(mediaCache: MediaCacheManager) : this({ mediaCache })
+
         override fun create(
             data: CachedMediaImage,
             options: Options,
             imageLoader: ImageLoader,
-        ): Fetcher = CachedMediaImageFetcher(data, mediaCache)
+        ): Fetcher = CachedMediaImageFetcher(data, mediaCacheProvider())
     }
 }

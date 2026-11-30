@@ -18,7 +18,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
             return
         }
-        val prefs = AppPreferences(context).load()
+        val prefs = AppPreferences.forActiveAccount(context).load()
         if (!prefs.backgroundKeepAlive || !prefs.autoStartOnBoot) return
         if (prefs.bridgeConfig.serverUrl.isBlank() || !Ed25519Auth.isValidPrivateKeyHex(prefs.bridgeConfig.privateKey)) {
             return

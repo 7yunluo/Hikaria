@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,6 +45,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.BuildConfig
+import im.yunluo7.hikaria.HikariaApplication
+import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
 import im.yunluo7.hikaria.data.formatStorageSize
@@ -66,6 +69,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.CloudFill
+import top.yukonga.miuix.kmp.icon.extended.ContactsCircle
 import top.yukonga.miuix.kmp.icon.extended.File
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.Info
@@ -92,6 +96,9 @@ fun SettingsScreen(
         store.refreshStorageUsage()
     }
 
+    val context = LocalContext.current
+    val app = context.applicationContext as? HikariaApplication
+    val accountRegistry = app?.accountRegistry ?: AccountRegistryState()
     val prefs = store.prefsState
     var showSelfProfileDialog by remember { mutableStateOf(false) }
     var activeSettingsWebApp by remember { mutableStateOf<im.yunluo7.hikaria.model.QqWebAppTarget?>(null) }
@@ -296,6 +303,19 @@ fun SettingsScreen(
                     )
                     GroupDivider()
                 }
+                ArrowPreference(
+                    title = "账号管理",
+                    summary = "当前：${accountRegistry.active.displayName} · 共 ${accountRegistry.accounts.size} 个账号",
+                    startAction = {
+                        SettingsCategoryBadge(
+                            icon = MiuixIcons.ContactsCircle,
+                            color = Color(0xFF00A67E),
+                        )
+                    },
+                    endActions = { ValueText("${accountRegistry.accounts.size}") },
+                    onClick = { onOpenDestination(SettingsDestination.Accounts) },
+                )
+                GroupDivider()
                 ArrowPreference(
                     title = "Bridge 服务端",
                     summary = prefs.bridgeConfig.serverUrl,

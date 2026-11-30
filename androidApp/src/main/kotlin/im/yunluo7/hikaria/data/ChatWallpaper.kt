@@ -254,7 +254,12 @@ object ChatWallpaperStorage {
     private const val DIR_NAME = "wallpapers"
     private const val MAX_DIMENSION_PX = 2048
 
-    fun importFromUri(context: Context, uri: Uri, scopeTag: String): String? {
+    fun importFromUri(
+        context: Context,
+        uri: Uri,
+        scopeTag: String,
+        wallpapersDir: File = File(context.filesDir, DIR_NAME),
+    ): String? {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         runCatching {
@@ -270,7 +275,7 @@ object ChatWallpaperStorage {
             }
         }.getOrNull() ?: return null
 
-        val dir = File(context.filesDir, DIR_NAME).apply { mkdirs() }
+        val dir = wallpapersDir.apply { mkdirs() }
         val safeTag = scopeTag.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         val destFile = File(dir, "wp_${safeTag}_${System.currentTimeMillis()}.jpg")
         return try {
@@ -287,9 +292,12 @@ object ChatWallpaperStorage {
     }
 
     fun pruneUnused(context: Context, activePaths: Set<String>) {
-        val dir = File(context.filesDir, DIR_NAME)
-        if (!dir.exists() || !dir.isDirectory) return
-        dir.listFiles()?.forEach { file ->
+        pruneUnused(File(context.filesDir, DIR_NAME), activePaths)
+    }
+
+    fun pruneUnused(wallpapersDir: File, activePaths: Set<String>) {
+        if (!wallpapersDir.exists() || !wallpapersDir.isDirectory) return
+        wallpapersDir.listFiles()?.forEach { file ->
             if (file.isFile && file.absolutePath !in activePaths) {
                 runCatching { file.delete() }
             }

@@ -725,11 +725,13 @@ fun RoomsScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BridgeStatusPill(
     sessionState: BridgeSessionState,
     connectionState: ConnectionState,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val chatColors = LocalChatColors.current
     val (dotColor, label) = when (sessionState) {
@@ -761,7 +763,10 @@ fun BridgeStatusPill(
         modifier = Modifier
             .clip(CircleShape)
             .background(MiuixTheme.colorScheme.surfaceContainer)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),

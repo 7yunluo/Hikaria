@@ -106,6 +106,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -141,6 +142,9 @@ class AppStore(
     private val injectedCacheStore: LocalCacheStore? = null,
     private val injectedMediaCache: MediaCacheManager? = null,
     initialPrefsState: AppPreferencesState? = null,
+    val accountId: String = LEGACY_ACCOUNT_ID,
+    private val accountPaths: AndroidAccountPaths? = null,
+    private val onAccountIdentityChanged: ((accountId: String, uin: Long, nick: String, serverUrl: String) -> Unit)? = null,
 ) {
     var prefsState by mutableStateOf(initialPrefsState ?: prefs?.load() ?: AppPreferencesState())
         private set
@@ -491,14 +495,20 @@ class AppStore(
             stableMessageKeyAliases.remove(firstKey)
         }
     }
+    @Volatile
+    private var closed = false
     private var qrPollJob: Job? = null
     private var hasReceivedLiveSnapshot = false
+    private val resolvedPaths: AndroidAccountPaths? = accountPaths ?: appContext?.let { AndroidAccountPaths(it, accountId) }
+    val wallpapersDir: File? get() = resolvedPaths?.wallpapersDir
     private val mainHandler: Handler? by lazy {
         if (prefs != null) Handler(Looper.getMainLooper()) else null
     }
-    private val ioScope: CoroutineScope by lazy {
+    private val ioScopeLazy = lazy {
         CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
+    private val ioScope: CoroutineScope
+        get() = ioScopeLazy.value
     private val kvWriteDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val stickerWriteDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val sharedStickerHttpClient: OkHttpClient by lazy {
@@ -518,28 +528,40 @@ class AppStore(
     private var latestDraftsSnapshot: Map<Long, String> = emptyMap()
     private var roomsPersistJob: Job? = null
     private var draftsPersistJob: Job? = null
-    private val cacheStore: LocalCacheStore? by lazy {
-        injectedCacheStore ?: appContext?.let(::LocalCacheStore)
+    private val cacheStoreLazy = lazy {
+        injectedCacheStore ?: resolvedPaths?.let { paths ->
+            appContext?.let { ctx -> LocalCacheStore(ctx, paths.cacheDbName) }
+        }
     }
-    val mediaCache: MediaCacheManager? by lazy {
-        val instance = injectedMediaCache ?: if (appContext != null && cacheStore != null) {
-            MediaCacheManager(appContext, cacheStore!!)
+    private val cacheStore: LocalCacheStore?
+        get() = cacheStoreLazy.value
+    private val mediaCacheLazy = lazy {
+        val instance = injectedMediaCache ?: if (appContext != null && cacheStore != null && resolvedPaths != null) {
+            MediaCacheManager(appContext, cacheStore!!, resolvedPaths.mediaCacheDir)
         } else {
             null
         }
         instance?.also(::attachMediaCacheCallbacks)
     }
+    val mediaCache: MediaCacheManager?
+        get() = mediaCacheLazy.value
     val localStickerLibrary: LocalStickerLibrary? by lazy {
-        appContext?.let(::LocalStickerLibrary)
+        resolvedPaths?.let { paths ->
+            LocalStickerLibrary(
+                rootDir = paths.stickersDir,
+                stateFile = paths.stickerStateFile,
+                legacyRootDir = paths.legacyStickersDir,
+            )
+        }
     }
     private val stickerSyncCoordinator: StickerSyncCoordinator? by lazy {
         val lib = localStickerLibrary
-        val ctx = appContext
-        if (lib != null && ctx != null) {
-            // 同步基线放在内部 filesDir，避免写入外置表情包目录触发 Syncthing 等外部同步冲突
+        val paths = resolvedPaths
+        if (lib != null && paths != null) {
+            // 同步基线放在内部 filesDir/accountFilesDir，避免写入外置表情包目录触发外部同步冲突
             StickerSyncCoordinator(
                 lib.rootDirectory,
-                File(ctx.applicationContext.filesDir, "local_sticker_sync_baseline.json"),
+                paths.stickerSyncBaselineFile,
             )
         } else {
             null
@@ -723,6 +745,12 @@ class AppStore(
                         historyCursor = historyCursor,
                     )
                     lastKnownAccount = account
+                    onAccountIdentityChanged?.invoke(
+                        accountId,
+                        account.uin,
+                        account.nick,
+                        prefsState.bridgeConfig.serverUrl,
+                    )
                     connectionState = ConnectionState.Reachable(0L, "已登录 ${account.nick} (${account.uin})")
                     syncForegroundService()
                     if (account.uin > 0L) {
@@ -861,6 +889,7 @@ class AppStore(
                                 selfName = selfAccount?.nick?.ifBlank { "我" } ?: "我",
                                 selfUin = selfAccount?.uin ?: 0L,
                                 notificationMode = effectiveNotificationMode,
+                                accountId = accountId,
                             )
                         }
                     }
@@ -925,7 +954,7 @@ class AppStore(
                         bumpReactionMessageEpoch(rid, messageId)
                         persistRoomMessages(rid, listOf(msg))
                     }
-                    appContext?.let { BridgeNotificationManager.handleRecalledMessage(it, messageId) }
+                    appContext?.let { BridgeNotificationManager.handleRecalledMessage(it, messageId, accountId) }
                 }
 
                 override fun onRemoveMessages(roomId: Long, messageIds: List<String>) = onMain {
@@ -947,7 +976,7 @@ class AppStore(
                 }
 
                 override fun onSyncRead(roomId: Long) = onMain {
-                    appContext?.let { BridgeNotificationManager.cancelRoomNotification(it, roomId) }
+                    appContext?.let { BridgeNotificationManager.cancelRoomNotification(it, roomId, accountId) }
                     val existing = rooms.firstOrNull { it.roomId == roomId } ?: return@onMain
                     if (existing.unreadCount == 0 && existing.mention == MentionType.NONE && existing.atMessageId == null) {
                         return@onMain
@@ -998,7 +1027,7 @@ class AppStore(
                 override fun onSystemRequestReceived(request: SystemRequest) = onMain {
                     systemRequests = listOf(request) + systemRequests.filterNot { it.flag == request.flag }
                     appContext?.let { ctx ->
-                        BridgeNotificationManager.notifySystemRequest(ctx, request, prefsState)
+                        BridgeNotificationManager.notifySystemRequest(ctx, request, prefsState, accountId)
                     }
                 }
 
@@ -1363,7 +1392,7 @@ class AppStore(
         } else {
             roomEntryUnreadByRoom = roomEntryUnreadByRoom - roomId
         }
-        appContext?.let { BridgeNotificationManager.cancelRoomNotification(it, roomId) }
+        appContext?.let { BridgeNotificationManager.cancelRoomNotification(it, roomId, accountId) }
         markRoomRead(roomId)
         val localStore = cacheStore
         if (localStore != null && messagesByRoom[roomId].isNullOrEmpty() && !hasJumpForThisRoom) {
@@ -1461,7 +1490,7 @@ class AppStore(
         appForegroundState = foreground
         if (foreground) {
             selectedRoomId?.let { id ->
-                appContext?.let { BridgeNotificationManager.cancelRoomNotification(it, id) }
+                appContext?.let { BridgeNotificationManager.cancelRoomNotification(it, id, accountId) }
                 markRoomRead(id)
                 if (!windowStateFor(id).hasMoreNewer && bridgeClient.isConnected) {
                     messagesByRoom[id]?.lastOrNull { !it.id.startsWith("pending-") && it.id.isNotBlank() }?.let { last ->
@@ -2288,7 +2317,7 @@ class AppStore(
             }
         }
         if (newlyRecalled) {
-            appContext?.let { BridgeNotificationManager.handleRecalledMessage(it, messageId) }
+            appContext?.let { BridgeNotificationManager.handleRecalledMessage(it, messageId, accountId) }
         }
     }
 
@@ -5069,7 +5098,7 @@ class AppStore(
             persistRooms(updatedRoomsList)
         }
         targetIds.forEach { targetId ->
-            appContext?.let { BridgeNotificationManager.handleRecalledMessage(it, targetId) }
+            appContext?.let { BridgeNotificationManager.handleRecalledMessage(it, targetId, accountId) }
         }
         val cache = cacheStore
         if (cache != null) {
@@ -5956,7 +5985,7 @@ class AppStore(
     }
 
     private fun pruneUnusedWallpapers() {
-        val ctx = appContext ?: return
+        val dir = resolvedPaths?.wallpapersDir ?: return
         val snapshot = prefsState
         val activePaths = buildSet {
             snapshot.globalChatWallpaper.imagePath?.takeIf { it.isNotBlank() }?.let(::add)
@@ -5965,7 +5994,7 @@ class AppStore(
             }
         }
         ioScope.launch {
-            ChatWallpaperStorage.pruneUnused(ctx, activePaths)
+            ChatWallpaperStorage.pruneUnused(dir, activePaths)
         }
     }
     fun setBackgroundKeepAlive(enabled: Boolean) {
@@ -6674,6 +6703,7 @@ class AppStore(
                             selfName = selfAccount?.nick?.ifBlank { "我" } ?: "我",
                             selfUin = selfAccount?.uin ?: 0L,
                             notificationMode = effectiveNotificationMode,
+                            accountId = accountId,
                         )
                     }
                 }
@@ -6708,6 +6738,12 @@ class AppStore(
                 ),
             )
         }
+        onAccountIdentityChanged?.invoke(
+            accountId,
+            selfAccount?.uin ?: 0L,
+            selfAccount?.nick.orEmpty(),
+            cleanUrl,
+        )
         connectionState = ConnectionState.Idle
         if (!Ed25519Auth.isValidPrivateKeyHex(cleanKey)) {
             disconnectBridge()
@@ -6866,6 +6902,12 @@ class AppStore(
         val updatedAccount = connected.account.copy(nick = clean)
         sessionState = connected.copy(account = updatedAccount)
         lastKnownAccount = updatedAccount
+        onAccountIdentityChanged?.invoke(
+            accountId,
+            updatedAccount.uin,
+            updatedAccount.nick,
+            prefsState.bridgeConfig.serverUrl,
+        )
     }
 
     private fun refreshContactsFromBridge() {
@@ -8086,11 +8128,46 @@ class AppStore(
     }
 
     private fun onMain(block: () -> Unit) {
+        if (closed) return
+        val wrapped = {
+            if (!closed) block()
+        }
         val h = mainHandler
         if (h == null || Looper.myLooper() == Looper.getMainLooper()) {
-            block()
+            wrapped()
         } else {
-            h.post(block)
+            h.post(wrapped)
+        }
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        roomsPersistJob?.cancel()
+        draftsPersistJob?.cancel()
+        stickerSyncDebounceJob?.cancel()
+        if (cacheStoreLazy.isInitialized()) {
+            cacheStoreLazy.value?.let { store ->
+                if (latestRoomsSnapshot.isNotEmpty()) {
+                    runCatching { store.saveRooms(latestRoomsSnapshot) }
+                }
+                if (latestDraftsSnapshot.isNotEmpty()) {
+                    runCatching { store.saveDrafts(latestDraftsSnapshot) }
+                }
+            }
+        }
+        stopQrPolling()
+        clearAllPendingNotifies()
+        clearAllCloudHistoryFetches()
+        bridgeClient.disconnect()
+        if (ioScopeLazy.isInitialized()) {
+            ioScopeLazy.value.cancel()
+        }
+        if (mediaCacheLazy.isInitialized()) {
+            mediaCacheLazy.value?.close()
+        }
+        if (cacheStoreLazy.isInitialized()) {
+            cacheStoreLazy.value?.close()
         }
     }
 

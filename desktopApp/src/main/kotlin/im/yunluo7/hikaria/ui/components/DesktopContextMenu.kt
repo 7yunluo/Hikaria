@@ -90,23 +90,39 @@ internal fun DesktopContextMenuRow(
     hoverBg: Color,
     onClick: () -> Unit,
     reserveIconSlot: Boolean = true,
+    leadingContent: (@Composable () -> Unit)? = null,
     trailingIcon: ImageVector? = null,
     trailingIconTint: Color = textColor,
 ) {
     val iconSlot: (@Composable () -> Unit)? = when {
+        leadingContent != null -> {
+            {
+                Box(
+                    modifier = Modifier.size(20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    leadingContent()
+                }
+            }
+        }
         icon != null -> {
             {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = textColor,
-                    modifier = Modifier.size(18.dp),
-                )
+                Box(
+                    modifier = Modifier.size(20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = textColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
         reserveIconSlot -> {
             {
-                Spacer(modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(20.dp))
             }
         }
         else -> null
@@ -183,6 +199,7 @@ class LiuliContextMenuItem(
     val isDanger: Boolean = false,
     val isSelected: Boolean = false,
     val dividerBefore: Boolean = false,
+    val leadingContent: (@Composable () -> Unit)? = null,
     val children: List<LiuliContextMenuItem> = emptyList(),
     onClick: () -> Unit = {},
 ) : ContextMenuItem(label = label, onClick = onClick)
@@ -293,7 +310,9 @@ object LiuliContextMenuRepresentation : ContextMenuRepresentation {
             val activeItems = submenuStack.lastOrNull()?.second ?: menuItems
             val hasAnyIcon = remember(activeItems) {
                 activeItems.any { item ->
-                    ((item as? LiuliContextMenuItem)?.icon ?: resolveDefaultContextMenuIcon(item.label)) != null
+                    val styled = item as? LiuliContextMenuItem
+                    styled?.leadingContent != null ||
+                        (styled?.icon ?: resolveDefaultContextMenuIcon(item.label)) != null
                 }
             }
 
@@ -350,6 +369,7 @@ object LiuliContextMenuRepresentation : ContextMenuRepresentation {
                             textColor = textColor,
                             hoverBg = liuli.hoverOverlay,
                             reserveIconSlot = hasAnyIcon,
+                            leadingContent = styled?.leadingContent,
                             trailingIcon = trailingIcon,
                             trailingIconTint = if (hasChildren) liuli.onGlassSecondary else liuli.brand,
                             onClick = {

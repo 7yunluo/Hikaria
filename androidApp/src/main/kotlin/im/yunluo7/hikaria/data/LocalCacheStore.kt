@@ -488,9 +488,12 @@ object LocalCacheCodec {
     }
 }
 
-class LocalCacheStore(context: Context) : SQLiteOpenHelper(
+class LocalCacheStore(
+    context: Context,
+    private val dbFileName: String = DB_NAME,
+) : SQLiteOpenHelper(
     context.applicationContext,
-    DB_NAME,
+    dbFileName,
     null,
     DB_VERSION,
 ) {
@@ -1015,7 +1018,7 @@ class LocalCacheStore(context: Context) : SQLiteOpenHelper(
                 roomCount = cursor.getInt(1)
             }
         }
-        val dbFile = appContext.getDatabasePath(DB_NAME)
+        val dbFile = appContext.getDatabasePath(dbFileName)
         val totalBytes = listOf(
             dbFile,
             File("${dbFile.path}-wal"),
@@ -1192,16 +1195,16 @@ class LocalCacheStore(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    private companion object {
+    companion object {
         const val DB_NAME = "hikaria_cache.db"
-        const val DB_VERSION = 4
-        const val MAX_MESSAGE_PAYLOAD_LENGTH = 524_288
-        const val KEY_ROOMS = "rooms"
-        const val KEY_CHAT_GROUPS = "chat_groups"
-        const val KEY_CONTACTS = "contacts"
-        const val KEY_DRAFTS = "drafts"
-        const val KEY_ROAMING_STAMPS = "roaming_stamps"
-        const val INITIAL_HYDRATE_ROOMS = 30
-        const val INITIAL_MEMORY_MESSAGES_PER_ROOM = 40
+        private const val DB_VERSION = 4
+        private const val MAX_MESSAGE_PAYLOAD_LENGTH = 524_288
+        private const val KEY_ROOMS = "rooms"
+        private const val KEY_CHAT_GROUPS = "chat_groups"
+        private const val KEY_CONTACTS = "contacts"
+        private const val KEY_DRAFTS = "drafts"
+        private const val KEY_ROAMING_STAMPS = "roaming_stamps"
+        private const val INITIAL_HYDRATE_ROOMS = 30
+        private const val INITIAL_MEMORY_MESSAGES_PER_ROOM = 40
     }
 }

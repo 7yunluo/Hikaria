@@ -104,7 +104,8 @@ fun ChatWallpaperScreen(
         scope.launch {
             val tag = selectedRoomId?.toString() ?: "global"
             val savedPath = withContext(Dispatchers.IO) {
-                ChatWallpaperStorage.importFromUri(context, uri, tag)
+                val targetDir = store.wallpapersDir ?: java.io.File(context.filesDir, "wallpapers")
+                ChatWallpaperStorage.importFromUri(context, uri, tag, targetDir)
             }
             if (savedPath != null) {
                 draft = ChatWallpaper(

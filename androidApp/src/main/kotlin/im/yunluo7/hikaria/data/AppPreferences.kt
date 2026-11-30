@@ -94,72 +94,109 @@ data class AppPreferencesState(
         roomChatWallpapers[roomId] ?: globalChatWallpaper
 }
 
-class AppPreferences(context: Context) {
+class AppPreferences(
+    context: Context,
+    val accountId: String = LEGACY_ACCOUNT_ID,
+) {
+    init {
+        require(isValidAccountId(accountId)) { "Invalid account id: $accountId" }
+    }
 
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val globalPrefs: SharedPreferences =
+        appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+    private val accountPrefs: SharedPreferences =
+        if (accountId == LEGACY_ACCOUNT_ID) {
+            globalPrefs
+        } else {
+            appContext.getSharedPreferences("hikaria_prefs_$accountId", Context.MODE_PRIVATE)
+        }
 
     fun load(): AppPreferencesState = AppPreferencesState(
-        themeMode = ThemeMode.fromId(prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.id)),
-        colorSource = ColorSource.fromId(prefs.getString(KEY_COLOR_SOURCE, ColorSource.SYSTEM.id)),
-        seedColor = prefs.getInt(KEY_SEED_COLOR, PaletteSeeds.DEFAULT),
-        liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true),
-        notificationMode = NotificationMode.fromId(prefs.getString(KEY_NOTIFICATION_MODE, null)),
-        notifyPriority = prefs.getInt(KEY_NOTIFY_PRIORITY, 3).coerceIn(1, 5),
-        disableAtAll = prefs.getBoolean(KEY_DISABLE_AT_ALL, false),
-        removeGroupEmotes = prefs.getBoolean(KEY_REMOVE_GROUP_EMOTES, false),
-        backgroundKeepAlive = prefs.getBoolean(KEY_BACKGROUND_KEEP_ALIVE, true),
-        notificationsEnabled = prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true),
-        notifyWhenAppForegroundOtherRoom = prefs.getBoolean(KEY_NOTIFY_FOREGROUND_OTHER_ROOM, true),
-        notifySystemRequests = prefs.getBoolean(KEY_NOTIFY_SYSTEM_REQUESTS, true),
-        showFetchMessageToast = prefs.getBoolean(KEY_SHOW_FETCH_MESSAGE_TOAST, false),
-        autoStartOnBoot = prefs.getBoolean(KEY_AUTO_START_ON_BOOT, true),
-        hasPromptedNotificationPermission = prefs.getBoolean(KEY_HAS_PROMPTED_NOTIF_PERM, false),
+        themeMode = ThemeMode.fromId(globalPrefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.id)),
+        colorSource = ColorSource.fromId(globalPrefs.getString(KEY_COLOR_SOURCE, ColorSource.SYSTEM.id)),
+        seedColor = globalPrefs.getInt(KEY_SEED_COLOR, PaletteSeeds.DEFAULT),
+        liquidGlassEnabled = globalPrefs.getBoolean(KEY_LIQUID_GLASS, true),
+        notificationMode = NotificationMode.fromId(accountPrefs.getString(KEY_NOTIFICATION_MODE, null)),
+        notifyPriority = accountPrefs.getInt(KEY_NOTIFY_PRIORITY, 3).coerceIn(1, 5),
+        disableAtAll = accountPrefs.getBoolean(KEY_DISABLE_AT_ALL, false),
+        removeGroupEmotes = accountPrefs.getBoolean(KEY_REMOVE_GROUP_EMOTES, false),
+        backgroundKeepAlive = globalPrefs.getBoolean(KEY_BACKGROUND_KEEP_ALIVE, true),
+        notificationsEnabled = globalPrefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true),
+        notifyWhenAppForegroundOtherRoom = globalPrefs.getBoolean(KEY_NOTIFY_FOREGROUND_OTHER_ROOM, true),
+        notifySystemRequests = accountPrefs.getBoolean(KEY_NOTIFY_SYSTEM_REQUESTS, true),
+        showFetchMessageToast = globalPrefs.getBoolean(KEY_SHOW_FETCH_MESSAGE_TOAST, false),
+        autoStartOnBoot = globalPrefs.getBoolean(KEY_AUTO_START_ON_BOOT, true),
+        hasPromptedNotificationPermission = globalPrefs.getBoolean(KEY_HAS_PROMPTED_NOTIF_PERM, false),
         bridgeConfig = BridgeConfig(
-            serverUrl = prefs.getString(KEY_SERVER_URL, BridgeConfig.DEFAULT_BRIDGE_URL)
+            serverUrl = accountPrefs.getString(KEY_SERVER_URL, BridgeConfig.DEFAULT_BRIDGE_URL)
                 ?.takeIf { it.isNotBlank() } ?: BridgeConfig.DEFAULT_BRIDGE_URL,
-            privateKey = prefs.getString(KEY_PRIVATE_KEY, "") ?: "",
+            privateKey = accountPrefs.getString(KEY_PRIVATE_KEY, "") ?: "",
         ),
-        keepMediaPeriod = KeepMediaPeriod.fromId(prefs.getString(KEY_KEEP_MEDIA, KeepMediaPeriod.ONE_MONTH.id)),
-        maxCacheSize = CacheSizeLimit.fromId(prefs.getString(KEY_MAX_CACHE_SIZE, CacheSizeLimit.GB_1.id)),
-        lastCacheCleanupMs = prefs.getLong(KEY_LAST_CACHE_CLEANUP_MS, 0L),
-        showSelfAvatarInChat = prefs.getBoolean(KEY_SHOW_SELF_AVATAR_IN_CHAT, false),
-        antiRecallEnabled = prefs.getBoolean(KEY_ANTI_RECALL_ENABLED, false),
-        chatFontSizeSp = prefs.getFloat(KEY_CHAT_FONT_SIZE_SP, DEFAULT_CHAT_FONT_SIZE_SP)
+        keepMediaPeriod = KeepMediaPeriod.fromId(globalPrefs.getString(KEY_KEEP_MEDIA, KeepMediaPeriod.ONE_MONTH.id)),
+        maxCacheSize = CacheSizeLimit.fromId(globalPrefs.getString(KEY_MAX_CACHE_SIZE, CacheSizeLimit.GB_1.id)),
+        lastCacheCleanupMs = accountPrefs.getLong(KEY_LAST_CACHE_CLEANUP_MS, 0L),
+        showSelfAvatarInChat = globalPrefs.getBoolean(KEY_SHOW_SELF_AVATAR_IN_CHAT, false),
+        antiRecallEnabled = accountPrefs.getBoolean(KEY_ANTI_RECALL_ENABLED, false),
+        chatFontSizeSp = globalPrefs.getFloat(KEY_CHAT_FONT_SIZE_SP, DEFAULT_CHAT_FONT_SIZE_SP)
             .coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP),
-        uiScale = prefs.getFloat(KEY_UI_SCALE, DEFAULT_UI_SCALE)
+        uiScale = globalPrefs.getFloat(KEY_UI_SCALE, DEFAULT_UI_SCALE)
             .coerceIn(MIN_UI_SCALE, MAX_UI_SCALE),
-        enterToSend = prefs.getBoolean(KEY_ENTER_TO_SEND, false),
-        globalChatWallpaper = prefs.getString(KEY_GLOBAL_CHAT_WALLPAPER, null)
+        enterToSend = globalPrefs.getBoolean(KEY_ENTER_TO_SEND, false),
+        globalChatWallpaper = accountPrefs.getString(KEY_GLOBAL_CHAT_WALLPAPER, null)
             ?.takeIf { it.isNotBlank() }
             ?.let { raw -> runCatching { ChatWallpaper.fromJson(JSONObject(raw)) }.getOrNull() }
             ?: ChatWallpaper(),
-        roomChatWallpapers = ChatWallpaper.decodeRoomMap(prefs.getString(KEY_ROOM_CHAT_WALLPAPERS, null)),
-        voicePlaybackSpeed = normalizeVoiceSpeed(prefs.getFloat(KEY_VOICE_PLAYBACK_SPEED, 1.0f)),
-        playedVoiceIds = decodePlayedVoiceIds(prefs.getString(KEY_PLAYED_VOICE_IDS, null)),
-        loadOriginalImagesByDefault = prefs.getBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, false),
-        recentReactionKeys = decodeRecentReactionKeys(prefs.getString(KEY_RECENT_REACTION_KEYS, null)),
+        roomChatWallpapers = ChatWallpaper.decodeRoomMap(accountPrefs.getString(KEY_ROOM_CHAT_WALLPAPERS, null)),
+        voicePlaybackSpeed = normalizeVoiceSpeed(globalPrefs.getFloat(KEY_VOICE_PLAYBACK_SPEED, 1.0f)),
+        playedVoiceIds = decodePlayedVoiceIds(accountPrefs.getString(KEY_PLAYED_VOICE_IDS, null)),
+        loadOriginalImagesByDefault = globalPrefs.getBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, false),
+        recentReactionKeys = decodeRecentReactionKeys(accountPrefs.getString(KEY_RECENT_REACTION_KEYS, null)),
         twoPaneLeftRatio = sanitizeTwoPaneLeftRatio(
-            prefs.getFloat(KEY_TWO_PANE_LEFT_RATIO, DEFAULT_TWO_PANE_LEFT_RATIO),
+            globalPrefs.getFloat(KEY_TWO_PANE_LEFT_RATIO, DEFAULT_TWO_PANE_LEFT_RATIO),
         ),
         emojiPanelHeightDp = sanitizeEmojiPanelHeightDp(
-            prefs.getFloat(KEY_EMOJI_PANEL_HEIGHT_DP, DEFAULT_EMOJI_PANEL_HEIGHT_DP),
+            globalPrefs.getFloat(KEY_EMOJI_PANEL_HEIGHT_DP, DEFAULT_EMOJI_PANEL_HEIGHT_DP),
         ),
-        emojiPanelPinned = prefs.getBoolean(KEY_EMOJI_PANEL_PINNED, false),
-        bridgeStickerSync = prefs.getBoolean(KEY_BRIDGE_STICKER_SYNC, false),
-        showMessageSeconds = prefs.getBoolean(KEY_SHOW_MESSAGE_SECONDS, true),
-        composerPlaceholder = sanitizeComposerPlaceholder(prefs.getString(KEY_COMPOSER_PLACEHOLDER, "") ?: ""),
-        panguEnabled = prefs.getBoolean(KEY_PANGU_ENABLED, false),
-        blockedWords = decodeBlockedWords(prefs.getString(KEY_BLOCKED_WORDS, null)),
-        animatedEmojiEnabled = prefs.getBoolean(KEY_ANIMATED_EMOJI_ENABLED, true),
+        emojiPanelPinned = globalPrefs.getBoolean(KEY_EMOJI_PANEL_PINNED, false),
+        bridgeStickerSync = accountPrefs.getBoolean(KEY_BRIDGE_STICKER_SYNC, false),
+        showMessageSeconds = globalPrefs.getBoolean(KEY_SHOW_MESSAGE_SECONDS, true),
+        composerPlaceholder = sanitizeComposerPlaceholder(globalPrefs.getString(KEY_COMPOSER_PLACEHOLDER, "") ?: ""),
+        panguEnabled = globalPrefs.getBoolean(KEY_PANGU_ENABLED, false),
+        blockedWords = decodeBlockedWords(accountPrefs.getString(KEY_BLOCKED_WORDS, null)),
+        animatedEmojiEnabled = globalPrefs.getBoolean(KEY_ANIMATED_EMOJI_ENABLED, true),
     )
 
     fun save(state: AppPreferencesState) {
-        prefs.edit()
+        globalPrefs.edit()
             .putString(KEY_THEME_MODE, state.themeMode.id)
             .putString(KEY_COLOR_SOURCE, state.colorSource.id)
             .putInt(KEY_SEED_COLOR, state.seedColor)
             .putBoolean(KEY_LIQUID_GLASS, state.liquidGlassEnabled)
+            .putBoolean(KEY_BACKGROUND_KEEP_ALIVE, state.backgroundKeepAlive)
+            .putBoolean(KEY_NOTIFICATIONS_ENABLED, state.notificationsEnabled)
+            .putBoolean(KEY_NOTIFY_FOREGROUND_OTHER_ROOM, state.notifyWhenAppForegroundOtherRoom)
+            .putBoolean(KEY_SHOW_FETCH_MESSAGE_TOAST, state.showFetchMessageToast)
+            .putBoolean(KEY_AUTO_START_ON_BOOT, state.autoStartOnBoot)
+            .putBoolean(KEY_HAS_PROMPTED_NOTIF_PERM, state.hasPromptedNotificationPermission)
+            .putString(KEY_KEEP_MEDIA, state.keepMediaPeriod.id)
+            .putString(KEY_MAX_CACHE_SIZE, state.maxCacheSize.id)
+            .putBoolean(KEY_SHOW_SELF_AVATAR_IN_CHAT, state.showSelfAvatarInChat)
+            .putFloat(KEY_CHAT_FONT_SIZE_SP, state.chatFontSizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP))
+            .putFloat(KEY_UI_SCALE, state.uiScale.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE))
+            .putBoolean(KEY_ENTER_TO_SEND, state.enterToSend)
+            .putFloat(KEY_VOICE_PLAYBACK_SPEED, normalizeVoiceSpeed(state.voicePlaybackSpeed))
+            .putBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, state.loadOriginalImagesByDefault)
+            .putFloat(KEY_TWO_PANE_LEFT_RATIO, sanitizeTwoPaneLeftRatio(state.twoPaneLeftRatio))
+            .putFloat(KEY_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(state.emojiPanelHeightDp))
+            .putBoolean(KEY_EMOJI_PANEL_PINNED, state.emojiPanelPinned)
+            .putBoolean(KEY_SHOW_MESSAGE_SECONDS, state.showMessageSeconds)
+            .putString(KEY_COMPOSER_PLACEHOLDER, sanitizeComposerPlaceholder(state.composerPlaceholder))
+            .putBoolean(KEY_PANGU_ENABLED, state.panguEnabled)
+            .putBoolean(KEY_ANIMATED_EMOJI_ENABLED, state.animatedEmojiEnabled)
+            .apply()
+
+        accountPrefs.edit()
             .apply {
                 if (state.notificationMode != null) putString(KEY_NOTIFICATION_MODE, state.notificationMode.id)
                 else remove(KEY_NOTIFICATION_MODE)
@@ -167,38 +204,17 @@ class AppPreferences(context: Context) {
             .putInt(KEY_NOTIFY_PRIORITY, state.notifyPriority.coerceIn(1, 5))
             .putBoolean(KEY_DISABLE_AT_ALL, state.disableAtAll)
             .putBoolean(KEY_REMOVE_GROUP_EMOTES, state.removeGroupEmotes)
-            .putBoolean(KEY_BACKGROUND_KEEP_ALIVE, state.backgroundKeepAlive)
-            .putBoolean(KEY_NOTIFICATIONS_ENABLED, state.notificationsEnabled)
-            .putBoolean(KEY_NOTIFY_FOREGROUND_OTHER_ROOM, state.notifyWhenAppForegroundOtherRoom)
             .putBoolean(KEY_NOTIFY_SYSTEM_REQUESTS, state.notifySystemRequests)
-            .putBoolean(KEY_SHOW_FETCH_MESSAGE_TOAST, state.showFetchMessageToast)
-            .putBoolean(KEY_AUTO_START_ON_BOOT, state.autoStartOnBoot)
-            .putBoolean(KEY_HAS_PROMPTED_NOTIF_PERM, state.hasPromptedNotificationPermission)
             .putString(KEY_SERVER_URL, state.bridgeConfig.serverUrl)
             .putString(KEY_PRIVATE_KEY, state.bridgeConfig.privateKey)
-            .putString(KEY_KEEP_MEDIA, state.keepMediaPeriod.id)
-            .putString(KEY_MAX_CACHE_SIZE, state.maxCacheSize.id)
             .putLong(KEY_LAST_CACHE_CLEANUP_MS, state.lastCacheCleanupMs)
-            .putBoolean(KEY_SHOW_SELF_AVATAR_IN_CHAT, state.showSelfAvatarInChat)
             .putBoolean(KEY_ANTI_RECALL_ENABLED, state.antiRecallEnabled)
-            .putFloat(KEY_CHAT_FONT_SIZE_SP, state.chatFontSizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP))
-            .putFloat(KEY_UI_SCALE, state.uiScale.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE))
-            .putBoolean(KEY_ENTER_TO_SEND, state.enterToSend)
             .putString(KEY_GLOBAL_CHAT_WALLPAPER, state.globalChatWallpaper.toJson().toString())
             .putString(KEY_ROOM_CHAT_WALLPAPERS, ChatWallpaper.encodeRoomMap(state.roomChatWallpapers))
-            .putFloat(KEY_VOICE_PLAYBACK_SPEED, normalizeVoiceSpeed(state.voicePlaybackSpeed))
             .putString(KEY_PLAYED_VOICE_IDS, encodePlayedVoiceIds(state.playedVoiceIds))
-            .putBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, state.loadOriginalImagesByDefault)
             .putString(KEY_RECENT_REACTION_KEYS, encodeRecentReactionKeys(state.recentReactionKeys))
-            .putFloat(KEY_TWO_PANE_LEFT_RATIO, sanitizeTwoPaneLeftRatio(state.twoPaneLeftRatio))
-            .putFloat(KEY_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(state.emojiPanelHeightDp))
-            .putBoolean(KEY_EMOJI_PANEL_PINNED, state.emojiPanelPinned)
             .putBoolean(KEY_BRIDGE_STICKER_SYNC, state.bridgeStickerSync)
-            .putBoolean(KEY_SHOW_MESSAGE_SECONDS, state.showMessageSeconds)
-            .putString(KEY_COMPOSER_PLACEHOLDER, sanitizeComposerPlaceholder(state.composerPlaceholder))
-            .putBoolean(KEY_PANGU_ENABLED, state.panguEnabled)
             .putString(KEY_BLOCKED_WORDS, encodeBlockedWords(state.blockedWords))
-            .putBoolean(KEY_ANIMATED_EMOJI_ENABLED, state.animatedEmojiEnabled)
             .apply()
     }
 
@@ -277,50 +293,54 @@ class AppPreferences(context: Context) {
         }.toString()
 
     fun saveLastCacheCleanupMs(ts: Long) {
-        prefs.edit().putLong(KEY_LAST_CACHE_CLEANUP_MS, ts).apply()
+        accountPrefs.edit().putLong(KEY_LAST_CACHE_CLEANUP_MS, ts).apply()
     }
 
-    private companion object {
-        const val PREFS_NAME = "hikaria_prefs"
-        const val KEY_THEME_MODE = "theme_mode"
-        const val KEY_COLOR_SOURCE = "color_source"
-        const val KEY_SEED_COLOR = "seed_color"
-        const val KEY_LIQUID_GLASS = "liquid_glass"
-        const val KEY_NOTIFICATION_MODE = "notification_mode"
-        const val KEY_NOTIFY_PRIORITY = "notify_priority"
-        const val KEY_DISABLE_AT_ALL = "disable_at_all"
-        const val KEY_REMOVE_GROUP_EMOTES = "remove_group_emotes"
-        const val KEY_BACKGROUND_KEEP_ALIVE = "background_keep_alive"
-        const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
-        const val KEY_NOTIFY_FOREGROUND_OTHER_ROOM = "notify_foreground_other_room"
-        const val KEY_NOTIFY_SYSTEM_REQUESTS = "notify_system_requests"
-        const val KEY_SHOW_FETCH_MESSAGE_TOAST = "show_fetch_message_toast"
-        const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
-        const val KEY_HAS_PROMPTED_NOTIF_PERM = "has_prompted_notif_perm"
-        const val KEY_SERVER_URL = "bridge_server_url"
-        const val KEY_PRIVATE_KEY = "bridge_private_key"
-        const val KEY_KEEP_MEDIA = "cache_keep_media"
-        const val KEY_MAX_CACHE_SIZE = "cache_max_size"
-        const val KEY_LAST_CACHE_CLEANUP_MS = "cache_last_cleanup_ms"
-        const val KEY_SHOW_SELF_AVATAR_IN_CHAT = "show_self_avatar_in_chat"
-        const val KEY_ANTI_RECALL_ENABLED = "anti_recall_enabled"
-        const val KEY_CHAT_FONT_SIZE_SP = "chat_font_size_sp"
-        const val KEY_UI_SCALE = "ui_scale"
-        const val KEY_ENTER_TO_SEND = "enter_to_send"
-        const val KEY_GLOBAL_CHAT_WALLPAPER = "global_chat_wallpaper"
-        const val KEY_ROOM_CHAT_WALLPAPERS = "room_chat_wallpapers"
-        const val KEY_VOICE_PLAYBACK_SPEED = "voice_playback_speed"
-        const val KEY_PLAYED_VOICE_IDS = "played_voice_ids"
-        const val KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT = "load_original_images_by_default"
-        const val KEY_RECENT_REACTION_KEYS = "recent_reaction_keys"
-        const val KEY_TWO_PANE_LEFT_RATIO = "two_pane_left_ratio"
-        const val KEY_EMOJI_PANEL_HEIGHT_DP = "emoji_panel_height_dp"
-        const val KEY_EMOJI_PANEL_PINNED = "emoji_panel_pinned"
-        const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
-        const val KEY_SHOW_MESSAGE_SECONDS = "show_message_seconds"
-        const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"
-        const val KEY_PANGU_ENABLED = "pangu_enabled"
-        const val KEY_BLOCKED_WORDS = "blocked_words"
-        const val KEY_ANIMATED_EMOJI_ENABLED = "animated_emoji_enabled"
+    companion object {
+        const val LEGACY_PREFS_NAME = "hikaria_prefs"
+
+        fun forActiveAccount(context: Context): AppPreferences =
+            AppPreferences(context, AndroidAccountRegistryStore(context).load().activeId)
+
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_COLOR_SOURCE = "color_source"
+        private const val KEY_SEED_COLOR = "seed_color"
+        private const val KEY_LIQUID_GLASS = "liquid_glass"
+        private const val KEY_NOTIFICATION_MODE = "notification_mode"
+        private const val KEY_NOTIFY_PRIORITY = "notify_priority"
+        private const val KEY_DISABLE_AT_ALL = "disable_at_all"
+        private const val KEY_REMOVE_GROUP_EMOTES = "remove_group_emotes"
+        private const val KEY_BACKGROUND_KEEP_ALIVE = "background_keep_alive"
+        private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
+        private const val KEY_NOTIFY_FOREGROUND_OTHER_ROOM = "notify_foreground_other_room"
+        private const val KEY_NOTIFY_SYSTEM_REQUESTS = "notify_system_requests"
+        private const val KEY_SHOW_FETCH_MESSAGE_TOAST = "show_fetch_message_toast"
+        private const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
+        private const val KEY_HAS_PROMPTED_NOTIF_PERM = "has_prompted_notif_perm"
+        private const val KEY_SERVER_URL = "bridge_server_url"
+        private const val KEY_PRIVATE_KEY = "bridge_private_key"
+        private const val KEY_KEEP_MEDIA = "cache_keep_media"
+        private const val KEY_MAX_CACHE_SIZE = "cache_max_size"
+        private const val KEY_LAST_CACHE_CLEANUP_MS = "cache_last_cleanup_ms"
+        private const val KEY_SHOW_SELF_AVATAR_IN_CHAT = "show_self_avatar_in_chat"
+        private const val KEY_ANTI_RECALL_ENABLED = "anti_recall_enabled"
+        private const val KEY_CHAT_FONT_SIZE_SP = "chat_font_size_sp"
+        private const val KEY_UI_SCALE = "ui_scale"
+        private const val KEY_ENTER_TO_SEND = "enter_to_send"
+        private const val KEY_GLOBAL_CHAT_WALLPAPER = "global_chat_wallpaper"
+        private const val KEY_ROOM_CHAT_WALLPAPERS = "room_chat_wallpapers"
+        private const val KEY_VOICE_PLAYBACK_SPEED = "voice_playback_speed"
+        private const val KEY_PLAYED_VOICE_IDS = "played_voice_ids"
+        private const val KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT = "load_original_images_by_default"
+        private const val KEY_RECENT_REACTION_KEYS = "recent_reaction_keys"
+        private const val KEY_TWO_PANE_LEFT_RATIO = "two_pane_left_ratio"
+        private const val KEY_EMOJI_PANEL_HEIGHT_DP = "emoji_panel_height_dp"
+        private const val KEY_EMOJI_PANEL_PINNED = "emoji_panel_pinned"
+        private const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
+        private const val KEY_SHOW_MESSAGE_SECONDS = "show_message_seconds"
+        private const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"
+        private const val KEY_PANGU_ENABLED = "pangu_enabled"
+        private const val KEY_BLOCKED_WORDS = "blocked_words"
+        private const val KEY_ANIMATED_EMOJI_ENABLED = "animated_emoji_enabled"
     }
 }

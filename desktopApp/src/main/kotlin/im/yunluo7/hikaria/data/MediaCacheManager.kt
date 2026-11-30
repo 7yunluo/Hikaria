@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -84,8 +85,9 @@ class MediaCacheManager(
     private val cacheRootDir: File,
     private val store: LocalCacheStore,
     private val onClearExternalImageCache: () -> Unit = {},
+    mediaRootDirOverride: File? = null,
 ) {
-    val mediaRootDir: File = File(cacheRootDir, "media_cache")
+    val mediaRootDir: File = mediaRootDirOverride ?: File(cacheRootDir, "media_cache")
 
     private val defaultHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -127,6 +129,12 @@ class MediaCacheManager(
 
     init {
         bgScope.launch { ensureIndexLoaded() }
+    }
+
+    fun close() {
+        bgScope.cancel()
+        ntPicUrlRefresher = null
+        onMediaUrlRefreshed = null
     }
 
     private fun ensureIndexLoaded() {

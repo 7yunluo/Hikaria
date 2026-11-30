@@ -27,7 +27,7 @@ class BridgeKeepAliveWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val prefs = AppPreferences(applicationContext).load()
+        val prefs = AppPreferences.forActiveAccount(applicationContext).load()
         if (!prefs.backgroundKeepAlive || !Ed25519Auth.isValidPrivateKeyHex(prefs.bridgeConfig.privateKey)) {
             return Result.success()
         }

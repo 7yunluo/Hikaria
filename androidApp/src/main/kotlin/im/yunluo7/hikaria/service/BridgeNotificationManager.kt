@@ -36,9 +36,11 @@ import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.MainActivity
 import im.yunluo7.hikaria.R
 import im.yunluo7.hikaria.data.AppPreferencesState
+import im.yunluo7.hikaria.data.LEGACY_ACCOUNT_ID
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
+import im.yunluo7.hikaria.data.isValidAccountId
 import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
@@ -93,6 +95,7 @@ object BridgeNotificationManager {
     private const val MAX_NOTIFICATION_IMAGE_DIM_PX = 1024
 
     const val GROUP_KEY_MESSAGES = "im.yunluo7.hikaria.MESSAGES"
+    const val EXTRA_ACCOUNT_ID = "extra_account_id"
     const val EXTRA_ROOM_ID = "extra_room_id"
     const val EXTRA_OPEN_SYSTEM_REQUESTS = "extra_open_system_requests"
 
@@ -113,8 +116,8 @@ object BridgeNotificationManager {
     private val groupEmoteRegex = Regex("""<[$%&][\u0000-\u01ff]{1,4}>""")
     private val trailingImagePlaceholderRegex = Regex("""(?:\s*\[(?:图片|表情|Image|Sticker)])+$""")
     private val conversationBuffer = NotificationConversationBuffer()
-    private val roomMetaById = ConcurrentHashMap<Long, RoomNotificationMeta>()
-    private val roomNotifyJobs = ConcurrentHashMap<Long, Job>()
+    private val roomMetaById = ConcurrentHashMap<AccountRoomKey, RoomNotificationMeta>()
+    private val roomNotifyJobs = ConcurrentHashMap<AccountRoomKey, Job>()
     private val pendingImageJobs = ConcurrentHashMap<String, Job>()
     private val avatarCache = object : LruCache<String, Bitmap>(AVATAR_CACHE_MAX_BYTES) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
@@ -283,6 +286,7 @@ object BridgeNotificationManager {
         selfName: String = "我",
         notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
         selfUin: Long = 0L,
+        accountId: String = LEGACY_ACCOUNT_ID,
     ) {
         if (!shouldNotifyIncomingMessage(
                 room = room,
@@ -300,6 +304,7 @@ object BridgeNotificationManager {
         }
         if (!KeepAliveHelper.hasNotificationPermission(context)) return
 
+        val key = AccountRoomKey(accountId, message.roomId)
         val isGroup = room?.isGroup ?: (message.roomId < 0L)
         val rawTitle = room?.roomName?.takeIf { it.isNotBlank() }
             ?: message.roomName?.takeIf { it.isNotBlank() }
@@ -328,9 +333,10 @@ object BridgeNotificationManager {
                 timestampMs = timestampMs,
                 isSelf = message.isSelf,
                 captionText = msgContent.captionText,
+                accountId = accountId,
             ),
         )
-        roomMetaById[message.roomId] = RoomNotificationMeta(
+        roomMetaById[key] = RoomNotificationMeta(
             title = cleanTitle,
             isGroup = isGroup,
             channelId = channelId,
@@ -340,7 +346,7 @@ object BridgeNotificationManager {
 
         val appCtx = context.applicationContext
         if (msgContent.imageFiles.isNotEmpty() && message.id.isNotBlank()) {
-            val imgJobKey = "${message.roomId}:${message.id}"
+            val imgJobKey = "$accountId:${message.roomId}:${message.id}"
             val imageJob = notifyScope.launch {
                 val currentImageJob = coroutineContext[Job]
                 try {
@@ -353,9 +359,9 @@ object BridgeNotificationManager {
                         )
                     }.orEmpty()
                     val updated = attachments.isNotEmpty() &&
-                        conversationBuffer.updateMessageImages(message.roomId, message.id, attachments)
-                    if (updated && roomNotifyJobs[message.roomId]?.isActive != true) {
-                        repostRoomNotificationSilently(appCtx, message.roomId)
+                        conversationBuffer.updateMessageImages(accountId, message.roomId, message.id, attachments)
+                    if (updated && roomNotifyJobs[key]?.isActive != true) {
+                        repostRoomNotificationSilently(appCtx, message.roomId, accountId)
                     }
                 } finally {
                     if (currentImageJob != null) {
@@ -394,17 +400,18 @@ object BridgeNotificationManager {
                 selfAvatarDeferred.await()
 
                 val trackedImageMsgIds = msgContent.imageFiles.takeIf { it.isNotEmpty() }?.let { setOf(message.id) }.orEmpty()
-                val activeImageJobs = conversationBuffer.messagesFor(message.roomId)
-                    .mapNotNull { pendingImageJobs["${message.roomId}:${it.messageId}"] }
+                val activeImageJobs = conversationBuffer.messagesFor(accountId, message.roomId)
+                    .mapNotNull { pendingImageJobs["$accountId:${message.roomId}:${it.messageId}"] }
                 if (activeImageJobs.isNotEmpty()) {
                     withTimeoutOrNull(IMAGE_LOAD_TIMEOUT_MS) {
                         activeImageJobs.forEach { it.join() }
                     }
                 }
 
-                val latestMeta = roomMetaById[message.roomId]
+                val latestMeta = roomMetaById[key]
                 val postedSnapshot = postRoomConversationNotification(
                     context = appCtx,
+                    accountId = accountId,
                     roomId = message.roomId,
                     roomTitle = latestMeta?.title ?: cleanTitle,
                     isGroup = latestMeta?.isGroup ?: isGroup,
@@ -422,19 +429,19 @@ object BridgeNotificationManager {
                         .map { it.messageId }
                         .toSet()
                     if (postedWithoutImages.isNotEmpty()) {
-                        val currentEntries = conversationBuffer.messagesFor(message.roomId)
+                        val currentEntries = conversationBuffer.messagesFor(accountId, message.roomId)
                         if (currentEntries.any { it.messageId in postedWithoutImages && it.images.isNotEmpty() }) {
-                            repostRoomNotificationSilently(appCtx, message.roomId)
+                            repostRoomNotificationSilently(appCtx, message.roomId, accountId)
                         }
                     }
                 }
             } finally {
                 if (currentPostJob != null) {
-                    roomNotifyJobs.remove(message.roomId, currentPostJob)
+                    roomNotifyJobs.remove(key, currentPostJob)
                 }
             }
         }
-        roomNotifyJobs.put(message.roomId, newJob)?.cancel()
+        roomNotifyJobs.put(key, newJob)?.cancel()
     }
 
     fun notifyFromBridgeEvent(
@@ -447,6 +454,7 @@ object BridgeNotificationManager {
         selfName: String = "我",
         notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
         selfUin: Long = 0L,
+        accountId: String = LEGACY_ACCOUNT_ID,
     ) {
         val synthetic = buildSyntheticMessageFromBridgeEvent(event)
         notifyIncomingMessage(
@@ -462,6 +470,7 @@ object BridgeNotificationManager {
             selfName = selfName,
             notificationMode = notificationMode,
             selfUin = selfUin,
+            accountId = accountId,
         )
     }
 
@@ -469,6 +478,7 @@ object BridgeNotificationManager {
         context: Context,
         request: SystemRequest,
         prefs: AppPreferencesState,
+        accountId: String = LEGACY_ACCOUNT_ID,
     ) {
         if (!prefs.notificationsEnabled || !prefs.notifySystemRequests) return
         if (!KeepAliveHelper.hasNotificationPermission(context)) return
@@ -489,10 +499,11 @@ object BridgeNotificationManager {
                 append("：").append(request.comment)
             }
         }
-        val notifId = SYSTEM_REQ_ID_BASE + (request.flag.hashCode() and 0xFFFF)
+        val notifId = systemRequestNotificationId("${accountId}:${request.flag}")
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            data = Uri.parse("hikaria://system/${Uri.encode(request.flag)}")
+            data = Uri.parse("hikaria://system/$accountId/${Uri.encode(request.flag)}")
+            putExtra(EXTRA_ACCOUNT_ID, accountId)
             putExtra(EXTRA_OPEN_SYSTEM_REQUESTS, true)
         }
         val pendingIntent = PendingIntent.getActivity(
@@ -540,14 +551,20 @@ object BridgeNotificationManager {
         }
     }
 
-    fun notifyInlineReplyFailed(context: Context, roomId: Long, roomName: String?) {
+    fun notifyInlineReplyFailed(
+        context: Context,
+        roomId: Long,
+        roomName: String?,
+        accountId: String = LEGACY_ACCOUNT_ID,
+    ) {
         if (!KeepAliveHelper.hasNotificationPermission(context)) return
         ensureChannels(context)
 
-        val notifId = replyFailedNotificationIdForRoom(roomId)
+        val notifId = replyFailedNotificationIdForRoom(roomId, accountId)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            data = Uri.parse("hikaria://reply-failed/$roomId")
+            data = Uri.parse("hikaria://reply-failed/$accountId/$roomId")
+            putExtra(EXTRA_ACCOUNT_ID, accountId)
             putExtra(EXTRA_ROOM_ID, roomId)
         }
         val pendingIntent = PendingIntent.getActivity(
@@ -587,26 +604,33 @@ object BridgeNotificationManager {
         }.getOrDefault(false)
     }
 
-    fun handleRecalledMessage(context: Context, messageId: String) {
-        val affectedRooms = conversationBuffer.removeMessage(messageId)
-        if (affectedRooms.isEmpty()) return
+    fun handleRecalledMessage(
+        context: Context,
+        messageId: String,
+        accountId: String = LEGACY_ACCOUNT_ID,
+    ) {
+        val affectedKeys = conversationBuffer.removeMessageForKeys(messageId)
+        if (affectedKeys.isEmpty()) return
         val appCtx = context.applicationContext
-        for (roomId in affectedRooms) {
-            pendingImageJobs.remove("$roomId:$messageId")?.cancel()
-            val remaining = conversationBuffer.messagesFor(roomId)
+        for (key in affectedKeys) {
+            val roomId = key.roomId
+            val targetAccountId = key.accountId.ifBlank { accountId }
+            pendingImageJobs.remove("$targetAccountId:$roomId:$messageId")?.cancel()
+            val remaining = conversationBuffer.messagesFor(targetAccountId, roomId)
             if (remaining.isEmpty()) {
-                roomNotifyJobs.remove(roomId)?.cancel()
-                roomMetaById.remove(roomId)
+                roomNotifyJobs.remove(key)?.cancel()
+                roomMetaById.remove(key)
                 runCatching {
-                    NotificationManagerCompat.from(appCtx).cancel(notificationIdForRoom(roomId))
+                    NotificationManagerCompat.from(appCtx).cancel(notificationIdForRoom(roomId, targetAccountId))
                 }
             } else {
-                val meta = roomMetaById[roomId]
+                val meta = roomMetaById[key]
                 val title = meta?.title ?: if (roomId < 0L) "群聊 ${kotlin.math.abs(roomId)}" else "QQ $roomId"
                 val isGroup = meta?.isGroup ?: (roomId < 0L)
                 val channelId = meta?.channelId ?: CHANNEL_MESSAGES
                 postRoomConversationNotification(
                     context = appCtx,
+                    accountId = targetAccountId,
                     roomId = roomId,
                     roomTitle = title,
                     isGroup = isGroup,
@@ -623,21 +647,27 @@ object BridgeNotificationManager {
         updateSummaryNotification(appCtx)
     }
 
-    fun repostRoomNotificationSilently(context: Context, roomId: Long) {
+    fun repostRoomNotificationSilently(
+        context: Context,
+        roomId: Long,
+        accountId: String = LEGACY_ACCOUNT_ID,
+    ) {
         val appCtx = context.applicationContext
-        val remaining = conversationBuffer.messagesFor(roomId)
+        val key = AccountRoomKey(accountId, roomId)
+        val remaining = conversationBuffer.messagesFor(accountId, roomId)
         if (remaining.isEmpty()) {
             runCatching {
-                NotificationManagerCompat.from(appCtx).cancel(notificationIdForRoom(roomId))
+                NotificationManagerCompat.from(appCtx).cancel(notificationIdForRoom(roomId, accountId))
             }
             return
         }
-        val meta = roomMetaById[roomId]
+        val meta = roomMetaById[key]
         val title = meta?.title ?: if (roomId < 0L) "群聊 ${kotlin.math.abs(roomId)}" else "QQ $roomId"
         val isGroup = meta?.isGroup ?: (roomId < 0L)
         val channelId = meta?.channelId ?: CHANNEL_MESSAGES
         postRoomConversationNotification(
             context = appCtx,
+            accountId = accountId,
             roomId = roomId,
             roomTitle = title,
             isGroup = isGroup,
@@ -651,29 +681,70 @@ object BridgeNotificationManager {
         )
     }
 
-    fun handleNotificationDismissed(context: Context, roomId: Long) {
-        roomNotifyJobs.remove(roomId)?.cancel()
-        cancelPendingImageJobsForRoom(roomId)
-        conversationBuffer.clearRoom(roomId)
-        roomMetaById.remove(roomId)
+    fun handleNotificationDismissed(
+        context: Context,
+        roomId: Long,
+        accountId: String = LEGACY_ACCOUNT_ID,
+    ) {
+        val key = AccountRoomKey(accountId, roomId)
+        roomNotifyJobs.remove(key)?.cancel()
+        cancelPendingImageJobsForRoom(accountId, roomId)
+        conversationBuffer.clearRoom(accountId, roomId)
+        roomMetaById.remove(key)
         updateSummaryNotification(context.applicationContext)
     }
 
-    fun cancelRoomNotification(context: Context, roomId: Long) {
-        roomNotifyJobs.remove(roomId)?.cancel()
-        cancelPendingImageJobsForRoom(roomId)
-        conversationBuffer.clearRoom(roomId)
-        roomMetaById.remove(roomId)
+    fun cancelRoomNotification(
+        context: Context,
+        roomId: Long,
+        accountId: String = LEGACY_ACCOUNT_ID,
+    ) {
+        val key = AccountRoomKey(accountId, roomId)
+        roomNotifyJobs.remove(key)?.cancel()
+        cancelPendingImageJobsForRoom(accountId, roomId)
+        conversationBuffer.clearRoom(accountId, roomId)
+        roomMetaById.remove(key)
         runCatching {
             val nm = NotificationManagerCompat.from(context)
-            nm.cancel(notificationIdForRoom(roomId))
-            nm.cancel(replyFailedNotificationIdForRoom(roomId))
+            nm.cancel(notificationIdForRoom(roomId, accountId))
+            nm.cancel(replyFailedNotificationIdForRoom(roomId, accountId))
         }
         updateSummaryNotification(context)
     }
 
-    private fun cancelPendingImageJobsForRoom(roomId: Long) {
-        val prefix = "$roomId:"
+    fun cancelAllForAccount(context: Context, accountId: String) {
+        val jobsIter = roomNotifyJobs.entries.iterator()
+        while (jobsIter.hasNext()) {
+            val entry = jobsIter.next()
+            if (entry.key.accountId == accountId) {
+                entry.value.cancel()
+                jobsIter.remove()
+            }
+        }
+        val imgPrefix = "$accountId:"
+        val imgIter = pendingImageJobs.entries.iterator()
+        while (imgIter.hasNext()) {
+            val entry = imgIter.next()
+            if (entry.key.startsWith(imgPrefix)) {
+                entry.value.cancel()
+                imgIter.remove()
+            }
+        }
+        val metaRooms = roomMetaById.keys.filter { it.accountId == accountId }.map { it.roomId }
+        roomMetaById.keys.removeIf { it.accountId == accountId }
+        val clearedRooms = conversationBuffer.clearAccount(accountId) + metaRooms
+        runCatching {
+            val nm = NotificationManagerCompat.from(context)
+            clearedRooms.forEach { rid ->
+                nm.cancel(notificationIdForRoom(rid, accountId))
+                nm.cancel(replyFailedNotificationIdForRoom(rid, accountId))
+            }
+        }
+        updateSummaryNotification(context)
+    }
+
+    private fun cancelPendingImageJobsForRoom(accountId: String, roomId: Long) {
+        val prefix = "$accountId:$roomId:"
         val iter = pendingImageJobs.entries.iterator()
         while (iter.hasNext()) {
             val entry = iter.next()
@@ -686,6 +757,7 @@ object BridgeNotificationManager {
 
     private fun postRoomConversationNotification(
         context: Context,
+        accountId: String = LEGACY_ACCOUNT_ID,
         roomId: Long,
         roomTitle: String,
         isGroup: Boolean,
@@ -698,7 +770,7 @@ object BridgeNotificationManager {
         silent: Boolean = false,
     ): List<NotifiedMessageEntry> {
         if (!KeepAliveHelper.hasNotificationPermission(context)) return emptyList()
-        val entries = conversationBuffer.messagesFor(roomId)
+        val entries = conversationBuffer.messagesFor(accountId, roomId)
         if (entries.isEmpty()) return emptyList()
         ensureChannels(context)
 
@@ -767,10 +839,11 @@ object BridgeNotificationManager {
         val intent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            data = Uri.parse("hikaria://room/$roomId")
+            data = Uri.parse(buildRoomShortcutUri(roomId, accountId))
+            putExtra(EXTRA_ACCOUNT_ID, accountId)
             putExtra(EXTRA_ROOM_ID, roomId)
         }
-        val notifId = notificationIdForRoom(roomId)
+        val notifId = notificationIdForRoom(roomId, accountId)
         val roomOffset = notifId - ROOM_NOTIF_ID_BASE
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -781,7 +854,7 @@ object BridgeNotificationManager {
 
         val peerPerson = Person.Builder()
             .setName(safeTitle)
-            .setKey(roomId.toString())
+            .setKey("$accountId:$roomId")
             .apply {
                 if (roomAvatar != null) {
                     setIcon(IconCompat.createWithBitmap(roomAvatar))
@@ -790,6 +863,7 @@ object BridgeNotificationManager {
             .build()
         val shortcut = pushConversationShortcut(
             context = context,
+            accountId = accountId,
             roomId = roomId,
             title = safeTitle,
             isGroup = isGroup,
@@ -804,7 +878,8 @@ object BridgeNotificationManager {
             .build()
         val replyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_INLINE_REPLY
-            data = Uri.parse("hikaria://reply/$roomId")
+            data = Uri.parse("hikaria://reply/$accountId/$roomId")
+            putExtra(EXTRA_ACCOUNT_ID, accountId)
             putExtra(EXTRA_ROOM_ID, roomId)
         }
         val replyPendingIntent = PendingIntent.getBroadcast(
@@ -815,7 +890,8 @@ object BridgeNotificationManager {
         )
         val readIntent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_MARK_READ
-            data = Uri.parse("hikaria://read/$roomId")
+            data = Uri.parse("hikaria://read/$accountId/$roomId")
+            putExtra(EXTRA_ACCOUNT_ID, accountId)
             putExtra(EXTRA_ROOM_ID, roomId)
         }
         val readPendingIntent = PendingIntent.getBroadcast(
@@ -826,7 +902,8 @@ object BridgeNotificationManager {
         )
         val dismissIntent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_DISMISSED
-            data = Uri.parse("hikaria://dismiss/$roomId")
+            data = Uri.parse("hikaria://dismiss/$accountId/$roomId")
+            putExtra(EXTRA_ACCOUNT_ID, accountId)
             putExtra(EXTRA_ROOM_ID, roomId)
         }
         val dismissPendingIntent = PendingIntent.getBroadcast(
@@ -897,6 +974,7 @@ object BridgeNotificationManager {
 
     private fun pushConversationShortcut(
         context: Context,
+        accountId: String = LEGACY_ACCOUNT_ID,
         roomId: Long,
         title: String,
         isGroup: Boolean,
@@ -905,7 +983,7 @@ object BridgeNotificationManager {
         participants: List<Person>,
         intent: Intent,
     ): ShortcutInfoCompat? = runCatching {
-        val shortcutId = conversationShortcutId(roomId)
+        val shortcutId = conversationShortcutId(roomId, accountId)
         val shortcutIntent = Intent(intent).apply {
             if (action == null) action = Intent.ACTION_VIEW
         }
@@ -929,9 +1007,9 @@ object BridgeNotificationManager {
     }.getOrNull()
 
     private fun updateSummaryNotification(context: Context) {
-        val activeIds = conversationBuffer.activeRoomIds()
+        val activeKeys = conversationBuffer.activeKeys()
         val nm = NotificationManagerCompat.from(context)
-        if (activeIds.size < 2) {
+        if (activeKeys.size < 2) {
             runCatching { nm.cancel(SUMMARY_NOTIFICATION_ID) }
             return
         }
@@ -940,12 +1018,13 @@ object BridgeNotificationManager {
         val inbox = NotificationCompat.InboxStyle()
         var totalMessages = 0
         var activeRooms = 0
-        for (rid in activeIds) {
-            val msgs = conversationBuffer.messagesFor(rid)
+        for (key in activeKeys) {
+            val rid = key.roomId
+            val msgs = conversationBuffer.messagesFor(key.accountId, rid)
             if (msgs.isEmpty()) continue
             activeRooms++
             totalMessages += msgs.size
-            val meta = roomMetaById[rid]
+            val meta = roomMetaById[key]
             val title = meta?.title ?: if (rid < 0L) "群聊 ${kotlin.math.abs(rid)}" else "QQ $rid"
             val last = msgs.last()
             val snippet = if (rid < 0L && last.senderName.isNotBlank()) {
@@ -1211,20 +1290,40 @@ object BridgeNotificationManager {
         textOptions: im.yunluo7.hikaria.protocol.ChatTextDisplayOptions = im.yunluo7.hikaria.protocol.ChatTextDisplayOptions(),
     ): String = extractNotificationMessageContent(message, textOptions).summaryText
 
-    internal fun conversationShortcutId(roomId: Long): String =
-        if (roomId < 0L) "group_${-roomId}" else "private_$roomId"
+    internal fun conversationShortcutId(roomId: Long, accountId: String = LEGACY_ACCOUNT_ID): String {
+        val base = if (roomId < 0L) "group_${-roomId}" else "private_$roomId"
+        return if (accountId == LEGACY_ACCOUNT_ID) base else "${accountId}_$base"
+    }
 
-    internal fun parseRoomIdFromShortcutUri(uriString: String?): Long? {
+    internal fun buildRoomShortcutUri(roomId: Long, accountId: String = LEGACY_ACCOUNT_ID): String =
+        "hikaria://account/$accountId/room/$roomId"
+
+    internal fun parseShortcutUri(uriString: String?): Pair<String?, Long>? {
         val raw = uriString?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val prefix = "hikaria://room/"
-        if (!raw.startsWith(prefix)) return null
-        val idPart = raw.substring(prefix.length)
-            .substringBefore('?')
-            .substringBefore('#')
+        val clean = raw.substringBefore('?').substringBefore('#')
+        val accountPrefix = "hikaria://account/"
+        if (clean.startsWith(accountPrefix)) {
+            val rest = clean.substring(accountPrefix.length)
+            val segments = rest.split('/')
+            if (segments.size >= 3 && segments[1] == "room") {
+                val accountId = segments[0].trim()
+                val roomId = segments[2].trim().toLongOrNull()?.takeIf { it != 0L } ?: return null
+                if (!isValidAccountId(accountId)) return null
+                return accountId to roomId
+            }
+            return null
+        }
+        val legacyPrefix = "hikaria://room/"
+        if (!clean.startsWith(legacyPrefix)) return null
+        val idPart = clean.substring(legacyPrefix.length)
             .substringBefore('/')
             .trim()
-        return idPart.toLongOrNull()?.takeIf { it != 0L }
+        val roomId = idPart.toLongOrNull()?.takeIf { it != 0L } ?: return null
+        return null to roomId
     }
+
+    internal fun parseRoomIdFromShortcutUri(uriString: String?): Long? =
+        parseShortcutUri(uriString)?.second
 
     internal fun extractNotificationMessageContent(
         message: Message,
@@ -1372,8 +1471,13 @@ object BridgeNotificationManager {
     private fun buildNotificationBody(message: Message): String =
         extractNotificationMessageContent(message).summaryText
 
-    internal fun notificationIdForRoom(roomId: Long): Int {
-        val mixed = ((roomId * -0x61C8864680B583EBL) xor (roomId ushr 32)).toInt()
+    internal fun notificationIdForRoom(roomId: Long, accountId: String = LEGACY_ACCOUNT_ID): Int {
+        val baseMixed = ((roomId * -0x61C8864680B583EBL) xor (roomId ushr 32))
+        val mixed = if (accountId == LEGACY_ACCOUNT_ID) {
+            baseMixed.toInt()
+        } else {
+            (baseMixed xor (accountId.hashCode().toLong() * 0x517cc1b727220a95L)).toInt()
+        }
         return ROOM_NOTIF_ID_BASE + (mixed and 0xFFFF)
     }
 
@@ -1383,6 +1487,8 @@ object BridgeNotificationManager {
     internal fun serverAlertNotificationId(title: String, body: String): Int =
         SERVER_ALERT_ID_BASE + ((title + body).hashCode() and 0xFFFF)
 
-    internal fun replyFailedNotificationIdForRoom(roomId: Long): Int =
-        REPLY_FAILED_ID_BASE + (notificationIdForRoom(roomId) - ROOM_NOTIF_ID_BASE)
+    internal fun replyFailedNotificationIdForRoom(
+        roomId: Long,
+        accountId: String = LEGACY_ACCOUNT_ID,
+    ): Int = REPLY_FAILED_ID_BASE + (notificationIdForRoom(roomId, accountId) - ROOM_NOTIF_ID_BASE)
 }

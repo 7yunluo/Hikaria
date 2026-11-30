@@ -2256,9 +2256,7 @@ internal fun ReplyThumbnailBox(
 
             ReplyMediaKind.VIDEO -> {
                 val videoFile = displayInfo.thumbnailFile
-                val mediaCache = remember(context) {
-                    (context.applicationContext as? HikariaApplication)?.mediaCacheManager
-                }
+                val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
                 var posterFile by remember(roomId, replyMessageId, videoFile?.fid, videoFile?.url, cacheRevision) {
                     mutableStateOf(
                         if (videoFile != null) {
@@ -2624,9 +2622,7 @@ private fun ChatStickerItem(
         MessageVisualClassifier.computeStickerDisplaySize(ratio, maxDimDp = maxDimDp)
     }
     val context = LocalContext.current
-    val mediaCache = remember(context) {
-        (context.applicationContext as? HikariaApplication)?.mediaCacheManager
-    }
+    val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
     val useThumbnail = remember(file.url, file.type, file.name, file.isFace, loadOriginalByDefault) {
         QqImageUrlPolicy.shouldUseThumbnail(
@@ -2778,9 +2774,7 @@ private fun ChatPhotoItem(
     }
     val retryGen = maxOf(if (loadFailed) cacheRevision else 0, manualRetryNonce)
     val context = LocalContext.current
-    val mediaCache = remember(context) {
-        (context.applicationContext as? HikariaApplication)?.mediaCacheManager
-    }
+    val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
     val useThumbnail = remember(file.url, file.type, file.name, file.isFace, loadOriginalByDefault) {
         QqImageUrlPolicy.shouldUseThumbnail(
@@ -2935,9 +2929,7 @@ private fun ChatVideoItem(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val mediaCache = remember(context) {
-        (context.applicationContext as? HikariaApplication)?.mediaCacheManager
-    }
+    val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val cacheKey = remember(roomId, messageId, file.fid, file.order, file.url) {
         MediaCacheKey.forMessageFile(roomId, messageId, file)
     }

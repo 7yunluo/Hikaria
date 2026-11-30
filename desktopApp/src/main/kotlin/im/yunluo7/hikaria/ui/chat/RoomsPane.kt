@@ -61,6 +61,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowScope
+import im.yunluo7.hikaria.data.AccountProfile
+import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.RoomListEntry
 import im.yunluo7.hikaria.data.buildRoomListEntries
@@ -79,6 +81,7 @@ import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
+import im.yunluo7.hikaria.ui.dialogs.buildAccountContextMenuItems
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -112,12 +115,16 @@ private val PanelEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 @Composable
 fun WindowScope.RoomsPane(
     store: AppStore,
+    accountRegistry: AccountRegistryState = AccountRegistryState(),
     showGroupAssistant: Boolean,
     onOpenGroupAssistant: () -> Unit,
     onCloseGroupAssistant: () -> Unit,
     onOpenSelfProfile: () -> Unit,
     onOpenBridgeConfig: () -> Unit,
     onOpenGroupManager: () -> Unit,
+    onSwitchAccount: (String) -> Unit = {},
+    onOpenAddAccount: () -> Unit = {},
+    onOpenManageAccounts: () -> Unit = {},
     isUndecorated: Boolean = false,
     onToggleWindowMaximize: () -> Unit = {},
     onRestoreBeforeDrag: () -> Unit = {},
@@ -238,27 +245,39 @@ fun WindowScope.RoomsPane(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    ConnectionBadgeButton(
-                        session = store.sessionState,
-                        selfAccount = store.selfAccount,
-                        isUndecorated = isUndecorated,
-                        onRestoreBeforeDrag = onRestoreBeforeDrag,
-                        onClick = {
-                            when (store.sessionState) {
-                                is BridgeSessionState.NeedSetup -> store.openLoginDialog()
-                                is BridgeSessionState.Connected -> onOpenSelfProfile()
-                                is BridgeSessionState.Connecting,
-                                is BridgeSessionState.Authenticating -> {
-                                    if ((store.selfAccount?.uin ?: 0L) > 0L) {
-                                        onOpenSelfProfile()
-                                    } else {
-                                        onOpenBridgeConfig()
-                                    }
-                                }
-                                else -> onOpenBridgeConfig()
-                            }
+                    ContextMenuArea(
+                        items = {
+                            buildAccountContextMenuItems(
+                                registry = accountRegistry,
+                                onSwitchAccount = onSwitchAccount,
+                                onOpenAddAccount = onOpenAddAccount,
+                                onOpenManageAccounts = onOpenManageAccounts,
+                            )
                         },
-                    )
+                    ) {
+                        ConnectionBadgeButton(
+                            session = store.sessionState,
+                            selfAccount = store.selfAccount,
+                            activeProfile = accountRegistry.active,
+                            isUndecorated = isUndecorated,
+                            onRestoreBeforeDrag = onRestoreBeforeDrag,
+                            onClick = {
+                                when (store.sessionState) {
+                                    is BridgeSessionState.NeedSetup -> store.openLoginDialog()
+                                    is BridgeSessionState.Connected -> onOpenSelfProfile()
+                                    is BridgeSessionState.Connecting,
+                                    is BridgeSessionState.Authenticating -> {
+                                        if ((store.selfAccount?.uin ?: 0L) > 0L) {
+                                            onOpenSelfProfile()
+                                        } else {
+                                            onOpenBridgeConfig()
+                                        }
+                                    }
+                                    else -> onOpenBridgeConfig()
+                                }
+                            },
+                        )
+                    }
                 }
                 HeaderToolIcon(
                     icon = MiuixIcons.Refresh,
@@ -455,6 +474,7 @@ fun WindowScope.RoomsPane(
 private fun WindowScope.ConnectionBadgeButton(
     session: BridgeSessionState,
     selfAccount: OnlineAccountInfo?,
+    activeProfile: AccountProfile,
     isUndecorated: Boolean = false,
     onRestoreBeforeDrag: () -> Unit = {},
     onClick: () -> Unit,
@@ -472,12 +492,15 @@ private fun WindowScope.ConnectionBadgeButton(
         is BridgeSessionState.NeedSetup -> liuli.brand to "待登录 QQ"
         is BridgeSessionState.AuthFailed -> chatColors.mentionAccent to "鉴权失败"
         is BridgeSessionState.Error -> chatColors.mentionAccent to "连接错误"
-        BridgeSessionState.Disconnected -> chatColors.offlineGray to "未连接"
+        BridgeSessionState.Disconnected -> chatColors.offlineGray to (
+            if (activeProfile.label.isNotBlank() || activeProfile.uin > 0L) activeProfile.displayName else "未连接"
+        )
     }
     val avatarAccount = when (session) {
         is BridgeSessionState.Connected -> session.account.takeIf { it.uin > 0L }
         is BridgeSessionState.NeedSetup -> null
         else -> selfAccount?.takeIf { it.uin > 0L }
+            ?: activeProfile.takeIf { it.uin > 0L }?.let { OnlineAccountInfo(uin = it.uin, nick = it.displayName) }
     }
     val badgeShape = if (avatarAccount != null) CircleShape else RoundedCornerShape(10.dp)
     val badgeBg = if (hovered) liuli.brand.copy(alpha = 0.12f) else liuli.onGlass.copy(alpha = 0.06f)

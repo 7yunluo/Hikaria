@@ -14,10 +14,11 @@ import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import im.yunluo7.hikaria.data.AppPreferences
+import androidx.compose.runtime.key
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.PendingShareItem
 import im.yunluo7.hikaria.data.PendingSharePayload
+import im.yunluo7.hikaria.data.isValidAccountId
 import im.yunluo7.hikaria.service.BridgeNotificationManager
 import im.yunluo7.hikaria.ui.screens.MainScreen
 import im.yunluo7.hikaria.ui.theme.HikariaTheme
@@ -25,13 +26,17 @@ import im.yunluo7.hikaria.ui.theme.ThemeMode
 
 class MainActivity : ComponentActivity() {
 
-    private lateinit var store: AppStore
+    private val app: HikariaApplication
+        get() = application as HikariaApplication
+
+    private val currentStore: AppStore
+        get() = app.store
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val app = application as HikariaApplication
-        val initialPrefs = app.initialPrefsState
+        val initialCtx = app.ensureAccountContextInitialized()
+        val initialPrefs = initialCtx.store.prefsState
         val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val initialDark = when (initialPrefs.themeMode) {
@@ -41,10 +46,11 @@ class MainActivity : ComponentActivity() {
         }
         window.setBackgroundDrawable(ColorDrawable(if (initialDark) Color.BLACK else Color.WHITE))
 
-        store = app.store
         handleIncomingIntent(intent)
 
         setContent {
+            val activeCtx = app.activeAccountContext ?: app.ensureAccountContextInitialized()
+            val store = activeCtx.store
             val prefs = store.prefsState
             HikariaTheme(
                 themeMode = prefs.themeMode,
@@ -58,18 +64,27 @@ class MainActivity : ComponentActivity() {
                 loadOriginalImagesByDefault = prefs.loadOriginalImagesByDefault,
                 animatedEmojiEnabled = prefs.animatedEmojiEnabled,
             ) {
-                MainScreen(store = store)
+                key(activeCtx.accountId) {
+                    MainScreen(store = store)
+                }
             }
         }
     }
 
     override fun onStart() {
         super.onStart()
+        val registryActiveId = app.registryStore.load().activeId
+        val activeCtx = app.activeAccountContext ?: app.ensureAccountContextInitialized()
+        val store = if (activeCtx.accountId != registryActiveId && app.accountRegistry.find(registryActiveId) != null) {
+            app.switchAccount(registryActiveId, connectImmediately = true)
+        } else {
+            activeCtx.store
+        }
         store.setAppInForeground(true)
     }
 
     override fun onStop() {
-        store.setAppInForeground(false)
+        currentStore.setAppInForeground(false)
         super.onStop()
     }
 
@@ -86,6 +101,18 @@ class MainActivity : ComponentActivity() {
 
     private fun handleNotificationIntent(intent: Intent?) {
         if (intent == null) return
+        val parsedUri = BridgeNotificationManager.parseShortcutUri(intent.dataString)
+        val extraAccountId = intent.getStringExtra(BridgeNotificationManager.EXTRA_ACCOUNT_ID)
+            ?.takeIf(::isValidAccountId)
+        val targetAccountId = extraAccountId ?: parsedUri?.first
+        if (targetAccountId != null &&
+            targetAccountId != app.accountRegistry.activeId &&
+            app.accountRegistry.find(targetAccountId) != null
+        ) {
+            app.switchAccount(targetAccountId, connectImmediately = true)
+        }
+
+        val store = currentStore
         if (intent.getBooleanExtra(BridgeNotificationManager.EXTRA_OPEN_SYSTEM_REQUESTS, false)) {
             store.openSystemRequestsFromNotification()
             intent.removeExtra(BridgeNotificationManager.EXTRA_OPEN_SYSTEM_REQUESTS)
@@ -98,12 +125,13 @@ class MainActivity : ComponentActivity() {
         val roomId = if (extraRoomId != 0L) {
             extraRoomId
         } else {
-            BridgeNotificationManager.parseRoomIdFromShortcutUri(intent.dataString) ?: 0L
+            parsedUri?.second ?: 0L
         }
         if (roomId != 0L) {
             store.openRoomFromNotification(roomId)
             intent.removeExtra(BridgeNotificationManager.EXTRA_ROOM_ID)
-            if (BridgeNotificationManager.parseRoomIdFromShortcutUri(intent.dataString) != null) {
+            intent.removeExtra(BridgeNotificationManager.EXTRA_ACCOUNT_ID)
+            if (parsedUri != null) {
                 intent.data = null
             }
         }
@@ -117,7 +145,7 @@ class MainActivity : ComponentActivity() {
                 val streamUri = readStreamUri(intent)
                 val items = streamUri?.let { listOf(buildShareItem(it, intent.type)) }.orEmpty()
                 if (text != null || items.isNotEmpty()) {
-                    store.updatePendingShare(PendingSharePayload(text = text, items = items))
+                    currentStore.updatePendingShare(PendingSharePayload(text = text, items = items))
                 }
                 intent.action = Intent.ACTION_MAIN
             }
@@ -126,7 +154,7 @@ class MainActivity : ComponentActivity() {
                 val uris = readStreamUris(intent)
                 val items = uris.map { buildShareItem(it, intent.type) }
                 if (text != null || items.isNotEmpty()) {
-                    store.updatePendingShare(PendingSharePayload(text = text, items = items))
+                    currentStore.updatePendingShare(PendingSharePayload(text = text, items = items))
                 }
                 intent.action = Intent.ACTION_MAIN
             }

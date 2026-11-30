@@ -393,9 +393,7 @@ private fun BaseMediaViewer(
     val pagerState = rememberPagerState(initialPage = safeInitial) { items.size }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
-    val mediaCache = remember(context) {
-        (context.applicationContext as? HikariaApplication)?.mediaCacheManager
-    }
+    val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
     val density = LocalDensity.current
     val minFlingDistancePx = with(density) { 24.dp.toPx() }
@@ -836,9 +834,7 @@ private fun ZoomableGalleryImage(
     var manualRetryNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
     var activeGestureJob by remember { mutableStateOf<Job?>(null) }
     val context = LocalContext.current
-    val mediaCache = remember(context) {
-        (context.applicationContext as? HikariaApplication)?.mediaCacheManager
-    }
+    val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val downloadProgress by if (isLoading && !loadFailed && mediaCache != null) {
         remember(mediaCache, cacheKey, isOriginalReady, manualRetryNonce) {
             val progressKey = if (!isOriginalReady) {
