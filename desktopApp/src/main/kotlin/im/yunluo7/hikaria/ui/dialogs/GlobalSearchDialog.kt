@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -46,7 +47,9 @@ import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
+import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -139,45 +142,50 @@ fun GlobalSearchDialog(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SearchTimeRange.entries.forEach { range ->
-                val selected = range == selectedRange
+        val filterScrollState = rememberScrollState()
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(filterScrollState)
+                    .padding(bottom = if (filterScrollState.maxValue > 0) 6.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SearchTimeRange.entries.forEach { range ->
+                    val selected = range == selectedRange
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) liuli.brand else liuli.hoverOverlay)
+                            .clickable {
+                                selectedRange = range
+                                triggerSearch(loadMore = false)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = range.label,
+                            fontSize = 11.sp,
+                            color = if (selected) liuli.onBrand else liuli.onGlass,
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) liuli.brand else liuli.hoverOverlay)
-                        .clickable {
-                            selectedRange = range
-                            triggerSearch(loadMore = false)
-                        }
+                        .background(if (showSenderFilter) liuli.brand.copy(alpha = 0.22f) else liuli.hoverOverlay)
+                        .clickable { showSenderFilter = !showSenderFilter }
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        text = range.label,
+                        text = "按发送者 QQ",
                         fontSize = 11.sp,
-                        color = if (selected) liuli.onBrand else liuli.onGlass,
+                        color = if (showSenderFilter) liuli.brand else liuli.onGlass,
                     )
                 }
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (showSenderFilter) liuli.brand.copy(alpha = 0.22f) else liuli.hoverOverlay)
-                    .clickable { showSenderFilter = !showSenderFilter }
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = "按发送者 QQ",
-                    fontSize = 11.sp,
-                    color = if (showSenderFilter) liuli.brand else liuli.onGlass,
-                )
-            }
+            DesktopHorizontalScrollbarOverlay(scrollState = filterScrollState, compact = true)
         }
 
         if (showSenderFilter) {
@@ -209,10 +217,13 @@ fun GlobalSearchDialog(
                 )
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            val resultsListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
+                LazyColumn(
+                    state = resultsListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                 items(results, key = { "${it.roomId}_${it.id}" }) { msg ->
                     val resolvedRoomName = msg.roomName?.takeIf { it.isNotBlank() }
                         ?: store.rooms.firstOrNull { it.roomId == msg.roomId }?.roomName
@@ -320,6 +331,8 @@ fun GlobalSearchDialog(
                         }
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(listState = resultsListState)
             }
         }
     }

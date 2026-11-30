@@ -89,6 +89,7 @@ import im.yunluo7.hikaria.ui.components.DESKTOP_CONTEXT_MENU_SHAPE
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuCustomRow
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuDivider
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuRow
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -746,49 +747,56 @@ internal fun DesktopMessageContextMenu(
                                     )
                                 }
                             }
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(8),
+                            val reactionGridState = rememberLazyGridState()
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f),
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                items(expandedChoices, key = { it.key }) { choice ->
-                                    val isActive = msg.reactions.any {
-                                        it.id == choice.id && it.type == choice.type && it.isClicked
-                                    }
-                                    var hovered by remember(choice.key) { mutableStateOf(false) }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .graphicsLayer {
-                                                val s = if (hovered) 1.14f else 1f
-                                                scaleX = s
-                                                scaleY = s
-                                            }
-                                            .clip(CircleShape)
-                                            .background(
-                                                when {
-                                                    isActive -> liuli.brand.copy(alpha = 0.22f)
-                                                    hovered -> liuli.hoverOverlay
-                                                    else -> Color.Transparent
-                                                },
+                                LazyVerticalGrid(
+                                    state = reactionGridState,
+                                    columns = GridCells.Fixed(8),
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    items(expandedChoices, key = { it.key }) { choice ->
+                                        val isActive = msg.reactions.any {
+                                            it.id == choice.id && it.type == choice.type && it.isClicked
+                                        }
+                                        var hovered by remember(choice.key) { mutableStateOf(false) }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .graphicsLayer {
+                                                    val s = if (hovered) 1.14f else 1f
+                                                    scaleX = s
+                                                    scaleY = s
+                                                }
+                                                .clip(CircleShape)
+                                                .background(
+                                                    when {
+                                                        isActive -> liuli.brand.copy(alpha = 0.22f)
+                                                        hovered -> liuli.hoverOverlay
+                                                        else -> Color.Transparent
+                                                    },
+                                                )
+                                                .onPointerEvent(PointerEventType.Enter) { hovered = true }
+                                                .onPointerEvent(PointerEventType.Exit) { hovered = false }
+                                                .clickable { if (anchor != null) onReact(msg, choice) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            DesktopReactionChoiceContent(
+                                                choice = choice,
+                                                faceSizeDp = 24,
+                                                emojiSizeSp = 19,
+                                                animated = false,
                                             )
-                                            .onPointerEvent(PointerEventType.Enter) { hovered = true }
-                                            .onPointerEvent(PointerEventType.Exit) { hovered = false }
-                                            .clickable { if (anchor != null) onReact(msg, choice) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        DesktopReactionChoiceContent(
-                                            choice = choice,
-                                            faceSizeDp = 24,
-                                            emojiSizeSp = 19,
-                                            animated = false,
-                                        )
+                                        }
                                     }
                                 }
+                                DesktopVerticalScrollbarOverlay(gridState = reactionGridState, compact = true)
                             }
                         }
                     } else {

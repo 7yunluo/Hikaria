@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
@@ -51,6 +52,7 @@ import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
@@ -208,12 +210,17 @@ fun GroupEssenceDialog(
                 }
             }
             else -> {
-                LazyColumn(
+                val essenceListState = rememberLazyListState()
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 520.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    LazyColumn(
+                        state = essenceListState,
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                     items(filteredItems, key = { it.id }) { item ->
                         val plainText = remember(item) { buildEssencePlainText(item) }
                         val imageUrls = remember(item) {
@@ -507,6 +514,8 @@ fun GroupEssenceDialog(
                             }
                         }
                     }
+                    }
+                    DesktopVerticalScrollbarOverlay(listState = essenceListState)
                 }
             }
         }

@@ -42,6 +42,7 @@ import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -128,12 +129,14 @@ fun GroupProfileDialog(
         width = 480.dp,
         maxHeight = 620.dp,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        val profileScrollState = rememberScrollState()
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(profileScrollState),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             // 群头像与主要信息
             Row(
                 modifier = Modifier
@@ -415,6 +418,8 @@ fun GroupProfileDialog(
                     },
                 )
             }
+            }
+            DesktopVerticalScrollbarOverlay(scrollState = profileScrollState)
         }
     }
 

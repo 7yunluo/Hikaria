@@ -25,7 +25,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -56,6 +58,8 @@ import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
+import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -223,14 +227,19 @@ fun DesktopRoomMediaGalleryDialog(
                 )
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
+            val mediaGridState = rememberLazyGridState()
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 420.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                LazyVerticalGrid(
+                    state = mediaGridState,
+                    columns = GridCells.Fixed(columns),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                 items(
                     items = mediaItems,
                     key = { item -> "${item.message.id}-${item.file.fid ?: item.file.url}-${item.file.order ?: 0}" },
@@ -300,6 +309,8 @@ fun DesktopRoomMediaGalleryDialog(
                         }
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(gridState = mediaGridState)
             }
         }
     }
@@ -377,12 +388,17 @@ fun DesktopSenderMessagesDialog(
                 )
             }
         } else {
-            LazyColumn(
+            val senderListState = rememberLazyListState()
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 400.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                LazyColumn(
+                    state = senderListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                 items(messages, key = { it.id }) { msg ->
                     val textOptions = LocalChatTextDisplayOptions.current
                     val preview = MessageTextPostProcessor.processPlainPreviewText(
@@ -455,6 +471,8 @@ fun DesktopSenderMessagesDialog(
                         }
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(listState = senderListState)
             }
         }
     }
@@ -487,23 +505,32 @@ fun DesktopCardSourceDialog(
             )
         },
     ) {
+        val vScrollState = rememberScrollState()
+        val hScrollState = rememberScrollState()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 160.dp, max = 440.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(liuli.surfaceCardSubtle)
-                .border(0.5.dp, liuli.hairline, RoundedCornerShape(10.dp))
-                .verticalScroll(rememberScrollState())
-                .horizontalScroll(rememberScrollState())
-                .padding(12.dp),
+                .border(0.5.dp, liuli.hairline, RoundedCornerShape(10.dp)),
         ) {
-            Text(
-                text = pretty,
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-                color = liuli.onGlass,
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(vScrollState)
+                    .horizontalScroll(hScrollState)
+                    .padding(12.dp),
+            ) {
+                Text(
+                    text = pretty,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = liuli.onGlass,
+                )
+            }
+            DesktopVerticalScrollbarOverlay(scrollState = vScrollState, compact = true)
+            DesktopHorizontalScrollbarOverlay(scrollState = hScrollState, compact = true)
         }
     }
 }
@@ -594,12 +621,17 @@ fun DesktopSaveToStickerPackDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
         } else {
-            LazyColumn(
+            val packListState = rememberLazyListState()
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 280.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                LazyColumn(
+                    state = packListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                 items(packs, key = { it.id }) { pack ->
                     val coverFile = pack.stickers.firstOrNull()?.let { first ->
                         resolveStickerFile(pack.id, first.fileName)
@@ -661,6 +693,8 @@ fun DesktopSaveToStickerPackDialog(
                         }
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(listState = packListState)
             }
         }
     }

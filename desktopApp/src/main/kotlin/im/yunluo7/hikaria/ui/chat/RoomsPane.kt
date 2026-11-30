@@ -76,6 +76,7 @@ import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
@@ -368,35 +369,38 @@ fun WindowScope.RoomsPane(
                     }
                 }
             } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    items(entries, key = { it.key }) { entry ->
-                        when (entry) {
-                            is RoomListEntry.Conversation -> {
-                                val room = entry.room
-                                RoomContextMenuRow(
-                                    room = room,
-                                    store = store,
-                                    selected = store.selectedRoomId == room.roomId,
-                                    highlighted = highlightedEntryKey == entry.key,
-                                    onSelect = { store.openRoom(room.roomId) },
-                                    onEditRemark = { remarkTargetRoom = room },
-                                    onOpenGroupManager = onOpenGroupManager,
-                                )
-                            }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(entries, key = { it.key }) { entry ->
+                            when (entry) {
+                                is RoomListEntry.Conversation -> {
+                                    val room = entry.room
+                                    RoomContextMenuRow(
+                                        room = room,
+                                        store = store,
+                                        selected = store.selectedRoomId == room.roomId,
+                                        highlighted = highlightedEntryKey == entry.key,
+                                        onSelect = { store.openRoom(room.roomId) },
+                                        onEditRemark = { remarkTargetRoom = room },
+                                        onOpenGroupManager = onOpenGroupManager,
+                                    )
+                                }
 
-                            is RoomListEntry.GroupAssistant -> {
-                                GroupAssistantEntryRow(
-                                    entry = entry,
-                                    highlighted = highlightedEntryKey == entry.key,
-                                    onClick = onOpenGroupAssistant,
-                                )
+                                is RoomListEntry.GroupAssistant -> {
+                                    GroupAssistantEntryRow(
+                                        entry = entry,
+                                        highlighted = highlightedEntryKey == entry.key,
+                                        onClick = onOpenGroupAssistant,
+                                    )
+                                }
                             }
                         }
                     }
+                    DesktopVerticalScrollbarOverlay(listState = listState)
                 }
             }
         }
@@ -923,20 +927,25 @@ private fun GroupAssistantPaneContent(
                 color = liuli.onGlassSecondary,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                items(assistantRooms, key = { "assistant_page_${it.roomId}" }) { room ->
-                    RoomContextMenuRow(
-                        room = room,
-                        store = store,
-                        selected = store.selectedRoomId == room.roomId,
-                        onSelect = { store.openRoom(room.roomId) },
-                        onEditRemark = { onEditRemark(room) },
-                        onOpenGroupManager = onOpenGroupManager,
-                    )
+            val assistantListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = assistantListState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(assistantRooms, key = { "assistant_page_${it.roomId}" }) { room ->
+                        RoomContextMenuRow(
+                            room = room,
+                            store = store,
+                            selected = store.selectedRoomId == room.roomId,
+                            onSelect = { store.openRoom(room.roomId) },
+                            onEditRemark = { onEditRemark(room) },
+                            onOpenGroupManager = onOpenGroupManager,
+                        )
+                    }
                 }
+                DesktopVerticalScrollbarOverlay(listState = assistantListState)
             }
         }
     }

@@ -6,9 +6,7 @@ package im.yunluo7.hikaria.ui.chat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.HorizontalScrollbar
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.TooltipPlacement
 import androidx.compose.foundation.background
@@ -39,11 +37,11 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -97,7 +95,9 @@ import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
+import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSaveToStickerPackDialog
@@ -922,23 +922,12 @@ fun StickerPanel(
                         }
                     }
                     }
-                    if (tabRowState.canScrollBackward || tabRowState.canScrollForward) {
-                        HorizontalScrollbar(
-                            adapter = rememberScrollbarAdapter(tabRowState),
-                            style = ScrollbarStyle(
-                                minimalHeight = 16.dp,
-                                thickness = 3.dp,
-                                shape = CircleShape,
-                                hoverDurationMillis = 300,
-                                unhoverColor = liuli.onGlassSecondary.copy(alpha = 0.28f),
-                                hoverColor = liuli.onGlassSecondary.copy(alpha = 0.62f),
-                            ),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(horizontal = 2.dp),
-                        )
-                    }
+                    DesktopHorizontalScrollbarOverlay(
+                        listState = tabRowState,
+                        compact = true,
+                        bottomPadding = 0.dp,
+                        horizontalPadding = 2.dp,
+                    )
                 }
 
                 if (tabRowState.canScrollForward) {
@@ -1382,13 +1371,16 @@ private fun RecentStickersPage(
             )
         }
     } else {
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 68.dp),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        val recentGridState = rememberLazyGridState()
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyVerticalGrid(
+                state = recentGridState,
+                columns = GridCells.Adaptive(minSize = 68.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
             items(items, key = { it.key }) { entry ->
                 when (entry) {
                     is RecentStickerEntry.Remote -> {
@@ -1510,6 +1502,8 @@ private fun RecentStickersPage(
                 }
             }
         }
+            DesktopVerticalScrollbarOverlay(gridState = recentGridState, compact = true)
+        }
     }
 }
 
@@ -1549,15 +1543,20 @@ private fun QqFacePage(
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         )
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 40.dp),
+        val faceGridState = rememberLazyGridState()
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            LazyVerticalGrid(
+                state = faceGridState,
+                columns = GridCells.Adaptive(minSize = 40.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
             if (query.isNotBlank()) {
                 if (filteredIds.isEmpty()) {
                     item(key = "face_search_empty", span = { GridItemSpan(maxLineSpan) }) {
@@ -1663,6 +1662,8 @@ private fun QqFacePage(
                     }
                 }
             }
+            }
+            DesktopVerticalScrollbarOverlay(gridState = faceGridState, compact = true)
         }
     }
 }
@@ -1829,13 +1830,16 @@ private fun RemoteStickerGridPage(
             )
         }
     } else {
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = minCellSize),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        val remoteGridState = rememberLazyGridState()
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyVerticalGrid(
+                state = remoteGridState,
+                columns = GridCells.Adaptive(minSize = minCellSize),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
             itemsIndexed(items, key = { idx, it -> "${idx}_${it.url.ifBlank { it.thumbnailUrl }}" }) { _, sticker ->
                 val displayUrl = sticker.thumbnailUrl.ifBlank { sticker.url }
                 ContextMenuArea(
@@ -1881,6 +1885,8 @@ private fun RemoteStickerGridPage(
                     }
                 }
             }
+        }
+            DesktopVerticalScrollbarOverlay(gridState = remoteGridState, compact = true)
         }
     }
 }
@@ -2050,15 +2056,20 @@ private fun LocalStickerPackPage(
                 }
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 68.dp),
+            val localPackGridState = rememberLazyGridState()
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                LazyVerticalGrid(
+                    state = localPackGridState,
+                    columns = GridCells.Adaptive(minSize = 68.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 items(pack.stickers, key = { "${pack.id}_${it.id}" }) { entry ->
                     val file = resolveLocalStickerFile(pack.id, entry.fileName)
                     ContextMenuArea(
@@ -2121,6 +2132,8 @@ private fun LocalStickerPackPage(
                         }
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(gridState = localPackGridState, compact = true)
             }
         }
     }

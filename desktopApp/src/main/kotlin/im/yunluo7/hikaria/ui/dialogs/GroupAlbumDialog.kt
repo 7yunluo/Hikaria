@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +55,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -319,15 +321,20 @@ fun GroupAlbumDialog(
                     }
                 }
                 else -> {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
+                    val albumGridState = rememberLazyGridState()
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 560.dp),
-                        contentPadding = PaddingValues(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        LazyVerticalGrid(
+                            state = albumGridState,
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                         items(albums, key = { it.id }) { album ->
                             Column(
                                 modifier = Modifier
@@ -422,6 +429,8 @@ fun GroupAlbumDialog(
                                 }
                             }
                         }
+                        }
+                        DesktopVerticalScrollbarOverlay(gridState = albumGridState)
                     }
                 }
             }
@@ -456,15 +465,20 @@ fun GroupAlbumDialog(
                     val viewerUrls = remember(photos) {
                         photos.map { it.originalUrl.ifBlank { it.previewUrl } }
                     }
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
+                    val photoGridState = rememberLazyGridState()
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 560.dp),
-                        contentPadding = PaddingValues(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        LazyVerticalGrid(
+                            state = photoGridState,
+                            columns = GridCells.Fixed(4),
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                         itemsIndexed(photos, key = { _, p -> p.id }) { idx, photo ->
                             val canDelete = isAdmin || (selfUin > 0L && photo.uploaderUin == selfUin)
                             val menuItems = buildList {
@@ -586,6 +600,8 @@ fun GroupAlbumDialog(
                                 }
                             }
                         }
+                        }
+                        DesktopVerticalScrollbarOverlay(gridState = photoGridState)
                     }
                 }
             }

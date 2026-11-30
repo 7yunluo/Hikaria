@@ -47,6 +47,7 @@ import im.yunluo7.hikaria.ui.chat.DesktopMessageContextMenu
 import im.yunluo7.hikaria.ui.chat.DesktopVideoViewerTarget
 import im.yunluo7.hikaria.ui.chat.MessageDayLabelFormatter
 import im.yunluo7.hikaria.ui.chat.resolveCachedMessageFile
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.detectImageExtension
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBytes
@@ -601,6 +602,7 @@ fun ForwardMessagesDialog(
                             }
                         }
                     }
+                    DesktopVerticalScrollbarOverlay(listState = listState)
                 }
             }
         }

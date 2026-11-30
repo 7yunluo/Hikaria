@@ -297,10 +297,9 @@ object LiuliContextMenuRepresentation : ContextMenuRepresentation {
                 }
             }
 
-            Column(
+            val menuScrollState = rememberScrollState()
+            Box(
                 modifier = Modifier
-                    .width(IntrinsicSize.Max)
-                    .widthIn(min = 188.dp, max = 264.dp)
                     .graphicsLayer {
                         val p = openProgress.value.coerceAtLeast(0f)
                         scaleX = 0.88f + 0.12f * p
@@ -311,53 +310,60 @@ object LiuliContextMenuRepresentation : ContextMenuRepresentation {
                     .shadow(16.dp, DESKTOP_CONTEXT_MENU_SHAPE, clip = false)
                     .clip(DESKTOP_CONTEXT_MENU_SHAPE)
                     .background(liuli.dialogSurface)
-                    .border(0.6.dp, liuli.hairline, DESKTOP_CONTEXT_MENU_SHAPE)
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 4.dp),
+                    .border(0.6.dp, liuli.hairline, DESKTOP_CONTEXT_MENU_SHAPE),
             ) {
-                if (activeTitle != null) {
-                    DesktopContextMenuRow(
-                        icon = MiuixIcons.ChevronBackward,
-                        label = activeTitle.trimEnd('…', '.').ifBlank { "返回" },
-                        textColor = liuli.onGlassSecondary,
-                        hoverBg = liuli.hoverOverlay,
-                        reserveIconSlot = true,
-                        onClick = { submenuStack = submenuStack.dropLast(1) },
-                    )
-                    DesktopContextMenuDivider(liuli.hairline)
-                }
-                activeItems.forEachIndexed { index, item ->
-                    val styled = item as? LiuliContextMenuItem
-                    if (index > 0 && styled?.dividerBefore == true) {
+                Column(
+                    modifier = Modifier
+                        .width(IntrinsicSize.Max)
+                        .widthIn(min = 188.dp, max = 264.dp)
+                        .verticalScroll(menuScrollState)
+                        .padding(vertical = 4.dp),
+                ) {
+                    if (activeTitle != null) {
+                        DesktopContextMenuRow(
+                            icon = MiuixIcons.ChevronBackward,
+                            label = activeTitle.trimEnd('…', '.').ifBlank { "返回" },
+                            textColor = liuli.onGlassSecondary,
+                            hoverBg = liuli.hoverOverlay,
+                            reserveIconSlot = true,
+                            onClick = { submenuStack = submenuStack.dropLast(1) },
+                        )
                         DesktopContextMenuDivider(liuli.hairline)
                     }
-                    val icon = styled?.icon ?: resolveDefaultContextMenuIcon(item.label)
-                    val textColor = if (styled?.isDanger == true) dangerColor else liuli.onGlass
-                    val children = styled?.children.orEmpty()
-                    val hasChildren = children.isNotEmpty()
-                    val trailingIcon = when {
-                        hasChildren -> MiuixIcons.ChevronForward
-                        styled?.isSelected == true -> MiuixIcons.Ok
-                        else -> null
+                    activeItems.forEachIndexed { index, item ->
+                        val styled = item as? LiuliContextMenuItem
+                        if (index > 0 && styled?.dividerBefore == true) {
+                            DesktopContextMenuDivider(liuli.hairline)
+                        }
+                        val icon = styled?.icon ?: resolveDefaultContextMenuIcon(item.label)
+                        val textColor = if (styled?.isDanger == true) dangerColor else liuli.onGlass
+                        val children = styled?.children.orEmpty()
+                        val hasChildren = children.isNotEmpty()
+                        val trailingIcon = when {
+                            hasChildren -> MiuixIcons.ChevronForward
+                            styled?.isSelected == true -> MiuixIcons.Ok
+                            else -> null
+                        }
+                        DesktopContextMenuRow(
+                            icon = icon,
+                            label = item.label,
+                            textColor = textColor,
+                            hoverBg = liuli.hoverOverlay,
+                            reserveIconSlot = hasAnyIcon,
+                            trailingIcon = trailingIcon,
+                            trailingIconTint = if (hasChildren) liuli.onGlassSecondary else liuli.brand,
+                            onClick = {
+                                if (hasChildren) {
+                                    submenuStack = submenuStack + (item.label to children)
+                                } else {
+                                    state.status = ContextMenuState.Status.Closed
+                                    item.onClick()
+                                }
+                            },
+                        )
                     }
-                    DesktopContextMenuRow(
-                        icon = icon,
-                        label = item.label,
-                        textColor = textColor,
-                        hoverBg = liuli.hoverOverlay,
-                        reserveIconSlot = hasAnyIcon,
-                        trailingIcon = trailingIcon,
-                        trailingIconTint = if (hasChildren) liuli.onGlassSecondary else liuli.brand,
-                        onClick = {
-                            if (hasChildren) {
-                                submenuStack = submenuStack + (item.label to children)
-                            } else {
-                                state.status = ContextMenuState.Status.Closed
-                                item.onClick()
-                            }
-                        },
-                    )
                 }
+                DesktopVerticalScrollbarOverlay(scrollState = menuScrollState, compact = true)
             }
         }
     }

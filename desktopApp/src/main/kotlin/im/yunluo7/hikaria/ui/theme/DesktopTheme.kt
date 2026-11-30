@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.ui.theme
 
 import androidx.compose.foundation.LocalContextMenuRepresentation
+import androidx.compose.foundation.LocalScrollbarStyle
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -31,6 +32,7 @@ import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.macos.MacOsThemeObserver
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuRepresentation
+import im.yunluo7.hikaria.ui.components.resolveLiuliScrollbarStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.SliderColors
@@ -336,6 +338,7 @@ fun HikariaDesktopTheme(
                 LocalEffectiveSeedArgb provides effectiveSeed,
                 LocalLiuliFontFamily provides customFontFamily,
                 LocalContextMenuRepresentation provides LiuliContextMenuRepresentation,
+                LocalScrollbarStyle provides resolveLiuliScrollbarStyle(liuliPalette),
             ) {
                 content()
             }

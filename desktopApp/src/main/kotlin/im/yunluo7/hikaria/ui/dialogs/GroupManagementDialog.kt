@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +52,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.components.buildGroupMuteMenuItems
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -297,12 +299,17 @@ fun GroupManagementDialog(
                 Text("暂无符合条件的群成员", fontSize = 13.sp, color = liuli.onGlassSecondary)
             }
         } else {
-            LazyColumn(
+            val membersListState = rememberLazyListState()
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 380.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                LazyColumn(
+                    state = membersListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                 items(filteredMembers, key = { it.userId }) { member ->
                     val targetRole = GroupRoleRank.from(member.role)
                     val canManageMember = GroupManagementPolicy.canManageAnyMemberAction(
@@ -463,6 +470,8 @@ fun GroupManagementDialog(
                         }
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(listState = membersListState)
             }
         }
     }
@@ -674,13 +683,18 @@ fun GroupMemberManageDialog(
             TextButton(text = "关闭", enabled = !isBusy, onClick = onDismiss)
         },
     ) {
-        Column(
+        val manageDetailScrollState = rememberScrollState()
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 500.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .heightIn(max = 500.dp),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(manageDetailScrollState),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -949,6 +963,8 @@ fun GroupMemberManageDialog(
                     }
                 }
             }
+            }
+            DesktopVerticalScrollbarOverlay(scrollState = manageDetailScrollState)
         }
     }
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,6 +36,7 @@ import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.basic.Switch
@@ -174,10 +176,13 @@ fun ForwardTargetDialog(
                 Text("没有匹配的会话或联系人", fontSize = 13.sp, color = liuli.onGlassSecondary)
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 390.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+            val targetListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
+                LazyColumn(
+                    state = targetListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                 items(filtered, key = { it.roomId }) { target ->
                     Row(
                         modifier = Modifier
@@ -217,6 +222,8 @@ fun ForwardTargetDialog(
                         Text(text = "发送", fontSize = 12.sp, color = liuli.brand)
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(listState = targetListState)
             }
         }
     }

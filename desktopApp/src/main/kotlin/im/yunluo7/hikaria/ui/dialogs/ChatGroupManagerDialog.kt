@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +40,7 @@ import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
@@ -145,10 +147,13 @@ fun ChatGroupManagerDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(modifier = Modifier.height(8.dp))
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 310.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+            val roomsListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 310.dp)) {
+                LazyColumn(
+                    state = roomsListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                 items(filteredRooms, key = { it.roomId }) { room ->
                     val checked = room.roomId in selectedRoomIds
                     Row(
@@ -187,6 +192,8 @@ fun ChatGroupManagerDialog(
                         )
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(listState = roomsListState)
             }
         }
         return
@@ -213,10 +220,13 @@ fun ChatGroupManagerDialog(
                 Text("暂无自定义分组，点击「新建分组」创建", fontSize = 13.sp, color = liuli.onGlassSecondary)
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            val groupsListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
+                LazyColumn(
+                    state = groupsListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 items(store.chatGroups, key = { it.name }) { group ->
                     Row(
                         modifier = Modifier
@@ -248,6 +258,8 @@ fun ChatGroupManagerDialog(
                         )
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(listState = groupsListState)
             }
         }
     }

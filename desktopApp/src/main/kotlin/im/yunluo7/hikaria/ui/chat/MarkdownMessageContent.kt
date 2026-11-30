@@ -58,6 +58,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.platform.DesktopPlatform
@@ -586,20 +587,25 @@ private fun MarkdownCodeBlock(
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-        ) {
-            BasicText(
-                text = block.code,
-                style = TextStyle(
-                    color = textColor,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = (baseFontSizeSp * 0.86f).sp,
-                    lineHeight = (baseFontSizeSp * 1.24f).sp,
-                ),
-            )
+        val codeScrollState = rememberScrollState()
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(codeScrollState)
+                    .padding(bottom = if (codeScrollState.maxValue > 0) 6.dp else 0.dp),
+            ) {
+                BasicText(
+                    text = block.code,
+                    style = TextStyle(
+                        color = textColor,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = (baseFontSizeSp * 0.86f).sp,
+                        lineHeight = (baseFontSizeSp * 1.24f).sp,
+                    ),
+                )
+            }
+            DesktopHorizontalScrollbarOverlay(scrollState = codeScrollState, compact = true)
         }
     }
 }
@@ -648,20 +654,24 @@ private fun MarkdownDisplayMathBlock(
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(vertical = 2.dp),
-        ) {
-            BasicText(
-                text = annotated,
-                style = TextStyle(
-                    color = textColor,
-                    fontSize = baseFontSizeSp.sp,
-                    lineHeight = (baseFontSizeSp * 1.35f).sp,
-                ),
-            )
+        val mathScrollState = rememberScrollState()
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(mathScrollState)
+                    .padding(top = 2.dp, bottom = if (mathScrollState.maxValue > 0) 6.dp else 2.dp),
+            ) {
+                BasicText(
+                    text = annotated,
+                    style = TextStyle(
+                        color = textColor,
+                        fontSize = baseFontSizeSp.sp,
+                        lineHeight = (baseFontSizeSp * 1.35f).sp,
+                    ),
+                )
+            }
+            DesktopHorizontalScrollbarOverlay(scrollState = mathScrollState, compact = true)
         }
     }
 }
@@ -682,12 +692,15 @@ private fun MarkdownTableBlock(
 
     val currentOnLinkClick by rememberUpdatedState(onLinkClick)
     val linkClickForwarder: (String) -> Unit = remember { { url -> currentOnLinkClick(url) } }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-    ) {
-        Column(
+    val tableScrollState = rememberScrollState()
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(tableScrollState)
+                .padding(bottom = if (tableScrollState.maxValue > 0) 6.dp else 0.dp),
+        ) {
+            Column(
             modifier = Modifier
                 .clip(MarkdownTableShape)
                 .border(0.75.dp, borderColor, MarkdownTableShape),
@@ -761,6 +774,8 @@ private fun MarkdownTableBlock(
                 }
             }
         }
+        }
+        DesktopHorizontalScrollbarOverlay(scrollState = tableScrollState, compact = true)
     }
 }
 

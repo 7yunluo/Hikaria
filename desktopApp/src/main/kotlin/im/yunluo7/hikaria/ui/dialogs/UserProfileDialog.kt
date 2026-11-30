@@ -45,6 +45,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,12 +100,14 @@ fun UserProfileDialog(
         width = 480.dp,
         maxHeight = 620.dp,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        val profileScrollState = rememberScrollState()
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(profileScrollState),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             // 头像与主要信息
             Row(
                 modifier = Modifier
@@ -347,6 +350,8 @@ fun UserProfileDialog(
                     },
                 )
             }
+            }
+            DesktopVerticalScrollbarOverlay(scrollState = profileScrollState)
         }
     }
 

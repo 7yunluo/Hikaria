@@ -101,6 +101,7 @@ import im.yunluo7.hikaria.protocol.StandaloneFaceContent
 import im.yunluo7.hikaria.protocol.VoicePlaybackSpeed
 import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.dialogs.DesktopCardSourceDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSaveToStickerPackDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSenderMessagesDialog
@@ -1093,6 +1094,11 @@ fun WindowScope.ChatPane(
                     }
                 }
             }
+
+            DesktopVerticalScrollbarOverlay(
+                listState = listState,
+                reverseLayout = true,
+            )
 
             // 顶部未读定位横幅
             val remainingUnread = unreadTracker.peekRemaining(

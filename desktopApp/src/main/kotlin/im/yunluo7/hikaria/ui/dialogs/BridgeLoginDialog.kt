@@ -44,6 +44,7 @@ import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import kotlinx.coroutines.delay
 import org.jetbrains.skia.Image as SkiaImage
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -129,12 +130,17 @@ fun BridgeLoginDialog(
             )
             Spacer(modifier = Modifier.height(14.dp))
 
-            Column(
+            val formScrollState = rememberScrollState()
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .heightIn(max = 520.dp),
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(formScrollState),
+                ) {
                 when {
                     sliderChallenge != null -> {
                         Text(
@@ -403,6 +409,8 @@ fun BridgeLoginDialog(
                         }
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(scrollState = formScrollState)
             }
         }
     }

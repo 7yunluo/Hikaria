@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,6 +39,7 @@ import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -130,10 +132,13 @@ fun ContactsDialog(
                     Text("没有符合条件的联系人", fontSize = 13.sp, color = liuli.onGlassSecondary)
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 450.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
+                val contactsListState = rememberLazyListState()
+                Box(modifier = Modifier.fillMaxWidth().heightIn(max = 450.dp)) {
+                    LazyColumn(
+                        state = contactsListState,
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                     groupedContacts.forEach { (category, list) ->
                         item(key = "header_$category") {
                             Text(
@@ -220,6 +225,8 @@ fun ContactsDialog(
                             }
                         }
                     }
+                    }
+                    DesktopVerticalScrollbarOverlay(listState = contactsListState)
                 }
             }
         } else {
@@ -232,10 +239,13 @@ fun ContactsDialog(
                     Text("暂无待处理的好友或加群验证消息", fontSize = 13.sp, color = liuli.onGlassSecondary)
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                val requestsListState = rememberLazyListState()
+                Box(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
+                    LazyColumn(
+                        state = requestsListState,
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                     items(requests, key = { it.flag }) { req ->
                         val handling = req.flag in store.handlingSystemRequestFlags
                         val title = when (req.requestType) {
@@ -292,8 +302,10 @@ fun ContactsDialog(
                         }
                     }
                 }
+                DesktopVerticalScrollbarOverlay(listState = requestsListState)
             }
         }
+    }
     }
 }
 

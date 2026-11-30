@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -58,6 +59,7 @@ import im.yunluo7.hikaria.model.GroupAnnouncementSettings
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.GroupAnnouncementClient
 import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
@@ -257,12 +259,17 @@ fun GroupAnnouncementsDialog(
                 }
             }
             else -> {
-                LazyColumn(
+                val announcementsListState = rememberLazyListState()
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 540.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    LazyColumn(
+                        state = announcementsListState,
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                     items(announcements, key = { it.fid }) { item ->
                         val menuItems = buildList {
                             add(LiuliContextMenuItem("查看详情", icon = MiuixIcons.Info) { detailAnnouncement = item })
@@ -438,6 +445,8 @@ fun GroupAnnouncementsDialog(
                             }
                         }
                     }
+                    }
+                    DesktopVerticalScrollbarOverlay(listState = announcementsListState)
                 }
             }
         }
@@ -488,12 +497,17 @@ fun GroupAnnouncementsDialog(
                 }
             },
         ) {
-            Column(
+            val detailScrollState = rememberScrollState()
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .heightIn(max = 460.dp),
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(detailScrollState),
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -549,6 +563,8 @@ fun GroupAnnouncementsDialog(
                         }
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(scrollState = detailScrollState)
             }
         }
     }
@@ -710,13 +726,18 @@ private fun DesktopAnnouncementEditorDialog(
             )
         },
     ) {
-        Column(
+        val editorScrollState = rememberScrollState()
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 500.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .heightIn(max = 500.dp),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(editorScrollState),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             val fieldShape = RoundedCornerShape(10.dp)
             val borderColor = if (focused) liuli.brand.copy(alpha = 0.70f) else liuli.hairline
             Box(
@@ -859,6 +880,8 @@ private fun DesktopAnnouncementEditorDialog(
                 AnnouncementSwitchRow("需群成员确认收到", confirmRequired) { confirmRequired = it }
                 AnnouncementSwitchRow("引导成员修改群昵称", isShowEditCard) { isShowEditCard = it }
             }
+            }
+            DesktopVerticalScrollbarOverlay(scrollState = editorScrollState)
         }
     }
 }

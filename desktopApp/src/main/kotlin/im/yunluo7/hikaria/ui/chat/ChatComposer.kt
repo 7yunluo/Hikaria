@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -116,6 +117,8 @@ import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
 import im.yunluo7.hikaria.protocol.VoiceRecordingMode
 import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
 import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.voiceStandbyPressGesture
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
@@ -909,7 +912,14 @@ fun ChatComposer(
                     .width(260.dp)
                     .heightIn(max = 220.dp),
             ) {
-                LazyColumn(modifier = Modifier.padding(6.dp)) {
+                val mentionListState = rememberLazyListState()
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    LazyColumn(
+                        state = mentionListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(6.dp),
+                    ) {
                     if (!store.prefsState.disableAtAll && ("全体成员".contains(atQuery) || atQuery.isEmpty())) {
                         item(key = "mention_all") {
                             Row(
@@ -955,6 +965,8 @@ fun ChatComposer(
                             )
                         }
                     }
+                    }
+                    DesktopVerticalScrollbarOverlay(listState = mentionListState, compact = true)
                 }
             }
         }
@@ -1072,39 +1084,44 @@ fun ChatComposer(
 
                     if (pendingAttachments.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                pendingAttachments.forEach { item ->
-                                    key(item.id) {
-                                        PendingAttachmentChip(
-                                            item = item,
-                                            onPreviewVideo = {
-                                                onPreviewVideo(
-                                                    DesktopVideoViewerTarget(
-                                                        roomId = room.roomId,
-                                                        messageId = "",
-                                                        file = MessageFile(
-                                                            type = item.mimeType,
-                                                            url = item.file.toURI().toString(),
-                                                            size = item.file.length(),
-                                                            name = item.file.name,
+                            val attachmentsScrollState = rememberScrollState()
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(attachmentsScrollState)
+                                        .padding(bottom = if (attachmentsScrollState.maxValue > 0) 6.dp else 0.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    pendingAttachments.forEach { item ->
+                                        key(item.id) {
+                                            PendingAttachmentChip(
+                                                item = item,
+                                                onPreviewVideo = {
+                                                    onPreviewVideo(
+                                                        DesktopVideoViewerTarget(
+                                                            roomId = room.roomId,
+                                                            messageId = "",
+                                                            file = MessageFile(
+                                                                type = item.mimeType,
+                                                                url = item.file.toURI().toString(),
+                                                                size = item.file.length(),
+                                                                name = item.file.name,
+                                                            ),
+                                                            localFileOverride = item.file,
                                                         ),
-                                                        localFileOverride = item.file,
-                                                    ),
-                                                )
-                                            },
-                                            onRemove = {
-                                                pendingAttachments.remove(item)
-                                                item.cleanupTempFile?.delete()
-                                            },
-                                        )
+                                                    )
+                                                },
+                                                onRemove = {
+                                                    pendingAttachments.remove(item)
+                                                    item.cleanupTempFile?.delete()
+                                                },
+                                            )
+                                        }
                                     }
                                 }
+                                DesktopHorizontalScrollbarOverlay(scrollState = attachmentsScrollState, compact = true)
                             }
                             if (pendingAttachments.any { it.isImage } || pendingAttachments.any { it.isVideo }) {
                                 Row(
@@ -1196,21 +1213,35 @@ fun ChatComposer(
                 opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (room.isGroup) {
-                        DesktopComposerActionChip("@ 成员", onClick = ::insertAtTrigger)
+                val actionsScrollState = rememberScrollState()
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(actionsScrollState)
+                            .padding(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 10.dp,
+                                bottom = if (actionsScrollState.maxValue > 0) 14.dp else 10.dp,
+                            ),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (room.isGroup) {
+                            DesktopComposerActionChip("@ 成员", onClick = ::insertAtTrigger)
+                        }
+                        DesktopComposerActionChip("图片", onClick = ::pickImages)
+                        DesktopComposerActionChip("视频", onClick = ::pickVideos)
+                        DesktopComposerActionChip("粘贴图片", onClick = ::pasteClipboardMedia)
+                        DesktopComposerActionChip("文件", onClick = ::pickFiles)
+                        DesktopComposerActionChip("语音", onClick = ::enterVoiceStandby)
                     }
-                    DesktopComposerActionChip("图片", onClick = ::pickImages)
-                    DesktopComposerActionChip("视频", onClick = ::pickVideos)
-                    DesktopComposerActionChip("粘贴图片", onClick = ::pasteClipboardMedia)
-                    DesktopComposerActionChip("文件", onClick = ::pickFiles)
-                    DesktopComposerActionChip("语音", onClick = ::enterVoiceStandby)
+                    DesktopHorizontalScrollbarOverlay(
+                        scrollState = actionsScrollState,
+                        compact = true,
+                        horizontalPadding = 8.dp,
+                        bottomPadding = 3.dp,
+                    )
                 }
             }
         }

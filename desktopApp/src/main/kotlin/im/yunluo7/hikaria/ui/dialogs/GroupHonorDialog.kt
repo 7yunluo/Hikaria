@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +45,7 @@ import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -168,12 +170,17 @@ fun GroupHonorDialog(
                 }
             }
             else -> {
-                LazyColumn(
+                val honorListState = rememberLazyListState()
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 490.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    LazyColumn(
+                        state = honorListState,
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                     val talkative = currentBoard.currentTalkative
                     if (talkative != null) {
                         item(key = "current-talkative") {
@@ -287,7 +294,9 @@ fun GroupHonorDialog(
                         }
                     }
                 }
+                DesktopVerticalScrollbarOverlay(listState = honorListState)
             }
         }
+    }
     }
 }

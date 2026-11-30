@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +43,7 @@ import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -218,12 +220,17 @@ fun GroupActiveDataDialog(
                 Text("暂无成员活跃数据", fontSize = 13.sp, color = liuli.onGlassSecondary)
             }
         } else {
-            LazyColumn(
+            val activeListState = rememberLazyListState()
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 450.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                LazyColumn(
+                    state = activeListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                 itemsIndexed(sortedMembers, key = { _, m -> m.userId }) { idx, member ->
                     val lastMs = normalizeEpochMs(member.lastSentTime)
                     val joinMs = normalizeEpochMs(member.joinTime)
@@ -307,6 +314,8 @@ fun GroupActiveDataDialog(
                         )
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(listState = activeListState)
             }
         }
     }

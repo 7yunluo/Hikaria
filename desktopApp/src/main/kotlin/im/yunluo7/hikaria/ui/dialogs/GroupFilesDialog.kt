@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -46,6 +47,8 @@ import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.GfsClient
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
+import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
@@ -245,37 +248,42 @@ fun GroupFilesDialog(
         },
     ) {
         // 面包屑导航
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            dirStack.forEachIndexed { idx, (fid, label) ->
-                if (idx > 0) {
-                    Text("/", fontSize = 12.sp, color = liuli.onGlassSecondary)
-                }
-                val isCurrent = idx == dirStack.lastIndex
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isCurrent) liuli.brand.copy(alpha = 0.18f) else liuli.hoverOverlay)
-                        .clickable(enabled = !isCurrent && gfsClient != null) {
-                            val next = dirStack.take(idx + 1)
-                            dirStack = next
-                            gfsClient?.let { c -> scope.launch { loadDir(c, fid) } }
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = label,
-                        fontSize = 12.sp,
-                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isCurrent) liuli.brand else liuli.onGlass,
-                    )
+        val breadcrumbScrollState = rememberScrollState()
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(breadcrumbScrollState)
+                    .padding(bottom = if (breadcrumbScrollState.maxValue > 0) 6.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                dirStack.forEachIndexed { idx, (fid, label) ->
+                    if (idx > 0) {
+                        Text("/", fontSize = 12.sp, color = liuli.onGlassSecondary)
+                    }
+                    val isCurrent = idx == dirStack.lastIndex
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isCurrent) liuli.brand.copy(alpha = 0.18f) else liuli.hoverOverlay)
+                            .clickable(enabled = !isCurrent && gfsClient != null) {
+                                val next = dirStack.take(idx + 1)
+                                dirStack = next
+                                gfsClient?.let { c -> scope.launch { loadDir(c, fid) } }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 12.sp,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isCurrent) liuli.brand else liuli.onGlass,
+                        )
+                    }
                 }
             }
+            DesktopHorizontalScrollbarOverlay(scrollState = breadcrumbScrollState, compact = true)
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -297,10 +305,13 @@ fun GroupFilesDialog(
                 }
             }
             else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
+                val filesListState = rememberLazyListState()
+                Box(modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+                    LazyColumn(
+                        state = filesListState,
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                     items(entries, key = { it.fid }) { entry ->
                         val dlProg = downloadProgress[entry.fid]
                         val dateText = remember(entry.modifyTime, entry.createTime) {
@@ -421,7 +432,9 @@ fun GroupFilesDialog(
                         }
                     }
                 }
+                DesktopVerticalScrollbarOverlay(listState = filesListState)
             }
+        }
         }
     }
 

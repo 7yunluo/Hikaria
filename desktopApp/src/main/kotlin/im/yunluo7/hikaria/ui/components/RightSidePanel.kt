@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -357,12 +358,17 @@ fun WindowScope.RightSidePanel(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
 
-                LazyColumn(
+                val membersListState = rememberLazyListState()
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    LazyColumn(
+                        state = membersListState,
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                     items(sortedFilteredMembers, key = { it.userId }) { member ->
                         val badge = resolveSenderBadge(
                             member.role,
@@ -500,6 +506,8 @@ fun WindowScope.RightSidePanel(
                             }
                         }
                     }
+                    }
+                    DesktopVerticalScrollbarOverlay(listState = membersListState)
                 }
             } else {
                 Text(
@@ -516,12 +524,17 @@ fun WindowScope.RightSidePanel(
                         color = liuli.onGlassSecondary,
                     )
                 } else {
-                    LazyColumn(
+                    val sharedGroupsListState = rememberLazyListState()
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        LazyColumn(
+                            state = sharedGroupsListState,
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                         items(sharedGroups, key = { it.roomId }) { grp ->
                             Row(
                                 modifier = Modifier
@@ -542,6 +555,8 @@ fun WindowScope.RightSidePanel(
                                 )
                             }
                         }
+                    }
+                        DesktopVerticalScrollbarOverlay(listState = sharedGroupsListState)
                     }
                 }
             }

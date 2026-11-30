@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -254,33 +255,40 @@ private fun LeftNavColumnContent(
             }
         }
 
-        Column(
+        val filterScrollState = rememberScrollState()
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .fillMaxWidth(),
         ) {
-            filterOptions.forEach { (filterKey, label) ->
-                val selected = store.selectedFilter == filterKey
-                FilterNavPill(
-                    label = label,
-                    shortBadge = filterKey.take(2),
-                    selected = selected,
-                    badgeCount = if (filterKey == "未读") totalUnread else 0,
-                    onClick = {
-                        store.selectFilter(filterKey)
-                        onFilterSelected()
-                    },
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(filterScrollState),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                filterOptions.forEach { (filterKey, label) ->
+                    val selected = store.selectedFilter == filterKey
+                    FilterNavPill(
+                        label = label,
+                        shortBadge = filterKey.take(2),
+                        selected = selected,
+                        badgeCount = if (filterKey == "未读") totalUnread else 0,
+                        onClick = {
+                            store.selectFilter(filterKey)
+                            onFilterSelected()
+                        },
+                    )
+                }
+
+                IconNavAction(
+                    icon = MiuixIcons.AddFolder,
+                    label = "管理分组",
+                    onClick = onOpenGroupManager,
                 )
             }
-
-            IconNavAction(
-                icon = MiuixIcons.AddFolder,
-                label = "管理分组",
-                onClick = onOpenGroupManager,
-            )
+            DesktopVerticalScrollbarOverlay(scrollState = filterScrollState, compact = true)
         }
 
         Spacer(modifier = Modifier.height(8.dp))

@@ -88,6 +88,7 @@ import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
+import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
 import im.yunluo7.hikaria.ui.media.decodeStaticOrFirstFrame
 import im.yunluo7.hikaria.ui.theme.AccentSlotChoice
@@ -195,13 +196,18 @@ fun SettingsDialog(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // 左侧导航栏（对齐移动端卡片分组与彩色角标风格）
-            Column(
+            val navScrollState = rememberScrollState()
+            Box(
                 modifier = Modifier
                     .width(212.dp)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .fillMaxHeight(),
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(navScrollState),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                 val connectedSession = store.sessionState as? BridgeSessionState.Connected
                 if (connectedSession != null) {
                     val account = connectedSession.account
@@ -290,17 +296,24 @@ fun SettingsDialog(
                         }
                     }
                 }
+                }
+                DesktopVerticalScrollbarOverlay(scrollState = navScrollState, compact = true)
             }
 
             // 右侧详情内容区
-            Column(
+            val contentScrollState = rememberScrollState()
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState())
-                    .padding(end = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .fillMaxHeight(),
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(contentScrollState)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                 when (categories[activeTab]) {
                     SettingsCategory.BRIDGE -> BridgeSettingsTab(store, onOpenSelfProfile, onDismiss)
                     SettingsCategory.CHAT -> ChatSettingsTab(
@@ -322,6 +335,8 @@ fun SettingsDialog(
                     SettingsCategory.STORAGE -> StorageSettingsTab(store, paths)
                     SettingsCategory.ABOUT -> AboutSettingsTab()
                 }
+                }
+                DesktopVerticalScrollbarOverlay(scrollState = contentScrollState)
             }
         }
     }
@@ -1558,34 +1573,41 @@ private fun AppearanceSettingsTab(
                         val q = fontQuery.trim().lowercase()
                         (listOf("") + systemFonts.filter { q.isEmpty() || it.lowercase().contains(q) }).take(40)
                     }
-                    Column(
+                    val fontScrollState = rememberScrollState()
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 160.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                            .heightIn(max = 160.dp),
                     ) {
-                        filtered.forEach { family ->
-                            val label = family.ifBlank { "系统默认" }
-                            val selected = prefs.glassSettings.fontFamilyName == family
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) liuli.selectedContainer else Color.Transparent)
-                                    .clickable {
-                                        store.setGlassSettings(prefs.glassSettings.copy(fontFamilyName = family))
-                                        showFontList = false
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 12.sp,
-                                    color = if (selected) liuli.onSelectedContainer else liuli.onGlass,
-                                )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(fontScrollState),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            filtered.forEach { family ->
+                                val label = family.ifBlank { "系统默认" }
+                                val selected = prefs.glassSettings.fontFamilyName == family
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) liuli.selectedContainer else Color.Transparent)
+                                        .clickable {
+                                            store.setGlassSettings(prefs.glassSettings.copy(fontFamilyName = family))
+                                            showFontList = false
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        color = if (selected) liuli.onSelectedContainer else liuli.onGlass,
+                                    )
+                                }
                             }
                         }
+                        DesktopVerticalScrollbarOverlay(scrollState = fontScrollState, compact = true)
                     }
                 }
             }
