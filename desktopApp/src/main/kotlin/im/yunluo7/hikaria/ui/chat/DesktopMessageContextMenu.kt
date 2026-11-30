@@ -96,6 +96,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.Copy
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Download
@@ -272,6 +273,27 @@ internal fun computeDesktopExpandedReactionBounds(
     return DesktopExpandedReactionBounds(x = x, y = y, width = w, height = h)
 }
 
+internal enum class DesktopPendingMessageMenuAction {
+    CANCEL_SENDING,
+    RETRY_FAILED,
+    DELETE_FAILED,
+}
+
+internal fun resolveDesktopPendingMessageMenuActions(
+    message: Message,
+    readOnlyMode: Boolean = false,
+): List<DesktopPendingMessageMenuAction> {
+    if (readOnlyMode || !message.id.startsWith("pending-")) return emptyList()
+    return when (message.sendStatus) {
+        SendStatus.SENDING -> listOf(DesktopPendingMessageMenuAction.CANCEL_SENDING)
+        SendStatus.FAILED -> listOf(
+            DesktopPendingMessageMenuAction.RETRY_FAILED,
+            DesktopPendingMessageMenuAction.DELETE_FAILED,
+        )
+        else -> emptyList()
+    }
+}
+
 internal fun canShowDesktopMessageReactions(
     isGroup: Boolean,
     message: Message,
@@ -315,6 +337,7 @@ internal fun DesktopMessageContextMenu(
     onSetEssence: (Message, Boolean) -> Unit = { _, _ -> },
     onRetryPending: (Message) -> Unit,
     onDeletePending: (Message) -> Unit,
+    onCancelPending: (Message) -> Unit = onDeletePending,
     selfRole: GroupRoleRank = GroupRoleRank.MEMBER,
     groupMembersById: Map<Long, GroupMember> = emptyMap(),
     resolveEssenceState: (Message) -> MessageEssenceState = { MessageEssenceState.UNKNOWN },
@@ -435,7 +458,9 @@ internal fun DesktopMessageContextMenu(
     val canRepeat = remember(msg.id, msg.content, msg.code, msg.files, msg.deleted, msg.system) {
         BridgeJsonMapper.canRepeatMessage(msg)
     }
-    val isPendingFailed = msg.id.startsWith("pending-") && msg.sendStatus == SendStatus.FAILED
+    val pendingActions = remember(msg.id, msg.sendStatus, readOnlyMode) {
+        resolveDesktopPendingMessageMenuActions(msg, readOnlyMode)
+    }
     val targetRole = remember(msg.senderId, msg.role, groupMembersById) {
         GroupRoleRank.from(groupMembersById[msg.senderId]?.role ?: msg.role)
     }
@@ -954,24 +979,39 @@ internal fun DesktopMessageContextMenu(
                                 onClick = { if (anchor != null) onFetchHistoryFrom(msg) },
                             )
                         }
-                        if (!readOnlyMode && (isPendingFailed || canRecall)) {
+                        if (!readOnlyMode && (pendingActions.isNotEmpty() || canRecall)) {
                             DesktopContextMenuDivider(liuli.hairline)
                         }
-                        if (!readOnlyMode && isPendingFailed) {
-                            DesktopContextMenuRow(
-                                icon = MiuixIcons.Refresh,
-                                label = "重新发送",
-                                textColor = liuli.onGlass,
-                                hoverBg = liuli.hoverOverlay,
-                                onClick = { if (anchor != null) onRetryPending(msg) },
-                            )
-                            DesktopContextMenuRow(
-                                icon = MiuixIcons.Delete,
-                                label = "删除失败消息",
-                                textColor = dangerColor,
-                                hoverBg = liuli.hoverOverlay,
-                                onClick = { if (anchor != null) onDeletePending(msg) },
-                            )
+                        pendingActions.forEach { pendingAction ->
+                            when (pendingAction) {
+                                DesktopPendingMessageMenuAction.CANCEL_SENDING -> {
+                                    DesktopContextMenuRow(
+                                        icon = MiuixIcons.Close,
+                                        label = "取消发送",
+                                        textColor = dangerColor,
+                                        hoverBg = liuli.hoverOverlay,
+                                        onClick = { if (anchor != null) onCancelPending(msg) },
+                                    )
+                                }
+                                DesktopPendingMessageMenuAction.RETRY_FAILED -> {
+                                    DesktopContextMenuRow(
+                                        icon = MiuixIcons.Refresh,
+                                        label = "重新发送",
+                                        textColor = liuli.onGlass,
+                                        hoverBg = liuli.hoverOverlay,
+                                        onClick = { if (anchor != null) onRetryPending(msg) },
+                                    )
+                                }
+                                DesktopPendingMessageMenuAction.DELETE_FAILED -> {
+                                    DesktopContextMenuRow(
+                                        icon = MiuixIcons.Delete,
+                                        label = "删除失败消息",
+                                        textColor = dangerColor,
+                                        hoverBg = liuli.hoverOverlay,
+                                        onClick = { if (anchor != null) onDeletePending(msg) },
+                                    )
+                                }
+                            }
                         }
                         if (!readOnlyMode && canRecall) {
                             DesktopContextMenuRow(

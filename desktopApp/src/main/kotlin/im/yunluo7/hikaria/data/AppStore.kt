@@ -100,8 +100,10 @@ import im.yunluo7.hikaria.ui.theme.LiuliGlassSettings
 import im.yunluo7.hikaria.ui.theme.SenderNameColorMode
 import im.yunluo7.hikaria.ui.theme.ThemeMode
 import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -109,6 +111,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -129,6 +132,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.SwingUtilities
 
 enum class AppTab(val label: String, val title: String) {
@@ -459,7 +463,9 @@ class AppStore(
     private val groupEssenceLoadingRooms = ConcurrentHashMap.newKeySet<Long>()
     private val groupEssenceMutationEpoch = ConcurrentHashMap<Long, Long>()
     private val groupMemberCounts = mutableMapOf<Long, Int>()
-    private val pendingOutgoingMeta = mutableMapOf<String, PendingOutgoingPayload>()
+    private val pendingOutgoingMeta = ConcurrentHashMap<String, PendingOutgoingPayload>()
+    private val pendingSendJobs = ConcurrentHashMap<String, Job>()
+    private val pendingTimeoutJobs = ConcurrentHashMap<String, Job>()
     private val fallbackRenewTimestamp = mutableMapOf<String, Long>()
     private val deferredIncomingByRoom = mutableMapOf<Long, MutableList<Message>>()
     private val liveTailCacheByRoom = mutableMapOf<Long, List<Message>>()
@@ -483,12 +489,38 @@ class AppStore(
     private val reactionServerEpochByMessage = mutableMapOf<String, Long>()
     private val reactionServerEpochByRoom = mutableMapOf<Long, Long>()
     internal var messageReactionSender: (suspend (Long, String, String, Int, Boolean) -> Result<Unit>)? = null
+    internal var bridgeConnectedOverrideForTest: Boolean? = null
+    internal var videoChunkSender: (suspend (Long, String, File, String, (Float) -> Unit) -> Result<Unit>)? = null
     private var manuallyDisconnected = false
     private var remoteSearchSessionToken = 0L
     private var globalSearchSessionToken = 0L
     private val pendingSessionToken = UUID.randomUUID().toString().replace("-", "").take(12)
-    private var nextMessageSeq = 1000
+    private val nextMessageSeq = AtomicInteger(1000)
     private val stableMessageKeyAliases = LinkedHashMap<String, String>()
+
+    private fun isBridgeReadyForOutgoing(): Boolean = bridgeConnectedOverrideForTest ?: bridgeClient.isConnected
+
+    private fun registerAndStartPendingJob(pendingId: String, job: Job): Boolean {
+        pendingSendJobs.put(pendingId, job)?.cancel()
+        if (!pendingOutgoingMeta.containsKey(pendingId)) {
+            pendingSendJobs.remove(pendingId, job)
+            job.cancel()
+            return false
+        }
+        job.invokeOnCompletion {
+            pendingSendJobs.remove(pendingId, job)
+        }
+        job.start()
+        return true
+    }
+
+    private fun cleanupSettledPendingTracking(pendingId: String) {
+        pendingSendJobs.remove(pendingId)
+        pendingTimeoutJobs.remove(pendingId)?.cancel()
+        if (pendingVideoProgress.containsKey(pendingId)) {
+            pendingVideoProgress = pendingVideoProgress - pendingId
+        }
+    }
 
     /** 乐观消息被服务端回显替换后仍沿用原 pending key，避免 LazyColumn key 切换导致动画闪烁。 */
     fun stableMessageKey(message: Message): String =
@@ -512,7 +544,7 @@ class AppStore(
     private val stickerWriteDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val outgoingImageSendDispatcher = Dispatchers.IO.limitedParallelism(1)
 
-    internal fun nextPendingMessageId(): String = "pending-$pendingSessionToken-${nextMessageSeq++}"
+    internal fun nextPendingMessageId(): String = "pending-$pendingSessionToken-${nextMessageSeq.getAndIncrement()}"
     private val sharedStickerHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -2276,7 +2308,11 @@ class AppStore(
         } else {
             messagesByRoom[roomId].orEmpty()
                 .filter { it.id.startsWith("pending-") }
-                .forEach { pendingOutgoingMeta.remove(it.id) }
+                .forEach { pendingMsg ->
+                    pendingOutgoingMeta.remove(pendingMsg.id)
+                    pendingSendJobs.remove(pendingMsg.id)?.cancel()
+                    cleanupSettledPendingTracking(pendingMsg.id)
+                }
             deferredIncomingByRoom.remove(roomId)
             liveTailCacheByRoom.remove(roomId)
             if (pendingFetch != null) {
@@ -2428,6 +2464,7 @@ class AppStore(
             if (idxToDrop >= 0) {
                 val dropped = existing[idxToDrop]
                 val removedMeta = pendingOutgoingMeta.remove(dropped.id)
+                cleanupSettledPendingTracking(dropped.id)
                 resolvedMessage = enrichIncomingFromPending(roomId, dropped, removedMeta, message)
                 recordStableMessageKeyAlias(dropped.id, resolvedMessage.id)
                 aliasPendingImageCacheIfPresent(roomId, removedMeta, resolvedMessage)
@@ -2481,6 +2518,7 @@ class AppStore(
             }
             if (matchedMsg != null) {
                 val removedMeta = pendingOutgoingMeta.remove(m.id)
+                cleanupSettledPendingTracking(m.id)
                 val enriched = enrichIncomingFromPending(roomId, m, removedMeta, matchedMsg)
                 recordStableMessageKeyAlias(m.id, enriched.id)
                 byId[enriched.id] = enriched
@@ -2756,7 +2794,7 @@ class AppStore(
         reattachToLiveTailForOutgoing(roomId)
         val current = messagesByRoom[roomId].orEmpty()
         val pendingMsg = current.firstOrNull { it.id == pendingId } ?: return
-        if (!bridgeClient.isConnected) {
+        if (!isBridgeReadyForOutgoing()) {
             emitToast("Bridge 未连接，无法重试发送")
             return
         }
@@ -2778,14 +2816,17 @@ class AppStore(
         when (val meta = pendingOutgoingMeta[pendingId]) {
             is PendingOutgoingPayload.Image -> {
                 updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
-                ioScope.launch {
+                val job = ioScope.launch(start = CoroutineStart.LAZY) {
                     val bytes = meta.bytes ?: meta.localFilePath?.let { path ->
                         runCatching { File(path).takeIf { it.exists() }?.readBytes() }.getOrNull()
                     }
+                    if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
                     if (bytes == null) {
                         onMain {
-                            markPendingFailed(roomId, pendingId)
-                            emitToast("原图片缓存已失效，请重新选择发送")
+                            if (pendingOutgoingMeta.containsKey(pendingId)) {
+                                markPendingFailed(roomId, pendingId)
+                                emitToast("原图片缓存已失效，请重新选择发送")
+                            }
                         }
                         return@launch
                     }
@@ -2799,6 +2840,7 @@ class AppStore(
                         sticker = meta.asSticker,
                     )
                     onMain {
+                        if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                         res.onSuccess {
                             schedulePendingTimeout(roomId, pendingId, 35_000L)
                         }.onFailure { err ->
@@ -2807,12 +2849,15 @@ class AppStore(
                         }
                     }
                 }
+                registerAndStartPendingJob(pendingId, job)
             }
             is PendingOutgoingPayload.Sticker -> {
                 updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
-                ioScope.launch {
+                val job = ioScope.launch(start = CoroutineStart.LAZY) {
+                    if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
                     val sentOk = bridgeClient.sendStickerMessage(roomId, meta.stickerUrl, replyMsg)
                     onMain {
+                        if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                         if (sentOk) {
                             schedulePendingTimeout(roomId, pendingId)
                         } else {
@@ -2821,10 +2866,11 @@ class AppStore(
                         }
                     }
                 }
+                registerAndStartPendingJob(pendingId, job)
             }
             is PendingOutgoingPayload.Voice -> {
                 updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
-                ioScope.launch {
+                val job = ioScope.launch(start = CoroutineStart.LAZY) {
                     val bytes = meta.bytes
                         ?: meta.localFilePath?.let { path ->
                             runCatching { File(path).takeIf { it.exists() }?.readBytes() }.getOrNull()
@@ -2833,15 +2879,19 @@ class AppStore(
                             mediaCache?.getCachedFile(key, touchAccess = false)
                                 ?.let { f -> runCatching { f.readBytes() }.getOrNull() }
                         }
+                    if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
                     if (bytes == null || bytes.isEmpty()) {
                         onMain {
-                            markPendingFailed(roomId, pendingId)
-                            emitToast("语音缓存已失效，无法重试发送")
+                            if (pendingOutgoingMeta.containsKey(pendingId)) {
+                                markPendingFailed(roomId, pendingId)
+                                emitToast("语音缓存已失效，无法重试发送")
+                            }
                         }
                         return@launch
                     }
                     val res = bridgeClient.sendAudioMessage(roomId, bytes, meta.mimeType, replyMsg)
                     onMain {
+                        if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                         res.onSuccess {
                             schedulePendingTimeout(roomId, pendingId, 35_000L)
                         }.onFailure { err ->
@@ -2850,16 +2900,19 @@ class AppStore(
                         }
                     }
                 }
+                registerAndStartPendingJob(pendingId, job)
             }
             is PendingOutgoingPayload.Video -> {
                 updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
-                ioScope.launch {
+                pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("准备中…", null))
+                val job = ioScope.launch(start = CoroutineStart.LAZY) {
                     processAndUploadVideoTask(
                         roomId = roomId,
                         pendingId = pendingId,
                         meta = meta,
                     )
                 }
+                registerAndStartPendingJob(pendingId, job)
             }
             is PendingOutgoingPayload.Repeat -> {
                 updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
@@ -2892,8 +2945,14 @@ class AppStore(
         }
     }
 
+    fun cancelPendingMessage(roomId: Long, pendingId: String) {
+        deletePendingMessage(roomId, pendingId)
+    }
+
     fun deletePendingMessage(roomId: Long, pendingId: String) {
         val removed = pendingOutgoingMeta.remove(pendingId)
+        pendingSendJobs.remove(pendingId)?.cancel()
+        pendingTimeoutJobs.remove(pendingId)?.cancel()
         if (removed is PendingOutgoingPayload.Video) {
             removed.stagedTempFile?.let { path -> runCatching { File(path).delete() } }
         }
@@ -2923,9 +2982,10 @@ class AppStore(
     }
 
     private fun schedulePendingTimeout(roomId: Long, pendingId: String, timeoutMs: Long = 15_000L) {
-        ioScope.launch {
+        val job = ioScope.launch(start = CoroutineStart.LAZY) {
             delay(timeoutMs)
             onMain {
+                if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                 val list = messagesByRoom[roomId] ?: return@onMain
                 var changed = false
                 val updated = list.map { m ->
@@ -2941,6 +3001,16 @@ class AppStore(
                 }
             }
         }
+        pendingTimeoutJobs.put(pendingId, job)?.cancel()
+        if (!pendingOutgoingMeta.containsKey(pendingId)) {
+            pendingTimeoutJobs.remove(pendingId, job)
+            job.cancel()
+            return
+        }
+        job.invokeOnCompletion {
+            pendingTimeoutJobs.remove(pendingId, job)
+        }
+        job.start()
     }
 
     fun forwardMessageToRoom(
@@ -3276,100 +3346,123 @@ class AppStore(
 
                 ioScope.launch(outgoingImageSendDispatcher) {
                     for (task in tasks) {
-                        val rawBytes = try {
-                            runCatching { task.file.readBytes() }.getOrNull()
-                        } finally {
+                        if (!pendingOutgoingMeta.containsKey(task.pendingId)) {
                             task.cleanupFile?.delete()
-                        }
-                        if (rawBytes == null || rawBytes.isEmpty()) {
-                            onMain {
-                                markPendingFailed(roomId, task.pendingId)
-                                emitToast("无法读取图片内容")
-                            }
                             continue
                         }
-                        val overOriginalLimit = task.sendOriginal && rawBytes.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
-                        if (overOriginalLimit) {
-                            onMain { emitToast("原图超过 28 MB，已自动压缩发送") }
-                        }
-                        val prepared = DesktopImageProcessor.prepare(
-                            rawBytes = rawBytes,
-                            mimeType = task.initialMime,
-                            sendOriginal = task.sendOriginal && !overOriginalLimit,
-                        )
-                        val pendingCacheKey = "pending_img:${task.pendingId}"
-                        val cachedFile = mediaCache?.putBytes(
-                            cacheKey = pendingCacheKey,
-                            roomId = roomId,
-                            messageId = task.pendingId,
-                            category = MediaCacheCategory.PHOTOS,
-                            bytes = prepared.bytes,
-                            suggestedName = null,
-                            mimeType = prepared.mimeType,
-                        )
-                        val cachedUrl = cachedFile?.let { "file://${it.absolutePath}" }
-                        val taskFileUrl = task.file.toURI().toString()
-                        val isAnimatedPrepared = ImageContainerInspector.isAnimatedImageBytes(prepared.bytes) ||
-                            ImageContainerInspector.isAnimatedMime(prepared.mimeType)
-                        if (prepared.width != null && prepared.height != null) {
-                            val meta = DecodedMediaMeta(
-                                width = prepared.width,
-                                height = prepared.height,
-                                isAnimated = isAnimatedPrepared,
-                                isSticker = false,
+                        val itemJob = ioScope.launch(outgoingImageSendDispatcher, start = CoroutineStart.LAZY) {
+                            val rawBytes = try {
+                                runCatching { task.file.readBytes() }.getOrNull()
+                            } finally {
+                                task.cleanupFile?.delete()
+                            }
+                            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                return@launch
+                            }
+                            if (rawBytes == null || rawBytes.isEmpty()) {
+                                onMain {
+                                    if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                        markPendingFailed(roomId, task.pendingId)
+                                        emitToast("无法读取图片内容")
+                                    }
+                                }
+                                return@launch
+                            }
+                            val overOriginalLimit = task.sendOriginal && rawBytes.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
+                            if (overOriginalLimit) {
+                                onMain { emitToast("原图超过 28 MB，已自动压缩发送") }
+                            }
+                            val prepared = DesktopImageProcessor.prepare(
+                                rawBytes = rawBytes,
+                                mimeType = task.initialMime,
+                                sendOriginal = task.sendOriginal && !overOriginalLimit,
                             )
-                            MediaVisualMetaCache.put(pendingCacheKey, cachedUrl, meta)
-                            MediaVisualMetaCache.put(null, taskFileUrl, meta)
-                        }
-                        onMain {
-                            val stillPending = pendingOutgoingMeta.containsKey(task.pendingId)
-                            if (stillPending) {
-                                pendingOutgoingMeta[task.pendingId] = PendingOutgoingPayload.Image(
-                                    mimeType = prepared.mimeType,
-                                    caption = task.caption,
-                                    mentions = task.mentions,
-                                    pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
-                                    localFilePath = cachedFile?.absolutePath,
-                                    bytes = if (cachedFile == null) prepared.bytes else null,
+                            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                return@launch
+                            }
+                            val pendingCacheKey = "pending_img:${task.pendingId}"
+                            val cachedFile = mediaCache?.putBytes(
+                                cacheKey = pendingCacheKey,
+                                roomId = roomId,
+                                messageId = task.pendingId,
+                                category = MediaCacheCategory.PHOTOS,
+                                bytes = prepared.bytes,
+                                suggestedName = null,
+                                mimeType = prepared.mimeType,
+                            )
+                            val cachedUrl = cachedFile?.let { "file://${it.absolutePath}" }
+                            val taskFileUrl = task.file.toURI().toString()
+                            val isAnimatedPrepared = ImageContainerInspector.isAnimatedImageBytes(prepared.bytes) ||
+                                ImageContainerInspector.isAnimatedMime(prepared.mimeType)
+                            if (prepared.width != null && prepared.height != null) {
+                                val meta = DecodedMediaMeta(
+                                    width = prepared.width,
+                                    height = prepared.height,
+                                    isAnimated = isAnimatedPrepared,
+                                    isSticker = false,
                                 )
-                                val roomMsgs = messagesByRoom[roomId]
-                                if (roomMsgs != null) {
-                                    messagesByRoom = messagesByRoom + (
-                                        roomId to roomMsgs.map { m ->
-                                            if (m.id == task.pendingId) {
-                                                m.copy(
-                                                    files = listOf(
-                                                        MessageFile(
-                                                            type = prepared.mimeType,
-                                                            url = cachedUrl ?: taskFileUrl,
-                                                            width = prepared.width ?: m.files.firstOrNull()?.width,
-                                                            height = prepared.height ?: m.files.firstOrNull()?.height,
+                                MediaVisualMetaCache.put(pendingCacheKey, cachedUrl, meta)
+                                MediaVisualMetaCache.put(null, taskFileUrl, meta)
+                            }
+                            onMain {
+                                val stillPending = pendingOutgoingMeta.containsKey(task.pendingId)
+                                if (stillPending) {
+                                    pendingOutgoingMeta[task.pendingId] = PendingOutgoingPayload.Image(
+                                        mimeType = prepared.mimeType,
+                                        caption = task.caption,
+                                        mentions = task.mentions,
+                                        pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
+                                        localFilePath = cachedFile?.absolutePath,
+                                        bytes = if (cachedFile == null) prepared.bytes else null,
+                                    )
+                                    val roomMsgs = messagesByRoom[roomId]
+                                    if (roomMsgs != null) {
+                                        messagesByRoom = messagesByRoom + (
+                                            roomId to roomMsgs.map { m ->
+                                                if (m.id == task.pendingId) {
+                                                    m.copy(
+                                                        files = listOf(
+                                                            MessageFile(
+                                                                type = prepared.mimeType,
+                                                                url = cachedUrl ?: taskFileUrl,
+                                                                width = prepared.width ?: m.files.firstOrNull()?.width,
+                                                                height = prepared.height ?: m.files.firstOrNull()?.height,
+                                                            ),
                                                         ),
-                                                    ),
-                                                )
-                                            } else {
-                                                m
+                                                    )
+                                                } else {
+                                                    m
+                                                }
                                             }
-                                        }
-                                        )
+                                            )
+                                    }
+                                }
+                            }
+                            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                return@launch
+                            }
+                            val result = bridgeClient.sendImageMessage(
+                                roomId = roomId,
+                                imageBytes = prepared.bytes,
+                                mimeType = prepared.mimeType,
+                                caption = task.caption,
+                                replyTo = task.replyMsg,
+                                atMentions = task.mentions,
+                            )
+                            onMain {
+                                if (!pendingOutgoingMeta.containsKey(task.pendingId)) return@onMain
+                                result.onSuccess {
+                                    schedulePendingTimeout(roomId, task.pendingId, 35_000L)
+                                }.onFailure { err ->
+                                    markPendingFailed(roomId, task.pendingId)
+                                    emitToast(err.message ?: "图片发送失败")
                                 }
                             }
                         }
-                        val result = bridgeClient.sendImageMessage(
-                            roomId = roomId,
-                            imageBytes = prepared.bytes,
-                            mimeType = prepared.mimeType,
-                            caption = task.caption,
-                            replyTo = task.replyMsg,
-                            atMentions = task.mentions,
-                        )
-                        onMain {
-                            result.onSuccess {
-                                schedulePendingTimeout(roomId, task.pendingId, 35_000L)
-                            }.onFailure { err ->
-                                markPendingFailed(roomId, task.pendingId)
-                                emitToast(err.message ?: "图片发送失败")
-                            }
+                        if (registerAndStartPendingJob(task.pendingId, itemJob)) {
+                            itemJob.join()
+                        } else {
+                            task.cleanupFile?.delete()
                         }
                     }
                 }
@@ -3435,7 +3528,8 @@ class AppStore(
             updateDraft(roomId, "")
         }
 
-        ioScope.launch(outgoingImageSendDispatcher) {
+        val job = ioScope.launch(outgoingImageSendDispatcher, start = CoroutineStart.LAZY) {
+            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
             val outBytes: ByteArray
             val outMime: String
             val outW: Int?
@@ -3453,6 +3547,7 @@ class AppStore(
                 outW = prepared.width
                 outH = prepared.height
             }
+            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
             val pendingCacheKey = "pending_img:$pendingId"
             val cachedFile = mediaCache?.putBytes(
                 cacheKey = pendingCacheKey,
@@ -3498,6 +3593,7 @@ class AppStore(
                     }
                 }
             }
+            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
             val result = bridgeClient.sendImageMessage(
                 roomId = roomId,
                 imageBytes = outBytes,
@@ -3508,6 +3604,7 @@ class AppStore(
                 sticker = asSticker,
             )
             onMain {
+                if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                 result.onSuccess {
                     schedulePendingTimeout(roomId, pendingId, 35_000L)
                 }.onFailure { err ->
@@ -3516,6 +3613,7 @@ class AppStore(
                 }
             }
         }
+        registerAndStartPendingJob(pendingId, job)
     }
 
     fun sendVoice(
@@ -3579,7 +3677,8 @@ class AppStore(
         messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
         replyingTo = null
 
-        ioScope.launch {
+        val voiceJob = ioScope.launch(start = CoroutineStart.LAZY) {
+            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
             val cachedFile = mediaCache?.putBytes(
                 cacheKey = pendingCacheKey,
                 roomId = roomId,
@@ -3627,8 +3726,10 @@ class AppStore(
                     }
                 }
             }
+            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
             val result = bridgeClient.sendAudioMessage(roomId, audioBytes, mimeType, replyMsg)
             onMain {
+                if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                 result.onSuccess {
                     schedulePendingTimeout(roomId, pendingId, 35_000L)
                 }.onFailure { err ->
@@ -3637,6 +3738,7 @@ class AppStore(
                 }
             }
         }
+        registerAndStartPendingJob(pendingId, voiceJob)
         return pendingId
     }
 
@@ -3746,7 +3848,7 @@ class AppStore(
         sendOriginal: Boolean = false,
     ) {
         if (files.isEmpty()) return
-        if (!bridgeClient.isConnected) {
+        if (!isBridgeReadyForOutgoing()) {
             emitToast("Bridge 未连接，无法发送视频")
             return
         }
@@ -3890,15 +3992,22 @@ class AppStore(
                 }
                 val current = messagesByRoom[roomId].orEmpty()
                 messagesByRoom = messagesByRoom + (roomId to (current + optimisticMessages))
-            }
 
-            for ((pendingId, meta) in preparedTasks) {
-                if (!pendingOutgoingMeta.containsKey(pendingId)) continue
-                processAndUploadVideoTask(
-                    roomId = roomId,
-                    pendingId = pendingId,
-                    meta = meta,
-                )
+                ioScope.launch {
+                    for ((pendingId, meta) in preparedTasks) {
+                        if (!pendingOutgoingMeta.containsKey(pendingId)) continue
+                        val itemJob = ioScope.launch(start = CoroutineStart.LAZY) {
+                            processAndUploadVideoTask(
+                                roomId = roomId,
+                                pendingId = pendingId,
+                                meta = meta,
+                            )
+                        }
+                        if (registerAndStartPendingJob(pendingId, itemJob)) {
+                            itemJob.join()
+                        }
+                    }
+                }
             }
         }
     }
@@ -3908,158 +4017,219 @@ class AppStore(
         pendingId: String,
         meta: PendingOutgoingPayload.Video,
     ) {
-        val sourceFile = File(meta.localFilePath)
-        if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
-            onMain {
-                pendingVideoProgress = pendingVideoProgress - pendingId
-                markPendingFailed(roomId, pendingId)
-                emitToast("原视频文件不存在：${meta.fileName}")
-            }
-            return
-        }
-
-        val action = if (DesktopVideoEngine.isFfmpegAvailable()) {
-            OutgoingMediaPolicy.decideVideoAction(
-                mimeType = meta.mimeType,
-                byteSize = sourceFile.length(),
-                width = meta.width.takeIf { it > 0 },
-                height = meta.height.takeIf { it > 0 },
-                sendOriginal = meta.sendOriginal,
-            )
-        } else {
-            OutgoingVideoAction.PASSTHROUGH
-        }
-
-        var uploadFile = sourceFile
-        var uploadMime = meta.mimeType
-        var uploadName = meta.fileName
+        var outFileToCleanup: File? = null
         var stagedFile: File? = null
-
-        if (action == OutgoingVideoAction.COMPRESS) {
-            val tmpDir = (paths?.cacheDir ?: File(System.getProperty("java.io.tmpdir"))).apply { mkdirs() }
-            val outFile = File(tmpDir, "compressed_${pendingId}_${System.currentTimeMillis()}.mp4")
-            onMain {
-                pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("压缩中…", 0f))
+        try {
+            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
+                onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+                return
             }
-            val compressRes = DesktopVideoEngine.compressVideo(
-                inputFile = sourceFile,
-                outputFile = outFile,
-                totalDurationMs = meta.durationMs,
-            ) { ratio ->
+
+            val sourceFile = File(meta.localFilePath)
+            if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
+                onMain {
+                    pendingVideoProgress = pendingVideoProgress - pendingId
+                    if (pendingOutgoingMeta.containsKey(pendingId)) {
+                        markPendingFailed(roomId, pendingId)
+                        emitToast("原视频文件不存在：${meta.fileName}")
+                    }
+                }
+                return
+            }
+
+            val action = if (DesktopVideoEngine.isFfmpegAvailable()) {
+                OutgoingMediaPolicy.decideVideoAction(
+                    mimeType = meta.mimeType,
+                    byteSize = sourceFile.length(),
+                    width = meta.width.takeIf { it > 0 },
+                    height = meta.height.takeIf { it > 0 },
+                    sendOriginal = meta.sendOriginal,
+                )
+            } else {
+                OutgoingVideoAction.PASSTHROUGH
+            }
+
+            var uploadFile = sourceFile
+            var uploadMime = meta.mimeType
+            var uploadName = meta.fileName
+
+            if (action == OutgoingVideoAction.COMPRESS) {
+                if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
+                    onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+                    return
+                }
+                val tmpDir = (paths?.cacheDir ?: File(System.getProperty("java.io.tmpdir"))).apply { mkdirs() }
+                val outFile = File(tmpDir, "compressed_${pendingId}_${System.currentTimeMillis()}.mp4")
+                outFileToCleanup = outFile
                 onMain {
                     if (pendingOutgoingMeta.containsKey(pendingId)) {
-                        pendingVideoProgress = pendingVideoProgress + (
-                            pendingId to PendingVideoProgress("压缩中…", ratio.coerceIn(0f, 1f))
+                        pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("压缩中…", 0f))
+                    }
+                }
+                val compressRes = DesktopVideoEngine.compressVideo(
+                    inputFile = sourceFile,
+                    outputFile = outFile,
+                    totalDurationMs = meta.durationMs,
+                ) { ratio ->
+                    onMain {
+                        if (pendingOutgoingMeta.containsKey(pendingId)) {
+                            pendingVideoProgress = pendingVideoProgress + (
+                                pendingId to PendingVideoProgress("压缩中…", ratio.coerceIn(0f, 1f))
+                                )
+                        }
+                    }
+                }
+                if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
+                    runCatching { outFile.delete() }
+                    onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+                    return
+                }
+                val compressed = compressRes.getOrNull()
+                if (compressed != null && compressed.exists() && compressed.length() > 0L &&
+                    (compressed.length() < sourceFile.length() || !meta.mimeType.equals("video/mp4", ignoreCase = true))
+                ) {
+                    uploadFile = compressed
+                    stagedFile = compressed
+                    uploadMime = "video/mp4"
+                    val baseName = meta.fileName.substringBeforeLast('.', meta.fileName).ifBlank { "video" }
+                    uploadName = "$baseName.mp4"
+                } else {
+                    runCatching { outFile.delete() }
+                    outFileToCleanup = null
+                }
+            }
+
+            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
+                runCatching { stagedFile?.delete() }
+                onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+                return
+            }
+
+            if (uploadFile.length() > OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
+                runCatching { stagedFile?.delete() }
+                onMain {
+                    pendingVideoProgress = pendingVideoProgress - pendingId
+                    if (pendingOutgoingMeta.containsKey(pendingId)) {
+                        markPendingFailed(roomId, pendingId)
+                        emitToast("$uploadName 体积仍超过 100 MB 限制，无法发送")
+                    }
+                }
+                return
+            }
+
+            val pendingVideoKey = meta.pendingVideoCacheKey ?: "pending_video:$pendingId"
+            val cachedVideoFile = runCatching {
+                mediaCache?.putFile(
+                    cacheKey = pendingVideoKey,
+                    roomId = roomId,
+                    messageId = pendingId,
+                    category = MediaCacheCategory.VIDEOS,
+                    sourceFile = uploadFile,
+                    suggestedName = uploadName,
+                    mimeType = uploadMime,
+                )
+            }.getOrNull()
+
+            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
+                runCatching { stagedFile?.delete() }
+                onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+                return
+            }
+
+            val cachedOrUploadFile = cachedVideoFile?.takeIf { it.exists() && it.length() > 0L } ?: uploadFile
+            val updatedMeta = meta.copy(
+                fileName = uploadName,
+                mimeType = uploadMime,
+                stagedTempFile = stagedFile?.absolutePath,
+                pendingVideoCacheKey = pendingVideoKey,
+            )
+
+            onMain {
+                if (pendingOutgoingMeta.containsKey(pendingId)) {
+                    pendingOutgoingMeta[pendingId] = updatedMeta
+                    pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("上传中…", 0f))
+                    val msgs = messagesByRoom[roomId]
+                    if (msgs != null) {
+                        val localUri = cachedOrUploadFile.toURI().toString()
+                        messagesByRoom = messagesByRoom + (
+                            roomId to msgs.map { m ->
+                                if (m.id == pendingId) {
+                                    val f = m.files.firstOrNull()
+                                    m.copy(
+                                        files = listOf(
+                                            (f ?: MessageFile(type = uploadMime, url = localUri)).copy(
+                                                type = uploadMime,
+                                                url = localUri,
+                                                size = uploadFile.length(),
+                                                name = uploadName,
+                                            ),
+                                        ),
+                                    )
+                                } else {
+                                    m
+                                }
+                            }
                             )
                     }
                 }
             }
-            val compressed = compressRes.getOrNull()
-            if (compressed != null && compressed.exists() && compressed.length() > 0L &&
-                (compressed.length() < sourceFile.length() || !meta.mimeType.equals("video/mp4", ignoreCase = true))
-            ) {
-                uploadFile = compressed
-                stagedFile = compressed
-                uploadMime = "video/mp4"
-                val baseName = meta.fileName.substringBeforeLast('.', meta.fileName).ifBlank { "video" }
-                uploadName = "$baseName.mp4"
-            } else {
-                runCatching { outFile.delete() }
-            }
-        }
 
-        if (uploadFile.length() > OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
-            runCatching { stagedFile?.delete() }
+            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
+                runCatching { stagedFile?.delete() }
+                onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+                return
+            }
+
+            val onUploadProgress: (Float) -> Unit = { ratio ->
+                onMain {
+                    if (pendingOutgoingMeta.containsKey(pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress + (
+                            pendingId to PendingVideoProgress("上传中…", ratio.coerceIn(0f, 1f))
+                            )
+                    }
+                }
+            }
+
+            val uploadRes = videoChunkSender?.invoke(
+                roomId,
+                uploadName,
+                uploadFile,
+                uploadMime,
+                onUploadProgress,
+            ) ?: bridgeClient.sendChunkedFileMessage(
+                roomId = roomId,
+                fileName = uploadName,
+                file = uploadFile,
+                mimeType = uploadMime,
+                onProgress = onUploadProgress,
+            )
+
+            if (cachedVideoFile != null && stagedFile != null) {
+                runCatching { stagedFile.delete() }
+                outFileToCleanup = null
+            }
+
             onMain {
                 pendingVideoProgress = pendingVideoProgress - pendingId
-                markPendingFailed(roomId, pendingId)
-                emitToast("$uploadName 体积仍超过 100 MB 限制，无法发送")
-            }
-            return
-        }
-
-        val pendingVideoKey = meta.pendingVideoCacheKey ?: "pending_video:$pendingId"
-        val cachedVideoFile = runCatching {
-            mediaCache?.putFile(
-                cacheKey = pendingVideoKey,
-                roomId = roomId,
-                messageId = pendingId,
-                category = MediaCacheCategory.VIDEOS,
-                sourceFile = uploadFile,
-                suggestedName = uploadName,
-                mimeType = uploadMime,
-            )
-        }.getOrNull()
-
-        val cachedOrUploadFile = cachedVideoFile?.takeIf { it.exists() && it.length() > 0L } ?: uploadFile
-        val updatedMeta = meta.copy(
-            fileName = uploadName,
-            mimeType = uploadMime,
-            stagedTempFile = stagedFile?.absolutePath,
-            pendingVideoCacheKey = pendingVideoKey,
-        )
-
-        onMain {
-            if (pendingOutgoingMeta.containsKey(pendingId)) {
-                pendingOutgoingMeta[pendingId] = updatedMeta
-                pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("上传中…", 0f))
-                val msgs = messagesByRoom[roomId]
-                if (msgs != null) {
-                    val localUri = cachedOrUploadFile.toURI().toString()
-                    messagesByRoom = messagesByRoom + (
-                        roomId to msgs.map { m ->
-                            if (m.id == pendingId) {
-                                val f = m.files.firstOrNull()
-                                m.copy(
-                                    files = listOf(
-                                        (f ?: MessageFile(type = uploadMime, url = localUri)).copy(
-                                            type = uploadMime,
-                                            url = localUri,
-                                            size = uploadFile.length(),
-                                            name = uploadName,
-                                        ),
-                                    ),
-                                )
-                            } else {
-                                m
-                            }
-                        }
-                        )
+                if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
+                uploadRes.onSuccess {
+                    if (meta.caption.isNotBlank()) {
+                        pendingOutgoingMeta[pendingId] = updatedMeta.copy(caption = "", mentions = emptyList())
+                        sendMessage(roomId, meta.caption, meta.mentions)
+                    }
+                    schedulePendingTimeout(roomId, pendingId, 45_000L)
+                }.onFailure { err ->
+                    markPendingFailed(roomId, pendingId)
+                    emitToast(err.message ?: "视频上传失败：$uploadName")
                 }
             }
-        }
-
-        val uploadRes = bridgeClient.sendChunkedFileMessage(
-            roomId = roomId,
-            fileName = uploadName,
-            file = uploadFile,
-            mimeType = uploadMime,
-        ) { ratio ->
+        } catch (ce: CancellationException) {
+            runCatching { stagedFile?.delete() }
+            runCatching { outFileToCleanup?.delete() }
             onMain {
-                if (pendingOutgoingMeta.containsKey(pendingId)) {
-                    pendingVideoProgress = pendingVideoProgress + (
-                        pendingId to PendingVideoProgress("上传中…", ratio.coerceIn(0f, 1f))
-                        )
-                }
+                pendingVideoProgress = pendingVideoProgress - pendingId
             }
-        }
-
-        if (cachedVideoFile != null && stagedFile != null) {
-            runCatching { stagedFile.delete() }
-        }
-
-        onMain {
-            pendingVideoProgress = pendingVideoProgress - pendingId
-            uploadRes.onSuccess {
-                if (meta.caption.isNotBlank()) {
-                    pendingOutgoingMeta[pendingId] = updatedMeta.copy(caption = "", mentions = emptyList())
-                    sendMessage(roomId, meta.caption, meta.mentions)
-                }
-                schedulePendingTimeout(roomId, pendingId, 45_000L)
-            }.onFailure { err ->
-                markPendingFailed(roomId, pendingId)
-                emitToast(err.message ?: "视频上传失败：$uploadName")
-            }
+            throw ce
         }
     }
 
@@ -7927,6 +8097,10 @@ class AppStore(
         stopQrPolling()
         clearAllPendingNotifies()
         clearAllCloudHistoryFetches()
+        pendingSendJobs.values.forEach { it.cancel() }
+        pendingSendJobs.clear()
+        pendingTimeoutJobs.values.forEach { it.cancel() }
+        pendingTimeoutJobs.clear()
         bridgeClient.disconnect()
         ioScope.cancel()
         cacheStore?.close()

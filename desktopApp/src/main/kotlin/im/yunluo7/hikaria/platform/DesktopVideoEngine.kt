@@ -17,6 +17,7 @@ import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.DecodedMediaMeta
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.ImageInfo
@@ -406,7 +408,7 @@ object DesktopVideoEngine {
         totalDurationMs: Long = 0L,
         onProgress: (Float) -> Unit = {},
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val ffmpeg = findExecutable("ffmpeg") ?: error("未检测到 ffmpeg，无法压缩视频")
             require(inputFile.exists() && inputFile.isFile) { "视频文件不存在: ${inputFile.absolutePath}" }
             outputFile.parentFile?.mkdirs()
@@ -438,6 +440,11 @@ object DesktopVideoEngine {
             cmd += outputFile.absolutePath
 
             val process = ProcessBuilder(cmd).start()
+            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    runCatching { process.destroyForcibly() }
+                }
+            }
             val stderrBuf = StringBuilder()
             val errThread = Thread {
                 runCatching {
@@ -465,7 +472,7 @@ object DesktopVideoEngine {
                         val raw = line?.trim() ?: continue
                         if (!isActive) {
                             process.destroyForcibly()
-                            error("已取消压缩")
+                            throw CancellationException("已取消压缩")
                         }
                         when {
                             raw.startsWith("out_time_us=") && effectiveDurationMs > 0L -> {
@@ -486,18 +493,33 @@ object DesktopVideoEngine {
                         }
                     }
                 }
+                if (!isActive) {
+                    process.destroyForcibly()
+                    throw CancellationException("已取消压缩")
+                }
                 val exit = process.waitFor()
                 runCatching { errThread.join(1000) }
                 if (exit != 0 || !outputFile.exists() || outputFile.length() <= 0L) {
                     val tail = stderrBuf.toString().trim().takeLast(240)
                     error(tail.ifBlank { "ffmpeg 视频压缩失败 (exit=$exit)" })
                 }
-                outputFile
+                Result.success(outputFile)
+            } catch (ce: CancellationException) {
+                runCatching { process.destroyForcibly() }
+                runCatching { outputFile.delete() }
+                throw ce
             } catch (t: Throwable) {
                 runCatching { process.destroyForcibly() }
                 runCatching { outputFile.delete() }
-                throw t
+                Result.failure(t)
+            } finally {
+                cancelHandle?.dispose()
             }
+        } catch (ce: CancellationException) {
+            runCatching { outputFile.delete() }
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 

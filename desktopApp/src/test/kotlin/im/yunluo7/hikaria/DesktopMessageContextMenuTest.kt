@@ -6,6 +6,7 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.ui.chat.computeDesktopExpandedReactionBounds
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
@@ -13,7 +14,9 @@ import im.yunluo7.hikaria.ui.chat.DesktopAvatarMenuAction
 import im.yunluo7.hikaria.ui.chat.canMentionMessageSender
 import im.yunluo7.hikaria.ui.chat.canShowDesktopMessageReactions
 import im.yunluo7.hikaria.ui.chat.computeDesktopMenuPlacement
+import im.yunluo7.hikaria.ui.chat.DesktopPendingMessageMenuAction
 import im.yunluo7.hikaria.ui.chat.resolveDesktopAvatarMenuActions
+import im.yunluo7.hikaria.ui.chat.resolveDesktopPendingMessageMenuActions
 import im.yunluo7.hikaria.ui.chat.resolveMentionTargetFromMessage
 import im.yunluo7.hikaria.ui.chat.shouldDismissMenuOnBackdropPress
 import im.yunluo7.hikaria.ui.components.buildGroupMuteMenuItems
@@ -484,5 +487,45 @@ class DesktopMessageContextMenuTest {
         assertFalse(canShowDesktopMessageReactions(isGroup = true, message = baseMsg.copy(system = true), canSetMessageReaction = true))
         assertFalse(canShowDesktopMessageReactions(isGroup = true, message = baseMsg.copy(sendStatus = SendStatus.SENDING), canSetMessageReaction = true))
         assertFalse(canShowDesktopMessageReactions(isGroup = true, message = baseMsg.copy(sendStatus = SendStatus.FAILED), canSetMessageReaction = true))
+    }
+
+    @Test
+    fun pendingMessageMenuActionsCoverSendingCancelAndFailedRetryDelete() {
+        val basePending = Message(
+            id = "pending-abc-1001",
+            roomId = -10001L,
+            senderId = 10001L,
+            username = "我",
+            content = "",
+            timestamp = "12:15",
+            time = 3000L,
+            isSelf = true,
+            files = listOf(MessageFile(type = "video/mp4", name = "clip.mp4")),
+            sendStatus = SendStatus.SENDING,
+        )
+
+        assertEquals(
+            listOf(DesktopPendingMessageMenuAction.CANCEL_SENDING),
+            resolveDesktopPendingMessageMenuActions(basePending),
+        )
+        assertEquals(
+            listOf(
+                DesktopPendingMessageMenuAction.RETRY_FAILED,
+                DesktopPendingMessageMenuAction.DELETE_FAILED,
+            ),
+            resolveDesktopPendingMessageMenuActions(basePending.copy(sendStatus = SendStatus.FAILED)),
+        )
+        assertEquals(
+            emptyList<DesktopPendingMessageMenuAction>(),
+            resolveDesktopPendingMessageMenuActions(basePending.copy(sendStatus = SendStatus.SENT)),
+        )
+        assertEquals(
+            emptyList<DesktopPendingMessageMenuAction>(),
+            resolveDesktopPendingMessageMenuActions(basePending.copy(id = "srv-msg-1")),
+        )
+        assertEquals(
+            emptyList<DesktopPendingMessageMenuAction>(),
+            resolveDesktopPendingMessageMenuActions(basePending, readOnlyMode = true),
+        )
     }
 }

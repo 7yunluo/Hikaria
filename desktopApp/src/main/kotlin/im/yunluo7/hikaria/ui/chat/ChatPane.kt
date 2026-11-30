@@ -1537,6 +1537,11 @@ fun WindowScope.ChatPane(
                 val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
                 store.deletePendingMessage(targetRoomId, msg.id)
             },
+            onCancelPending = { msg ->
+                menuAnchor = null
+                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
+                store.cancelPendingMessage(targetRoomId, msg.id)
+            },
         )
 
         senderHistoryTarget?.let { (senderId, senderName) ->

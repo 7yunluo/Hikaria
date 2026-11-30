@@ -32,10 +32,12 @@ import im.yunluo7.hikaria.data.buildRoomListEntries
 import im.yunluo7.hikaria.data.filterAssistantRoomsForList
 import im.yunluo7.hikaria.data.filterAssistantRoomsForList
 import im.yunluo7.hikaria.ui.components.AvatarRefreshState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -45,6 +47,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.Executors
 
 class AppStoreTest {
 
@@ -1569,5 +1574,114 @@ class AppStoreTest {
         val reconciled = store.reconcileIncomingMessage(roomId, listOf(pending), echo)
         assertEquals(listOf("srv-msg-stable"), reconciled.map { it.id })
         assertEquals("pending-3001", store.stableMessageKey(reconciled.single()))
+    }
+
+    @Test
+    fun sendVideoFilesRunsUploadWhenMainDispatcherIsAsynchronous() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor()
+        val tempFile = Files.createTempFile("hikaria-video-upload-", ".mp4").toFile().apply {
+            writeBytes(ByteArray(2048) { (it % 251).toByte() })
+        }
+        val store = AppStore(mainDispatcher = { block -> mainExecutor.execute(block) })
+        try {
+            val roomId = -98241021L
+            store.bridgeConnectedOverrideForTest = true
+            val uploadCalled = CompletableDeferred<Triple<Long, String, Long>>()
+            val uploadFinished = CompletableDeferred<Unit>()
+            val observedProgress = mutableListOf<Float>()
+            store.videoChunkSender = { targetRoomId, fileName, file, _, onProgress ->
+                onProgress(0.5f)
+                observedProgress += 0.5f
+                onProgress(1.0f)
+                observedProgress += 1.0f
+                uploadCalled.complete(Triple(targetRoomId, fileName, file.length()))
+                Result.success(Unit)
+            }
+
+            store.sendVideoFiles(roomId, listOf(tempFile), sendOriginal = true)
+
+            val callArgs = withTimeout(5_000L) { uploadCalled.await() }
+            assertEquals(roomId, callArgs.first)
+            assertEquals(tempFile.name, callArgs.second)
+            assertEquals(tempFile.length(), callArgs.third)
+            assertEquals(listOf(0.5f, 1.0f), observedProgress)
+
+            // Wait for onMain completion block to clear pendingVideoProgress
+            withTimeout(5_000L) {
+                while (store.pendingVideoProgress.isNotEmpty()) {
+                    kotlinx.coroutines.delay(20L)
+                }
+                uploadFinished.complete(Unit)
+            }
+            uploadFinished.await()
+            val pendingMsg = store.messagesFor(roomId).lastOrNull()
+            assertTrue(pendingMsg != null && pendingMsg.id.startsWith("pending-"))
+            assertEquals(SendStatus.SENDING, pendingMsg?.sendStatus)
+            assertTrue(store.pendingVideoProgress.isEmpty())
+        } finally {
+            store.close()
+            mainExecutor.shutdownNow()
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun cancelPendingMessageAbortsInFlightVideoUploadAndRemovesMessage() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor()
+        val tempFile = Files.createTempFile("hikaria-video-cancel-", ".mp4").toFile().apply {
+            writeBytes(ByteArray(2048) { (it % 199).toByte() })
+        }
+        val store = AppStore(mainDispatcher = { block -> mainExecutor.execute(block) })
+        val toasts = mutableListOf<String>()
+        val toastCollector = launch {
+            store.toastEvents.collect { toasts.add(it) }
+        }
+        try {
+            val roomId = -98241021L
+            store.bridgeConnectedOverrideForTest = true
+            val uploadStarted = CompletableDeferred<Unit>()
+            val uploadCancelled = CompletableDeferred<Boolean>()
+            val gate = CompletableDeferred<Unit>()
+            store.videoChunkSender = { _, _, _, _, _ ->
+                uploadStarted.complete(Unit)
+                try {
+                    gate.await()
+                    uploadCancelled.complete(false)
+                    Result.success(Unit)
+                } catch (ce: CancellationException) {
+                    uploadCancelled.complete(true)
+                    throw ce
+                }
+            }
+
+            store.sendVideoFiles(roomId, listOf(tempFile), sendOriginal = true)
+            withTimeout(5_000L) { uploadStarted.await() }
+
+            val pendingIdDeferred = CompletableDeferred<String>()
+            mainExecutor.execute {
+                val pendingId = store.messagesFor(roomId).lastOrNull()?.id.orEmpty()
+                store.cancelPendingMessage(roomId, pendingId)
+                pendingIdDeferred.complete(pendingId)
+            }
+            val cancelledPendingId = withTimeout(5_000L) { pendingIdDeferred.await() }
+            assertTrue(cancelledPendingId.startsWith("pending-"))
+            assertTrue(withTimeout(5_000L) { uploadCancelled.await() })
+
+            val stateAfterCancel = CompletableDeferred<Pair<List<Message>, Boolean>>()
+            mainExecutor.execute {
+                stateAfterCancel.complete(
+                    store.messagesFor(roomId) to store.pendingVideoProgress.containsKey(cancelledPendingId),
+                )
+            }
+            val (remainingMsgs, hasProgress) = withTimeout(5_000L) { stateAfterCancel.await() }
+            assertTrue(remainingMsgs.none { it.id == cancelledPendingId })
+            assertFalse(hasProgress)
+            assertTrue("Expected no failure toast, got $toasts", toasts.isEmpty())
+        } finally {
+            toastCollector.cancel()
+            store.close()
+            mainExecutor.shutdownNow()
+            tempFile.delete()
+        }
     }
 }
