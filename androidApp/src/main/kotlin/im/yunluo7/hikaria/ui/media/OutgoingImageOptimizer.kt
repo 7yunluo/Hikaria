@@ -12,6 +12,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import im.yunluo7.hikaria.data.ImageContainerInspector
 import im.yunluo7.hikaria.protocol.OutgoingImageAction
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import java.io.ByteArrayInputStream
@@ -167,7 +168,9 @@ object OutgoingImageOptimizer {
         val exifBounds = probeBoundsFromBytes(rawBytes)
         val srcW = exifBounds?.first ?: opts.outWidth.takeIf { it > 0 }
         val srcH = exifBounds?.second ?: opts.outHeight.takeIf { it > 0 }
-        val probedMime = opts.outMimeType?.trim()?.lowercase().orEmpty()
+        val inspectedMime = ImageContainerInspector.sniffMimeType(rawBytes).orEmpty()
+        val isAnimatedBytes = ImageContainerInspector.isAnimatedImageBytes(rawBytes)
+        val probedMime = inspectedMime.ifBlank { opts.outMimeType?.trim()?.lowercase().orEmpty() }
         val normalizedMime = mimeType
             .substringBefore(';')
             .trim()
@@ -181,13 +184,15 @@ object OutgoingImageOptimizer {
             byteSize = rawBytes.size,
             maxEdgePx = maxEdge,
             sendOriginal = sendOriginal,
+            isAnimated = isAnimatedBytes,
         )
 
         if (action == OutgoingImageAction.PASSTHROUGH) {
-            val outMime = if (normalizedMime == "image/gif" || probedMime == "image/gif") {
-                "image/gif"
-            } else {
-                normalizedMime
+            val outMime = when {
+                normalizedMime == "image/gif" || probedMime == "image/gif" -> "image/gif"
+                normalizedMime == "image/webp" || probedMime == "image/webp" -> "image/webp"
+                normalizedMime == "image/png" || normalizedMime == "image/apng" || probedMime == "image/png" -> "image/png"
+                else -> normalizedMime
             }
             return PreparedOutgoingImage(
                 bytes = rawBytes,

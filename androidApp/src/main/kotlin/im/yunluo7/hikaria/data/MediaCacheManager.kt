@@ -230,6 +230,33 @@ class MediaCacheManager(
     fun hasCachedOriginal(cacheKey: String?, url: String): Boolean =
         getCachedOriginalFile(cacheKey, url, touchAccess = false) != null
 
+    fun getCachedEntryByUrl(url: String): MediaCacheEntry? {
+        if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
+        ensureIndexLoaded()
+        val direct = urlToCacheKey[url]?.let { memoryIndex[it] }
+        if (direct != null) return direct
+        val orig = QqImageUrlPolicy.toOriginalUrl(url)
+        if (orig != url) {
+            urlToCacheKey[orig]?.let { memoryIndex[it] }?.let { return it }
+        }
+        return if (!indexLoaded) {
+            store.getMediaEntryByUrl(url)?.also(::trackMemoryEntry)
+                ?: orig.takeIf { it != url }?.let { store.getMediaEntryByUrl(it)?.also(::trackMemoryEntry) }
+        } else {
+            null
+        }
+    }
+
+    fun getCachedEntry(cacheKey: String): MediaCacheEntry? {
+        if (cacheKey.isBlank()) return null
+        ensureIndexLoaded()
+        return memoryIndex[cacheKey] ?: if (!indexLoaded) {
+            store.getMediaEntry(cacheKey)?.also(::trackMemoryEntry)
+        } else {
+            null
+        }
+    }
+
     fun isCached(cacheKey: String): Boolean = memoryIndex.containsKey(cacheKey)
 
     fun aliasCachedEntry(
@@ -459,6 +486,11 @@ class MediaCacheManager(
         val defaultAppId = if (roomId > 0L) "1406" else "1407"
         if (!useThumb) {
             val initialUrl = lookupFreshNtUrl(url, roomId)
+            val originalUrl = if (QqImageUrlPolicy.supportsThumbnailVariant(initialUrl)) {
+                QqImageUrlPolicy.toOriginalUrl(initialUrl)
+            } else {
+                initialUrl
+            }
             return downloadCoordinator.run(
                 key = cacheKey,
                 onProgress = onProgress,
@@ -476,34 +508,51 @@ class MediaCacheManager(
                         roomId = roomId,
                         messageId = messageId,
                         category = category,
-                        url = initialUrl,
+                        url = originalUrl,
                         suggestedName = suggestedName,
                         mimeType = mimeType,
                         listeners = listeners,
                     )
+                    if (result.isFailure && originalUrl != initialUrl) {
+                        result = executeDownload(
+                            cacheKey = cacheKey,
+                            roomId = roomId,
+                            messageId = messageId,
+                            category = category,
+                            url = initialUrl,
+                            suggestedName = suggestedName,
+                            mimeType = mimeType,
+                            listeners = listeners,
+                        )
+                    }
                     if (result.isFailure && ntPicUrlRefresher != null) {
                         val ntParams = BridgeJsonMapper.extractNtPicParams(initialUrl, defaultAppId = defaultAppId)
                             ?: BridgeJsonMapper.extractNtPicParams(url, defaultAppId = defaultAppId)
                         if (ntParams != null) {
                             val freshUrl = refreshNtPicUrl(ntParams.fileId, ntParams.appid)
                             if (!freshUrl.isNullOrBlank() && freshUrl != initialUrl && freshUrl != url) {
+                                val normalizedFreshUrl = if (QqImageUrlPolicy.supportsThumbnailVariant(freshUrl)) {
+                                    QqImageUrlPolicy.toOriginalUrl(freshUrl)
+                                } else {
+                                    freshUrl
+                                }
                                 result = executeDownload(
                                     cacheKey = cacheKey,
                                     roomId = roomId,
                                     messageId = messageId,
                                     category = category,
-                                    url = freshUrl,
+                                    url = normalizedFreshUrl,
                                     suggestedName = suggestedName,
                                     mimeType = mimeType,
                                     listeners = listeners,
                                 )
                                 if (result.isSuccess) {
-                                    onMediaUrlRefreshed?.invoke(roomId, messageId, url, freshUrl)
+                                    onMediaUrlRefreshed?.invoke(roomId, messageId, url, normalizedFreshUrl)
                                 }
                             }
                         }
-                    } else if (result.isSuccess && initialUrl != url) {
-                        onMediaUrlRefreshed?.invoke(roomId, messageId, url, initialUrl)
+                    } else if (result.isSuccess && originalUrl != url) {
+                        onMediaUrlRefreshed?.invoke(roomId, messageId, url, originalUrl)
                     }
                     result
                 } finally {
@@ -812,38 +861,62 @@ class MediaCacheManager(
                     throw IOException("下载文件为空")
                 }
 
+                var finalFileName = fileName
+                var finalTargetFile = targetFile
+                var finalMime = effectiveMime
                 if (isImageCategory) {
                     val head = ByteArray(32)
                     val readLen = tmpFile.inputStream().use { it.read(head) }
                     if (isLikelyInvalidImageBytes(head, readLen)) {
                         throw IOException("无效图片内容")
                     }
+                    val inspectBytes = if (ImageContainerInspector.isPngHeader(head, readLen) ||
+                        ImageContainerInspector.isWebpHeader(head, readLen)
+                    ) {
+                        ImageContainerInspector.readFilePrefix(tmpFile, 64 * 1024)
+                    } else {
+                        head.copyOf(readLen.coerceAtLeast(0))
+                    }
+                    val (resolvedMime, canonicalExt) = ImageContainerInspector.resolveDownloadedImageMeta(
+                        headerBytes = inspectBytes,
+                        headerLength = inspectBytes.size,
+                        headerMime = headerMime,
+                        callerMime = mimeType,
+                    )
+                    finalMime = resolvedMime
+                    if (canonicalExt != null) {
+                        val corrected = MediaCacheKey.replaceFileExtension(fileName, canonicalExt)
+                        if (corrected != fileName) {
+                            finalFileName = corrected
+                            finalTargetFile = File(catDir, corrected)
+                        }
+                    }
                 }
 
-                if (!tmpFile.renameTo(targetFile)) {
-                    tmpFile.copyTo(targetFile, overwrite = true)
+                if (!tmpFile.renameTo(finalTargetFile)) {
+                    tmpFile.copyTo(finalTargetFile, overwrite = true)
                     tmpFile.delete()
                 }
 
                 val now = System.currentTimeMillis()
-                val relPath = "${category.dirName}/$fileName"
+                val relPath = "${category.dirName}/$finalFileName"
                 val entry = MediaCacheEntry(
                     cacheKey = cacheKey,
                     roomId = roomId,
                     messageId = messageId,
                     category = category,
                     localPath = relPath,
-                    fileName = suggestedName?.takeIf { it.isNotBlank() } ?: fileName,
-                    mimeType = effectiveMime,
+                    fileName = suggestedName?.takeIf { it.isNotBlank() } ?: finalFileName,
+                    mimeType = finalMime,
                     sourceUrl = sanitizeSourceUrl(url),
-                    sizeBytes = targetFile.length(),
+                    sizeBytes = finalTargetFile.length(),
                     createdAt = now,
                     lastAccessedAt = now,
                 )
                 store.upsertMediaEntry(entry)
                 trackMemoryEntry(entry)
                 listeners.forEach { it(1f) }
-                targetFile
+                finalTargetFile
             } catch (t: Throwable) {
                 tmpFile.delete()
                 throw t

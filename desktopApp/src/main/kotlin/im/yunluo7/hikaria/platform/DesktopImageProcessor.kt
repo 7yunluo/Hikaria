@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.platform
 
+import im.yunluo7.hikaria.data.ImageContainerInspector
 import im.yunluo7.hikaria.protocol.OutgoingImageAction
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import org.jetbrains.skia.EncodedImageFormat
@@ -61,43 +62,9 @@ object DesktopImageProcessor {
         }.getOrNull()
     }
 
-    fun sniffImageMime(bytes: ByteArray, fallbackMime: String = ""): String {
-        if (bytes.size >= 8 &&
-            bytes[0] == 0x89.toByte() &&
-            bytes[1] == 0x50.toByte() &&
-            bytes[2] == 0x4E.toByte() &&
-            bytes[3] == 0x47.toByte()
-        ) {
-            return "image/png"
-        }
-        if (bytes.size >= 6 &&
-            bytes[0] == 'G'.code.toByte() &&
-            bytes[1] == 'I'.code.toByte() &&
-            bytes[2] == 'F'.code.toByte()
-        ) {
-            return "image/gif"
-        }
-        if (bytes.size >= 12 &&
-            bytes[0] == 'R'.code.toByte() &&
-            bytes[1] == 'I'.code.toByte() &&
-            bytes[2] == 'F'.code.toByte() &&
-            bytes[3] == 'F'.code.toByte() &&
-            bytes[8] == 'W'.code.toByte() &&
-            bytes[9] == 'E'.code.toByte() &&
-            bytes[10] == 'B'.code.toByte() &&
-            bytes[11] == 'P'.code.toByte()
-        ) {
-            return "image/webp"
-        }
-        if (bytes.size >= 3 &&
-            bytes[0] == 0xFF.toByte() &&
-            bytes[1] == 0xD8.toByte() &&
-            bytes[2] == 0xFF.toByte()
-        ) {
-            return "image/jpeg"
-        }
-        return fallbackMime.substringBefore(';').trim().lowercase(Locale.US)
-    }
+    fun sniffImageMime(bytes: ByteArray, fallbackMime: String = ""): String =
+        ImageContainerInspector.sniffMimeType(bytes)
+            ?: fallbackMime.substringBefore(';').trim().lowercase(Locale.US)
 
     fun prepare(
         rawBytes: ByteArray,
@@ -108,6 +75,7 @@ object DesktopImageProcessor {
         val srcW = bounds?.first
         val srcH = bounds?.second
         val probedMime = sniffImageMime(rawBytes)
+        val isAnimatedBytes = ImageContainerInspector.isAnimatedImageBytes(rawBytes)
         val normalizedMime = mimeType
             .substringBefore(';')
             .trim()
@@ -121,13 +89,15 @@ object DesktopImageProcessor {
             byteSize = rawBytes.size,
             maxEdgePx = maxEdge,
             sendOriginal = sendOriginal,
+            isAnimated = isAnimatedBytes,
         )
 
         if (action == OutgoingImageAction.PASSTHROUGH) {
-            val outMime = if (normalizedMime == "image/gif" || probedMime == "image/gif") {
-                "image/gif"
-            } else {
-                normalizedMime
+            val outMime = when {
+                normalizedMime == "image/gif" || probedMime == "image/gif" -> "image/gif"
+                normalizedMime == "image/webp" || probedMime == "image/webp" -> "image/webp"
+                normalizedMime == "image/png" || normalizedMime == "image/apng" || probedMime == "image/png" -> "image/png"
+                else -> normalizedMime
             }
             return PreparedOutgoingImage(
                 bytes = rawBytes,

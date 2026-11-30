@@ -11,6 +11,7 @@ import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.key.Keyer
 import coil3.request.Options
+import im.yunluo7.hikaria.data.ImageContainerInspector
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheManager
 import okio.FileSystem
@@ -46,13 +47,15 @@ class CachedMediaImageFetcher(
                 null
             }
         if (existing != null) {
+            val resolvedMime = ImageContainerInspector.sniffFileMimeType(existing)
+                ?: data.mimeType.takeIf { it.isNotBlank() }
             return SourceFetchResult(
                 source = ImageSource(
                     file = existing.toOkioPath(),
                     fileSystem = FileSystem.SYSTEM,
                     diskCacheKey = null,
                 ),
-                mimeType = data.mimeType.takeIf { it.isNotBlank() },
+                mimeType = resolvedMime,
                 dataSource = DataSource.DISK,
             )
         }
@@ -70,13 +73,15 @@ class CachedMediaImageFetcher(
             preferThumbnail = data.preferThumbnail,
         ).getOrThrow()
 
+        val resolvedMime = ImageContainerInspector.sniffFileMimeType(downloaded)
+            ?: data.mimeType.takeIf { it.isNotBlank() }
         return SourceFetchResult(
             source = ImageSource(
                 file = downloaded.toOkioPath(),
                 fileSystem = FileSystem.SYSTEM,
                 diskCacheKey = null,
             ),
-            mimeType = data.mimeType.takeIf { it.isNotBlank() },
+            mimeType = resolvedMime,
             dataSource = DataSource.NETWORK,
         )
     }

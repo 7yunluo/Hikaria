@@ -21,10 +21,12 @@ import im.yunluo7.hikaria.protocol.Ed25519Auth
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.service.BridgeKeepAliveWorker
 import im.yunluo7.hikaria.service.BridgeNotificationManager
+import im.yunluo7.hikaria.ui.media.ApngDecoder
 import im.yunluo7.hikaria.ui.media.CachedMediaImageFetcher
 import im.yunluo7.hikaria.ui.media.CachedMediaImageKeyer
 import im.yunluo7.hikaria.ui.media.LocalVideoThumbnailFetcher
 import im.yunluo7.hikaria.ui.media.LocalVideoThumbnailKeyer
+import im.yunluo7.hikaria.ui.media.ResilientGifDecoder
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.io.File
@@ -105,6 +107,8 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
             }
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { imageHttpClient }))
+                add(ApngDecoder.Factory())
+                add(ResilientGifDecoder.Factory())
                 add(AnimatedImageDecoder.Factory())
                 add(CachedMediaImageKeyer())
                 add(CachedMediaImageFetcher.Factory(mediaCacheManager))

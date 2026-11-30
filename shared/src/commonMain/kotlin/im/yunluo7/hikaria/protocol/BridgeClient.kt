@@ -1259,11 +1259,12 @@ class BridgeClient(
 
     fun sendStickerMessage(roomId: Long, stickerUrl: String, replyTo: Message?): Boolean {
         val s = socket?.takeIf { it.connected() } ?: return false
+        val inferredMime = QqImageUrlPolicy.inferImageMimeFromUrl(stickerUrl, fallback = "image/png")
         val payload = BridgeJsonMapper.buildSendMessagePayload(
             roomId = roomId,
             content = "",
             replyTo = replyTo,
-            mediaUrls = listOf(stickerUrl to "image/png"),
+            mediaUrls = listOf(stickerUrl to inferredMime),
             sticker = true,
         )
         s.emit("sendMessage", payload)

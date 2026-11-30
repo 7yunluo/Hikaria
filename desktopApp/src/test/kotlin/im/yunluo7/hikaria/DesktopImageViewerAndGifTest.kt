@@ -78,6 +78,149 @@ class DesktopImageViewerAndGifTest {
     }
 
     @Test
+    fun decodesOpaqueFirstFrameWithTransparentDeltaFramesAndRepairsTruncatedGif() {
+        // Frame 0 is fully opaque 2x2 (codec.imageInfo.alphaType = OPAQUE).
+        // Frames 1 and 2 use transparency + restore-to-bg (frameInfo.alphaType = UNPREMUL), which
+        // previously threw Invalid conversion when decoding into OPAQUE bitmaps.
+        val opaqueToTransHex =
+            "474946383961" +
+                "02000200" +
+                "800000" +
+                "000000" +
+                "FFFFFF" +
+                "21F904040A000000" + // frame 0: keep, no trans
+                "2C000000000200020000" +
+                "0204848FA90500" +
+                "21F904090A000100" + // frame 1: restore bg, trans index=1, 1x1 subrect
+                "2C000000000100010000" +
+                "0202440100" +
+                "21F904050A000100" + // frame 2: keep, trans index=1, 1x1 subrect
+                "2C010001000100010000" +
+                "0202440100" +
+                "3B"
+        val opaqueToTransBytes = ByteArray(opaqueToTransHex.length / 2) { i ->
+            opaqueToTransHex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        val decodedDelta = decodeAnimatedFramesIfNeeded(opaqueToTransBytes)
+        assertNotNull("Expected OPAQUE->UNPREMUL GIF to decode all frames cleanly", decodedDelta)
+        decodedDelta!!
+        assertEquals(3, decodedDelta.frames.size)
+        assertEquals(listOf(100L, 100L, 100L), decodedDelta.durationsMs)
+
+        // Frame 0 & 1 complete, frame 2 truncated mid-LZW and missing trailer 0x3B
+        val truncHex =
+            "474946383961" +
+                "02000200" +
+                "800000" +
+                "FF00000000FF" +
+                "21FF0B4E45545343415045322E300301000000" +
+                "21F9040405000000" +
+                "2C000000000200020000" +
+                "0204848FA90500" +
+                "21F9040408000000" +
+                "2C000000000200020000" +
+                "0204848FA90500" +
+                "21F904040A000000" +
+                "2C000000000200020000" +
+                "020104"
+        val truncBytes = ByteArray(truncHex.length / 2) { i ->
+            truncHex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        val recovered = decodeAnimatedFramesIfNeeded(truncBytes)
+        assertNotNull("Expected truncated trailing-frame GIF to recover valid prefix frames", recovered)
+        recovered!!
+        assertEquals(2, recovered.frames.size)
+        assertEquals(listOf(50L, 80L), recovered.durationsMs)
+    }
+
+    @Test
+    fun decodesAnimatedApngFramesAndRespectsDisposeAndBlendOps() {
+        val red = Surface.makeRasterN32Premul(2, 2).use { s ->
+            s.canvas.clear(0xFFFF0000.toInt())
+            s.makeImageSnapshot().use { it.encodeToData(EncodedImageFormat.PNG)!!.bytes }
+        }
+        val green = Surface.makeRasterN32Premul(1, 1).use { s ->
+            s.canvas.clear(0xFF00FF00.toInt())
+            s.makeImageSnapshot().use { it.encodeToData(EncodedImageFormat.PNG)!!.bytes }
+        }
+        val apng = buildTwoFrameApngForTest(red, green)
+        val decoded = decodeAnimatedFramesIfNeeded(apng)
+        assertNotNull("Expected APNG bytes to decode as animation on Desktop", decoded)
+        decoded!!
+        assertEquals(2, decoded.width)
+        assertEquals(2, decoded.height)
+        assertEquals(2, decoded.frames.size)
+        assertEquals(listOf(60L, 120L), decoded.durationsMs)
+    }
+
+    private fun buildTwoFrameApngForTest(frame0Png: ByteArray, frame1Png: ByteArray): ByteArray {
+        fun findIdat(png: ByteArray): Pair<ByteArray, List<ByteArray>> {
+            var ihdr = ByteArray(0)
+            val idats = mutableListOf<ByteArray>()
+            var pos = 8
+            while (pos + 12 <= png.size) {
+                val len = ((png[pos].toInt() and 0xFF) shl 24) or
+                    ((png[pos + 1].toInt() and 0xFF) shl 16) or
+                    ((png[pos + 2].toInt() and 0xFF) shl 8) or
+                    (png[pos + 3].toInt() and 0xFF)
+                val type = String(png, pos + 4, 4, Charsets.US_ASCII)
+                val data = png.copyOfRange(pos + 8, pos + 8 + len)
+                if (type == "IHDR") ihdr = data
+                if (type == "IDAT") idats.add(data)
+                pos += 12 + len
+            }
+            return ihdr to idats
+        }
+
+        fun writeChunk(out: java.io.ByteArrayOutputStream, type: String, data: ByteArray) {
+            val t = type.toByteArray(Charsets.US_ASCII)
+            val len = data.size
+            out.write((len ushr 24) and 0xFF)
+            out.write((len ushr 16) and 0xFF)
+            out.write((len ushr 8) and 0xFF)
+            out.write(len and 0xFF)
+            out.write(t)
+            out.write(data)
+            val crc = java.util.zip.CRC32().apply {
+                update(t)
+                update(data)
+            }.value.toInt()
+            out.write((crc ushr 24) and 0xFF)
+            out.write((crc ushr 16) and 0xFF)
+            out.write((crc ushr 8) and 0xFF)
+            out.write(crc and 0xFF)
+        }
+
+        fun fctl(seq: Int, w: Int, h: Int, delayNum: Int): ByteArray = byteArrayOf(
+            ((seq ushr 24) and 0xFF).toByte(), ((seq ushr 16) and 0xFF).toByte(), ((seq ushr 8) and 0xFF).toByte(), (seq and 0xFF).toByte(),
+            ((w ushr 24) and 0xFF).toByte(), ((w ushr 16) and 0xFF).toByte(), ((w ushr 8) and 0xFF).toByte(), (w and 0xFF).toByte(),
+            ((h ushr 24) and 0xFF).toByte(), ((h ushr 16) and 0xFF).toByte(), ((h ushr 8) and 0xFF).toByte(), (h and 0xFF).toByte(),
+            0, 0, 0, 0,
+            0, 0, 0, 0,
+            0, delayNum.toByte(),
+            0, 100,
+            0,
+            1,
+        )
+
+        val (ihdr, idats0) = findIdat(frame0Png)
+        val (_, idats1) = findIdat(frame1Png)
+        val out = java.io.ByteArrayOutputStream()
+        out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        writeChunk(out, "IHDR", ihdr)
+        writeChunk(out, "acTL", byteArrayOf(0, 0, 0, 2, 0, 0, 0, 0))
+        writeChunk(out, "fcTL", fctl(0, 2, 2, 6))
+        idats0.forEach { writeChunk(out, "IDAT", it) }
+        writeChunk(out, "fcTL", fctl(1, 1, 1, 12))
+        val fdatPayload = ByteArray(4 + idats1.first().size)
+        fdatPayload[3] = 2
+        System.arraycopy(idats1.first(), 0, fdatPayload, 4, idats1.first().size)
+        writeChunk(out, "fdAT", fdatPayload)
+        writeChunk(out, "IEND", ByteArray(0))
+        return out.toByteArray()
+    }
+
+    @Test
     fun viewerGeometryHelpersMatchAndroidCalculations() {
         val (fw, fh) = computeFittedImageSize(1000f, 800f, 500f, 1000f)
         assertEquals(400f, fw, 0.01f)

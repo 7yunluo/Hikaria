@@ -42,10 +42,16 @@ object OutgoingMediaPolicy {
         byteSize: Int,
         maxEdgePx: Int?,
         sendOriginal: Boolean,
+        isAnimated: Boolean = false,
     ): OutgoingImageAction {
         val norm = mimeType.substringBefore(';').trim().lowercase()
         val probed = probedMime.substringBefore(';').trim().lowercase()
-        if (norm == "image/gif" || probed == "image/gif") {
+        if (isAnimated ||
+            norm == "image/gif" ||
+            norm == "image/apng" ||
+            probed == "image/gif" ||
+            probed == "image/apng"
+        ) {
             return OutgoingImageAction.PASSTHROUGH
         }
 

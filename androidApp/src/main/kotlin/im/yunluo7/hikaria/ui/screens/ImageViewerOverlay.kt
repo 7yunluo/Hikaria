@@ -85,10 +85,12 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.size.Scale
 import im.yunluo7.hikaria.HikariaApplication
+import im.yunluo7.hikaria.data.ImageContainerInspector
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
@@ -122,6 +124,7 @@ private const val DISMISS_FLING_VELOCITY_THRESHOLD = 900f
 data class GalleryImageItem(
     val message: Message,
     val file: MessageFile,
+    val autoLoadOriginal: Boolean = false,
 )
 
 /**
@@ -411,17 +414,42 @@ private fun BaseMediaViewer(
     fun itemCacheKey(item: GalleryImageItem): String =
         MediaCacheKey.forMessageFile(item.message.roomId, item.message.id, item.file)
 
+    fun resolvedMediaMetaFor(item: GalleryImageItem): Pair<String, String?> {
+        val key = itemCacheKey(item)
+        val cachedEntry = mediaCache?.getCachedEntry(key)
+            ?: mediaCache?.getCachedEntryByUrl(item.file.url)
+        val cachedMime = cachedEntry?.mimeType?.takeIf {
+            it.isNotBlank() && it != "application/octet-stream"
+        }
+        val effectiveMime = when {
+            QqImageUrlPolicy.isLikelyAnimatedHint(mimeType = cachedMime.orEmpty(), fileName = cachedEntry?.fileName) ->
+                cachedMime ?: item.file.type
+            item.file.type.isNotBlank() && item.file.type != "application/octet-stream" ->
+                item.file.type
+            !cachedMime.isNullOrBlank() -> cachedMime
+            else -> QqImageUrlPolicy.inferImageMimeFromUrl(item.file.url, fallback = "image/jpeg")
+        }
+        val effectiveName = item.file.name?.takeIf { it.isNotBlank() } ?: cachedEntry?.fileName
+        return effectiveMime to effectiveName
+    }
+
     fun isOriginalReadyFor(item: GalleryImageItem): Boolean {
-        if (!allowOnDemandOriginal) return true
+        if (!allowOnDemandOriginal || item.autoLoadOriginal) return true
+        val key = itemCacheKey(item)
+        val (resolvedMime, resolvedName) = resolvedMediaMetaFor(item)
+        if (MediaVisualMetaCache.get(key, item.file.url)?.isAnimated == true ||
+            ImageContainerInspector.isAnimatedMime(resolvedMime)
+        ) {
+            return true
+        }
         val canUseThumbnail = QqImageUrlPolicy.shouldUseThumbnail(
             url = item.file.url,
             category = MediaCacheKey.categoryForFile(item.file),
-            mimeType = item.file.type,
-            fileName = item.file.name,
+            mimeType = resolvedMime,
+            fileName = resolvedName,
             loadOriginalByDefault = false,
         )
         if (!canUseThumbnail) return true
-        val key = itemCacheKey(item)
         if (loadOriginalByDefault || key in loadedOriginalKeys) return true
         return mediaCache?.hasCachedOriginal(key, item.file.url) == true
     }

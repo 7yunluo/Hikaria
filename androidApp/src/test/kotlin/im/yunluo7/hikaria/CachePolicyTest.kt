@@ -330,6 +330,33 @@ class CachePolicyTest {
                 loadOriginalByDefault = false,
             ),
         )
+        assertFalse(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = "$ntWithSpec&fmt=gif",
+                category = MediaCacheCategory.PHOTOS,
+                mimeType = "image/jpeg",
+                loadOriginalByDefault = false,
+            ),
+        )
+        assertFalse(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntWithSpec,
+                category = MediaCacheCategory.PHOTOS,
+                mimeType = "image/webp",
+                loadOriginalByDefault = false,
+            ),
+        )
+
+        val gifHeader = "GIF89a...".toByteArray()
+        val (resolvedMime, resolvedExt) = im.yunluo7.hikaria.data.ImageContainerInspector.resolveDownloadedImageMeta(
+            headerBytes = gifHeader,
+            headerLength = gifHeader.size,
+            headerMime = "image/jpeg",
+            callerMime = "image/jpeg",
+        )
+        assertEquals("image/gif", resolvedMime)
+        assertEquals("gif", resolvedExt)
+        assertEquals("deadbeef_photo.gif", MediaCacheKey.replaceFileExtension("deadbeef_photo.jpg", "gif"))
     }
 
     @Test

@@ -38,9 +38,78 @@ object QqImageUrlPolicy {
     ): Boolean {
         if (loadOriginalByDefault) return false
         if (category != MediaCacheCategory.PHOTOS) return false
-        if (mimeType.equals("image/gif", ignoreCase = true)) return false
-        if (fileName?.endsWith(".gif", ignoreCase = true) == true) return false
+        if (isLikelyAnimatedHint(url = url, mimeType = mimeType, fileName = fileName)) return false
         return supportsThumbnailVariant(url)
+    }
+
+    fun isLikelyAnimatedHint(
+        url: String = "",
+        mimeType: String = "",
+        fileName: String? = null,
+    ): Boolean {
+        val cleanMime = mimeType.substringBefore(';').trim().lowercase(Locale.US)
+        if (cleanMime == "image/gif" || cleanMime == "image/webp" || cleanMime == "image/apng") {
+            return true
+        }
+        val ext = fileName?.trim()?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
+        if (ext == "gif" || ext == "webp" || ext == "apng") {
+            return true
+        }
+        return inferAnimatedFormatFromUrl(url) != null
+    }
+
+    fun inferImageMimeFromUrl(url: String, fallback: String = "image/jpeg"): String {
+        return when (inferAnimatedFormatFromUrl(url)) {
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            "apng" -> "image/png"
+            else -> {
+                val clean = url.trim()
+                if (clean.isEmpty()) return fallback
+                val path = clean.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+                val lastSegment = path.substringAfterLast('/', "")
+                when (lastSegment.substringAfterLast('.', "")) {
+                    "png" -> "image/png"
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "bmp" -> "image/bmp"
+                    else -> fallback
+                }
+            }
+        }
+    }
+
+    private fun inferAnimatedFormatFromUrl(url: String): String? {
+        val clean = url.trim()
+        if (clean.isEmpty()) return null
+        val lower = clean.lowercase(Locale.US)
+        if (lower.startsWith("data:image/gif")) return "gif"
+        if (lower.startsWith("data:image/webp")) return "webp"
+        if (lower.startsWith("data:image/apng")) return "apng"
+
+        val withoutFragment = clean.substringBefore('#')
+        val qIdx = withoutFragment.indexOf('?')
+        val pathPart = (if (qIdx >= 0) withoutFragment.substring(0, qIdx) else withoutFragment).lowercase(Locale.US)
+        val pathExt = pathPart.substringAfterLast('/', "").substringAfterLast('.', "")
+        if (pathExt == "gif" || pathExt == "webp" || pathExt == "apng") {
+            return pathExt
+        }
+        if (qIdx >= 0) {
+            val query = withoutFragment.substring(qIdx + 1)
+            for (pair in query.split('&')) {
+                val eq = pair.indexOf('=')
+                if (eq <= 0) continue
+                val key = pair.substring(0, eq).trim().lowercase(Locale.US)
+                val value = pair.substring(eq + 1).trim().lowercase(Locale.US)
+                if (key == "fmt" || key == "format" || key == "type" || key == "ext" || key == "mime") {
+                    when (value) {
+                        "gif", "image/gif", "image%2fgif" -> return "gif"
+                        "webp", "image/webp", "image%2fwebp" -> return "webp"
+                        "apng", "image/apng", "image%2fapng" -> return "apng"
+                    }
+                }
+            }
+        }
+        return null
     }
 
     fun toThumbnailUrl(url: String): String = rewriteSpec(url, THUMBNAIL_SPEC)

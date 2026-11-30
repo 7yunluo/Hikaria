@@ -82,6 +82,7 @@ import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.protocol.QqReactionCatalog
 import im.yunluo7.hikaria.protocol.ReactionChoice
 import im.yunluo7.hikaria.protocol.VoiceAnalysisResult
@@ -3423,11 +3424,13 @@ class AppStore(
                             mimeType = prepared.mimeType,
                         )
                         val cachedUrl = cachedFile?.let { "file://${it.absolutePath}" }
+                        val isAnimatedPrepared = ImageContainerInspector.isAnimatedImageBytes(prepared.bytes) ||
+                            ImageContainerInspector.isAnimatedMime(prepared.mimeType)
                         if (prepared.width != null && prepared.height != null) {
                             val meta = DecodedMediaMeta(
                                 width = prepared.width,
                                 height = prepared.height,
-                                isAnimated = prepared.mimeType.equals("image/gif", ignoreCase = true),
+                                isAnimated = isAnimatedPrepared,
                                 isSticker = false,
                             )
                             MediaVisualMetaCache.put(pendingCacheKey, cachedUrl, meta)
@@ -3555,7 +3558,7 @@ class AppStore(
             if (asSticker) {
                 val probedBounds = OutgoingImageOptimizer.probeBoundsFromBytes(imageBytes)
                 outBytes = imageBytes
-                outMime = mimeType.ifBlank { "image/png" }
+                outMime = ImageContainerInspector.sniffMimeType(imageBytes) ?: mimeType.ifBlank { "image/png" }
                 outW = probedBounds?.first
                 outH = probedBounds?.second
             } else {
@@ -5857,7 +5860,7 @@ class AppStore(
             isSelf = true,
             files = listOf(
                 MessageFile(
-                    type = "image/png",
+                    type = QqImageUrlPolicy.inferImageMimeFromUrl(stickerUrl, fallback = "image/png"),
                     url = stickerUrl,
                     width = cachedMeta?.width,
                     height = cachedMeta?.height,

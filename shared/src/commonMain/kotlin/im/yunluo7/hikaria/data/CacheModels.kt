@@ -269,7 +269,7 @@ object MediaCacheKey {
     private fun extFromMime(mimeType: String): String {
         val clean = mimeType.substringBefore(';').trim().lowercase(Locale.US)
         return when (clean) {
-            "image/png" -> "png"
+            "image/png", "image/apng" -> "png"
             "image/webp" -> "webp"
             "image/gif" -> "gif"
             "image/jpeg", "image/jpg" -> "jpg"
@@ -288,6 +288,16 @@ object MediaCacheKey {
             "text/plain" -> "txt"
             else -> ""
         }
+    }
+
+    fun replaceFileExtension(fileName: String, newExtension: String): String {
+        val cleanExt = newExtension.trim().trimStart('.').lowercase(Locale.US)
+        if (cleanExt.isEmpty()) return fileName
+        val currentExt = fileName.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.US)
+        if (currentExt == cleanExt) return fileName
+        if (currentExt == "jpeg" && cleanExt == "jpg") return fileName
+        val stem = if (fileName.contains('.')) fileName.substringBeforeLast('.') else fileName
+        return "$stem.$cleanExt"
     }
 
     private fun extFromUrl(url: String): String {

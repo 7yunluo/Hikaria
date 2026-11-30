@@ -80,6 +80,7 @@ import androidx.compose.ui.window.DialogProperties
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
@@ -281,7 +282,15 @@ fun ImageViewerDialog(
     var loadingOriginalProgress by remember { mutableStateOf<Float?>(null) }
 
     fun isOriginalReadyFor(url: String): Boolean {
-        if (!QqImageUrlPolicy.supportsThumbnailVariant(url)) return true
+        val (mime, fileName) = resolveViewerUrlMediaMeta(url, mediaCache)
+        val canUseThumbnail = QqImageUrlPolicy.shouldUseThumbnail(
+            url = url,
+            category = MediaCacheCategory.PHOTOS,
+            mimeType = mime,
+            fileName = fileName,
+            loadOriginalByDefault = false,
+        )
+        if (!canUseThumbnail) return true
         if (loadOriginalByDefault || url in loadedOriginalUrls) return true
         return mediaCache?.hasCachedOriginal(MediaCacheKey.forUrl(url), url) == true
     }
@@ -717,6 +726,7 @@ fun ImageViewerDialog(
                                     val targetUrl = currentUrl
                                     loadingOriginalUrl = targetUrl
                                     loadingOriginalProgress = 0f
+                                    val (origMime, origName) = resolveViewerUrlMediaMeta(targetUrl, mediaCache)
                                     scope.launch {
                                         try {
                                             val res = mediaCache?.downloadAndCache(
@@ -725,6 +735,8 @@ fun ImageViewerDialog(
                                                 messageId = "viewer",
                                                 category = MediaCacheCategory.PHOTOS,
                                                 url = targetUrl,
+                                                suggestedName = origName,
+                                                mimeType = origMime,
                                                 preferThumbnail = false,
                                                 onProgress = { ratio ->
                                                     if (loadingOriginalUrl == targetUrl) {
@@ -1095,12 +1107,18 @@ private fun ZoomableDesktopImagePage(
             .padding(horizontal = VIEWER_STAGE_PADDING_H, vertical = VIEWER_STAGE_PADDING_V),
         contentAlignment = Alignment.Center,
     ) {
+        val mediaCache = LocalMediaCache.current
+        val (pageMime, pageFileName) = remember(url, mediaCache, isOriginalReady) {
+            resolveViewerUrlMediaMeta(url, mediaCache)
+        }
         CachedMediaImage(
             cacheKey = MediaCacheKey.forUrl(url),
             roomId = roomId,
             messageId = "viewer",
             category = MediaCacheCategory.PHOTOS,
             url = url,
+            suggestedName = pageFileName,
+            mimeType = pageMime,
             preferThumbnail = !isOriginalReady,
             contentScale = ContentScale.Fit,
             animated = true,
@@ -1121,6 +1139,16 @@ private fun ZoomableDesktopImagePage(
                 },
         )
     }
+}
+
+private fun resolveViewerUrlMediaMeta(
+    url: String,
+    mediaCache: MediaCacheManager?,
+): Pair<String, String?> {
+    val cached = mediaCache?.getCachedEntryByUrl(url)
+    val mime = cached?.mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+        ?: QqImageUrlPolicy.inferImageMimeFromUrl(url, fallback = "image/jpeg")
+    return mime to cached?.fileName
 }
 
 @Composable

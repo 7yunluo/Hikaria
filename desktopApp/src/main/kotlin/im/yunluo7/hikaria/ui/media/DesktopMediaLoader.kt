@@ -39,6 +39,12 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import im.yunluo7.hikaria.data.ApngBlendOp
+import im.yunluo7.hikaria.data.ApngCodec
+import im.yunluo7.hikaria.data.ApngDisposeOp
+import im.yunluo7.hikaria.data.GifStreamSanitizer
+import im.yunluo7.hikaria.data.ImageContainerInspector
+import im.yunluo7.hikaria.data.ImageContainerKind
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
@@ -51,10 +57,12 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.BlendMode
 import org.jetbrains.skia.Canvas as SkiaCanvas
 import org.jetbrains.skia.Codec
 import org.jetbrains.skia.Data
 import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.SamplingMode
@@ -347,40 +355,8 @@ private val animatedFramesCache = ByteBudgetLruCache<String, DecodedAnimationFra
     maxEntries = 12,
 ) { it.byteSize }
 
-internal fun detectImageExtension(bytes: ByteArray): String {
-    if (bytes.size >= 6) {
-        val hdr6 = String(bytes, 0, 6, Charsets.US_ASCII)
-        if (hdr6 == "GIF87a" || hdr6 == "GIF89a") return "gif"
-    }
-    if (bytes.size >= 12) {
-        val riff = String(bytes, 0, 4, Charsets.US_ASCII)
-        val webp = String(bytes, 8, 4, Charsets.US_ASCII)
-        if (riff == "RIFF" && webp == "WEBP") return "webp"
-    }
-    if (bytes.size >= 8 &&
-        bytes[0] == 0x89.toByte() &&
-        bytes[1] == 0x50.toByte() &&
-        bytes[2] == 0x4E.toByte() &&
-        bytes[3] == 0x47.toByte() &&
-        bytes[4] == 0x0D.toByte() &&
-        bytes[5] == 0x0A.toByte() &&
-        bytes[6] == 0x1A.toByte() &&
-        bytes[7] == 0x0A.toByte()
-    ) {
-        return "png"
-    }
-    if (bytes.size >= 3 &&
-        bytes[0] == 0xFF.toByte() &&
-        bytes[1] == 0xD8.toByte() &&
-        bytes[2] == 0xFF.toByte()
-    ) {
-        return "jpg"
-    }
-    if (bytes.size >= 2 && bytes[0] == 0x42.toByte() && bytes[1] == 0x4D.toByte()) {
-        return "bmp"
-    }
-    return "png"
-}
+internal fun detectImageExtension(bytes: ByteArray): String =
+    ImageContainerInspector.inspectBytes(bytes).canonicalExtension.ifEmpty { "png" }
 
 internal fun computeDownsampledSize(
     width: Int,
@@ -439,103 +415,291 @@ internal fun decodeAnimatedFramesIfNeeded(
     maxDimensionPx: Int = DEFAULT_ANIMATED_MAX_DIMENSION_PX,
     maxTotalBytes: Long = DEFAULT_ANIMATED_MAX_TOTAL_BYTES,
 ): DecodedAnimationFrames? {
-    val ext = detectImageExtension(bytes)
-    if (ext != "gif" && ext != "webp") return null
-    return runCatching {
-        Data.makeFromBytes(bytes).use { data ->
-            Codec.makeFromData(data).use { codec ->
-                val count = codec.frameCount
-                if (count <= 1) return@use null
-                val limit = count.coerceAtMost(maxFrames)
-                val info = codec.imageInfo
-                if (info.width <= 0 || info.height <= 0) return@use null
-                var (targetW, targetH) = computeDownsampledSize(info.width, info.height, maxDimensionPx)
-                val estimatedBytes = limit.toLong() * targetW.toLong() * targetH.toLong() * 4L
-                if (maxTotalBytes > 0L && estimatedBytes > maxTotalBytes) {
-                    val extraScale = sqrt(
-                        maxTotalBytes.toDouble() / (limit.toDouble() * targetW.toDouble() * targetH.toDouble() * 4.0),
+    val kind = ImageContainerInspector.inspectBytes(bytes)
+    if (kind == ImageContainerKind.APNG) {
+        return decodeApngAnimationFrames(
+            bytes = bytes,
+            maxFrames = maxFrames,
+            maxDimensionPx = maxDimensionPx,
+            maxTotalBytes = maxTotalBytes,
+        )
+    }
+    if (kind != ImageContainerKind.GIF &&
+        kind != ImageContainerKind.ANIMATED_WEBP &&
+        kind != ImageContainerKind.STATIC_WEBP
+    ) {
+        return null
+    }
+    val direct = decodeSkiaAnimationFrames(
+        bytes = bytes,
+        maxFrames = maxFrames,
+        maxDimensionPx = maxDimensionPx,
+        maxTotalBytes = maxTotalBytes,
+    )
+    if (direct != null) return direct
+    if (kind == ImageContainerKind.GIF) {
+        val repaired = GifStreamSanitizer.sanitizeTruncatedOrMissingTrailer(bytes)
+        if (repaired != null) {
+            return decodeSkiaAnimationFrames(
+                bytes = repaired,
+                maxFrames = maxFrames,
+                maxDimensionPx = maxDimensionPx,
+                maxTotalBytes = maxTotalBytes,
+            )
+        }
+    }
+    return null
+}
+
+private fun computeAnimatedTargetDimensions(
+    width: Int,
+    height: Int,
+    frameCount: Int,
+    maxDimensionPx: Int,
+    maxTotalBytes: Long,
+): Pair<Int, Int> {
+    var (targetW, targetH) = computeDownsampledSize(width, height, maxDimensionPx)
+    val estimatedBytes = frameCount.toLong() * targetW.toLong() * targetH.toLong() * 4L
+    if (maxTotalBytes > 0L && estimatedBytes > maxTotalBytes) {
+        val extraScale = sqrt(
+            maxTotalBytes.toDouble() / (frameCount.toDouble() * targetW.toDouble() * targetH.toDouble() * 4.0),
+        )
+        targetW = (targetW * extraScale).roundToInt().coerceAtLeast(16)
+        targetH = (targetH * extraScale).roundToInt().coerceAtLeast(16)
+    }
+    return targetW to targetH
+}
+
+private fun bitmapToFrameImageBitmap(
+    src: Bitmap,
+    srcWidth: Int,
+    srcHeight: Int,
+    targetW: Int,
+    targetH: Int,
+): ImageBitmap {
+    return if (targetW == srcWidth && targetH == srcHeight) {
+        SkiaImage.makeFromBitmap(src).use { it.toComposeImageBitmap() }
+    } else {
+        Surface.makeRasterN32Premul(targetW, targetH).use { surface ->
+            surface.canvas.clear(0)
+            SkiaImage.makeFromBitmap(src).use { frameSrc ->
+                Paint().use { paint ->
+                    surface.canvas.drawImageRect(
+                        image = frameSrc,
+                        src = Rect.makeWH(srcWidth.toFloat(), srcHeight.toFloat()),
+                        dst = Rect.makeWH(targetW.toFloat(), targetH.toFloat()),
+                        samplingMode = SamplingMode.LINEAR,
+                        paint = paint,
+                        strict = false,
                     )
-                    targetW = (targetW * extraScale).roundToInt().coerceAtLeast(16)
-                    targetH = (targetH * extraScale).roundToInt().coerceAtLeast(16)
                 }
+            }
+            surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
+        }
+    }
+}
 
-                val frameInfos = Array(limit) { codec.getFrameInfo(it) }
-                val lastNeededBy = IntArray(limit) { it }
+private fun decodeSkiaAnimationFrames(
+    bytes: ByteArray,
+    maxFrames: Int,
+    maxDimensionPx: Int,
+    maxTotalBytes: Long,
+): DecodedAnimationFrames? = runCatching {
+    Data.makeFromBytes(bytes).use { data ->
+        Codec.makeFromData(data).use { codec ->
+            val count = codec.frameCount
+            if (count <= 1) return@use null
+            val limit = count.coerceAtMost(maxFrames)
+            val srcInfo = codec.imageInfo
+            if (srcInfo.width <= 0 || srcInfo.height <= 0) return@use null
+            // Allocate N32 + PREMUL instead of codec.imageInfo (which is OPAQUE whenever
+            // frame 0 is opaque) so later transparent/delta frames never fail readPixels().
+            val decodeInfo = ImageInfo.makeN32Premul(srcInfo.width, srcInfo.height)
+            val (targetW, targetH) = computeAnimatedTargetDimensions(
+                width = srcInfo.width,
+                height = srcInfo.height,
+                frameCount = limit,
+                maxDimensionPx = maxDimensionPx,
+                maxTotalBytes = maxTotalBytes,
+            )
+
+            val frameInfos = Array(limit) { codec.getFrameInfo(it) }
+            val lastNeededBy = IntArray(limit) { it }
+            for (i in 0 until limit) {
+                val req = frameInfos[i].requiredFrame
+                if (req in 0 until i) {
+                    lastNeededBy[req] = maxOf(lastNeededBy[req], i)
+                }
+            }
+
+            val frames = ArrayList<ImageBitmap>(limit)
+            val durations = ArrayList<Long>(limit)
+            val rawBitmaps = arrayOfNulls<Bitmap>(limit)
+            try {
                 for (i in 0 until limit) {
-                    val req = frameInfos[i].requiredFrame
-                    if (req in 0 until i) {
-                        lastNeededBy[req] = maxOf(lastNeededBy[req], i)
-                    }
-                }
-
-                val frames = ArrayList<ImageBitmap>(limit)
-                val durations = ArrayList<Long>(limit)
-                val rawBitmaps = arrayOfNulls<Bitmap>(limit)
-                try {
-                    for (i in 0 until limit) {
-                        val frameInfo = frameInfos[i]
-                        val req = frameInfo.requiredFrame
-                        val bmp = Bitmap()
-                        bmp.allocPixels(info)
-                        rawBitmaps[i] = bmp
-                        val prior = if (req in 0 until i) rawBitmaps[req] else null
+                    val frameInfo = frameInfos[i]
+                    val req = frameInfo.requiredFrame
+                    val bmp = Bitmap()
+                    bmp.allocPixels(decodeInfo)
+                    rawBitmaps[i] = bmp
+                    val prior = if (req in 0 until i) rawBitmaps[req] else null
+                    val decodedOk = runCatching {
+                        bmp.erase(0)
                         if (prior != null) {
                             SkiaCanvas(bmp).use { canvas ->
-                                SkiaImage.makeFromBitmap(prior).use { priorImg ->
-                                    canvas.drawImage(priorImg, 0f, 0f)
+                                Paint().use { copyPaint ->
+                                    copyPaint.blendMode = BlendMode.SRC
+                                    SkiaImage.makeFromBitmap(prior).use { priorImg ->
+                                        canvas.drawImage(priorImg, 0f, 0f, copyPaint)
+                                    }
                                 }
                             }
                             codec.readPixels(bmp, i, req)
                         } else {
-                            bmp.erase(0)
                             codec.readPixels(bmp, i)
                         }
-                        val frameImg = if (targetW == info.width && targetH == info.height) {
-                            SkiaImage.makeFromBitmap(bmp).use { it.toComposeImageBitmap() }
-                        } else {
-                            Surface.makeRasterN32Premul(targetW, targetH).use { surface ->
-                                surface.canvas.clear(0)
-                                SkiaImage.makeFromBitmap(bmp).use { frameSrc ->
-                                    Paint().use { paint ->
-                                        surface.canvas.drawImageRect(
-                                            image = frameSrc,
-                                            src = Rect.makeWH(info.width.toFloat(), info.height.toFloat()),
-                                            dst = Rect.makeWH(targetW.toFloat(), targetH.toFloat()),
-                                            samplingMode = SamplingMode.LINEAR,
-                                            paint = paint,
-                                            strict = false,
-                                        )
-                                    }
-                                }
-                                surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
-                            }
-                        }
-                        frames.add(frameImg)
-                        val dur = frameInfo.duration.toLong().let { d ->
-                            if (d < 20L) 100L else d
-                        }
-                        durations.add(dur)
-                        for (j in 0..i) {
-                            if (lastNeededBy[j] <= i) {
-                                rawBitmaps[j]?.close()
-                                rawBitmaps[j] = null
-                            }
+                    }.isSuccess
+                    if (!decodedOk) {
+                        rawBitmaps[i]?.close()
+                        rawBitmaps[i] = null
+                        break
+                    }
+                    frames.add(bitmapToFrameImageBitmap(bmp, srcInfo.width, srcInfo.height, targetW, targetH))
+                    val dur = frameInfo.duration.toLong().let { d ->
+                        if (d < 20L) 100L else d
+                    }
+                    durations.add(dur)
+                    for (j in 0..i) {
+                        if (lastNeededBy[j] <= i) {
+                            rawBitmaps[j]?.close()
+                            rawBitmaps[j] = null
                         }
                     }
-                } finally {
-                    rawBitmaps.forEach { it?.close() }
                 }
-                if (frames.size <= 1) null else DecodedAnimationFrames(info.width, info.height, frames, durations)
+            } finally {
+                rawBitmaps.forEach { it?.close() }
+            }
+            if (frames.size <= 1) null else DecodedAnimationFrames(srcInfo.width, srcInfo.height, frames, durations)
+        }
+    }
+}.getOrNull()
+
+private fun decodeApngAnimationFrames(
+    bytes: ByteArray,
+    maxFrames: Int,
+    maxDimensionPx: Int,
+    maxTotalBytes: Long,
+): DecodedAnimationFrames? = runCatching {
+    val seq = ApngCodec.extractFrames(bytes, maxFrames = maxFrames) ?: return@runCatching null
+    val canvasW = seq.canvasWidth
+    val canvasH = seq.canvasHeight
+    val (targetW, targetH) = computeAnimatedTargetDimensions(
+        width = canvasW,
+        height = canvasH,
+        frameCount = seq.frames.size,
+        maxDimensionPx = maxDimensionPx,
+        maxTotalBytes = maxTotalBytes,
+    )
+    val canvasInfo = ImageInfo.makeN32Premul(canvasW, canvasH)
+    val canvasBmp = Bitmap().apply {
+        allocPixels(canvasInfo)
+        erase(0)
+    }
+    var previousBackup: Bitmap? = null
+    val frames = ArrayList<ImageBitmap>(seq.frames.size)
+    val durations = ArrayList<Long>(seq.frames.size)
+    try {
+        for (frame in seq.frames) {
+            if (frame.disposeOp == ApngDisposeOp.PREVIOUS) {
+                previousBackup?.close()
+                previousBackup = canvasBmp.makeClone()
+            }
+            val frameImg = runCatching { SkiaImage.makeFromEncoded(frame.pngBytes) }.getOrNull()
+                ?: continue
+            frameImg.use { subImg ->
+                SkiaCanvas(canvasBmp).use { canvas ->
+                    val fx = frame.xOffset.toFloat()
+                    val fy = frame.yOffset.toFloat()
+                    val fw = frame.width.toFloat()
+                    val fh = frame.height.toFloat()
+                    if (frame.blendOp == ApngBlendOp.SOURCE) {
+                        Paint().use { srcPaint ->
+                            srcPaint.blendMode = BlendMode.SRC
+                            canvas.save()
+                            canvas.clipRect(Rect.makeXYWH(fx, fy, fw, fh))
+                            canvas.clear(0)
+                            canvas.drawImageRect(
+                                image = subImg,
+                                src = Rect.makeWH(subImg.width.toFloat(), subImg.height.toFloat()),
+                                dst = Rect.makeXYWH(fx, fy, fw, fh),
+                                samplingMode = SamplingMode.LINEAR,
+                                paint = srcPaint,
+                                strict = false,
+                            )
+                            canvas.restore()
+                        }
+                    } else {
+                        Paint().use { overPaint ->
+                            overPaint.blendMode = BlendMode.SRC_OVER
+                            canvas.drawImageRect(
+                                image = subImg,
+                                src = Rect.makeWH(subImg.width.toFloat(), subImg.height.toFloat()),
+                                dst = Rect.makeXYWH(fx, fy, fw, fh),
+                                samplingMode = SamplingMode.LINEAR,
+                                paint = overPaint,
+                                strict = false,
+                            )
+                        }
+                    }
+                }
+            }
+            frames.add(bitmapToFrameImageBitmap(canvasBmp, canvasW, canvasH, targetW, targetH))
+            durations.add(frame.delayMs)
+
+            when (frame.disposeOp) {
+                ApngDisposeOp.NONE -> Unit
+                ApngDisposeOp.BACKGROUND -> {
+                    SkiaCanvas(canvasBmp).use { canvas ->
+                        canvas.save()
+                        canvas.clipRect(
+                            Rect.makeXYWH(
+                                frame.xOffset.toFloat(),
+                                frame.yOffset.toFloat(),
+                                frame.width.toFloat(),
+                                frame.height.toFloat(),
+                            ),
+                        )
+                        canvas.clear(0)
+                        canvas.restore()
+                    }
+                }
+                ApngDisposeOp.PREVIOUS -> {
+                    val saved = previousBackup
+                    if (saved != null) {
+                        SkiaCanvas(canvasBmp).use { canvas ->
+                            canvas.clear(0)
+                            Paint().use { copyPaint ->
+                                copyPaint.blendMode = BlendMode.SRC
+                                SkiaImage.makeFromBitmap(saved).use { savedImg ->
+                                    canvas.drawImage(savedImg, 0f, 0f, copyPaint)
+                                }
+                            }
+                        }
+                        saved.close()
+                        previousBackup = null
+                    }
+                }
             }
         }
-    }.getOrNull()
-}
-
-private fun peekFileHeaderExtension(file: File): String? = runCatching {
-    val buf = ByteArray(12)
-    val n = file.inputStream().use { it.read(buf) }
-    if (n <= 0) null else detectImageExtension(if (n == buf.size) buf else buf.copyOf(n))
+    } finally {
+        previousBackup?.close()
+        canvasBmp.close()
+    }
+    if (frames.size <= 1) null else DecodedAnimationFrames(canvasW, canvasH, frames, durations)
 }.getOrNull()
+
+private fun peekMayBeAnimated(file: File): Boolean =
+    ImageContainerInspector.inspectFile(file).mayBeAnimated
 
 @Composable
 private fun DefaultMediaErrorBox(
@@ -709,8 +873,8 @@ fun CachedMediaImage(
                 return@LaunchedEffect
             }
             if (staticImage != null && decodedStaticKey == sKey) {
-                val headerExt = withContext(Dispatchers.IO) { peekFileHeaderExtension(file) }
-                if (headerExt != "gif" && headerExt != "webp") {
+                val mayBeAnimated = withContext(Dispatchers.IO) { peekMayBeAnimated(file) }
+                if (!mayBeAnimated) {
                     return@LaunchedEffect
                 }
             }
