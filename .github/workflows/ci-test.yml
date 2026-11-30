@@ -19,7 +19,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "25"
+          java-version: ">=25.0.5 <26"
           cache: gradle
 
       - name: Run shared, desktop & Android tests + Debug APK build

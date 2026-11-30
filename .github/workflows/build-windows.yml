@@ -2,18 +2,27 @@ name: Build Windows Installer
 
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches:
       - main
-    tags:
-      - "v*"
   pull_request:
     branches:
       - main
 
 jobs:
   build-windows:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: windows-latest
+            java_distribution: temurin
+          - arch: arm64
+            os: windows-11-arm
+            java_distribution: zulu
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,16 +30,20 @@ jobs:
       - name: Set up JDK 25
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "25"
+          distribution: ${{ matrix.java_distribution }}
+          java-version: ">=25.0.5 <26"
           cache: gradle
+
+      - name: Verify JDK 25 patch version
+        shell: pwsh
+        run: java -version
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run shared & desktop unit tests
         shell: pwsh
-        run: .\gradlew.bat :shared:desktopTest :desktopApp:test -Phikaria.desktopOnly=true --no-daemon --console=plain
+        run: .\gradlew.bat :shared:desktopTest :desktopApp:test "-Phikaria.desktopOnly=true" --no-daemon --console=plain
 
       - name: Run installer unit tests
         shell: pwsh
@@ -38,11 +51,11 @@ jobs:
 
       - name: Build Hikaria Windows Setup (.exe)
         shell: pwsh
-        run: pwsh -File desktopApp/packaging/windows/build-installer.ps1
+        run: pwsh -File desktopApp/packaging/windows/build-installer.ps1 -Arch ${{ matrix.arch }}
 
       - name: Upload Windows Setup artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Hikaria-Windows-Setup
-          path: desktopApp/build/distributions/Hikaria-*-Setup.exe
+          name: Hikaria-Windows-${{ matrix.arch }}
+          path: desktopApp/build/distributions/Hikaria-*-windows-${{ matrix.arch }}-Setup.exe
           if-no-files-found: error

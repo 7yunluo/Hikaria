@@ -1,0 +1,104 @@
+name: Build Linux Packages (Ubuntu & Arch Linux)
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            deb_arch: amd64
+            os: ubuntu-latest
+            arch_docker: archlinux:base-devel
+          - arch: arm64
+            deb_arch: arm64
+            os: ubuntu-24.04-arm
+            arch_docker: lfdevs/archlinuxarm:base-devel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ">=25.0.5 <26"
+          cache: gradle
+
+      - name: Verify JDK 25 patch version
+        run: java -version
+
+      - name: Install Debian packaging prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot dpkg
+
+      - name: Run shared & desktop unit tests
+        run: ./gradlew :shared:desktopTest :desktopApp:test -Phikaria.desktopOnly=true --no-daemon --console=plain
+
+      - name: Build Linux app-image and Debian package
+        run: ./gradlew :desktopApp:createDistributable :desktopApp:packageDeb -Phikaria.desktopOnly=true --no-daemon --console=plain
+
+      - name: Stage Ubuntu .deb & portable .tar.gz
+        run: |
+          VERSION="$(sed -n 's/^[[:space:]]*packageVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' desktopApp/build.gradle.kts | head -n 1)"
+          VERSION="${VERSION:-0.2.0}"
+          mkdir -p desktopApp/build/distributions
+          DEB_SRC="$(find desktopApp/build/compose/binaries/main/deb -maxdepth 1 -name '*.deb' | head -n 1)"
+          test -n "$DEB_SRC"
+          cp "$DEB_SRC" "desktopApp/build/distributions/Hikaria-${VERSION}-ubuntu-${{ matrix.deb_arch }}.deb"
+          tar -C desktopApp/build/compose/binaries/main/app -czf "desktopApp/build/distributions/Hikaria-${VERSION}-linux-${{ matrix.arch }}.tar.gz" Hikaria
+          ls -lh desktopApp/build/distributions/
+
+      - name: Build Arch Linux package (.pkg.tar.zst)
+        run: |
+          docker run --rm -v "${GITHUB_WORKSPACE}:/work" "${{ matrix.arch_docker }}" bash -euo pipefail -c '
+            if ! command -v makepkg >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
+              pacman -Syu --noconfirm --needed base-devel zstd
+            fi
+            id -u builder >/dev/null 2>&1 || useradd -m builder
+            rm -rf /tmp/arch-stage /tmp/arch-out
+            mkdir -p /tmp/arch-stage /tmp/arch-out
+            cp /work/desktopApp/packaging/arch/PKGBUILD /tmp/arch-stage/PKGBUILD
+            cp /work/desktopApp/packaging/arch/hikaria.desktop /tmp/arch-stage/hikaria.desktop
+            cp /work/desktopApp/src/main/resources/icons/hikaria.png /tmp/arch-stage/hikaria.png
+            chown -R builder:builder /tmp/arch-stage /tmp/arch-out
+            su -s /bin/bash builder -c "
+              cd /tmp/arch-stage &&
+              HIKARIA_APP_IMAGE_DIR=/work/desktopApp/build/compose/binaries/main/app/Hikaria \
+              PKGEXT=.pkg.tar.zst \
+              PKGDEST=/tmp/arch-out \
+              BUILDDIR=/tmp/arch-stage/src-build \
+              makepkg -f --noconfirm
+            "
+            mkdir -p /work/desktopApp/build/distributions
+            cp -v /tmp/arch-out/hikaria-desktop-*.pkg.tar.zst /work/desktopApp/build/distributions/
+          '
+          ls -lh desktopApp/build/distributions/
+
+      - name: Upload Ubuntu & portable Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hikaria-Ubuntu-${{ matrix.arch }}
+          path: |
+            desktopApp/build/distributions/Hikaria-*-ubuntu-${{ matrix.deb_arch }}.deb
+            desktopApp/build/distributions/Hikaria-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+      - name: Upload Arch Linux package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hikaria-ArchLinux-${{ matrix.arch }}
+          path: desktopApp/build/distributions/hikaria-desktop-*.pkg.tar.zst
+          if-no-files-found: error

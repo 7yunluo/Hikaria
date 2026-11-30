@@ -7,6 +7,20 @@ REPO_ROOT="$(cd -- "${DESKTOP_DIR}/.." && pwd)"
 
 cd "${REPO_ROOT}"
 
+SKIP_GRADLE=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --skip-gradle)
+      SKIP_GRADLE=1
+      shift
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
 java_major_version() {
   local java_bin="$1"
   local ver
@@ -46,10 +60,12 @@ ensure_jdk_25() {
   exit 1
 }
 
-ensure_jdk_25
-./gradlew :desktopApp:createDistributable -Phikaria.desktopOnly=true --no-daemon
+if [[ "${SKIP_GRADLE}" -eq 0 ]]; then
+  ensure_jdk_25
+  ./gradlew :desktopApp:createDistributable -Phikaria.desktopOnly=true --no-daemon
+fi
 
-APP_IMAGE_DIR="${DESKTOP_DIR}/build/compose/binaries/main/app/Hikaria"
+APP_IMAGE_DIR="${HIKARIA_APP_IMAGE_DIR:-${DESKTOP_DIR}/build/compose/binaries/main/app/Hikaria}"
 if [[ ! -d "${APP_IMAGE_DIR}" ]]; then
   echo "Expected app-image at ${APP_IMAGE_DIR}, found:" >&2
   find "${DESKTOP_DIR}/build/compose/binaries" -maxdepth 4 >&2 || true

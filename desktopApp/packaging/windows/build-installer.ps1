@@ -1,9 +1,19 @@
 param(
     [switch]$SkipGradle,
-    [string]$Version = ""
+    [string]$Version = "",
+    [string]$Arch = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($Arch)) {
+    $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+    $Arch = switch ($osArch) {
+        "x64" { "x86_64" }
+        "arm64" { "arm64" }
+        default { $osArch }
+    }
+}
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DesktopDir = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
@@ -46,7 +56,7 @@ $PackExe = Join-Path $TargetRelease "pack-installer.exe"
 
 $OutDir = Join-Path $DesktopDir "build\distributions"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$OutputSetup = Join-Path $OutDir "Hikaria-$Version-Setup.exe"
+$OutputSetup = Join-Path $OutDir "Hikaria-$Version-windows-$Arch-Setup.exe"
 
 Write-Host "==> Packing SFX installer into $OutputSetup..."
 & $PackExe $StubExe $AppImageDir $OutputSetup

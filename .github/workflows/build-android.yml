@@ -2,11 +2,10 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches:
       - main
-    tags:
-      - "v*"
   pull_request:
     branches:
       - main
@@ -22,7 +21,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "25"
+          java-version: ">=25.0.5 <26"
           cache: gradle
 
       - name: Verify JDK 25 patch version
@@ -34,11 +33,30 @@ jobs:
       - name: Assemble Debug & Release APKs
         run: ./gradlew :androidApp:assembleDebug :androidApp:assembleRelease --no-daemon --console=plain
 
-      - name: Upload Android APK artifacts
+      - name: Stage versioned release APKs
+        run: |
+          VERSION="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' androidApp/build.gradle.kts | head -n 1)"
+          VERSION="${VERSION:-0.2.0}"
+          mkdir -p androidApp/build/release-assets
+          for abi in arm64-v8a armeabi-v7a x86_64 x86 universal; do
+            src="androidApp/build/outputs/apk/release/androidApp-${abi}-release.apk"
+            if [[ -f "$src" ]]; then
+              cp "$src" "androidApp/build/release-assets/Hikaria-${VERSION}-android-${abi}.apk"
+            fi
+          done
+          ls -lh androidApp/build/release-assets/
+
+      - name: Upload Android Debug APKs
         uses: actions/upload-artifact@v4
         with:
-          name: Hikaria-Android-APKs
-          path: |
-            androidApp/build/outputs/apk/debug/*.apk
-            androidApp/build/outputs/apk/release/*.apk
+          name: Debug-Android-APKs
+          path: androidApp/build/outputs/apk/debug/*.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload Android Release APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hikaria-Android-Release
+          path: androidApp/build/release-assets/*.apk
           if-no-files-found: error
