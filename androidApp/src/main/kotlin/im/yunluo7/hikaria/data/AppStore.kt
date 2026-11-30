@@ -556,7 +556,7 @@ class AppStore(
                             if (snapshot.messagesByRoom.isNotEmpty()) {
                                 val merged = messagesByRoom.toMutableMap()
                                 snapshot.messagesByRoom.forEach { (rid, msgs) ->
-                                    if (!merged.containsKey(rid)) merged[rid] = msgs
+                                    if (!merged.containsKey(rid)) merged[rid] = MessageWindowReducer.sortAndDedupe(msgs)
                                 }
                                 messagesByRoom = merged
                             }
@@ -755,9 +755,10 @@ class AppStore(
                     val existing = messagesByRoom[roomId].orEmpty()
                     val deferred = deferredIncomingByRoom[roomId].orEmpty()
                     val cachedTail = liveTailCacheByRoom[roomId].orEmpty()
-                    val isNewInWindow = existing.none { it.id == message.id }
-                    val isNewInDeferred = deferred.none { it.id == message.id }
-                    val isNewInTail = cachedTail.none { it.id == message.id }
+                    val existingMatch = existing.firstOrNull { MessageIdMatcher.isDuplicateMessageId(it.id, message.id) }
+                    val isNewInWindow = existingMatch == null
+                    val isNewInDeferred = deferred.none { MessageIdMatcher.isDuplicateMessageId(it.id, message.id) }
+                    val isNewInTail = cachedTail.none { MessageIdMatcher.isDuplicateMessageId(it.id, message.id) }
                     val isNew = if (curWin.hasMoreNewer) (isNewInDeferred && isNewInTail) else isNewInWindow
 
                     if (curWin.hasMoreNewer) {
@@ -776,6 +777,13 @@ class AppStore(
                         messagesByRoom = messagesByRoom + (roomId to nextList)
                         val persisted = nextList.firstOrNull { it.id == message.id } ?: message
                         persistRoomMessages(roomId, listOf(persisted))
+                    } else if (existingMatch.id != message.id) {
+                        if (MessageWindowReducer.chooseCanonicalDuplicate(existingMatch, message) === message) {
+                            val nextList = trimLiveRoomMessages(roomId, MessageWindowReducer.sortAndDedupe(existing + message))
+                            messagesByRoom = messagesByRoom + (roomId to nextList)
+                            val persisted = nextList.firstOrNull { it.id == message.id } ?: message
+                            persistRoomMessages(roomId, listOf(persisted))
+                        }
                     }
 
                     if (isNew) {
@@ -873,7 +881,7 @@ class AppStore(
                         var changed = false
                         var updatedMsg: Message? = null
                         val next = list.map { msg ->
-                            if (msg.id == messageId && (!msg.deleted || msg.reactions.isNotEmpty())) {
+                            if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId) && (!msg.deleted || msg.reactions.isNotEmpty())) {
                                 changed = true
                                 msg.copy(
                                     deleted = true,
@@ -1341,7 +1349,7 @@ class AppStore(
                         if (windowStateFor(roomId).hasMoreNewer || windowStateFor(roomId).isJumping) return@onMain
                         val existing = messagesByRoom[roomId].orEmpty()
                         if (existing.isEmpty()) {
-                            messagesByRoom = messagesByRoom + (roomId to cached)
+                            messagesByRoom = messagesByRoom + (roomId to MessageWindowReducer.sortAndDedupe(cached))
                         } else {
                             messagesByRoom = messagesByRoom + (roomId to MessageWindowReducer.sortAndDedupe(cached + existing))
                         }
@@ -1577,7 +1585,7 @@ class AppStore(
         buffers.values.forEach { buf ->
             for (i in buf.indices) {
                 val msg = buf[i]
-                if (msg.id == messageId) {
+                if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId)) {
                     buf[i] = msg.copy(
                         deleted = true,
                         reactions = emptyList(),
@@ -1594,7 +1602,7 @@ class AppStore(
         for ((rid, list) in cache.entries.toList()) {
             var changed = false
             val updated = list.map { msg ->
-                if (msg.id == messageId) {
+                if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId)) {
                     changed = true
                     msg.copy(
                         deleted = true,
@@ -2217,7 +2225,7 @@ class AppStore(
             var changed = false
             var updatedMsg: Message? = null
             val updated = current.map { msg ->
-                if (msg.id != messageId) {
+                if (!MessageIdMatcher.isDuplicateMessageId(msg.id, messageId)) {
                     msg
                 } else {
                     val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
@@ -2435,7 +2443,10 @@ class AppStore(
         } else {
             existing
         }
-        if (baseList.isEmpty() || MessageWindowReducer.MESSAGE_ORDER.compare(resolvedMessage, baseList.last()) >= 0) {
+        if (baseList.isEmpty() ||
+            (baseList.none { MessageIdMatcher.isDuplicateMessageId(it.id, resolvedMessage.id) } &&
+                MessageWindowReducer.MESSAGE_ORDER.compare(resolvedMessage, baseList.last()) >= 0)
+        ) {
             return baseList + resolvedMessage
         }
         return MessageWindowReducer.sortAndDedupe(baseList + resolvedMessage)
@@ -2482,7 +2493,7 @@ class AppStore(
                 true
             }
         }
-        return (byId.values + pendingToKeep).sortedWith(MessageWindowReducer.MESSAGE_ORDER)
+        return MessageWindowReducer.sortAndDedupe(byId.values.toList() + pendingToKeep)
     }
 
     private fun enrichIncomingFromPending(

@@ -4,12 +4,20 @@
 package im.yunluo7.hikaria.protocol
 
 import java.util.Base64
+import kotlin.math.abs
 
 /**
  * 对齐 Bridge / StorageProvider 的消息 ID 等效匹配器。
  * Milky 回复消息构造的 ID 可能将发送者、时间或私聊 isSelf 置零，跳转定位时按协议核心字段等效比对。
  */
 object MessageIdMatcher {
+
+    const val PRIVATE_DEDUP_MAX_TIME_DRIFT_SEC: Long = 5L
+
+    data class PrivateDedupSignature(
+        val key: String,
+        val timeSec: Long,
+    )
 
     private sealed interface DecodedId {
         data class Group(
@@ -29,6 +37,27 @@ object MessageIdMatcher {
     }
 
     fun isBase64MessageId(id: String?): Boolean = decode(id) != null
+
+    fun privateDedupSignature(rawId: String?): PrivateDedupSignature? {
+        val parsed = decode(rawId) as? DecodedId.Private ?: return null
+        if (parsed.time <= 0L) return null
+        return PrivateDedupSignature(
+            key = "c2c:${parsed.peerId}:${parsed.messageSeq}:${parsed.random}:${parsed.flag}",
+            timeSec = parsed.time,
+        )
+    }
+
+    fun isDuplicateMessageId(
+        left: String?,
+        right: String?,
+        maxTimeDriftSec: Long = PRIVATE_DEDUP_MAX_TIME_DRIFT_SEC,
+    ): Boolean {
+        if (left.isNullOrBlank() || right.isNullOrBlank()) return false
+        if (left == right) return true
+        val sigLeft = privateDedupSignature(left) ?: return false
+        val sigRight = privateDedupSignature(right) ?: return false
+        return sigLeft.key == sigRight.key && abs(sigLeft.timeSec - sigRight.timeSec) <= maxTimeDriftSec
+    }
 
     fun isEquivalent(left: String?, right: String?): Boolean {
         if (left.isNullOrBlank() || right.isNullOrBlank()) return false

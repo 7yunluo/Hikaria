@@ -294,4 +294,43 @@ class ChatMessageWindowTest {
         assertEquals(realTargetId, result.resolvedTargetId)
         assertEquals(3, result.messages.size)
     }
+
+    @Test
+    fun sortAndDedupeCollapsesDriftedPrivateMessagesAndPrefersCanonicalRecord() {
+        fun encodePrivateId(peerId: Long, seq: Long, random: Long, time: Long, isSelf: Boolean = true): String {
+            val buf = ByteBuffer.allocate(17)
+            buf.putInt(peerId.toInt())
+            buf.putInt(seq.toInt())
+            buf.putInt(random.toInt())
+            buf.putInt(time.toInt())
+            buf.put(if (isSelf) 1.toByte() else 0.toByte())
+            return Base64.getEncoder().encodeToString(buf.array())
+        }
+
+        val t0 = 1795958282L
+        val idEarlier = encodePrivateId(1437933815L, 9897L, 600911420L, t0)
+        val idLater = encodePrivateId(1437933815L, 9897L, 600911420L, t0 + 1L)
+
+        // When echo (t0 + 1) arrives first and sync (t0) arrives second, keep earlier t0
+        val deduped = MessageWindowReducer.sortAndDedupe(
+            listOf(
+                fakeMsg(idLater, time = (t0 + 1L) * 1000L, content = "额度锐减中...", isSelf = true),
+                fakeMsg(idEarlier, time = t0 * 1000L, content = "额度锐减中...", isSelf = true),
+            ),
+        )
+        assertEquals(listOf(idEarlier), deduped.map { it.id })
+
+        // Broken voice placeholder loses to valid record even if broken has earlier timestamp
+        val brokenEarlier = fakeMsg(idEarlier, time = t0 * 1000L, content = "[无法处理的语音]undefined", isSelf = true)
+        val validLater = fakeMsg(idLater, time = (t0 + 1L) * 1000L, content = "", isSelf = true)
+        val preferredValid = MessageWindowReducer.sortAndDedupe(listOf(brokenEarlier, validLater))
+        assertEquals(listOf(idLater), preferredValid.map { it.id })
+
+        // Deleted (recalled) status wins over non-deleted
+        val recalledLater = fakeMsg(idLater, time = (t0 + 1L) * 1000L, content = "msg", isSelf = true).copy(deleted = true)
+        val activeEarlier = fakeMsg(idEarlier, time = t0 * 1000L, content = "msg", isSelf = true)
+        val preferredRecalled = MessageWindowReducer.sortAndDedupe(listOf(activeEarlier, recalledLater))
+        assertEquals(listOf(idLater), preferredRecalled.map { it.id })
+        assertTrue(preferredRecalled.first().deleted)
+    }
 }

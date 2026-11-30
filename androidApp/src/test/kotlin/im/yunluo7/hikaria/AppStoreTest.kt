@@ -1251,4 +1251,54 @@ class AppStoreTest {
             finalReactions,
         )
     }
+
+    @Test
+    fun reconcilesAndDedupesTimeDriftedOutgoingPrivateMessages() {
+        fun encodePrivateId(peerId: Long, seq: Long, random: Long, time: Long, isSelf: Boolean = true): String {
+            val buf = java.nio.ByteBuffer.allocate(17)
+            buf.putInt(peerId.toInt())
+            buf.putInt(seq.toInt())
+            buf.putInt(random.toInt())
+            buf.putInt(time.toInt())
+            buf.put(if (isSelf) 1.toByte() else 0.toByte())
+            return java.util.Base64.getEncoder().encodeToString(buf.array())
+        }
+
+        val store = AppStore()
+        val roomId = 1437933815L
+        val t0 = 1795958282L
+        val syncId = encodePrivateId(roomId, 9897L, 600911420L, t0)
+        val echoId = encodePrivateId(roomId, 9897L, 600911420L, t0 + 1L)
+
+        val echoMsg = Message(
+            id = echoId,
+            roomId = roomId,
+            senderId = 762300446L,
+            username = "You",
+            content = "额度锐减中...",
+            timestamp = "21:18:03",
+            time = (t0 + 1L) * 1000L,
+            isSelf = true,
+        )
+        val syncMsg = Message(
+            id = syncId,
+            roomId = roomId,
+            senderId = 762300446L,
+            username = "北原七七",
+            content = "额度锐减中...",
+            timestamp = "21:18:02",
+            time = t0 * 1000L,
+            isSelf = true,
+        )
+
+        val reconciled = store.reconcileIncomingMessage(roomId, listOf(echoMsg), syncMsg)
+        assertEquals(listOf(syncId), reconciled.map { it.id })
+
+        val merged = store.mergeFetchedInitialMessages(roomId, emptyList(), listOf(syncMsg, echoMsg))
+        assertEquals(listOf(syncId), merged.map { it.id })
+
+        store.applySetMessages(roomId, listOf(echoMsg))
+        store.applyRenewMessage(roomId, syncId, JSONObject().put("deleted", true))
+        assertTrue(store.messagesFor(roomId).single().deleted)
+    }
 }

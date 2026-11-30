@@ -5,6 +5,7 @@ package im.yunluo7.hikaria.data
 
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
+import kotlin.math.abs
 
 data class RoomMessageWindow(
     val hasMoreOlder: Boolean = true,
@@ -49,16 +50,96 @@ object MessageWindowReducer {
 
     val MESSAGE_ORDER: Comparator<Message> = compareBy<Message>({ it.time }, { it.id })
 
+    private fun isBrokenVoicePlaceholder(msg: Message): Boolean =
+        msg.content.startsWith("[无法处理的语音]") && msg.files.isEmpty()
+
+    fun chooseCanonicalDuplicate(existing: Message, incoming: Message): Message {
+        if (existing.deleted != incoming.deleted) {
+            return if (incoming.deleted) incoming else existing
+        }
+        val existingBroken = isBrokenVoicePlaceholder(existing)
+        val incomingBroken = isBrokenVoicePlaceholder(incoming)
+        if (existingBroken != incomingBroken) {
+            return if (existingBroken) incoming else existing
+        }
+        if (existing.files.isEmpty() != incoming.files.isEmpty()) {
+            return if (incoming.files.isNotEmpty()) incoming else existing
+        }
+        if (existing.time != incoming.time) {
+            return if (incoming.time < existing.time) incoming else existing
+        }
+        return existing
+    }
+
+    private fun countDistinctNewMessages(
+        current: List<Message>,
+        incoming: List<Message>,
+    ): Int {
+        val seenIds = HashSet<String>(current.size + incoming.size)
+        val seenPrivateByKey = HashMap<String, MutableList<Long>>()
+        fun register(id: String) {
+            seenIds.add(id)
+            val sig = MessageIdMatcher.privateDedupSignature(id) ?: return
+            seenPrivateByKey.getOrPut(sig.key) { mutableListOf() }.add(sig.timeSec)
+        }
+        for (msg in current) {
+            if (msg.id.isNotBlank()) register(msg.id)
+        }
+        var added = 0
+        for (msg in incoming) {
+            val id = msg.id
+            if (id.isBlank() || id in seenIds) continue
+            val sig = MessageIdMatcher.privateDedupSignature(id)
+            if (sig != null) {
+                val existingTimes = seenPrivateByKey[sig.key]
+                if (existingTimes != null && existingTimes.any { abs(it - sig.timeSec) <= MessageIdMatcher.PRIVATE_DEDUP_MAX_TIME_DRIFT_SEC }) {
+                    continue
+                }
+            }
+            register(id)
+            added++
+        }
+        return added
+    }
+
     fun sortAndDedupe(messages: List<Message>): List<Message> {
         if (messages.isEmpty()) return emptyList()
         val byId = LinkedHashMap<String, Message>(messages.size)
+        val byPrivateKey = HashMap<String, MutableList<String>>()
         val blankIdMessages = mutableListOf<Message>()
         for (msg in messages) {
             if (msg.id.isBlank()) {
                 blankIdMessages.add(msg)
-            } else {
-                byId[msg.id] = msg
+                continue
             }
+            if (byId.containsKey(msg.id)) {
+                byId[msg.id] = msg
+                continue
+            }
+            val sig = MessageIdMatcher.privateDedupSignature(msg.id)
+            if (sig != null) {
+                val idsForKey = byPrivateKey.getOrPut(sig.key) { mutableListOf() }
+                val matchIdx = idsForKey.indexOfFirst { existingId ->
+                    val existingSig = MessageIdMatcher.privateDedupSignature(existingId)
+                    existingSig != null &&
+                        abs(existingSig.timeSec - sig.timeSec) <= MessageIdMatcher.PRIVATE_DEDUP_MAX_TIME_DRIFT_SEC
+                }
+                if (matchIdx >= 0) {
+                    val existingId = idsForKey[matchIdx]
+                    val existingMsg = byId[existingId]
+                    if (existingMsg != null) {
+                        val winner = chooseCanonicalDuplicate(existingMsg, msg)
+                        if (winner !== existingMsg) {
+                            byId.remove(existingId)
+                            byId[winner.id] = winner
+                            idsForKey[matchIdx] = winner.id
+                        }
+                        continue
+                    }
+                }
+                idsForKey.add(msg.id)
+            }
+            byId[msg.id] = msg
         }
         val combined = if (blankIdMessages.isEmpty()) {
             byId.values.toMutableList()
@@ -80,15 +161,7 @@ object MessageWindowReducer {
         if (olderPage.isEmpty()) {
             return WindowMergeResult(messages = sortAndDedupe(current), addedCount = 0)
         }
-        val currentIds = current.asSequence()
-            .map { it.id }
-            .filter { it.isNotBlank() }
-            .toHashSet()
-        val addedCount = olderPage.asSequence()
-            .map { it.id }
-            .filter { it.isNotBlank() && it !in currentIds }
-            .distinct()
-            .count()
+        val addedCount = countDistinctNewMessages(current, olderPage)
 
         val merged = sortAndDedupe(olderPage + current)
         if (merged.size <= MAX_WINDOW_MESSAGES || viewportNewestChronoIndex == null) {
@@ -126,15 +199,7 @@ object MessageWindowReducer {
         isEndOfNewer: Boolean,
         viewportOldestChronoIndex: Int?,
     ): WindowMergeResult {
-        val currentIds = current.asSequence()
-            .map { it.id }
-            .filter { it.isNotBlank() }
-            .toHashSet()
-        val addedCount = newerPage.asSequence()
-            .map { it.id }
-            .filter { it.isNotBlank() && it !in currentIds }
-            .distinct()
-            .count()
+        val addedCount = countDistinctNewMessages(current, newerPage)
 
         val liveTailIds = liveTailSnapshot.asSequence()
             .map { it.id }

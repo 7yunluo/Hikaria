@@ -70,4 +70,28 @@ class MessageIdMatcherTest {
         assertTrue(MessageIdMatcher.isEquivalent(oicqSelfId, milkyReplyId))
         assertFalse(MessageIdMatcher.isEquivalent(oicqSelfId, oicqPeerId))
     }
+
+    @Test
+    fun isDuplicateMessageIdDetectsTimeDriftedPrivateIdsWithinWindow() {
+        val t0 = 1795958282L
+        val syncId = encodePrivateId(peerId = 1437933815L, seq = 9897L, random = 600911420L, time = t0, isSelf = true)
+        val echoId = encodePrivateId(peerId = 1437933815L, seq = 9897L, random = 600911420L, time = t0 + 1L, isSelf = true)
+        val beyondDrift = encodePrivateId(peerId = 1437933815L, seq = 9897L, random = 600911420L, time = t0 + 6L, isSelf = true)
+        val diffRandom = encodePrivateId(peerId = 1437933815L, seq = 9897L, random = 600911421L, time = t0 + 1L, isSelf = true)
+        val diffSeq = encodePrivateId(peerId = 1437933815L, seq = 9898L, random = 600911420L, time = t0 + 1L, isSelf = true)
+        val diffFlag = encodePrivateId(peerId = 1437933815L, seq = 9897L, random = 600911420L, time = t0 + 1L, isSelf = false)
+        val milkyId = encodePrivateId(peerId = 1437933815L, seq = 9897L, random = 0L, time = 0L, isSelf = true)
+        val groupId = encodeGroupId(groupId = 1001L, senderId = 762300446L, seq = 10L, random = 20L, time = t0)
+        val groupIdDrift = encodeGroupId(groupId = 1001L, senderId = 762300446L, seq = 10L, random = 20L, time = t0 + 1L)
+
+        assertTrue(MessageIdMatcher.isDuplicateMessageId(syncId, echoId))
+        assertTrue(MessageIdMatcher.isDuplicateMessageId(echoId, syncId))
+        assertFalse(MessageIdMatcher.isDuplicateMessageId(syncId, beyondDrift))
+        assertFalse(MessageIdMatcher.isDuplicateMessageId(syncId, diffRandom))
+        assertFalse(MessageIdMatcher.isDuplicateMessageId(syncId, diffSeq))
+        assertFalse(MessageIdMatcher.isDuplicateMessageId(syncId, diffFlag))
+        assertFalse(MessageIdMatcher.isDuplicateMessageId(syncId, milkyId))
+        assertFalse(MessageIdMatcher.isDuplicateMessageId(groupId, groupIdDrift))
+        assertTrue(MessageIdMatcher.isDuplicateMessageId(groupId, groupId))
+    }
 }
