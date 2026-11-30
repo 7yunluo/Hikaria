@@ -3,6 +3,12 @@
 
 package im.yunluo7.hikaria.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -12,8 +18,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -38,12 +42,15 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowScope
@@ -65,10 +72,12 @@ import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.ChevronForward
 import top.yukonga.miuix.kmp.icon.extended.ContactsCircle
 import top.yukonga.miuix.kmp.icon.extended.Favorites
 import top.yukonga.miuix.kmp.icon.extended.Messages
@@ -77,7 +86,7 @@ import top.yukonga.miuix.kmp.icon.extended.Reply
 import top.yukonga.miuix.kmp.icon.extended.Tune
 import kotlin.math.abs
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun WindowScope.RightSidePanel(
     store: AppStore,
@@ -109,6 +118,7 @@ fun WindowScope.RightSidePanel(
     var memberQuery by remember(room.roomId) { mutableStateOf("") }
     var showRemarkDialog by remember(room.roomId) { mutableStateOf(false) }
     var remarkInput by remember(room.roomId) { mutableStateOf(room.roomName) }
+    var moreActionsExpanded by remember(room.roomId) { mutableStateOf(false) }
 
     LaunchedEffect(room.roomId, room.isGroup, store.isBridgeConnected) {
         if (room.isGroup) {
@@ -253,70 +263,71 @@ fun WindowScope.RightSidePanel(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 快捷操作芯片
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (room.isGroup) {
-                    PanelActionChip("群管理") { onOpenGroupManagement(room.roomId) }
-                    PanelActionChip("群公告") { onOpenGroupAnnouncements(room.roomId) }
-                    PanelActionChip("群精华") { onOpenGroupEssence(room.roomId) }
-                    PanelActionChip("群相册") { onOpenGroupAlbum(room.roomId) }
-                    PanelActionChip("群荣誉") { onOpenGroupHonor(room.roomId) }
-                    PanelActionChip("活跃数据") { onOpenGroupActiveData(room.roomId) }
-                    PanelActionChip("群文件") { onOpenGroupFiles(room.roomId) }
-                    PanelActionChip("群打卡") { store.sendGroupSign(room.roomId) }
-                    PanelActionChip("群作业") {
-                        DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.groupHomework(rawUin).url)
-                        store.emitLocalToast("已在浏览器中打开群作业")
+            // 快捷操作芯片（常用操作常驻，其余默认折叠并支持展开）
+            val notifyLabel: String
+            val onToggleNotify: () -> Unit
+            if (store.effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
+                notifyLabel = room.effectiveNotifyMode.shortLabel
+                onToggleNotify = {
+                    val next = if (room.effectiveNotifyMode == RoomNotifyMode.NOTIFY) {
+                        RoomNotifyMode.RECEIVE_NO_NOTIFY
+                    } else {
+                        RoomNotifyMode.NOTIFY
                     }
-                    PanelActionChip("幸运字符") {
-                        DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.groupLuckyWord(rawUin).url)
-                        store.emitLocalToast("已在浏览器中打开群幸运字符")
-                    }
-                } else {
-                    PanelActionChip("个人资料") {
-                        onOpenUserProfile(UserProfileTarget(userId = room.roomId, nameHint = room.roomName))
-                    }
-                    PanelActionChip("TA 的空间") {
-                        DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.qzoneUser(rawUin).url)
-                        store.emitLocalToast("已在浏览器中打开 QQ 空间")
-                    }
-                    PanelActionChip("拍一拍") { store.sendPoke(room.roomId, room.roomId) }
+                    store.setRoomNotifyMode(room.roomId, next)
                 }
-                PanelActionChip("搜消息") { onOpenSessionSearch() }
-                PanelActionChip("图片墙") { onOpenMediaGallery(room.roomId) }
-                PanelActionChip(if (room.isPinned) "取消置顶" else "置顶") {
-                    store.togglePinRoom(room.roomId)
-                }
-                if (store.effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
-                    PanelActionChip(
-                        label = room.effectiveNotifyMode.shortLabel,
-                    ) {
-                        val next = if (room.effectiveNotifyMode == RoomNotifyMode.NOTIFY) {
-                            RoomNotifyMode.RECEIVE_NO_NOTIFY
-                        } else {
-                            RoomNotifyMode.NOTIFY
-                        }
-                        store.setRoomNotifyMode(room.roomId, next)
-                    }
-                } else {
-                    val threshold = store.prefsState.notifyPriority.coerceIn(1, 5)
-                    val muted = room.priority < threshold
-                    PanelActionChip(
-                        label = "优先级 ${room.priority}",
-                    ) {
-                        val nextPriority = if (muted) maxOf(3, threshold) else 1
-                        store.setRoomPriority(room.roomId, nextPriority)
-                    }
-                }
-                PanelActionChip("改备注") {
-                    remarkInput = room.roomName
-                    showRemarkDialog = true
+            } else {
+                val threshold = store.prefsState.notifyPriority.coerceIn(1, 5)
+                val muted = room.priority < threshold
+                notifyLabel = "优先级 ${room.priority}"
+                onToggleNotify = {
+                    val nextPriority = if (muted) maxOf(3, threshold) else 1
+                    store.setRoomPriority(room.roomId, nextPriority)
                 }
             }
+            val actionGroups = buildRightPanelActions(
+                isGroup = room.isGroup,
+                isPinned = room.isPinned,
+                notifyLabel = notifyLabel,
+                onOpenGroupManagement = { onOpenGroupManagement(room.roomId) },
+                onOpenGroupAnnouncements = { onOpenGroupAnnouncements(room.roomId) },
+                onOpenGroupFiles = { onOpenGroupFiles(room.roomId) },
+                onOpenGroupEssence = { onOpenGroupEssence(room.roomId) },
+                onOpenGroupAlbum = { onOpenGroupAlbum(room.roomId) },
+                onOpenGroupHonor = { onOpenGroupHonor(room.roomId) },
+                onOpenGroupActiveData = { onOpenGroupActiveData(room.roomId) },
+                onSendGroupSign = { store.sendGroupSign(room.roomId) },
+                onOpenGroupHomework = {
+                    DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.groupHomework(rawUin).url)
+                    store.emitLocalToast("已在浏览器中打开群作业")
+                },
+                onOpenGroupLuckyWord = {
+                    DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.groupLuckyWord(rawUin).url)
+                    store.emitLocalToast("已在浏览器中打开群幸运字符")
+                },
+                onOpenUserProfile = {
+                    onOpenUserProfile(UserProfileTarget(userId = room.roomId, nameHint = room.roomName))
+                },
+                onOpenQzone = {
+                    DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.qzoneUser(rawUin).url)
+                    store.emitLocalToast("已在浏览器中打开 QQ 空间")
+                },
+                onSendPoke = { store.sendPoke(room.roomId, room.roomId) },
+                onOpenSessionSearch = onOpenSessionSearch,
+                onOpenMediaGallery = { onOpenMediaGallery(room.roomId) },
+                onTogglePin = { store.togglePinRoom(room.roomId) },
+                onToggleNotify = onToggleNotify,
+                onOpenRemarkDialog = {
+                    remarkInput = room.roomName
+                    showRemarkDialog = true
+                },
+            )
+
+            RightSidePanelActionSection(
+                actionGroups = actionGroups,
+                moreActionsExpanded = moreActionsExpanded,
+                onToggleMoreActions = { moreActionsExpanded = !moreActionsExpanded },
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
             Box(
@@ -592,25 +603,363 @@ fun WindowScope.RightSidePanel(
     }
 }
 
+internal data class PanelActionSpec(
+    val label: String,
+    val onClick: () -> Unit,
+)
+
+internal data class PartitionedPanelActions(
+    val primary: List<PanelActionSpec>,
+    val secondary: List<PanelActionSpec>,
+)
+
+internal fun buildRightPanelActions(
+    isGroup: Boolean,
+    isPinned: Boolean,
+    notifyLabel: String,
+    onOpenGroupManagement: () -> Unit = {},
+    onOpenGroupAnnouncements: () -> Unit = {},
+    onOpenGroupFiles: () -> Unit = {},
+    onOpenGroupEssence: () -> Unit = {},
+    onOpenGroupAlbum: () -> Unit = {},
+    onOpenGroupHonor: () -> Unit = {},
+    onOpenGroupActiveData: () -> Unit = {},
+    onSendGroupSign: () -> Unit = {},
+    onOpenGroupHomework: () -> Unit = {},
+    onOpenGroupLuckyWord: () -> Unit = {},
+    onOpenUserProfile: () -> Unit = {},
+    onOpenQzone: () -> Unit = {},
+    onSendPoke: () -> Unit = {},
+    onOpenSessionSearch: () -> Unit = {},
+    onOpenMediaGallery: () -> Unit = {},
+    onTogglePin: () -> Unit = {},
+    onToggleNotify: () -> Unit = {},
+    onOpenRemarkDialog: () -> Unit = {},
+): PartitionedPanelActions {
+    val primary = if (isGroup) {
+        listOf(
+            PanelActionSpec("群管理", onOpenGroupManagement),
+            PanelActionSpec("群公告", onOpenGroupAnnouncements),
+            PanelActionSpec("群文件", onOpenGroupFiles),
+        )
+    } else {
+        listOf(
+            PanelActionSpec("个人资料", onOpenUserProfile),
+            PanelActionSpec("TA 的空间", onOpenQzone),
+            PanelActionSpec("拍一拍", onSendPoke),
+        )
+    }
+    val secondary = buildList {
+        if (isGroup) {
+            add(PanelActionSpec("群精华", onOpenGroupEssence))
+            add(PanelActionSpec("群相册", onOpenGroupAlbum))
+            add(PanelActionSpec("群荣誉", onOpenGroupHonor))
+            add(PanelActionSpec("活跃数据", onOpenGroupActiveData))
+            add(PanelActionSpec("群打卡", onSendGroupSign))
+            add(PanelActionSpec("群作业", onOpenGroupHomework))
+            add(PanelActionSpec("幸运字符", onOpenGroupLuckyWord))
+        }
+        add(PanelActionSpec("搜消息", onOpenSessionSearch))
+        add(PanelActionSpec("图片墙", onOpenMediaGallery))
+        add(PanelActionSpec(if (isPinned) "取消置顶" else "置顶", onTogglePin))
+        add(PanelActionSpec(notifyLabel, onToggleNotify))
+        add(PanelActionSpec("改备注", onOpenRemarkDialog))
+    }
+    return PartitionedPanelActions(primary = primary, secondary = secondary)
+}
+
+internal data class StretchedActionItem(
+    val index: Int,
+    val widthPx: Int,
+)
+
+internal fun computePromotedPrimaryCount(
+    primaryWidths: List<Int>,
+    secondaryWidths: List<Int>,
+    maxWidthPx: Int,
+    spacingPx: Int,
+): Int {
+    if (maxWidthPx <= 0 || secondaryWidths.isEmpty()) return 0
+    var currentWidth = if (primaryWidths.isEmpty()) {
+        0
+    } else {
+        primaryWidths.sum() + spacingPx * (primaryWidths.size - 1)
+    }
+    if (primaryWidths.isNotEmpty() && currentWidth > maxWidthPx) return 0
+
+    var promoted = 0
+    for (w in secondaryWidths) {
+        val nextWidth = if (currentWidth == 0 && primaryWidths.isEmpty() && promoted == 0) {
+            w
+        } else {
+            currentWidth + spacingPx + w
+        }
+        if (nextWidth <= maxWidthPx) {
+            currentWidth = nextWidth
+            promoted += 1
+        } else {
+            break
+        }
+    }
+    return promoted
+}
+
+internal fun layoutStretchedActionRows(
+    naturalWidths: List<Int>,
+    maxWidthPx: Int,
+    spacingPx: Int,
+): List<List<StretchedActionItem>> {
+    if (naturalWidths.isEmpty()) return emptyList()
+    if (maxWidthPx <= 0) {
+        return listOf(naturalWidths.mapIndexed { idx, w -> StretchedActionItem(idx, w) })
+    }
+
+    val rawRows = mutableListOf<MutableList<Int>>()
+    var currentRow = mutableListOf<Int>()
+    var currentWidth = 0
+    for (idx in naturalWidths.indices) {
+        val w = naturalWidths[idx]
+        if (currentRow.isEmpty()) {
+            currentRow.add(idx)
+            currentWidth = w
+        } else if (currentWidth + spacingPx + w <= maxWidthPx) {
+            currentRow.add(idx)
+            currentWidth += spacingPx + w
+        } else {
+            rawRows.add(currentRow)
+            currentRow = mutableListOf(idx)
+            currentWidth = w
+        }
+    }
+    if (currentRow.isNotEmpty()) {
+        rawRows.add(currentRow)
+    }
+
+    return rawRows.map { rowIndices ->
+        val count = rowIndices.size
+        val availableForItems = (maxWidthPx - spacingPx * (count - 1)).coerceAtLeast(1)
+        val naturalSum = rowIndices.sumOf { naturalWidths[it] }
+        if (naturalSum <= availableForItems) {
+            val extra = availableForItems - naturalSum
+            val baseExtra = extra / count
+            val remainder = extra % count
+            rowIndices.mapIndexed { pos, actionIdx ->
+                val targetWidth = naturalWidths[actionIdx] + baseExtra + if (pos < remainder) 1 else 0
+                StretchedActionItem(index = actionIdx, widthPx = targetWidth)
+            }
+        } else {
+            rowIndices.map { actionIdx ->
+                StretchedActionItem(
+                    index = actionIdx,
+                    widthPx = naturalWidths[actionIdx].coerceAtMost(availableForItems),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RightSidePanelActionSection(
+    actionGroups: PartitionedPanelActions,
+    moreActionsExpanded: Boolean,
+    onToggleMoreActions: () -> Unit,
+) {
+    val allItems = actionGroups.primary + actionGroups.secondary
+
+    SubcomposeLayout(modifier = Modifier.fillMaxWidth()) { constraints ->
+        val maxWidthPx = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
+        val spacingPx = 6.dp.roundToPx()
+
+        val naturalWidths = subcompose("measure") {
+            allItems.forEach { action ->
+                PanelActionChip(label = action.label, onClick = {})
+            }
+        }.map { measurable ->
+            measurable.measure(Constraints(minWidth = 0, maxWidth = Constraints.Infinity)).width
+        }
+
+        val basePrimaryCount = actionGroups.primary.size
+        val basePrimaryWidths = naturalWidths.take(basePrimaryCount)
+        val baseSecondaryWidths = naturalWidths.drop(basePrimaryCount)
+        val promotedCount = computePromotedPrimaryCount(
+            primaryWidths = basePrimaryWidths,
+            secondaryWidths = baseSecondaryWidths,
+            maxWidthPx = maxWidthPx,
+            spacingPx = spacingPx,
+        )
+
+        val visiblePrimaryCount = basePrimaryCount + promotedCount
+        val visiblePrimary = allItems.take(visiblePrimaryCount)
+        val visiblePrimaryWidths = naturalWidths.take(visiblePrimaryCount)
+        val remainingSecondary = allItems.drop(visiblePrimaryCount)
+        val remainingSecondaryWidths = naturalWidths.drop(visiblePrimaryCount)
+
+        val contentPlaceables = subcompose("content") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                StretchedActionRows(
+                    actions = visiblePrimary,
+                    naturalWidthsPx = visiblePrimaryWidths,
+                    maxWidthPx = maxWidthPx,
+                    spacingPx = spacingPx,
+                )
+
+                if (remainingSecondary.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    MoreActionsToggleRow(
+                        expanded = moreActionsExpanded,
+                        secondaryCount = remainingSecondary.size,
+                        onToggle = onToggleMoreActions,
+                    )
+                    AnimatedVisibility(
+                        visible = moreActionsExpanded,
+                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            StretchedActionRows(
+                                actions = remainingSecondary,
+                                naturalWidthsPx = remainingSecondaryWidths,
+                                maxWidthPx = maxWidthPx,
+                                spacingPx = spacingPx,
+                            )
+                        }
+                    }
+                }
+            }
+        }.map { it.measure(constraints) }
+
+        val layoutWidth = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            contentPlaceables.maxOfOrNull { it.width } ?: 0
+        }
+        val layoutHeight = contentPlaceables.maxOfOrNull { it.height } ?: 0
+        layout(layoutWidth, layoutHeight) {
+            contentPlaceables.forEach { it.placeRelative(0, 0) }
+        }
+    }
+}
+
+@Composable
+private fun StretchedActionRows(
+    actions: List<PanelActionSpec>,
+    naturalWidthsPx: List<Int>,
+    maxWidthPx: Int,
+    spacingPx: Int,
+) {
+    val rows = remember(naturalWidthsPx, maxWidthPx, spacingPx) {
+        layoutStretchedActionRows(
+            naturalWidths = naturalWidthsPx,
+            maxWidthPx = maxWidthPx,
+            spacingPx = spacingPx,
+        )
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                rowItems.forEach { item ->
+                    val action = actions[item.index]
+                    PanelActionChip(
+                        label = action.label,
+                        onClick = action.onClick,
+                        modifier = if (maxWidthPx > 0) {
+                            Modifier.weight(item.widthPx.coerceAtLeast(1).toFloat())
+                        } else {
+                            Modifier
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun MoreActionsToggleRow(
+    expanded: Boolean,
+    secondaryCount: Int,
+    onToggle: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        label = "moreActionsChevron",
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (hovered) liuli.hoverOverlay else Color.Transparent)
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = "更多功能 ($secondaryCount)",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = liuli.onGlassSecondary,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = if (expanded) "收起" else "展开",
+                fontSize = 11.sp,
+                color = if (hovered || expanded) liuli.brand else liuli.onGlassSecondary,
+            )
+            Icon(
+                imageVector = MiuixIcons.ChevronForward,
+                contentDescription = if (expanded) "收起更多功能" else "展开更多功能",
+                tint = if (hovered || expanded) liuli.brand else liuli.onGlassSecondary,
+                modifier = Modifier
+                    .size(12.dp)
+                    .graphicsLayer { rotationZ = chevronRotation },
+            )
+        }
+    }
+}
+
 @Composable
 private fun PanelActionChip(
     label: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(liuli.hoverOverlay)
             .border(1.dp, liuli.hairline, RoundedCornerShape(8.dp))
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             fontSize = 11.sp,
             color = liuli.onGlass,
             maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
