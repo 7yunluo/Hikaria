@@ -46,6 +46,7 @@ import im.yunluo7.hikaria.ui.chat.DesktopMessageRow
 import im.yunluo7.hikaria.ui.chat.DesktopMessageContextMenu
 import im.yunluo7.hikaria.ui.chat.DesktopVideoViewerTarget
 import im.yunluo7.hikaria.ui.chat.MessageDayLabelFormatter
+import im.yunluo7.hikaria.ui.chat.resolveCachedMessageFile
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.detectImageExtension
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBytes
@@ -230,6 +231,12 @@ fun ForwardMessagesDialog(
                         store.emitLocalToast("已复制消息文本")
                     }
                 },
+                onCopySelectedText = { text ->
+                    menuAnchor = null
+                    if (DesktopPlatform.copyTextToClipboard(text)) {
+                        store.emitLocalToast("已复制选中文本")
+                    }
+                },
                 onCopyImage = { msg ->
                     menuAnchor = null
                     val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() }
@@ -326,6 +333,59 @@ fun ForwardMessagesDialog(
                     val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
                     val cached = mediaCache?.getCachedFile(key, touchAccess = false)
                     pendingSaveStickerTarget = Triple(firstImg.url, firstImg.name, cached)
+                },
+                onOpenFile = { msg, file ->
+                    menuAnchor = null
+                    store.downloadAndOpenFile(msg.roomId, msg.id, file) { localFile, _ ->
+                        if (!DesktopPlatform.openFileWithSystem(localFile)) {
+                            DesktopPlatform.openDirectoryInFileManager(localFile)
+                        }
+                    }
+                },
+                onSaveFileAs = { msg, file ->
+                    menuAnchor = null
+                    store.downloadAndOpenFile(msg.roomId, msg.id, file) { localFile, _ ->
+                        scope.launch {
+                            val defaultName = file.name?.takeIf { it.isNotBlank() } ?: localFile.name
+                            withContext(Dispatchers.IO) {
+                                DesktopPlatform.saveFileToDestination(defaultName, localFile)
+                            }.onSuccess { saved ->
+                                store.emitLocalToast("已保存至 ${saved.name}")
+                            }.onFailure { err ->
+                                val m = err.message.orEmpty()
+                                if (!m.contains("取消")) {
+                                    store.emitLocalToast("保存文件失败: ${m.ifBlank { "未知错误" }}")
+                                }
+                            }
+                        }
+                    }
+                },
+                onRevealFileInFolder = { msg, file ->
+                    menuAnchor = null
+                    val cached = resolveCachedMessageFile(mediaCache, msg.roomId, msg.id, file)
+                    if (cached != null && cached.exists()) {
+                        DesktopPlatform.openDirectoryInFileManager(cached)
+                    } else {
+                        store.emitLocalToast("文件尚未缓存到本地")
+                    }
+                },
+                onCopyFileName = { file ->
+                    menuAnchor = null
+                    val fileName = file.name.orEmpty()
+                    if (fileName.isNotBlank() && DesktopPlatform.copyTextToClipboard(fileName)) {
+                        store.emitLocalToast("已复制文件名")
+                    }
+                },
+                onCopyFileLink = { msg, file ->
+                    menuAnchor = null
+                    store.resolveFileDownloadUrl(msg.roomId, msg.id, file) { resolvedUrl ->
+                        if (DesktopPlatform.copyTextToClipboard(resolvedUrl)) {
+                            store.emitLocalToast("已复制文件链接")
+                        }
+                    }
+                },
+                isFileCached = { msg, file ->
+                    resolveCachedMessageFile(mediaCache, msg.roomId, msg.id, file) != null
                 },
                 onPlayVideoInternal = { msg ->
                     menuAnchor = null

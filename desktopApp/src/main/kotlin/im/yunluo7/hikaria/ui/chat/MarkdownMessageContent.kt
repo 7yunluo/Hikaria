@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -83,6 +86,8 @@ internal fun MarkdownMessageContent(
     textColor: Color,
     previewMode: Boolean = false,
     selectable: Boolean = !previewMode,
+    selectionState: SelectionState? = null,
+    onSelectionContainerPositioned: ((LayoutCoordinates) -> Unit)? = null,
     onLinkClick: (String) -> Unit = {},
     onImageClick: (url: String, alt: String) -> Unit = { _, _ -> },
     onLongClick: () -> Unit = {},
@@ -100,17 +105,42 @@ internal fun MarkdownMessageContent(
     }
 
     if (selectable && !previewMode) {
-        SelectionContainer(modifier = modifier) {
-            MarkdownBlockColumn(
-                blocks = blocks,
-                textColor = textColor,
-                linkColor = linkColor,
-                baseFontSizeSp = chatFontSizeSp,
-                previewMode = previewMode,
-                onLinkClick = onLinkClick,
-                onImageClick = onImageClick,
-                onLongClick = onLongClick,
-            )
+        val selectionModifier = modifier.then(
+            if (onSelectionContainerPositioned != null) {
+                Modifier.onGloballyPositioned(onSelectionContainerPositioned)
+            } else {
+                Modifier
+            },
+        )
+        if (selectionState != null) {
+            SelectionContainer(
+                state = selectionState,
+                modifier = selectionModifier,
+            ) {
+                MarkdownBlockColumn(
+                    blocks = blocks,
+                    textColor = textColor,
+                    linkColor = linkColor,
+                    baseFontSizeSp = chatFontSizeSp,
+                    previewMode = previewMode,
+                    onLinkClick = onLinkClick,
+                    onImageClick = onImageClick,
+                    onLongClick = onLongClick,
+                )
+            }
+        } else {
+            SelectionContainer(modifier = selectionModifier) {
+                MarkdownBlockColumn(
+                    blocks = blocks,
+                    textColor = textColor,
+                    linkColor = linkColor,
+                    baseFontSizeSp = chatFontSizeSp,
+                    previewMode = previewMode,
+                    onLinkClick = onLinkClick,
+                    onImageClick = onImageClick,
+                    onLongClick = onLongClick,
+                )
+            }
         }
     } else {
         MarkdownBlockColumn(

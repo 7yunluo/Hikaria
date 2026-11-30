@@ -104,6 +104,7 @@ import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.dialogs.DesktopCardSourceDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSaveToStickerPackDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSenderMessagesDialog
+import im.yunluo7.hikaria.ui.dialogs.ForwardTargetRequest
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.detectImageExtension
@@ -222,7 +223,7 @@ fun WindowScope.ChatPane(
     onOpenImageViewer: (urls: List<String>, initialIndex: Int) -> Unit,
     onOpenVideoViewer: (DesktopVideoViewerTarget) -> Unit = {},
     onOpenForward: (ForwardCardInfo) -> Unit,
-    onOpenForwardTargets: (List<Message>) -> Unit,
+    onOpenForwardTargets: (ForwardTargetRequest) -> Unit,
     onOpenUserProfile: (UserProfileTarget) -> Unit,
     stickerPanelContent: @Composable (onInsertFace: (String) -> Unit, onBackspace: () -> Unit, onClose: () -> Unit, maxHeightDp: Float) -> Unit,
     modifier: Modifier = Modifier,
@@ -1017,7 +1018,7 @@ fun WindowScope.ChatPane(
                             onOpenImageViewer = onOpenImageViewer,
                             onOpenVideoViewer = onOpenVideoViewer,
                             onOpenForward = onOpenForward,
-                            onOpenForwardTarget = { onOpenForwardTargets(listOf(it)) },
+                            onOpenForwardTarget = { onOpenForwardTargets(ForwardTargetRequest(listOf(it), merged = false)) },
                             onOpenUserProfile = onOpenUserProfile,
                             onOpenContextMenu = { menuAnchor = it },
                             onDoubleClickReply = ::startReplyInRoom,
@@ -1207,13 +1208,25 @@ fun WindowScope.ChatPane(
                             },
                         )
                         TextButton(
+                            text = "转发",
+                            enabled = selectedIds.isNotEmpty(),
+                            onClick = {
+                                val chosen = messages.filter { it.id in selectedIds }
+                                if (chosen.isNotEmpty()) {
+                                    onOpenForwardTargets(ForwardTargetRequest(chosen, merged = false))
+                                }
+                                selectionMode = false
+                                selectedIds.clear()
+                            },
+                        )
+                        TextButton(
                             text = "合并转发",
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                             enabled = selectedIds.isNotEmpty(),
                             onClick = {
                                 val chosen = messages.filter { it.id in selectedIds }
                                 if (chosen.isNotEmpty()) {
-                                    onOpenForwardTargets(chosen)
+                                    onOpenForwardTargets(ForwardTargetRequest(chosen, merged = true))
                                 }
                                 selectionMode = false
                                 selectedIds.clear()
@@ -1325,6 +1338,12 @@ fun WindowScope.ChatPane(
                     store.emitLocalToast("已复制消息文本")
                 }
             },
+            onCopySelectedText = { text ->
+                menuAnchor = null
+                if (DesktopPlatform.copyTextToClipboard(text)) {
+                    store.emitLocalToast("已复制选中文本")
+                }
+            },
             onCopyImage = { msg ->
                 menuAnchor = null
                 val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() }
@@ -1422,6 +1441,64 @@ fun WindowScope.ChatPane(
                 val cached = mediaCache?.getCachedFile(key, touchAccess = false)
                 pendingSaveStickerTarget = Triple(firstImg.url, firstImg.name, cached)
             },
+            onOpenFile = { msg, file ->
+                menuAnchor = null
+                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
+                store.downloadAndOpenFile(targetRoomId, msg.id, file) { localFile, _ ->
+                    if (!DesktopPlatform.openFileWithSystem(localFile)) {
+                        DesktopPlatform.openDirectoryInFileManager(localFile)
+                    }
+                }
+            },
+            onSaveFileAs = { msg, file ->
+                menuAnchor = null
+                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
+                store.downloadAndOpenFile(targetRoomId, msg.id, file) { localFile, _ ->
+                    scope.launch {
+                        val defaultName = file.name?.takeIf { it.isNotBlank() } ?: localFile.name
+                        withContext(Dispatchers.IO) {
+                            DesktopPlatform.saveFileToDestination(defaultName, localFile)
+                        }.onSuccess { saved ->
+                            store.emitLocalToast("已保存至 ${saved.name}")
+                        }.onFailure { err ->
+                            val m = err.message.orEmpty()
+                            if (!m.contains("取消")) {
+                                store.emitLocalToast("保存文件失败: ${m.ifBlank { "未知错误" }}")
+                            }
+                        }
+                    }
+                }
+            },
+            onRevealFileInFolder = { msg, file ->
+                menuAnchor = null
+                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
+                val cached = resolveCachedMessageFile(mediaCache, targetRoomId, msg.id, file)
+                if (cached != null && cached.exists()) {
+                    DesktopPlatform.openDirectoryInFileManager(cached)
+                } else {
+                    store.emitLocalToast("文件尚未缓存到本地")
+                }
+            },
+            onCopyFileName = { file ->
+                menuAnchor = null
+                val fileName = file.name.orEmpty()
+                if (fileName.isNotBlank() && DesktopPlatform.copyTextToClipboard(fileName)) {
+                    store.emitLocalToast("已复制文件名")
+                }
+            },
+            onCopyFileLink = { msg, file ->
+                menuAnchor = null
+                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
+                store.resolveFileDownloadUrl(targetRoomId, msg.id, file) { resolvedUrl ->
+                    if (DesktopPlatform.copyTextToClipboard(resolvedUrl)) {
+                        store.emitLocalToast("已复制文件链接")
+                    }
+                }
+            },
+            isFileCached = { msg, file ->
+                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
+                resolveCachedMessageFile(mediaCache, targetRoomId, msg.id, file) != null
+            },
             onPlayVideoInternal = { msg ->
                 menuAnchor = null
                 val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
@@ -1488,7 +1565,7 @@ fun WindowScope.ChatPane(
             },
             onForward = { msg ->
                 menuAnchor = null
-                onOpenForwardTargets(listOf(msg))
+                onOpenForwardTargets(ForwardTargetRequest(listOf(msg), merged = false))
             },
             onMultiSelect = { msg ->
                 menuAnchor = null

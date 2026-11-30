@@ -3,7 +3,8 @@
 
 package im.yunluo7.hikaria
 
-import im.yunluo7.hikaria.ui.chat.computeDesktopExpandedReactionBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
@@ -11,13 +12,26 @@ import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.ui.chat.DesktopAvatarMenuAction
+import im.yunluo7.hikaria.ui.chat.DesktopGenericFileMenuAction
+import im.yunluo7.hikaria.ui.chat.DesktopMessageMenuMode
+import im.yunluo7.hikaria.ui.chat.DesktopPendingMessageMenuAction
+import im.yunluo7.hikaria.ui.chat.canCopyFileDownloadLink
 import im.yunluo7.hikaria.ui.chat.canMentionMessageSender
 import im.yunluo7.hikaria.ui.chat.canShowDesktopMessageReactions
+import im.yunluo7.hikaria.ui.chat.computeBubbleStretchedWidth
+import im.yunluo7.hikaria.ui.chat.computeDesktopExpandedReactionBounds
 import im.yunluo7.hikaria.ui.chat.computeDesktopMenuPlacement
-import im.yunluo7.hikaria.ui.chat.DesktopPendingMessageMenuAction
+import im.yunluo7.hikaria.ui.chat.extractSelectedText
+import im.yunluo7.hikaria.ui.chat.isEntireSelectableTextSelected
+import im.yunluo7.hikaria.ui.chat.isGenericFileAttachment
+import im.yunluo7.hikaria.ui.chat.isPointerInSelectableText
+import im.yunluo7.hikaria.ui.chat.isRedundantFileCopyText
 import im.yunluo7.hikaria.ui.chat.resolveDesktopAvatarMenuActions
+import im.yunluo7.hikaria.ui.chat.resolveDesktopGenericFileMenuActions
+import im.yunluo7.hikaria.ui.chat.resolveDesktopMessageMenuMode
 import im.yunluo7.hikaria.ui.chat.resolveDesktopPendingMessageMenuActions
 import im.yunluo7.hikaria.ui.chat.resolveMentionTargetFromMessage
+import im.yunluo7.hikaria.ui.chat.resolveTargetGenericFile
 import im.yunluo7.hikaria.ui.chat.shouldDismissMenuOnBackdropPress
 import im.yunluo7.hikaria.ui.components.buildGroupMuteMenuItems
 import org.junit.Assert.assertEquals
@@ -487,6 +501,108 @@ class DesktopMessageContextMenuTest {
         assertFalse(canShowDesktopMessageReactions(isGroup = true, message = baseMsg.copy(system = true), canSetMessageReaction = true))
         assertFalse(canShowDesktopMessageReactions(isGroup = true, message = baseMsg.copy(sendStatus = SendStatus.SENDING), canSetMessageReaction = true))
         assertFalse(canShowDesktopMessageReactions(isGroup = true, message = baseMsg.copy(sendStatus = SendStatus.FAILED), canSetMessageReaction = true))
+    }
+
+    @Test
+    fun computeBubbleStretchedWidthFollowsWiderContentAndClampsToBounds() {
+        assertEquals(220, computeBubbleStretchedWidth(baseWidth = 220, replyNaturalWidth = 96, minWidth = 0, maxWidth = 280))
+        assertEquals(180, computeBubbleStretchedWidth(baseWidth = 110, replyNaturalWidth = 180, minWidth = 0, maxWidth = 280))
+        assertEquals(280, computeBubbleStretchedWidth(baseWidth = 140, replyNaturalWidth = 420, minWidth = 0, maxWidth = 280))
+        assertEquals(240, computeBubbleStretchedWidth(baseWidth = 120, replyNaturalWidth = 90, minWidth = 240, maxWidth = 280))
+    }
+
+    @Test
+    fun selectedTextContextMenuHelpersDistinguishPartialFullAndHitBounds() {
+        assertEquals(null, extractSelectedText(emptyList()))
+        assertEquals(null, extractSelectedText(listOf("")))
+        assertEquals("hello", extractSelectedText(listOf("hello")))
+        assertEquals("line1\nline2", extractSelectedText(listOf("line1", "line2")))
+
+        assertEquals(DesktopMessageMenuMode.MESSAGE, resolveDesktopMessageMenuMode(null))
+        assertEquals(DesktopMessageMenuMode.MESSAGE, resolveDesktopMessageMenuMode(""))
+        assertEquals(DesktopMessageMenuMode.SELECTED_TEXT, resolveDesktopMessageMenuMode("hello"))
+
+        assertFalse(isEntireSelectableTextSelected("hel", listOf("hello world")))
+        assertTrue(isEntireSelectableTextSelected("hello world", listOf("hello world")))
+        assertTrue(isEntireSelectableTextSelected("a\nb", listOf("a", "b")))
+        assertFalse(isEntireSelectableTextSelected("a", listOf("a", "b")))
+
+        val textBounds = Rect(100f, 200f, 240f, 240f)
+        val bubbleBounds = Rect(80f, 160f, 260f, 250f)
+        assertTrue(isPointerInSelectableText(Offset(150f, 220f), textBounds, bubbleBounds, tolerancePx = 8f))
+        assertTrue(isPointerInSelectableText(Offset(95f, 195f), textBounds, bubbleBounds, tolerancePx = 8f))
+        assertFalse(isPointerInSelectableText(Offset(150f, 170f), textBounds, bubbleBounds, tolerancePx = 8f))
+        assertTrue(isPointerInSelectableText(Offset(150f, 170f), null, bubbleBounds, tolerancePx = 8f))
+    }
+
+    @Test
+    fun genericFileMenuHelpersCoverDetectionActionsAndRedundantCopySuppression() {
+        val docFile = MessageFile(
+            type = "application/pdf",
+            url = "https://example.com/spec.pdf",
+            name = "spec.pdf",
+            fid = "fid-1",
+        )
+        val imgFile = MessageFile(type = "image/png", url = "https://example.com/a.png")
+        val vidFile = MessageFile(type = "video/mp4", url = "https://example.com/v.mp4")
+        val audioFile = MessageFile(type = "audio/ogg", url = "https://example.com/a.ogg")
+
+        assertTrue(docFile.isGenericFileAttachment())
+        assertFalse(imgFile.isGenericFileAttachment())
+        assertFalse(vidFile.isGenericFileAttachment())
+        assertFalse(audioFile.isGenericFileAttachment())
+
+        val fileMsg = Message(
+            id = "m-file",
+            roomId = -10001L,
+            senderId = 10001L,
+            username = "Alice",
+            content = "[File] spec.pdf",
+            timestamp = "12:10",
+            time = 2000L,
+            files = listOf(imgFile, docFile),
+        )
+        assertEquals(docFile, resolveTargetGenericFile(fileMsg, hitAttachmentFile = null))
+        assertEquals(docFile, resolveTargetGenericFile(fileMsg, hitAttachmentFile = docFile))
+        assertEquals(null, resolveTargetGenericFile(fileMsg.copy(deleted = true), hitAttachmentFile = docFile))
+
+        assertEquals(
+            listOf(
+                DesktopGenericFileMenuAction.OPEN_OR_DOWNLOAD,
+                DesktopGenericFileMenuAction.SAVE_AS,
+                DesktopGenericFileMenuAction.COPY_FILE_NAME,
+                DesktopGenericFileMenuAction.COPY_DOWNLOAD_LINK,
+            ),
+            resolveDesktopGenericFileMenuActions(fileMsg, docFile, isCached = false),
+        )
+        assertEquals(
+            listOf(
+                DesktopGenericFileMenuAction.OPEN_OR_DOWNLOAD,
+                DesktopGenericFileMenuAction.SAVE_AS,
+                DesktopGenericFileMenuAction.REVEAL_IN_FOLDER,
+                DesktopGenericFileMenuAction.COPY_FILE_NAME,
+                DesktopGenericFileMenuAction.COPY_DOWNLOAD_LINK,
+            ),
+            resolveDesktopGenericFileMenuActions(fileMsg, docFile, isCached = true),
+        )
+
+        val namelessNoLinkFile = MessageFile(type = "application/octet-stream", url = "", name = null, fid = null)
+        val pendingFileMsg = fileMsg.copy(id = "pending-1", files = listOf(namelessNoLinkFile))
+        assertFalse(canCopyFileDownloadLink(pendingFileMsg, namelessNoLinkFile))
+        assertEquals(
+            listOf(
+                DesktopGenericFileMenuAction.OPEN_OR_DOWNLOAD,
+                DesktopGenericFileMenuAction.SAVE_AS,
+            ),
+            resolveDesktopGenericFileMenuActions(pendingFileMsg, namelessNoLinkFile, isCached = false),
+        )
+
+        assertTrue(isRedundantFileCopyText("[文件]", docFile))
+        assertTrue(isRedundantFileCopyText("[File]", docFile))
+        assertTrue(isRedundantFileCopyText("spec.pdf", docFile))
+        assertTrue(isRedundantFileCopyText("[文件] spec.pdf", docFile))
+        assertTrue(isRedundantFileCopyText("[File] spec.pdf", docFile))
+        assertFalse(isRedundantFileCopyText("请查收附件", docFile))
     }
 
     @Test

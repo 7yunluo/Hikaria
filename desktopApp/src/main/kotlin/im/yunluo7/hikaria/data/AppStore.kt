@@ -3013,29 +3013,72 @@ class AppStore(
         job.start()
     }
 
-    fun forwardMessageToRoom(
+    private fun sendSingleForwardCopy(
         message: Message,
         targetRoomId: Long,
-        targetRoomName: String? = null,
-    ): Boolean {
-        val resolvedName = ensureTargetRoomExists(targetRoomId, targetRoomName)
+    ): Boolean? {
         val imageUrls = message.files.filter { it.isImage && it.url.isNotBlank() }.map { it.url to it.type }
         val stripped = MessageFormatter.stripForwardMarkers(message.content).trim()
         val content = stripped.ifBlank {
             if (imageUrls.isEmpty()) MessageFormatter.toPlainPreviewText(message.content, message.code, isMarkdown = message.isMarkdown).trim() else ""
         }
         if (content.isEmpty() && imageUrls.isEmpty()) {
-            emitToast("该消息暂无可转发的内容")
-            return false
+            return null
         }
+        return bridgeClient.sendForwardCopy(targetRoomId, content, imageUrls)
+    }
 
+    fun forwardMessageToRoom(
+        message: Message,
+        targetRoomId: Long,
+        targetRoomName: String? = null,
+    ): Boolean {
+        val resolvedName = ensureTargetRoomExists(targetRoomId, targetRoomName)
         if (!bridgeClient.isConnected) {
             emitToast("Bridge 未连接，无法转发消息")
             return false
         }
-        val ok = bridgeClient.sendForwardCopy(targetRoomId, content, imageUrls)
-        emitToast(if (ok) "已转发至 $resolvedName" else "转发失败")
-        return ok
+        val sent = sendSingleForwardCopy(message, targetRoomId)
+        if (sent == null) {
+            emitToast("该消息暂无可转发的内容")
+            return false
+        }
+        emitToast(if (sent) "已转发至 $resolvedName" else "转发失败")
+        return sent
+    }
+
+    fun forwardMessagesIndividually(
+        messages: List<Message>,
+        targetRoomId: Long,
+        targetRoomName: String? = null,
+    ): Boolean {
+        val sorted = messages.filterNot { it.system || it.deleted }.sortedBy { it.time }
+        if (sorted.isEmpty()) {
+            emitToast("请选择要转发的消息")
+            return false
+        }
+        val resolvedName = ensureTargetRoomExists(targetRoomId, targetRoomName)
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法转发消息")
+            return false
+        }
+        var sentCount = 0
+        var attemptedCount = 0
+        sorted.forEach { msg ->
+            val result = sendSingleForwardCopy(msg, targetRoomId)
+            if (result != null) {
+                attemptedCount += 1
+                if (result) sentCount += 1
+            }
+        }
+        when {
+            attemptedCount == 0 -> emitToast("所选消息暂无可转发的内容")
+            sentCount == sorted.size && sentCount == 1 -> emitToast("已转发至 $resolvedName")
+            sentCount == sorted.size -> emitToast("已逐条转发 $sentCount 条消息至 $resolvedName")
+            sentCount > 0 -> emitToast("已逐条转发 $sentCount/${sorted.size} 条消息至 $resolvedName")
+            else -> emitToast("转发失败")
+        }
+        return sentCount > 0
     }
 
     fun dismissRoomUnreadBanner(roomId: Long) {

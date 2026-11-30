@@ -130,6 +130,7 @@ import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopRoomMediaGalleryDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardMessagesDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardTargetDialog
+import im.yunluo7.hikaria.ui.dialogs.ForwardTargetRequest
 import im.yunluo7.hikaria.ui.dialogs.GlobalSearchDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupActiveDataDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupAlbumDialog
@@ -337,7 +338,7 @@ fun main() {
     var groupFilesRoomId by remember { mutableStateOf<Long?>(null) }
     var mediaGalleryRoomId by remember { mutableStateOf<Long?>(null) }
     var forwardCardDialog by remember { mutableStateOf<ForwardCardInfo?>(null) }
-    var forwardTargetsMessages by remember { mutableStateOf<List<Message>?>(null) }
+    var forwardTargetRequest by remember { mutableStateOf<ForwardTargetRequest?>(null) }
     var profileTarget by remember { mutableStateOf<UserProfileTarget?>(null) }
     var groupProfileRoomId by remember { mutableStateOf<Long?>(null) }
     var viewerState by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
@@ -362,7 +363,7 @@ fun main() {
         groupFilesRoomId != null ||
         mediaGalleryRoomId != null ||
         forwardCardDialog != null ||
-        forwardTargetsMessages != null ||
+        forwardTargetRequest != null ||
         profileTarget != null ||
         groupProfileRoomId != null ||
         viewerState != null ||
@@ -1187,7 +1188,7 @@ fun main() {
                                 onOpenImageViewer = { urls, idx -> viewerState = urls to idx },
                                 onOpenVideoViewer = { target -> videoViewerTarget = target },
                                 onOpenForward = { card -> forwardCardDialog = card },
-                                onOpenForwardTargets = { msgs -> forwardTargetsMessages = msgs },
+                                onOpenForwardTargets = { req -> forwardTargetRequest = req },
                                 onOpenUserProfile = { tgt -> profileTarget = tgt },
                                 stickerPanelContent = { onInsertFace, onBackspace, onClose, maxHeightDp ->
                                     if (selectedRoom != null) {
@@ -1532,18 +1533,21 @@ fun main() {
                                 onOpenImageViewer = { urls, idx -> viewerState = urls to idx },
                                 onOpenUserProfile = { tgt -> profileTarget = tgt },
                                 onOpenVideoViewer = { target -> videoViewerTarget = target },
-                                onOpenForwardTargets = { msgs -> forwardTargetsMessages = msgs },
+                                onOpenForwardTargets = { msgs ->
+                                    forwardTargetRequest = ForwardTargetRequest(msgs, merged = false)
+                                },
                                 onDismiss = { forwardCardDialog = null },
                             )
                         }
 
-                        val fwdMsgs = forwardTargetsMessages
-                        if (fwdMsgs != null && fwdMsgs.isNotEmpty()) {
+                        val fwdReq = forwardTargetRequest
+                        if (fwdReq != null && fwdReq.messages.isNotEmpty()) {
                             ForwardTargetDialog(
-                                messages = fwdMsgs,
-                                sourceRoomId = selectedRoom?.roomId ?: fwdMsgs.first().roomId,
+                                messages = fwdReq.messages,
+                                sourceRoomId = selectedRoom?.roomId ?: fwdReq.messages.first().roomId,
                                 store = store,
-                                onDismiss = { forwardTargetsMessages = null },
+                                initialMerged = fwdReq.merged,
+                                onDismiss = { forwardTargetRequest = null },
                             )
                         }
 

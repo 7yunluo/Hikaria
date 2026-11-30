@@ -535,7 +535,7 @@ fun ChatScreen(
     var menuAnchor by remember { mutableStateOf<MessageMenuAnchor?>(null) }
     var avatarMenuAnchor by remember(room.roomId) { mutableStateOf<AvatarMenuAnchor?>(null) }
     var forwardMessage by remember { mutableStateOf<Message?>(null) }
-    var pendingMergedForwardMessages by remember { mutableStateOf<List<Message>?>(null) }
+    var pendingMultiForward by remember { mutableStateOf<Pair<List<Message>, Boolean>?>(null) }
     var multiSelectMode by remember(room.roomId) { mutableStateOf(false) }
     val selectedMessageIds = remember(room.roomId) { mutableStateMapOf<String, Boolean>() }
     var roomMediaWallMode by remember { mutableStateOf<RoomMediaWallMode?>(null) }
@@ -2886,10 +2886,16 @@ fun ChatScreen(
                         multiSelectMode = false
                         selectedMessageIds.clear()
                     },
+                    onForward = {
+                        val chosen = allMessages.filter { selectedMessageIds.containsKey(it.id) }
+                        if (chosen.isNotEmpty()) {
+                            pendingMultiForward = chosen to false
+                        }
+                    },
                     onMergedForward = {
                         val chosen = allMessages.filter { selectedMessageIds.containsKey(it.id) }
                         if (chosen.isNotEmpty()) {
-                            pendingMergedForwardMessages = chosen
+                            pendingMultiForward = chosen to true
                         }
                     },
                     onCancel = {
@@ -3874,10 +3880,14 @@ fun ChatScreen(
             }
         }
 
-        pendingMergedForwardMessages?.let { chosen ->
+        pendingMultiForward?.let { (chosen, merged) ->
             val summaryMsg = chosen.first().copy(
-                content = "[合并转发] 共 ${chosen.size} 条聊天记录",
-                files = emptyList(),
+                content = when {
+                    merged -> "[合并转发] 共 ${chosen.size} 条聊天记录"
+                    chosen.size == 1 -> chosen.first().content
+                    else -> "[逐条转发] 共 ${chosen.size} 条消息"
+                },
+                files = if (merged || chosen.size > 1) emptyList() else chosen.first().files,
             )
             ForwardTargetDialog(
                 message = summaryMsg,
@@ -3885,13 +3895,18 @@ fun ChatScreen(
                 rooms = store.rooms,
                 contacts = store.contacts,
                 onSelectTarget = { targetId, targetName ->
-                    if (store.forwardMessagesMerged(chosen, room.roomId, targetId, targetName)) {
+                    val ok = when {
+                        merged -> store.forwardMessagesMerged(chosen, room.roomId, targetId, targetName)
+                        chosen.size == 1 -> store.forwardMessageToRoom(chosen.first(), targetId, targetName)
+                        else -> store.forwardMessagesIndividually(chosen, targetId, targetName)
+                    }
+                    if (ok) {
                         multiSelectMode = false
                         selectedMessageIds.clear()
                     }
-                    pendingMergedForwardMessages = null
+                    pendingMultiForward = null
                 },
-                onDismiss = { pendingMergedForwardMessages = null },
+                onDismiss = { pendingMultiForward = null },
             )
         }
 
@@ -6858,6 +6873,7 @@ private fun MultiSelectBottomBar(
     selectedCount: Int,
     backdrop: LayerBackdrop? = null,
     onCopy: () -> Unit,
+    onForward: () -> Unit,
     onMergedForward: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -6884,10 +6900,14 @@ private fun MultiSelectBottomBar(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ComposerActionChip("复制") {
                     if (selectedCount > 0) onCopy()
+                }
+                ComposerActionChip("转发") {
+                    if (selectedCount > 0) onForward()
                 }
                 ComposerActionChip("合并转发") {
                     if (selectedCount > 0) onMergedForward()

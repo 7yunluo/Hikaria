@@ -41,6 +41,11 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
 
+data class ForwardTargetRequest(
+    val messages: List<Message>,
+    val merged: Boolean = false,
+)
+
 private data class ForwardTargetEntry(
     val roomId: Long,
     val name: String,
@@ -53,11 +58,12 @@ fun ForwardTargetDialog(
     messages: List<Message>,
     sourceRoomId: Long,
     store: AppStore,
+    initialMerged: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
     var query by remember { mutableStateOf("") }
-    var mergedMode by remember { mutableStateOf(messages.size > 1) }
+    var mergedMode by remember(messages, initialMerged) { mutableStateOf(initialMerged) }
 
     val allTargets = remember(store.rooms, store.contacts, sourceRoomId) {
         val seen = HashSet<Long>()
@@ -101,8 +107,8 @@ fun ForwardTargetDialog(
     }
 
     val textOptions = LocalChatTextDisplayOptions.current
-    val summaryText = remember(messages, textOptions) {
-        if (messages.size == 1) {
+    val summaryText = remember(messages, mergedMode, textOptions) {
+        if (messages.size == 1 && !mergedMode) {
             val m = messages.first()
             MessageTextPostProcessor.processPlainPreviewText(
                 MessageFormatter.toPlainPreviewText(m.content, m.code, m.isMarkdown),
@@ -111,13 +117,15 @@ fun ForwardTargetDialog(
                 .trim()
                 .ifBlank { "[消息]" }
                 .take(64)
+        } else if (mergedMode) {
+            "合并转发 ${messages.size} 条消息"
         } else {
-            "已选择 ${messages.size} 条消息"
+            "逐条转发 ${messages.size} 条消息"
         }
     }
 
     DesktopModalDialog(
-        title = "转发给…",
+        title = if (mergedMode) "合并转发给…" else "转发给…",
         subtitle = summaryText,
         onDismiss = onDismiss,
         width = 480.dp,
@@ -129,7 +137,7 @@ fun ForwardTargetDialog(
             placeholder = "搜索会话或联系人",
             modifier = Modifier.fillMaxWidth(),
         )
-        if (messages.size > 1) {
+        if (messages.size > 1 || initialMerged) {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier
@@ -177,14 +185,12 @@ fun ForwardTargetDialog(
                             .clip(RoundedCornerShape(10.dp))
                             .background(liuli.surfaceCardSubtle)
                             .clickable {
-                                if (messages.size == 1) {
-                                    store.forwardMessageToRoom(messages.first(), target.roomId, target.name)
-                                } else if (mergedMode) {
+                                if (mergedMode) {
                                     store.forwardMessagesMerged(messages, sourceRoomId, target.roomId, target.name)
+                                } else if (messages.size == 1) {
+                                    store.forwardMessageToRoom(messages.first(), target.roomId, target.name)
                                 } else {
-                                    messages.forEach { m ->
-                                        store.forwardMessageToRoom(m, target.roomId, target.name)
-                                    }
+                                    store.forwardMessagesIndividually(messages, target.roomId, target.name)
                                 }
                                 onDismiss()
                             }

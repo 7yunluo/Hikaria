@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.canReactToMessage
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.CloudHistoryPolicy
@@ -101,7 +103,9 @@ import top.yukonga.miuix.kmp.icon.extended.Copy
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Download
 import top.yukonga.miuix.kmp.icon.extended.Favorites
+import top.yukonga.miuix.kmp.icon.extended.File
 import top.yukonga.miuix.kmp.icon.extended.Filter
+import top.yukonga.miuix.kmp.icon.extended.Folder
 import top.yukonga.miuix.kmp.icon.extended.Forward
 import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Messages
@@ -117,7 +121,111 @@ data class DesktopMessageMenuAnchor(
     val message: Message,
     val messageBoundsInRoot: Rect,
     val pointerInRoot: Offset,
+    val selectedText: String? = null,
+    val canSelectAllText: Boolean = false,
+    val onSelectAllText: (() -> Unit)? = null,
+    val targetAttachmentFile: MessageFile? = null,
 )
+
+internal enum class DesktopMessageMenuMode {
+    SELECTED_TEXT,
+    MESSAGE,
+}
+
+internal fun resolveDesktopMessageMenuMode(selectedText: String?): DesktopMessageMenuMode =
+    if (!selectedText.isNullOrEmpty()) DesktopMessageMenuMode.SELECTED_TEXT else DesktopMessageMenuMode.MESSAGE
+
+internal fun extractSelectedText(selectedTexts: List<String>): String? =
+    selectedTexts
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString("\n")
+        ?.takeIf { it.isNotEmpty() }
+
+internal fun isEntireSelectableTextSelected(
+    selectedText: String,
+    selectableTexts: List<String>,
+): Boolean {
+    if (selectedText.isEmpty() || selectableTexts.isEmpty()) return false
+    return selectedText == selectableTexts.joinToString("\n")
+}
+
+internal fun isPointerInSelectableText(
+    pointerInRoot: Offset,
+    textBoundsInRoot: Rect?,
+    bubbleBoundsInRoot: Rect?,
+    tolerancePx: Float,
+): Boolean {
+    val activeBounds = textBoundsInRoot?.takeIf { it.width > 0f && it.height > 0f }
+        ?: bubbleBoundsInRoot?.takeIf { it.width > 0f && it.height > 0f }
+        ?: return false
+    return activeBounds.inflate(tolerancePx.coerceAtLeast(0f)).contains(pointerInRoot)
+}
+
+internal fun MessageFile.isGenericFileAttachment(): Boolean =
+    !isImage && !isVideo && !isAudio
+
+internal fun resolveTargetGenericFile(
+    message: Message,
+    hitAttachmentFile: MessageFile? = null,
+): MessageFile? {
+    if (message.deleted) return null
+    if (hitAttachmentFile != null && hitAttachmentFile.isGenericFileAttachment()) {
+        return hitAttachmentFile
+    }
+    return message.files.firstOrNull { it.isGenericFileAttachment() }
+}
+
+internal fun isRedundantFileCopyText(
+    copyText: String,
+    file: MessageFile,
+): Boolean {
+    val trimmed = copyText.trim()
+    if (trimmed.isEmpty()) return true
+    if (trimmed == "[文件]" || trimmed.equals("[File]", ignoreCase = true)) return true
+    val fileName = file.name?.trim().orEmpty()
+    if (fileName.isNotEmpty()) {
+        if (trimmed.equals(fileName, ignoreCase = true)) return true
+        if (trimmed.equals("[文件] $fileName", ignoreCase = true)) return true
+        if (trimmed.equals("[File] $fileName", ignoreCase = true)) return true
+    }
+    return false
+}
+
+internal fun canCopyFileDownloadLink(
+    message: Message,
+    file: MessageFile,
+): Boolean = file.url.isNotBlank() ||
+    !file.fid.isNullOrBlank() ||
+    (message.id.isNotBlank() && !message.id.startsWith("pending-"))
+
+internal enum class DesktopGenericFileMenuAction {
+    OPEN_OR_DOWNLOAD,
+    SAVE_AS,
+    REVEAL_IN_FOLDER,
+    COPY_FILE_NAME,
+    COPY_DOWNLOAD_LINK,
+}
+
+internal fun resolveDesktopGenericFileMenuActions(
+    message: Message,
+    file: MessageFile?,
+    isCached: Boolean,
+): List<DesktopGenericFileMenuAction> {
+    if (message.deleted || file == null || !file.isGenericFileAttachment()) return emptyList()
+    return buildList {
+        add(DesktopGenericFileMenuAction.OPEN_OR_DOWNLOAD)
+        add(DesktopGenericFileMenuAction.SAVE_AS)
+        if (isCached) {
+            add(DesktopGenericFileMenuAction.REVEAL_IN_FOLDER)
+        }
+        if (!file.name.isNullOrBlank()) {
+            add(DesktopGenericFileMenuAction.COPY_FILE_NAME)
+        }
+        if (canCopyFileDownloadLink(message, file)) {
+            add(DesktopGenericFileMenuAction.COPY_DOWNLOAD_LINK)
+        }
+    }
+}
 
 internal data class DesktopMenuPlacement(
     val reactionX: Int,
@@ -319,9 +427,16 @@ internal fun DesktopMessageContextMenu(
     onMention: (Message) -> Unit = {},
     onRepeat: (Message) -> Unit,
     onCopy: (Message, String) -> Unit,
+    onCopySelectedText: (String) -> Unit = {},
     onCopyImage: (Message) -> Unit,
     onSaveImage: (Message) -> Unit,
     onSaveToLocalStickers: (Message) -> Unit,
+    onOpenFile: (Message, MessageFile) -> Unit = { _, _ -> },
+    onSaveFileAs: (Message, MessageFile) -> Unit = { _, _ -> },
+    onRevealFileInFolder: (Message, MessageFile) -> Unit = { _, _ -> },
+    onCopyFileName: (MessageFile) -> Unit = {},
+    onCopyFileLink: (Message, MessageFile) -> Unit = { _, _ -> },
+    isFileCached: (Message, MessageFile) -> Boolean = { _, _ -> false },
     onPlayVideoInternal: (Message) -> Unit = {},
     onPlayVideoExternal: (Message) -> Unit = {},
     onSaveVideo: (Message) -> Unit = {},
@@ -353,7 +468,10 @@ internal fun DesktopMessageContextMenu(
 
     LaunchedEffect(anchor) {
         if (anchor != null) {
-            val shouldReset = displayedAnchor == null || displayedAnchor?.message?.id != anchor.message.id
+            val shouldReset = displayedAnchor == null ||
+                displayedAnchor?.message?.id != anchor.message.id ||
+                displayedAnchor?.selectedText != anchor.selectedText ||
+                displayedAnchor?.targetAttachmentFile != anchor.targetAttachmentFile
             displayedAnchor = anchor
             if (shouldReset) {
                 reactionExpanded = false
@@ -433,7 +551,17 @@ internal fun DesktopMessageContextMenu(
             textOptions,
         ).trim()
     }
-    val hasCopyableText = copyText.isNotEmpty() && (!msg.deleted || antiRecallPreserved)
+    val menuMode = resolveDesktopMessageMenuMode(currentAnchor.selectedText)
+    val targetGenericFile = remember(msg.id, msg.deleted, msg.files, currentAnchor.targetAttachmentFile) {
+        resolveTargetGenericFile(msg, currentAnchor.targetAttachmentFile)
+    }
+    val targetFileCached = targetGenericFile != null && isFileCached(msg, targetGenericFile)
+    val fileActions = remember(msg.id, msg.deleted, targetGenericFile, targetFileCached) {
+        resolveDesktopGenericFileMenuActions(msg, targetGenericFile, targetFileCached)
+    }
+    val hasCopyableText = copyText.isNotEmpty() &&
+        (!msg.deleted || antiRecallPreserved) &&
+        (targetGenericFile == null || !isRedundantFileCopyText(copyText, targetGenericFile))
     val canSaveImage = remember(msg.id, msg.files) {
         msg.files.any { it.isImage && it.url.isNotBlank() }
     }
@@ -467,7 +595,9 @@ internal fun DesktopMessageContextMenu(
     val canRecall = GroupManagementPolicy.canRecallMessage(isGroup, msg, selfRole, targetRole)
 
     val isSelf = msg.isSelf
-    val canReact = !readOnlyMode && canShowDesktopMessageReactions(isGroup, msg, canSetMessageReaction)
+    val canReact = menuMode == DesktopMessageMenuMode.MESSAGE &&
+        !readOnlyMode &&
+        canShowDesktopMessageReactions(isGroup, msg, canSetMessageReaction)
     LaunchedEffect(canReact) {
         if (!canReact) {
             reactionExpanded = false
@@ -786,6 +916,85 @@ internal fun DesktopMessageContextMenu(
                             }
                             .padding(vertical = 4.dp),
                     ) {
+                        if (menuMode == DesktopMessageMenuMode.SELECTED_TEXT) {
+                            DesktopContextMenuRow(
+                                icon = MiuixIcons.Copy,
+                                label = "复制",
+                                textColor = liuli.onGlass,
+                                hoverBg = liuli.hoverOverlay,
+                                onClick = {
+                                    if (anchor != null) {
+                                        onCopySelectedText(currentAnchor.selectedText.orEmpty())
+                                    }
+                                },
+                            )
+                            if (currentAnchor.canSelectAllText && currentAnchor.onSelectAllText != null) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.SelectAll,
+                                    label = "全选",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = {
+                                        if (anchor != null) {
+                                            currentAnchor.onSelectAllText.invoke()
+                                            onDismiss()
+                                        }
+                                    },
+                                )
+                            }
+                        } else {
+                            if (targetGenericFile != null && fileActions.isNotEmpty()) {
+                                fileActions.forEach { action ->
+                                    when (action) {
+                                        DesktopGenericFileMenuAction.OPEN_OR_DOWNLOAD -> {
+                                            DesktopContextMenuRow(
+                                                icon = MiuixIcons.File,
+                                                label = if (targetFileCached) "打开文件" else "下载并打开",
+                                                textColor = liuli.onGlass,
+                                                hoverBg = liuli.hoverOverlay,
+                                                onClick = { if (anchor != null) onOpenFile(msg, targetGenericFile) },
+                                            )
+                                        }
+                                        DesktopGenericFileMenuAction.SAVE_AS -> {
+                                            DesktopContextMenuRow(
+                                                icon = MiuixIcons.Download,
+                                                label = "另存为…",
+                                                textColor = liuli.onGlass,
+                                                hoverBg = liuli.hoverOverlay,
+                                                onClick = { if (anchor != null) onSaveFileAs(msg, targetGenericFile) },
+                                            )
+                                        }
+                                        DesktopGenericFileMenuAction.REVEAL_IN_FOLDER -> {
+                                            DesktopContextMenuRow(
+                                                icon = MiuixIcons.Folder,
+                                                label = "在文件夹中显示",
+                                                textColor = liuli.onGlass,
+                                                hoverBg = liuli.hoverOverlay,
+                                                onClick = { if (anchor != null) onRevealFileInFolder(msg, targetGenericFile) },
+                                            )
+                                        }
+                                        DesktopGenericFileMenuAction.COPY_FILE_NAME -> {
+                                            DesktopContextMenuRow(
+                                                icon = MiuixIcons.Copy,
+                                                label = "复制文件名",
+                                                textColor = liuli.onGlass,
+                                                hoverBg = liuli.hoverOverlay,
+                                                onClick = { if (anchor != null) onCopyFileName(targetGenericFile) },
+                                            )
+                                        }
+                                        DesktopGenericFileMenuAction.COPY_DOWNLOAD_LINK -> {
+                                            DesktopContextMenuRow(
+                                                icon = MiuixIcons.Copy,
+                                                label = "复制下载链接",
+                                                textColor = liuli.onGlass,
+                                                hoverBg = liuli.hoverOverlay,
+                                                onClick = { if (anchor != null) onCopyFileLink(msg, targetGenericFile) },
+                                            )
+                                        }
+                                    }
+                                }
+                                DesktopContextMenuDivider(liuli.hairline)
+                            }
                         if (!readOnlyMode && !msg.deleted) {
                             DesktopContextMenuRow(
                                 icon = MiuixIcons.Reply,
@@ -826,7 +1035,7 @@ internal fun DesktopMessageContextMenu(
                         if (hasCopyableText) {
                             DesktopContextMenuRow(
                                 icon = MiuixIcons.Copy,
-                                label = if (canCopyImage) "复制文字" else "复制",
+                                label = if (canCopyImage || targetGenericFile != null) "复制文字" else "复制",
                                 textColor = liuli.onGlass,
                                 hoverBg = liuli.hoverOverlay,
                                 onClick = { if (anchor != null) onCopy(msg, copyText) },
@@ -1021,6 +1230,7 @@ internal fun DesktopMessageContextMenu(
                                 hoverBg = liuli.hoverOverlay,
                                 onClick = { if (anchor != null) onRecall(msg) },
                             )
+                        }
                         }
                     }
                 },
