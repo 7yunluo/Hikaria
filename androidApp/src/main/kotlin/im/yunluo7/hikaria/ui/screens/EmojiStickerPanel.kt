@@ -544,60 +544,95 @@ internal fun EmojiStickerPanel(
                             query = faceQuery,
                             onQueryChange = { faceQuery = it },
                             recentFaceIds = recentFaceIds,
+                            isPinned = isPinned,
+                            onTogglePinned = onTogglePinned,
                             onSelectFace = onSelectQqFace,
                             onSendSuperEmoji = onSendSuperEmoji,
                         )
                     }
 
                     PAGE_ROAMING_STAMPS -> {
-                        RemoteStickerGridPage(
-                            items = roamingStamps,
-                            isBusy = isLoadingStamps,
-                            emptyHint = "暂无收藏表情，可点右下角刷新拉取",
-                            minCellSize = 68.dp,
-                            onTapSticker = onSendSticker,
-                            onLongPressSticker = { previewRemoteSticker = it },
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            PanelSectionHeader(
+                                title = "收藏表情",
+                                countText = "${roamingStamps.size} 张",
+                                isPinned = isPinned,
+                                onTogglePinned = onTogglePinned,
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                RemoteStickerGridPage(
+                                    items = roamingStamps,
+                                    isBusy = isLoadingStamps,
+                                    emptyHint = "暂无收藏表情，可点右下角刷新拉取",
+                                    minCellSize = 68.dp,
+                                    onTapSticker = onSendSticker,
+                                    onLongPressSticker = { previewRemoteSticker = it },
+                                )
+                            }
+                        }
                     }
 
                     PAGE_RECENT_STICKERS -> {
-                        RecentStickersPage(
-                            items = validRecentStickers,
-                            resolveLocalStickerFile = resolveLocalStickerFile,
-                            onTapRemote = { entry ->
-                                onSendSticker(StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl))
-                            },
-                            onTapLocal = { entry ->
-                                val pack = packsById[entry.packId]
-                                val stickerEntry = pack?.stickers?.firstOrNull { it.id == entry.stickerId }
-                                if (pack != null && stickerEntry != null) {
-                                    onSendLocalSticker(pack, stickerEntry)
-                                }
-                            },
-                            onLongPressEntry = { previewRecentSticker = it },
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            PanelSectionHeader(
+                                title = "最近使用",
+                                countText = "${validRecentStickers.size} 个",
+                                isPinned = isPinned,
+                                onTogglePinned = onTogglePinned,
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                RecentStickersPage(
+                                    items = validRecentStickers,
+                                    resolveLocalStickerFile = resolveLocalStickerFile,
+                                    onTapRemote = { entry ->
+                                        onSendSticker(StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl))
+                                    },
+                                    onTapLocal = { entry ->
+                                        val pack = packsById[entry.packId]
+                                        val stickerEntry = pack?.stickers?.firstOrNull { it.id == entry.stickerId }
+                                        if (pack != null && stickerEntry != null) {
+                                            onSendLocalSticker(pack, stickerEntry)
+                                        }
+                                    },
+                                    onLongPressEntry = { previewRecentSticker = it },
+                                )
+                            }
+                        }
                     }
 
                     PAGE_STICKER_SEARCH -> {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            StickerSearchHeader(
-                                query = stickerQuery,
-                                placeholder = "输入关键词搜索 QQ 表情…",
-                                onQueryChange = { stickerQuery = it },
-                                onClear = { stickerQuery = "" },
-                                trailing = {
-                                    TextButton(
-                                        text = if (isSearchingStickers) "搜索中" else "搜索",
-                                        enabled = !isSearchingStickers && stickerQuery.isNotBlank(),
-                                        onClick = { onSearchStickers(stickerQuery) },
-                                    )
-                                },
-                                onSubmit = {
-                                    if (!isSearchingStickers && stickerQuery.isNotBlank()) {
-                                        onSearchStickers(stickerQuery)
-                                    }
-                                },
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                StickerSearchHeader(
+                                    query = stickerQuery,
+                                    placeholder = "输入关键词搜索 QQ 表情…",
+                                    onQueryChange = { stickerQuery = it },
+                                    onClear = { stickerQuery = "" },
+                                    modifier = Modifier.weight(1f),
+                                    trailing = {
+                                        TextButton(
+                                            text = if (isSearchingStickers) "搜索中" else "搜索",
+                                            enabled = !isSearchingStickers && stickerQuery.isNotBlank(),
+                                            onClick = { onSearchStickers(stickerQuery) },
+                                        )
+                                    },
+                                    onSubmit = {
+                                        if (!isSearchingStickers && stickerQuery.isNotBlank()) {
+                                            onSearchStickers(stickerQuery)
+                                        }
+                                    },
+                                )
+                                AndroidPinChipButton(
+                                    pinned = isPinned,
+                                    onClick = onTogglePinned,
+                                )
+                            }
                             Box(modifier = Modifier.weight(1f)) {
                                 RemoteStickerGridPage(
                                     items = stickerSearchResults,
@@ -613,18 +648,29 @@ internal fun EmojiStickerPanel(
 
                     else -> {
                         if (localPacks.isEmpty()) {
-                            LocalLibraryEmptyOnboarding(
-                                isImporting = isImportingLocalStickers,
-                                onImportImages = { onRequestImportImages(null, null) },
-                                onImportZip = { onRequestImportZip(null, null) },
-                                onImportFolder = { onRequestImportFolder(null, null) },
-                            )
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LocalLibraryEmptyOnboarding(
+                                    isImporting = isImportingLocalStickers,
+                                    onImportImages = { onRequestImportImages(null, null) },
+                                    onImportZip = { onRequestImportZip(null, null) },
+                                    onImportFolder = { onRequestImportFolder(null, null) },
+                                )
+                                AndroidPinChipButton(
+                                    pinned = isPinned,
+                                    onClick = onTogglePinned,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
                         } else {
                             val packIndex = (page - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
                             val pack = localPacks[packIndex]
                             LocalStickerPackPage(
                                 pack = pack,
                                 resolveLocalStickerFile = resolveLocalStickerFile,
+                                isPinned = isPinned,
+                                onTogglePinned = onTogglePinned,
                                 onAddMore = { openImportDialog(pack.id) },
                                 onManagePack = {
                                     renamePackInput = pack.name
@@ -784,101 +830,64 @@ internal fun EmojiStickerPanel(
 
                 Spacer(modifier = Modifier.width(4.dp))
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    when {
-                        pagerState.currentPage == PAGE_QQ_FACE -> {
-                            IconButton(
-                                onClick = onBackspace,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                ComposerBackspaceIcon(
-                                    tint = MiuixTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-
-                        pagerState.currentPage == PAGE_ROAMING_STAMPS -> {
-                            IconButton(
-                                onClick = onRefreshStamps,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(
-                                    imageVector = MiuixIcons.Refresh,
-                                    contentDescription = "刷新收藏表情",
-                                    tint = MiuixTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                        }
-
-                        pagerState.currentPage == PAGE_RECENT_STICKERS && validRecentStickers.isNotEmpty() -> {
-                            IconButton(
-                                onClick = { showClearRecentDialog = true },
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(
-                                    imageVector = MiuixIcons.Delete,
-                                    contentDescription = "清空最近使用",
-                                    tint = MiuixTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                        }
-
-                        pagerState.currentPage >= PAGE_LOCAL_START && localPacks.isNotEmpty() -> {
-                            val packIdx = (pagerState.currentPage - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
-                            val activePack = localPacks[packIdx]
-                            IconButton(
-                                onClick = {
-                                    renamePackInput = activePack.name
-                                    managingPackId = activePack.id
-                                },
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(
-                                    imageVector = MiuixIcons.Settings,
-                                    contentDescription = "管理表情包",
-                                    tint = MiuixTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
+                when {
+                    pagerState.currentPage == PAGE_QQ_FACE -> {
+                        IconButton(
+                            onClick = onBackspace,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            ComposerBackspaceIcon(
+                                tint = MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
 
-                    // 图钉固定在最右侧，避免切换标签页时位置跳动
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isPinned) MiuixTheme.colorScheme.primaryContainer else Color.Transparent)
-                            .then(
-                                if (isPinned) {
-                                    Modifier.border(
-                                        1.dp,
-                                        MiuixTheme.colorScheme.primary.copy(alpha = 0.25f),
-                                        RoundedCornerShape(10.dp),
-                                    )
-                                } else {
-                                    Modifier
-                                },
+                    pagerState.currentPage == PAGE_ROAMING_STAMPS -> {
+                        IconButton(
+                            onClick = onRefreshStamps,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Refresh,
+                                contentDescription = "刷新收藏表情",
+                                tint = MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp),
                             )
-                            .clickable(onClick = onTogglePinned),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = MiuixIcons.Pin,
-                            contentDescription = if (isPinned) "取消固定面板" else "固定面板",
-                            tint = if (isPinned) {
-                                MiuixTheme.colorScheme.primary
-                            } else {
-                                MiuixTheme.colorScheme.onBackgroundVariant
+                        }
+                    }
+
+                    pagerState.currentPage == PAGE_RECENT_STICKERS && validRecentStickers.isNotEmpty() -> {
+                        IconButton(
+                            onClick = { showClearRecentDialog = true },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Delete,
+                                contentDescription = "清空最近使用",
+                                tint = MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+
+                    pagerState.currentPage >= PAGE_LOCAL_START && localPacks.isNotEmpty() -> {
+                        val packIdx = (pagerState.currentPage - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
+                        val activePack = localPacks[packIdx]
+                        IconButton(
+                            onClick = {
+                                renamePackInput = activePack.name
+                                managingPackId = activePack.id
                             },
-                            modifier = Modifier.size(19.dp),
-                        )
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Settings,
+                                contentDescription = "管理表情包",
+                                tint = MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1353,6 +1362,8 @@ private fun QqFacePage(
     query: String,
     onQueryChange: (String) -> Unit,
     recentFaceIds: List<Int>,
+    isPinned: Boolean,
+    onTogglePinned: () -> Unit,
     onSelectFace: (Int) -> Unit,
     onSendSuperEmoji: (Int) -> Unit,
 ) {
@@ -1374,12 +1385,25 @@ private fun QqFacePage(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        StickerSearchHeader(
-            query = query,
-            placeholder = "搜索 QQ 表情（支持名称或编号）…",
-            onQueryChange = onQueryChange,
-            onClear = { onQueryChange("") },
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            StickerSearchHeader(
+                query = query,
+                placeholder = "搜索 QQ 表情（支持名称或编号）…",
+                onQueryChange = onQueryChange,
+                onClear = { onQueryChange("") },
+                modifier = Modifier.weight(1f),
+            )
+            AndroidPinChipButton(
+                pinned = isPinned,
+                onClick = onTogglePinned,
+            )
+        }
         val faceGridState = rememberLazyGridState()
         LazyVerticalGrid(
             state = faceGridState,
@@ -1855,6 +1879,8 @@ private fun OnboardingImportButton(
 private fun LocalStickerPackPage(
     pack: LocalStickerPack,
     resolveLocalStickerFile: (String, String) -> File?,
+    isPinned: Boolean,
+    onTogglePinned: () -> Unit,
     onAddMore: () -> Unit,
     onManagePack: () -> Unit,
     onTapSticker: (LocalStickerEntry) -> Unit,
@@ -1885,6 +1911,11 @@ private fun LocalStickerPackPage(
             SmallPackChip(label = "+ 添加", onClick = onAddMore)
             Spacer(modifier = Modifier.width(6.dp))
             SmallPackChip(label = "管理", onClick = onManagePack)
+            Spacer(modifier = Modifier.width(6.dp))
+            AndroidPinChipButton(
+                pinned = isPinned,
+                onClick = onTogglePinned,
+            )
         }
         if (pack.stickers.isEmpty()) {
             Box(
@@ -1983,18 +2014,96 @@ private fun SmallPackChip(label: String, onClick: () -> Unit) {
 }
 
 @Composable
+private fun PanelSectionHeader(
+    title: String,
+    countText: String,
+    isPinned: Boolean,
+    onTogglePinned: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MiuixTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = countText,
+            fontSize = 11.sp,
+            color = MiuixTheme.colorScheme.onBackgroundVariant,
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        AndroidPinChipButton(
+            pinned = isPinned,
+            onClick = onTogglePinned,
+        )
+    }
+}
+
+@Composable
+private fun AndroidPinChipButton(
+    pinned: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(26.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (pinned) {
+                    MiuixTheme.colorScheme.primaryContainer
+                } else {
+                    MiuixTheme.colorScheme.surfaceContainerHigh
+                },
+            )
+            .then(
+                if (pinned) {
+                    Modifier.border(
+                        1.dp,
+                        MiuixTheme.colorScheme.primary.copy(alpha = 0.25f),
+                        RoundedCornerShape(10.dp),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = MiuixIcons.Pin,
+            contentDescription = if (pinned) "取消固定面板" else "固定面板",
+            tint = if (pinned) {
+                MiuixTheme.colorScheme.primary
+            } else {
+                MiuixTheme.colorScheme.onBackgroundVariant
+            },
+            modifier = Modifier.size(14.dp),
+        )
+    }
+}
+
+@Composable
 private fun StickerSearchHeader(
     query: String,
     placeholder: String,
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
+    modifier: Modifier = Modifier.fillMaxWidth(),
     onSubmit: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+        modifier = modifier
             .height(36.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(MiuixTheme.colorScheme.surfaceContainerHigh)

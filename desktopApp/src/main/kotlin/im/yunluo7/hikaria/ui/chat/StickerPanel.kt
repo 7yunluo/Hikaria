@@ -76,6 +76,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
@@ -535,6 +536,8 @@ fun StickerPanel(
         }
     }
 
+    val isEmojiPanelPinned = store.prefsState.emojiPanelPinned
+    val toggleEmojiPanelPinned: () -> Unit = { store.toggleEmojiPanelPinned() }
     val importBusy = store.isImportingStickers || isPickingImportSource
     var panelHeightDp by remember { mutableFloatStateOf(store.prefsState.emojiPanelHeightDp) }
     LaunchedEffect(store.prefsState.emojiPanelHeightDp) {
@@ -573,6 +576,8 @@ fun StickerPanel(
                             query = faceQuery,
                             onQueryChange = { faceQuery = it },
                             recentFaceIds = stickerIndex.recentFaceIds,
+                            isPinned = isEmojiPanelPinned,
+                            onTogglePinned = toggleEmojiPanelPinned,
                             onSelectFace = { faceId ->
                                 store.recordRecentQqFace(faceId)
                                 onInsertFaceToken("[Face: $faceId]")
@@ -583,59 +588,79 @@ fun StickerPanel(
                     }
 
                     PAGE_ROAMING_STAMPS -> {
-                        RemoteStickerGridPage(
-                            items = store.roamingStamps,
-                            isBusy = store.isLoadingStamps,
-                            emptyHint = "暂无收藏表情，可点右下角刷新拉取",
-                            minCellSize = 68.dp,
-                            roomId = roomId,
-                            cachePrefix = "roam",
-                            messageIdTag = "roaming",
-                            onClickSticker = ::sendRemoteSticker,
-                            onPreviewSticker = { previewRemoteSticker = it },
-                            onCopySticker = { copyRemoteSticker(it.url.ifBlank { it.thumbnailUrl }) },
-                            onSaveSticker = { pendingSaveRemoteSticker = it },
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            PanelSectionHeader(
+                                title = "收藏表情",
+                                countText = "${store.roamingStamps.size} 张",
+                                isPinned = isEmojiPanelPinned,
+                                onTogglePinned = toggleEmojiPanelPinned,
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                RemoteStickerGridPage(
+                                    items = store.roamingStamps,
+                                    isBusy = store.isLoadingStamps,
+                                    emptyHint = "暂无收藏表情，可点右下角刷新拉取",
+                                    minCellSize = 68.dp,
+                                    roomId = roomId,
+                                    cachePrefix = "roam",
+                                    messageIdTag = "roaming",
+                                    onClickSticker = ::sendRemoteSticker,
+                                    onPreviewSticker = { previewRemoteSticker = it },
+                                    onCopySticker = { copyRemoteSticker(it.url.ifBlank { it.thumbnailUrl }) },
+                                    onSaveSticker = { pendingSaveRemoteSticker = it },
+                                )
+                            }
+                        }
                     }
 
                     PAGE_RECENT_STICKERS -> {
-                        RecentStickersPage(
-                            items = validRecentStickers,
-                            roomId = roomId,
-                            resolveLocalStickerFile = store::resolveLocalStickerFile,
-                            onClickRemote = { entry ->
-                                sendRemoteSticker(StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl))
-                            },
-                            onPreviewRemote = { entry ->
-                                previewRemoteSticker = StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl)
-                            },
-                            onCopyRemote = { entry ->
-                                copyRemoteSticker(entry.url.ifBlank { entry.thumbnailUrl })
-                            },
-                            onSaveRemote = { entry ->
-                                pendingSaveRemoteSticker = StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl)
-                            },
-                            onClickLocal = { entry ->
-                                val pack = packsById[entry.packId]
-                                val stickerEntry = pack?.stickers?.firstOrNull { it.id == entry.stickerId }
-                                if (pack != null && stickerEntry != null) {
-                                    sendLocalSticker(pack, stickerEntry)
-                                }
-                            },
-                            onPreviewLocal = { entry ->
-                                val pack = packsById[entry.packId]
-                                val stickerEntry = pack?.stickers?.firstOrNull { it.id == entry.stickerId }
-                                if (pack != null && stickerEntry != null) {
-                                    previewLocalSticker = pack to stickerEntry
-                                }
-                            },
-                            onCopyLocal = { entry ->
-                                copyLocalSticker(store.resolveLocalStickerFile(entry.packId, entry.fileName))
-                            },
-                            onRemoveRecent = { entry ->
-                                store.removeRecentSticker(entry.key)
-                            },
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            PanelSectionHeader(
+                                title = "最近使用",
+                                countText = "${validRecentStickers.size} 个",
+                                isPinned = isEmojiPanelPinned,
+                                onTogglePinned = toggleEmojiPanelPinned,
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                RecentStickersPage(
+                                    items = validRecentStickers,
+                                    roomId = roomId,
+                                    resolveLocalStickerFile = store::resolveLocalStickerFile,
+                                    onClickRemote = { entry ->
+                                        sendRemoteSticker(StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl))
+                                    },
+                                    onPreviewRemote = { entry ->
+                                        previewRemoteSticker = StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl)
+                                    },
+                                    onCopyRemote = { entry ->
+                                        copyRemoteSticker(entry.url.ifBlank { entry.thumbnailUrl })
+                                    },
+                                    onSaveRemote = { entry ->
+                                        pendingSaveRemoteSticker = StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl)
+                                    },
+                                    onClickLocal = { entry ->
+                                        val pack = packsById[entry.packId]
+                                        val stickerEntry = pack?.stickers?.firstOrNull { it.id == entry.stickerId }
+                                        if (pack != null && stickerEntry != null) {
+                                            sendLocalSticker(pack, stickerEntry)
+                                        }
+                                    },
+                                    onPreviewLocal = { entry ->
+                                        val pack = packsById[entry.packId]
+                                        val stickerEntry = pack?.stickers?.firstOrNull { it.id == entry.stickerId }
+                                        if (pack != null && stickerEntry != null) {
+                                            previewLocalSticker = pack to stickerEntry
+                                        }
+                                    },
+                                    onCopyLocal = { entry ->
+                                        copyLocalSticker(store.resolveLocalStickerFile(entry.packId, entry.fileName))
+                                    },
+                                    onRemoveRecent = { entry ->
+                                        store.removeRecentSticker(entry.key)
+                                    },
+                                )
+                            }
+                        }
                     }
 
                     PAGE_STICKER_SEARCH -> {
@@ -663,6 +688,10 @@ fun StickerPanel(
                                     enabled = !store.isSearchingStickers && stickerQuery.isNotBlank(),
                                     onClick = { store.searchStickers(stickerQuery) },
                                 )
+                                DesktopPinChipButton(
+                                    pinned = isEmojiPanelPinned,
+                                    onClick = toggleEmojiPanelPinned,
+                                )
                             }
                             Box(modifier = Modifier.weight(1f)) {
                                 RemoteStickerGridPage(
@@ -684,13 +713,22 @@ fun StickerPanel(
 
                     else -> {
                         if (localPacks.isEmpty()) {
-                            LocalLibraryEmptyOnboarding(
-                                isImporting = importBusy,
-                                onImportImages = { requestImportImages(null, null) },
-                                onImportZip = { requestImportZip(null, null) },
-                                onImportFolder = { requestImportFolder(null, null) },
-                                onImportClipboard = { requestImportFromClipboard(null, null) },
-                            )
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LocalLibraryEmptyOnboarding(
+                                    isImporting = importBusy,
+                                    onImportImages = { requestImportImages(null, null) },
+                                    onImportZip = { requestImportZip(null, null) },
+                                    onImportFolder = { requestImportFolder(null, null) },
+                                    onImportClipboard = { requestImportFromClipboard(null, null) },
+                                )
+                                DesktopPinChipButton(
+                                    pinned = isEmojiPanelPinned,
+                                    onClick = toggleEmojiPanelPinned,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
                         } else {
                             val packIndex = (page - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
                             val pack = localPacks[packIndex]
@@ -698,6 +736,8 @@ fun StickerPanel(
                                 pack = pack,
                                 roomId = roomId,
                                 resolveLocalStickerFile = store::resolveLocalStickerFile,
+                                isPinned = isEmojiPanelPinned,
+                                onTogglePinned = toggleEmojiPanelPinned,
                                 onAddMore = { openImportDialog(pack.id) },
                                 onManagePack = {
                                     renamePackInput = pack.name
@@ -948,84 +988,64 @@ fun StickerPanel(
 
                 Spacer(modifier = Modifier.width(4.dp))
 
-                val isEmojiPanelPinned = store.prefsState.emojiPanelPinned
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    when {
-                        pagerState.currentPage == PAGE_QQ_FACE -> {
-                            TabActionIconButton(
-                                tooltip = "退格",
-                                onClick = onBackspace,
-                            ) {
-                                ComposerBackspaceIcon(
-                                    tint = liuli.onGlass,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-
-                        pagerState.currentPage == PAGE_ROAMING_STAMPS -> {
-                            TabActionIconButton(
-                                tooltip = "刷新收藏表情",
-                                onClick = { store.loadRoamingStamps(forceRefresh = true) },
-                            ) {
-                                Icon(
-                                    imageVector = MiuixIcons.Refresh,
-                                    contentDescription = "刷新收藏表情",
-                                    tint = liuli.onGlass,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-
-                        pagerState.currentPage == PAGE_RECENT_STICKERS && validRecentStickers.isNotEmpty() -> {
-                            TabActionIconButton(
-                                tooltip = "清空最近使用",
-                                onClick = { showClearRecentDialog = true },
-                            ) {
-                                Icon(
-                                    imageVector = MiuixIcons.Delete,
-                                    contentDescription = "清空最近使用",
-                                    tint = liuli.onGlass,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-
-                        pagerState.currentPage >= PAGE_LOCAL_START && localPacks.isNotEmpty() -> {
-                            val packIdx = (pagerState.currentPage - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
-                            val activePack = localPacks[packIdx]
-                            TabActionIconButton(
-                                tooltip = "管理表情包",
-                                onClick = {
-                                    renamePackInput = activePack.name
-                                    managingPackId = activePack.id
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = MiuixIcons.Settings,
-                                    contentDescription = "管理表情包",
-                                    tint = liuli.onGlass,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
+                when {
+                    pagerState.currentPage == PAGE_QQ_FACE -> {
+                        TabActionIconButton(
+                            tooltip = "退格",
+                            onClick = onBackspace,
+                        ) {
+                            ComposerBackspaceIcon(
+                                tint = liuli.onGlass,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
 
-                    // 图钉固定在最右侧，避免切换标签页时位置跳动
-                    TabActionIconButton(
-                        tooltip = if (isEmojiPanelPinned) "取消固定面板" else "固定面板（发送表情后不关闭）",
-                        active = isEmojiPanelPinned,
-                        onClick = { store.toggleEmojiPanelPinned() },
-                    ) {
-                        Icon(
-                            imageVector = MiuixIcons.Pin,
-                            contentDescription = if (isEmojiPanelPinned) "取消固定面板" else "固定面板",
-                            tint = if (isEmojiPanelPinned) liuli.brand else liuli.onGlassSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    pagerState.currentPage == PAGE_ROAMING_STAMPS -> {
+                        TabActionIconButton(
+                            tooltip = "刷新收藏表情",
+                            onClick = { store.loadRoamingStamps(forceRefresh = true) },
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Refresh,
+                                contentDescription = "刷新收藏表情",
+                                tint = liuli.onGlass,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    pagerState.currentPage == PAGE_RECENT_STICKERS && validRecentStickers.isNotEmpty() -> {
+                        TabActionIconButton(
+                            tooltip = "清空最近使用",
+                            onClick = { showClearRecentDialog = true },
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Delete,
+                                contentDescription = "清空最近使用",
+                                tint = liuli.onGlass,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    pagerState.currentPage >= PAGE_LOCAL_START && localPacks.isNotEmpty() -> {
+                        val packIdx = (pagerState.currentPage - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
+                        val activePack = localPacks[packIdx]
+                        TabActionIconButton(
+                            tooltip = "管理表情包",
+                            onClick = {
+                                renamePackInput = activePack.name
+                                managingPackId = activePack.id
+                            },
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Settings,
+                                contentDescription = "管理表情包",
+                                tint = liuli.onGlass,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1539,6 +1559,8 @@ private fun QqFacePage(
     query: String,
     onQueryChange: (String) -> Unit,
     recentFaceIds: List<Int>,
+    isPinned: Boolean,
+    onTogglePinned: () -> Unit,
     onSelectFace: (Int) -> Unit,
     onSendSuperEmoji: (Int) -> Unit,
     onCopyFace: (Int) -> Unit,
@@ -1562,14 +1584,24 @@ private fun QqFacePage(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        DesktopSearchField(
-            query = query,
-            onQueryChange = onQueryChange,
-            placeholder = "搜索 QQ 表情（支持名称或编号）…",
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 6.dp),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DesktopSearchField(
+                query = query,
+                onQueryChange = onQueryChange,
+                placeholder = "搜索 QQ 表情（支持名称或编号）…",
+                modifier = Modifier.weight(1f),
+            )
+            DesktopPinChipButton(
+                pinned = isPinned,
+                onClick = onTogglePinned,
+            )
+        }
         val faceGridState = rememberLazyGridState()
         Box(
             modifier = Modifier
@@ -2027,6 +2059,8 @@ private fun LocalStickerPackPage(
     pack: LocalStickerPack,
     roomId: Long,
     resolveLocalStickerFile: (String, String) -> File?,
+    isPinned: Boolean,
+    onTogglePinned: () -> Unit,
     onAddMore: () -> Unit,
     onManagePack: () -> Unit,
     onClickSticker: (LocalStickerEntry) -> Unit,
@@ -2060,6 +2094,11 @@ private fun LocalStickerPackPage(
             SmallPackChip(label = "+ 添加", onClick = onAddMore)
             Spacer(modifier = Modifier.width(6.dp))
             SmallPackChip(label = "管理", onClick = onManagePack)
+            Spacer(modifier = Modifier.width(6.dp))
+            DesktopPinChipButton(
+                pinned = isPinned,
+                onClick = onTogglePinned,
+            )
         }
         if (pack.stickers.isEmpty()) {
             Box(
@@ -2183,6 +2222,101 @@ private fun SmallPackChip(label: String, onClick: () -> Unit) {
             fontWeight = FontWeight.Medium,
             color = liuli.onGlass,
         )
+    }
+}
+
+@Composable
+private fun PanelSectionHeader(
+    title: String,
+    countText: String,
+    isPinned: Boolean,
+    onTogglePinned: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = liuli.onGlass,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = countText,
+            fontSize = 11.sp,
+            color = liuli.onGlassSecondary,
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        DesktopPinChipButton(
+            pinned = isPinned,
+            onClick = onTogglePinned,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopPinChipButton(
+    pinned: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember { mutableStateOf(false) }
+    val bg = when {
+        pinned -> liuli.brand.copy(alpha = 0.16f)
+        hovered -> liuli.hoverOverlay.copy(alpha = liuli.hoverOverlay.alpha * 1.6f)
+        else -> liuli.hoverOverlay
+    }
+    val borderColor = if (pinned) liuli.brand.copy(alpha = 0.35f) else liuli.hairline
+
+    TooltipArea(
+        tooltip = {
+            GlassPanel(elevated = true, shape = RoundedCornerShape(8.dp)) {
+                Text(
+                    text = if (pinned) "取消固定面板" else "固定面板（发送表情后不关闭）",
+                    fontSize = 11.sp,
+                    color = liuli.onGlass,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        },
+        delayMillis = 350,
+        tooltipPlacement = TooltipPlacement.ComponentRect(
+            anchor = Alignment.BottomEnd,
+            alignment = Alignment.BottomStart,
+            offset = DpOffset(0.dp, 6.dp),
+        ),
+    ) {
+        Box(
+            modifier = modifier
+                .size(24.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(bg)
+                .border(if (pinned) 1.dp else 0.5.dp, borderColor, RoundedCornerShape(10.dp))
+                .onPointerEvent(PointerEventType.Enter) { hovered = true }
+                .onPointerEvent(PointerEventType.Exit) { hovered = false }
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = MiuixIcons.Pin,
+                contentDescription = if (pinned) "取消固定面板" else "固定面板",
+                tint = when {
+                    pinned -> liuli.brand
+                    hovered -> liuli.onGlass
+                    else -> liuli.onGlassSecondary
+                },
+                modifier = Modifier.size(14.dp),
+            )
+        }
     }
 }
 
