@@ -222,6 +222,8 @@ fun loadBundledQqFaceBytes(faceId: Int): ByteArray? {
     return DesktopImageLoaderHolder::class.java.getResourceAsStream(resourceName)?.use { it.readBytes() }
 }
 
+fun peekBundledQqFaceBitmap(faceId: Int): ImageBitmap? = bundledFaceCache[faceId]
+
 fun loadBundledQqFaceBitmap(faceId: Int): ImageBitmap? {
     bundledFaceCache[faceId]?.let { return it }
     val bytes = loadBundledQqFaceBytes(faceId) ?: return null
@@ -230,6 +232,17 @@ fun loadBundledQqFaceBitmap(faceId: Int): ImageBitmap? {
     }.getOrNull() ?: return null
     bundledFaceCache.putIfAbsent(faceId, bmp)
     return bmp
+}
+
+suspend fun prewarmBundledQqFaceBitmaps(faceIds: Collection<Int>) {
+    if (faceIds.isEmpty()) return
+    withContext(Dispatchers.IO) {
+        for (faceId in faceIds) {
+            if (!bundledFaceCache.containsKey(faceId)) {
+                loadBundledQqFaceBitmap(faceId)
+            }
+        }
+    }
 }
 
 internal fun loadBundledQqFaceAnimation(faceId: Int): DecodedAnimationFrames? {

@@ -5663,6 +5663,12 @@ class AppStore(
         it.copy(rightSidePanelWidthDp = widthDp.coerceIn(MIN_RIGHT_PANEL_WIDTH_DP, MAX_RIGHT_PANEL_WIDTH_DP))
     }
 
+    fun setEmojiPanelHeightDp(heightDp: Float) {
+        val sanitized = sanitizeEmojiPanelHeightDp(heightDp)
+        if (kotlin.math.abs(prefsState.emojiPanelHeightDp - sanitized) < 0.5f) return
+        updatePrefs { it.copy(emojiPanelHeightDp = sanitized) }
+    }
+
     fun setRightSidePanelExpanded(expanded: Boolean) = updatePrefs { it.copy(rightSidePanelExpanded = expanded) }
     fun toggleRightSidePanel() = updatePrefs { it.copy(rightSidePanelExpanded = !it.rightSidePanelExpanded) }
     fun setCloseToTray(enabled: Boolean) = updatePrefs { it.copy(closeToTray = enabled) }
@@ -5962,7 +5968,9 @@ class AppStore(
         ioScope.launch(stickerWriteDispatcher) {
             val loaded = runCatching { lib.loadIndex() }.getOrNull() ?: return@launch
             onMain {
-                localStickerIndex = loaded
+                if (localStickerIndex != loaded) {
+                    localStickerIndex = loaded
+                }
             }
         }
     }

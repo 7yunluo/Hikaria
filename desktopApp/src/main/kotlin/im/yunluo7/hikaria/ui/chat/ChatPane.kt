@@ -34,8 +34,10 @@ import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -45,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -52,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -59,6 +63,9 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +91,7 @@ import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.StandaloneFaceContent
 import im.yunluo7.hikaria.protocol.VoicePlaybackSpeed
 import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
@@ -95,6 +103,7 @@ import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.detectImageExtension
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBytes
+import im.yunluo7.hikaria.ui.media.prewarmBundledQqFaceBitmaps
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
 import kotlinx.coroutines.Dispatchers
@@ -124,6 +133,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 private val ChatRevealEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
@@ -174,6 +184,8 @@ internal fun buildRoomGalleryUrls(
     }
 }
 
+private val desktopQqFacesPrewarmed = AtomicBoolean(false)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WindowScope.ChatPane(
@@ -207,12 +219,23 @@ fun WindowScope.ChatPane(
     onOpenForward: (ForwardCardInfo) -> Unit,
     onOpenForwardTargets: (List<Message>) -> Unit,
     onOpenUserProfile: (UserProfileTarget) -> Unit,
-    stickerPanelContent: @Composable (onInsertFace: (String) -> Unit, onBackspace: () -> Unit, onClose: () -> Unit) -> Unit,
+    stickerPanelContent: @Composable (onInsertFace: (String) -> Unit, onBackspace: () -> Unit, onClose: () -> Unit, maxHeightDp: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val savedRoomAnchors = remember { mutableStateMapOf<Long, RoomScrollAnchor>() }
+    var messageViewportHeightDp by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(Unit) {
+        if (desktopQqFacesPrewarmed.compareAndSet(false, true)) {
+            delay(300L)
+            prewarmBundledQqFaceBitmaps(
+                QqFaceCatalog.prewarmPickerFaceIds(store.localStickerIndex.recentFaceIds),
+            )
+        }
+    }
 
     if (room == null) {
         Column(modifier = modifier.fillMaxHeight()) {
@@ -816,7 +839,17 @@ fun WindowScope.ChatPane(
             )
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .onSizeChanged { size ->
+                    val measured = with(density) { size.height.toDp().value }
+                    if (measured > 0f && kotlin.math.abs(measured - messageViewportHeightDp) >= 1f) {
+                        messageViewportHeightDp = measured
+                    }
+                },
+        ) {
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -1093,38 +1126,22 @@ fun WindowScope.ChatPane(
             }
 
             // 贴纸表情面板浮层
-            androidx.compose.animation.AnimatedVisibility(
+            val maxStickerPanelHeightDp = computeDesktopMaxEmojiPanelHeightDp(messageViewportHeightDp)
+            WarmAnimatedDesktopStickerPanelHost(
                 visible = showStickerPanel,
-                enter = fadeIn(),
-                exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = 10.dp, bottom = 6.dp),
             ) {
-                Box(
-                    modifier = if (showStickerPanel) {
-                        Modifier
-                    } else {
-                        // 面板退场动画期间拦截指针事件，避免误触正在淡出的面板
-                        Modifier.pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    event.changes.forEach { it.consume() }
-                                }
-                            }
-                        }
+                stickerPanelContent(
+                    { faceToken ->
+                        insertSeq += 1
+                        insertFaceRequest = insertSeq.toLong() to faceToken
                     },
-                ) {
-                    stickerPanelContent(
-                        { faceToken ->
-                            insertSeq += 1
-                            insertFaceRequest = insertSeq.toLong() to faceToken
-                        },
-                        { backspaceSeq += 1 },
-                        { onSetShowStickerPanel(false) },
-                    )
-                }
+                    { backspaceSeq += 1 },
+                    { onSetShowStickerPanel(false) },
+                    maxStickerPanelHeightDp,
+                )
             }
         }
 
@@ -1826,6 +1843,93 @@ internal object MessageDayLabelFormatter {
             val nowYear = Instant.ofEpochMilli(nowMs).atZone(zone).year
             val formatter = if (msgDate.year == nowYear) sameYearFormatter else otherYearFormatter
             msgDate.format(formatter)
+        }
+    }
+}
+
+@Composable
+private fun WarmAnimatedDesktopStickerPanelHost(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    var hasMounted by remember { mutableStateOf(visible) }
+    var isInLayout by remember { mutableStateOf(visible) }
+    val panelProgress = remember { Animatable(if (visible) 1f else 0f) }
+    val effectiveMounted = hasMounted || visible
+    val effectiveInLayout = isInLayout || visible
+
+    SideEffect {
+        if (visible && !hasMounted) {
+            hasMounted = true
+        }
+    }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            isInLayout = true
+            withFrameNanos { }
+            panelProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 180, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+            )
+        } else if (hasMounted) {
+            panelProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 130, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f)),
+            )
+            isInLayout = false
+        }
+    }
+
+    if (effectiveMounted) {
+        Layout(
+            modifier = modifier,
+            content = {
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer {
+                            val p = panelProgress.value
+                            alpha = p
+                            translationY = 12.dp.toPx() * (1f - p)
+                            val scale = 0.97f + 0.03f * p
+                            scaleX = scale
+                            scaleY = scale
+                            transformOrigin = TransformOrigin(0.15f, 1f)
+                        }
+                        .then(
+                            if (visible) {
+                                Modifier
+                            } else {
+                                // 面板退场动画期间拦截指针事件，避免误触正在淡出的面板
+                                Modifier.pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                            },
+                        ),
+                ) {
+                    content()
+                }
+            },
+        ) { measurables, constraints ->
+            if (!effectiveInLayout) {
+                layout(0, 0) {}
+            } else {
+                val measurable = measurables.firstOrNull()
+                if (measurable == null) {
+                    layout(0, 0) {}
+                } else {
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
+            }
         }
     }
 }

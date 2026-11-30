@@ -5561,6 +5561,12 @@ class AppStore(
         it.copy(twoPaneLeftRatio = sanitizeTwoPaneLeftRatio(ratio))
     }
 
+    fun setEmojiPanelHeightDp(heightDp: Float) {
+        val sanitized = sanitizeEmojiPanelHeightDp(heightDp)
+        if (kotlin.math.abs(prefsState.emojiPanelHeightDp - sanitized) < 0.5f) return
+        updatePrefs { it.copy(emojiPanelHeightDp = sanitized) }
+    }
+
     fun setEnterToSend(enabled: Boolean) = updatePrefs { it.copy(enterToSend = enabled) }
     fun setLoadOriginalImagesByDefault(enabled: Boolean) = updatePrefs {
         it.copy(loadOriginalImagesByDefault = enabled)
@@ -5879,7 +5885,9 @@ class AppStore(
         ioScope.launch(stickerWriteDispatcher) {
             val loaded = runCatching { lib.loadIndex() }.getOrNull() ?: return@launch
             onMain {
-                localStickerIndex = loaded
+                if (localStickerIndex != loaded) {
+                    localStickerIndex = loaded
+                }
             }
         }
     }

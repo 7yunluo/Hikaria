@@ -554,6 +554,35 @@ object QqFaceCatalog {
 
     val superEmojiIds: List<Int> = superEmojiSpecs.map { it.faceId }.filter { it in availableAssetIds }
 
+    val sortedAvailableAssetIds: List<Int> by lazy { availableAssetIds.sorted() }
+
+    val remainingPickerIds: List<Int> by lazy {
+        val excluded = commonPickerIds.toSet() + superEmojiIds.toSet()
+        sortedAvailableAssetIds.filterNot { it in excluded }
+    }
+
+    fun prewarmPickerFaceIds(
+        recentFaceIds: List<Int> = emptyList(),
+        limit: Int = 56,
+    ): List<Int> {
+        val maxCount = limit.coerceAtLeast(0)
+        if (maxCount == 0) return emptyList()
+        val seen = HashSet<Int>(maxCount)
+        val result = ArrayList<Int>(maxCount)
+        fun addSequence(ids: Iterable<Int>) {
+            for (id in ids) {
+                if (result.size >= maxCount) break
+                if (id in availableAssetIds && seen.add(id)) {
+                    result.add(id)
+                }
+            }
+        }
+        addSequence(recentFaceIds)
+        addSequence(superEmojiIds)
+        addSequence(commonPickerIds)
+        return result
+    }
+
     fun isSuperEmoji(faceId: Int): Boolean = faceId in superEmojiByFaceId
 
     fun resolveSuperEmojiLottiePaths(faceId: Int, resultId: Int?): QqSuperEmojiLottiePaths? {

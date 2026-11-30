@@ -1184,11 +1184,13 @@ fun main() {
                                 onOpenForward = { card -> forwardCardDialog = card },
                                 onOpenForwardTargets = { msgs -> forwardTargetsMessages = msgs },
                                 onOpenUserProfile = { tgt -> profileTarget = tgt },
-                                stickerPanelContent = { onInsertFace, onBackspace, onClose ->
+                                stickerPanelContent = { onInsertFace, onBackspace, onClose, maxHeightDp ->
                                     if (selectedRoom != null) {
                                         StickerPanel(
                                             store = store,
                                             roomId = selectedRoom.roomId,
+                                            isVisible = showStickerPanel,
+                                            maxHeightDp = maxHeightDp,
                                             onInsertFaceToken = onInsertFace,
                                             onBackspace = onBackspace,
                                             onSendSuperEmoji = { faceId ->

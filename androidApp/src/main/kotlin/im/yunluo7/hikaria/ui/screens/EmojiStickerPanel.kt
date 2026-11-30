@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +62,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -70,10 +73,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.DrawableImage
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.decode.BitmapFactoryDecoder
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import im.yunluo7.hikaria.data.DEFAULT_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_LOCAL_EMPTY
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_PACK_PREFIX
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_QQ_FACE
@@ -82,6 +87,8 @@ import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_ROAMING
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_SEARCH
 import im.yunluo7.hikaria.data.LocalStickerEntry
 import im.yunluo7.hikaria.data.LocalStickerPack
+import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.RecentStickerEntry
 import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.protocol.DecodedMediaMeta
@@ -90,7 +97,9 @@ import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GlassSwitch
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -113,12 +122,107 @@ import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 private const val PAGE_QQ_FACE = 0
 private const val PAGE_ROAMING_STAMPS = 1
 private const val PAGE_RECENT_STICKERS = 2
 private const val PAGE_STICKER_SEARCH = 3
 private const val PAGE_LOCAL_START = 4
+
+internal const val EMOJI_PANEL_HEIGHT_DP = 310
+internal const val EMOJI_PANEL_BOTTOM_PADDING_DP = 8
+
+internal fun computeEffectiveMaxEmojiPanelHeightDp(
+    containerHeightDp: Float,
+    topReservedDp: Float,
+    composerBarDp: Float,
+    bottomInsetDp: Float,
+    minHeightDp: Float = MIN_EMOJI_PANEL_HEIGHT_DP,
+    absoluteMaxHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
+): Float {
+    val safeMax = absoluteMaxHeightDp.coerceAtLeast(minHeightDp)
+    if (!containerHeightDp.isFinite() || containerHeightDp <= 0f) return safeMax
+    val availableByChrome = containerHeightDp - topReservedDp - composerBarDp - bottomInsetDp - 140f
+    val availableByRatio = containerHeightDp * 0.62f
+    return minOf(safeMax, availableByChrome, availableByRatio).coerceAtLeast(minHeightDp)
+}
+
+internal object QqFaceThumbnailPrewarmer {
+    private val warmedKeys = ConcurrentHashMap.newKeySet<String>()
+
+    suspend fun prewarmIfNeeded(
+        context: android.content.Context,
+        regularIconPx: Int,
+        superIconPx: Int,
+        recentFaceIds: List<Int>,
+    ) {
+        val regPx = regularIconPx.coerceAtLeast(1)
+        val supPx = superIconPx.coerceAtLeast(1)
+        val key = "${regPx}x$supPx"
+        if (!warmedKeys.add(key)) return
+
+        val appContext = context.applicationContext
+        val recentTargets = recentFaceIds
+            .asSequence()
+            .filter { it in QqFaceCatalog.availableAssetIds }
+            .distinct()
+            .take(21)
+            .map { it to regPx }
+        val superTargets = QqFaceCatalog.superEmojiIds
+            .asSequence()
+            .take(48)
+            .map { it to supPx }
+        val commonTargets = QqFaceCatalog.commonPickerIds
+            .asSequence()
+            .take(24)
+            .map { it to regPx }
+
+        val targets = (recentTargets + superTargets + commonTargets)
+            .distinctBy { (id, px) -> "${id}_$px" }
+            .toList()
+
+        withContext(Dispatchers.IO) {
+            val loader = SingletonImageLoader.get(appContext)
+            for ((faceId, px) in targets) {
+                val uri = QqFaceCatalog.assetUri(faceId) ?: continue
+                val req = ImageRequest.Builder(appContext)
+                    .data(uri)
+                    .size(px, px)
+                    .decoderFactory(BitmapFactoryDecoder.Factory())
+                    .crossfade(false)
+                    .memoryCacheKey("qq_face_${faceId}_$px")
+                    .build()
+                runCatching { loader.execute(req) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberStaticPickerImageRequest(
+    data: Any?,
+    sizePx: Int,
+    memoryCacheKey: String? = null,
+): ImageRequest? {
+    val context = LocalContext.current
+    val resolvedPx = sizePx.coerceAtLeast(1)
+    return remember(context, data, resolvedPx, memoryCacheKey) {
+        data?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(resolvedPx, resolvedPx)
+                .decoderFactory(BitmapFactoryDecoder.Factory())
+                .crossfade(false)
+                .apply {
+                    if (!memoryCacheKey.isNullOrBlank()) {
+                        memoryCacheKey(memoryCacheKey)
+                    }
+                }
+                .build()
+        }
+    }
+}
 
 internal fun resolveEmojiPanelPage(
     tabKey: String,
@@ -279,6 +383,13 @@ internal fun EmojiStickerPanel(
     isImportingLocalStickers: Boolean,
     resolveLocalStickerFile: (String, String) -> File?,
     initialTabKey: String = EMOJI_PANEL_TAB_QQ_FACE,
+    isVisible: Boolean = true,
+    panelHeightDp: Float = DEFAULT_EMOJI_PANEL_HEIGHT_DP,
+    minHeightDp: Float = MIN_EMOJI_PANEL_HEIGHT_DP,
+    maxHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
+    onResizeHeightDeltaDp: (Float) -> Unit = {},
+    onResizeHeightFinished: () -> Unit = {},
+    onEnsureRoamingStampsLoaded: () -> Unit = {},
     onTabChanged: (String) -> Unit = {},
     onSelectQqFace: (Int) -> Unit,
     onSendSuperEmoji: (Int) -> Unit = {},
@@ -299,6 +410,8 @@ internal fun EmojiStickerPanel(
     onDeleteLocalPack: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val tabCoverPx = with(density) { 24.dp.roundToPx().coerceAtLeast(1) }
     val localPageCount = localPacks.size.coerceAtLeast(1)
     val pageCount = PAGE_LOCAL_START + localPageCount
     val initialPage = remember(pageCount) {
@@ -310,6 +423,8 @@ internal fun EmojiStickerPanel(
     var faceQuery by remember { mutableStateOf("") }
     var stickerQuery by remember { mutableStateOf("") }
     var prevLocalPackCount by remember { mutableIntStateOf(localPacks.size) }
+    var hasSyncedInitialTab by remember { mutableStateOf(false) }
+    var lastReportedTabKey by remember { mutableStateOf(initialTabKey) }
 
     var showImportDialog by remember { mutableStateOf(false) }
     var importTargetPackId by remember { mutableStateOf<String?>(null) }
@@ -334,7 +449,7 @@ internal fun EmojiStickerPanel(
                     val pack = packsById[entry.packId]
                     val existsInPack = pack?.stickers?.any { it.id == entry.stickerId } == true
                     val file = resolveLocalStickerFile(entry.packId, entry.fileName)
-                    existsInPack && file != null && file.exists()
+                    existsInPack && file != null
                 }
             }
         }
@@ -353,14 +468,37 @@ internal fun EmojiStickerPanel(
         prevLocalPackCount = localPacks.size
     }
 
-    LaunchedEffect(pagerState.currentPage, localPacks) {
-        val tabIndex = if (pagerState.currentPage >= PAGE_LOCAL_START) {
+    LaunchedEffect(isVisible, pagerState.currentPage, localPacks) {
+        if (!isVisible) return@LaunchedEffect
+        val tabIndex = (if (pagerState.currentPage >= PAGE_LOCAL_START) {
             pagerState.currentPage + 1
         } else {
             pagerState.currentPage
+        }).coerceAtLeast(0)
+        val layoutInfo = tabRowState.layoutInfo
+        val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == tabIndex }
+        val isFullyVisible = visibleItem != null &&
+            visibleItem.offset >= layoutInfo.viewportStartOffset &&
+            (visibleItem.offset + visibleItem.size) <= layoutInfo.viewportEndOffset
+        if (!isFullyVisible) {
+            if (!hasSyncedInitialTab) {
+                tabRowState.scrollToItem(tabIndex)
+            } else {
+                tabRowState.animateScrollToItem(tabIndex)
+            }
         }
-        tabRowState.animateScrollToItem(tabIndex.coerceAtLeast(0))
-        onTabChanged(encodeEmojiPanelTabKey(pagerState.currentPage, localPacks))
+        hasSyncedInitialTab = true
+        val encoded = encodeEmojiPanelTabKey(pagerState.currentPage, localPacks)
+        if (encoded != lastReportedTabKey) {
+            lastReportedTabKey = encoded
+            onTabChanged(encoded)
+        }
+        if (pagerState.currentPage == PAGE_ROAMING_STAMPS &&
+            roamingStamps.isEmpty() &&
+            !isLoadingStamps
+        ) {
+            onEnsureRoamingStampsLoaded()
+        }
     }
 
     fun openImportDialog(targetPackId: String?) {
@@ -369,16 +507,23 @@ internal fun EmojiStickerPanel(
         showImportDialog = true
     }
 
+    val effectiveMaxHeight = maxHeightDp.coerceAtLeast(minHeightDp)
+    val effectivePanelHeightDp = panelHeightDp.coerceIn(minHeightDp, effectiveMaxHeight)
+
     GlassCard(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 8.dp),
+            .padding(bottom = EMOJI_PANEL_BOTTOM_PADDING_DP.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(310.dp),
+                .height(effectivePanelHeightDp.dp),
         ) {
+            EmojiPanelResizeHandle(
+                onDragDeltaDp = onResizeHeightDeltaDp,
+                onDragFinished = onResizeHeightFinished,
+            )
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier
@@ -587,9 +732,13 @@ internal fun EmojiStickerPanel(
                                 onClick = { scope.launch { pagerState.animateScrollToPage(targetPage) } },
                             ) { tint ->
                                 var coverFailed by remember(coverFile) { mutableStateOf(coverFile == null) }
-                                if (coverFile != null && !coverFailed) {
+                                val coverReq = rememberStaticPickerImageRequest(
+                                    data = coverFile,
+                                    sizePx = tabCoverPx,
+                                )
+                                if (coverReq != null && !coverFailed) {
                                     AsyncImage(
-                                        model = coverFile,
+                                        model = coverReq,
                                         contentDescription = pack.name,
                                         contentScale = ContentScale.Crop,
                                         onError = { coverFailed = true },
@@ -1103,6 +1252,56 @@ internal fun EmojiStickerPanel(
 }
 
 @Composable
+private fun EmojiPanelResizeHandle(
+    onDragDeltaDp: (Float) -> Unit,
+    onDragFinished: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val currentOnDrag by rememberUpdatedState(onDragDeltaDp)
+    val currentOnFinished by rememberUpdatedState(onDragFinished)
+    var isDragging by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(22.dp)
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragStart = { isDragging = true },
+                    onDragEnd = {
+                        isDragging = false
+                        currentOnFinished()
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        currentOnFinished()
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        val deltaDp = -with(density) { dragAmount.toDp().value }
+                        currentOnDrag(deltaDp)
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(if (isDragging) 44.dp else 36.dp)
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(
+                    if (isDragging) {
+                        MiuixTheme.colorScheme.primary.copy(alpha = 0.72f)
+                    } else {
+                        MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.28f)
+                    },
+                ),
+        )
+    }
+}
+
+@Composable
 private fun QqFacePage(
     query: String,
     onQueryChange: (String) -> Unit,
@@ -1110,11 +1309,12 @@ private fun QqFacePage(
     onSelectFace: (Int) -> Unit,
     onSendSuperEmoji: (Int) -> Unit,
 ) {
-    val allSortedIds = remember { QqFaceCatalog.availableAssetIds.sorted() }
-    val superIds = remember { QqFaceCatalog.superEmojiIds }
-    val commonSet = remember { QqFaceCatalog.commonPickerIds.toSet() }
-    val superSet = remember { superIds.toSet() }
-    val remainingIds = remember { allSortedIds.filterNot { it in commonSet || it in superSet } }
+    val allSortedIds = QqFaceCatalog.sortedAvailableAssetIds
+    val superIds = QqFaceCatalog.superEmojiIds
+    val remainingIds = QqFaceCatalog.remainingPickerIds
+    val validRecent = remember(recentFaceIds) {
+        recentFaceIds.filter { it in QqFaceCatalog.availableAssetIds }
+    }
     val filteredIds = remember(query) {
         val clean = query.trim()
         if (clean.isEmpty()) {
@@ -1171,7 +1371,6 @@ private fun QqFacePage(
                     }
                 }
             } else {
-                val validRecent = recentFaceIds.filter { it in QqFaceCatalog.availableAssetIds }
                 if (validRecent.isNotEmpty()) {
                     item(key = "hdr_recent", span = { GridItemSpan(maxLineSpan) }) {
                         FaceSectionTitle("最近使用")
@@ -1274,20 +1473,14 @@ private fun QqFaceCell(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
-    val context = LocalContext.current
     val density = LocalDensity.current
     val iconPx = with(density) { iconSize.roundToPx().coerceAtLeast(1) }
     val uri = QqFaceCatalog.assetUri(faceId)
-    val staticReq = remember(context, uri, iconPx) {
-        uri?.let {
-            ImageRequest.Builder(context)
-                .data(it)
-                .size(iconPx, iconPx)
-                .decoderFactory(BitmapFactoryDecoder.Factory())
-                .crossfade(false)
-                .build()
-        }
-    }
+    val staticReq = rememberStaticPickerImageRequest(
+        data = uri,
+        sizePx = iconPx,
+        memoryCacheKey = "qq_face_${faceId}_$iconPx",
+    )
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1343,6 +1536,8 @@ private fun RecentStickersPage(
             )
         }
     } else {
+        val density = LocalDensity.current
+        val thumbPx = with(density) { 96.dp.roundToPx().coerceAtLeast(1) }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 68.dp),
             modifier = Modifier.fillMaxSize(),
@@ -1353,6 +1548,10 @@ private fun RecentStickersPage(
             items(items, key = { it.key }) { entry ->
                 when (entry) {
                     is RecentStickerEntry.Remote -> {
+                        val thumbReq = rememberStaticPickerImageRequest(
+                            data = entry.thumbnailUrl.ifBlank { entry.url },
+                            sizePx = thumbPx,
+                        )
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
@@ -1366,7 +1565,7 @@ private fun RecentStickersPage(
                             contentAlignment = Alignment.Center,
                         ) {
                             AsyncImage(
-                                model = entry.thumbnailUrl.ifBlank { entry.url },
+                                model = thumbReq,
                                 contentDescription = "最近表情",
                                 contentScale = ContentScale.Fit,
                                 onSuccess = { state ->
@@ -1389,6 +1588,10 @@ private fun RecentStickersPage(
 
                     is RecentStickerEntry.Local -> {
                         val file = resolveLocalStickerFile(entry.packId, entry.fileName)
+                        val thumbReq = rememberStaticPickerImageRequest(
+                            data = file,
+                            sizePx = thumbPx,
+                        )
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
@@ -1402,9 +1605,9 @@ private fun RecentStickersPage(
                             contentAlignment = Alignment.Center,
                         ) {
                             var loadFailed by remember(file) { mutableStateOf(file == null) }
-                            if (file != null && !loadFailed) {
+                            if (thumbReq != null && !loadFailed) {
                                 AsyncImage(
-                                    model = file,
+                                    model = thumbReq,
                                     contentDescription = entry.fileName,
                                     contentScale = ContentScale.Fit,
                                     onError = { loadFailed = true },
@@ -1448,6 +1651,8 @@ private fun RemoteStickerGridPage(
             )
         }
     } else {
+        val density = LocalDensity.current
+        val thumbPx = with(density) { 96.dp.roundToPx().coerceAtLeast(1) }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = minCellSize),
             modifier = Modifier.fillMaxSize(),
@@ -1456,6 +1661,10 @@ private fun RemoteStickerGridPage(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(items, key = { idx, it -> "${idx}_${it.url.ifBlank { it.thumbnailUrl }}" }) { _, sticker ->
+                val thumbReq = rememberStaticPickerImageRequest(
+                    data = sticker.thumbnailUrl.ifBlank { sticker.url },
+                    sizePx = thumbPx,
+                )
                 Box(
                     modifier = Modifier
                         .aspectRatio(1f)
@@ -1469,7 +1678,7 @@ private fun RemoteStickerGridPage(
                     contentAlignment = Alignment.Center,
                 ) {
                     AsyncImage(
-                        model = sticker.thumbnailUrl,
+                        model = thumbReq,
                         contentDescription = "表情",
                         contentScale = ContentScale.Fit,
                         onSuccess = { state ->
@@ -1641,6 +1850,8 @@ private fun LocalStickerPackPage(
                 }
             }
         } else {
+            val density = LocalDensity.current
+            val thumbPx = with(density) { 96.dp.roundToPx().coerceAtLeast(1) }
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 68.dp),
                 modifier = Modifier
@@ -1652,6 +1863,10 @@ private fun LocalStickerPackPage(
             ) {
                 items(pack.stickers, key = { "${pack.id}_${it.id}" }) { entry ->
                     val file = resolveLocalStickerFile(pack.id, entry.fileName)
+                    val thumbReq = rememberStaticPickerImageRequest(
+                        data = file,
+                        sizePx = thumbPx,
+                    )
                     Box(
                         modifier = Modifier
                             .aspectRatio(1f)
@@ -1665,9 +1880,9 @@ private fun LocalStickerPackPage(
                         contentAlignment = Alignment.Center,
                     ) {
                         var loadFailed by remember(file) { mutableStateOf(file == null) }
-                        if (file != null && !loadFailed) {
+                        if (thumbReq != null && !loadFailed) {
                             AsyncImage(
-                                model = file,
+                                model = thumbReq,
                                 contentDescription = entry.fileName,
                                 contentScale = ContentScale.Fit,
                                 onError = { loadFailed = true },
@@ -1936,6 +2151,8 @@ internal fun SaveToLocalStickerPackDialog(
 
         if (packs.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
+            val density = LocalDensity.current
+            val coverPx = with(density) { 36.dp.roundToPx().coerceAtLeast(1) }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1946,6 +2163,10 @@ internal fun SaveToLocalStickerPackDialog(
                     val coverFile = pack.stickers.firstOrNull()?.let { first ->
                         resolveLocalStickerFile(pack.id, first.fileName)
                     }
+                    val coverReq = rememberStaticPickerImageRequest(
+                        data = coverFile,
+                        sizePx = coverPx,
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1963,9 +2184,9 @@ internal fun SaveToLocalStickerPackDialog(
                             contentAlignment = Alignment.Center,
                         ) {
                             var coverFailed by remember(coverFile) { mutableStateOf(coverFile == null) }
-                            if (coverFile != null && !coverFailed) {
+                            if (coverReq != null && !coverFailed) {
                                 AsyncImage(
-                                    model = coverFile,
+                                    model = coverReq,
                                     contentDescription = pack.name,
                                     contentScale = ContentScale.Crop,
                                     onError = { coverFailed = true },

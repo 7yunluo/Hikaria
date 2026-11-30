@@ -112,6 +112,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -143,6 +144,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -159,7 +161,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -172,8 +176,11 @@ import im.yunluo7.hikaria.data.ChatWallpaperPresets
 import im.yunluo7.hikaria.data.ChatWallpaperType
 import im.yunluo7.hikaria.data.ComposerDraftResult
 import im.yunluo7.hikaria.data.DEFAULT_COMPOSER_PLACEHOLDER
+import im.yunluo7.hikaria.data.DEFAULT_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.LocalStickerEntry
 import im.yunluo7.hikaria.data.LocalStickerPack
+import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MessageWindowReducer
 import im.yunluo7.hikaria.data.RecentStickerEntry
@@ -251,8 +258,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -283,6 +292,115 @@ import kotlin.math.hypot
 internal const val MAX_FILE_UPLOAD_BYTES = 100L * 1024L * 1024L
 
 private val ChatRevealEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+
+internal fun computeEffectiveBottomPaddingDp(
+    extraBottomDp: Dp,
+    systemInsetBottomDp: Dp,
+    minReservedInsetBottomDp: Dp,
+): Dp = extraBottomDp + maxOf(systemInsetBottomDp, minReservedInsetBottomDp)
+
+internal fun shouldDeferStickerPanelForIme(
+    imeBottomPx: Int,
+    navBarBottomPx: Int,
+): Boolean = imeBottomPx > navBarBottomPx
+
+internal fun computeStickerPanelListTranslationPx(
+    panelTotalHeightPx: Float,
+    progress: Float,
+    isInLayout: Boolean,
+    isSettledOpen: Boolean,
+    syncListWithPanel: Boolean,
+): Float {
+    if (!isInLayout || isSettledOpen || !syncListWithPanel || panelTotalHeightPx <= 0f) return 0f
+    return -(panelTotalHeightPx * progress.coerceIn(0f, 1f))
+}
+
+internal data class StickerPanelBottomSpace(
+    val settledBottomDockDp: Dp,
+    val holdListSpaceForHandoff: Boolean,
+    val reservedHandoffInsetDp: Dp,
+)
+
+internal fun resolveStickerPanelBottomSpace(
+    composerChromeOnlyDp: Dp,
+    stickerPanelTotalHeightDp: Dp,
+    navBarBottomDp: Dp,
+    isStickerPanelInLayout: Boolean,
+    isStickerPanelSettledOpen: Boolean,
+    pendingOpenStickerPanel: Boolean,
+    pendingImeAfterStickerPanel: Boolean,
+    syncListWithStickerPanel: Boolean,
+): StickerPanelBottomSpace {
+    val settledBottomDockDp = composerChromeOnlyDp +
+        if (isStickerPanelSettledOpen) stickerPanelTotalHeightDp else 0.dp
+    // Mutual exclusion prevents 1-frame double-count between settled dock and IME handoff reserve.
+    val holdListSpaceForHandoff = !isStickerPanelSettledOpen && (
+        pendingOpenStickerPanel ||
+            pendingImeAfterStickerPanel ||
+            (isStickerPanelInLayout && !syncListWithStickerPanel)
+        )
+    val reservedHandoffInsetDp = if (holdListSpaceForHandoff) {
+        stickerPanelTotalHeightDp + navBarBottomDp
+    } else {
+        0.dp
+    }
+    return StickerPanelBottomSpace(
+        settledBottomDockDp = settledBottomDockDp,
+        holdListSpaceForHandoff = holdListSpaceForHandoff,
+        reservedHandoffInsetDp = reservedHandoffInsetDp,
+    )
+}
+
+@Stable
+private class InsetsBottomPaddingValues(
+    private val top: Dp,
+    private val start: Dp,
+    private val end: Dp,
+    private val extraBottom: Dp,
+    private val minInsetsBottom: Dp,
+    private val bottomInsets: WindowInsets,
+    private val density: Density,
+) : PaddingValues {
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp =
+        if (layoutDirection == LayoutDirection.Ltr) start else end
+
+    override fun calculateTopPadding(): Dp = top
+
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp =
+        if (layoutDirection == LayoutDirection.Ltr) end else start
+
+    override fun calculateBottomPadding(): Dp {
+        val systemInsetBottomDp = with(density) { bottomInsets.getBottom(this).toDp() }
+        return computeEffectiveBottomPaddingDp(
+            extraBottomDp = extraBottom,
+            systemInsetBottomDp = systemInsetBottomDp,
+            minReservedInsetBottomDp = minInsetsBottom,
+        )
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is InsetsBottomPaddingValues) return false
+        return top == other.top &&
+            start == other.start &&
+            end == other.end &&
+            extraBottom == other.extraBottom &&
+            minInsetsBottom == other.minInsetsBottom &&
+            bottomInsets == other.bottomInsets &&
+            density == other.density
+    }
+
+    override fun hashCode(): Int {
+        var result = top.hashCode()
+        result = 31 * result + start.hashCode()
+        result = 31 * result + end.hashCode()
+        result = 31 * result + extraBottom.hashCode()
+        result = 31 * result + minInsetsBottom.hashCode()
+        result = 31 * result + bottomInsets.hashCode()
+        result = 31 * result + density.hashCode()
+        return result
+    }
+}
 
 internal fun isPokeNoticeMessage(
     message: Message,
@@ -315,6 +433,11 @@ fun ChatScreen(
     onSwipeBackEnabledChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    val navBarInsets = WindowInsets.navigationBars
+    val bottomSystemInsets = imeInsets.union(navBarInsets)
+    val navBarBottomDp = with(density) { navBarInsets.getBottom(density).toDp() }
     val scope = rememberCoroutineScope()
     val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     val pageBg = MiuixTheme.colorScheme.background
@@ -381,6 +504,14 @@ fun ChatScreen(
     var pendingMentions by remember(room.roomId) { mutableStateOf<List<AtMention>>(emptyList()) }
     var showAttachPanel by remember(room.roomId) { mutableStateOf(false) }
     var showStickerPanel by remember(room.roomId) { mutableStateOf(false) }
+    var pendingOpenStickerPanel by remember(room.roomId) { mutableStateOf(false) }
+    var pendingImeAfterStickerPanel by remember(room.roomId) { mutableStateOf(false) }
+    var dismissStickerPanelImmediately by remember(room.roomId) { mutableStateOf(false) }
+    var stickerPanelLayoutHeightDp by remember(room.roomId) { mutableStateOf(0.dp) }
+    val stickerPanelProgress = remember(room.roomId) { Animatable(0f) }
+    var isStickerPanelInLayout by remember(room.roomId) { mutableStateOf(false) }
+    var isStickerPanelSettledOpen by remember(room.roomId) { mutableStateOf(false) }
+    var syncListWithStickerPanel by remember(room.roomId) { mutableStateOf(true) }
     var showRoomInfo by remember { mutableStateOf(false) }
     var showGroupProfileDialog by remember { mutableStateOf(false) }
     var showGroupMembersDialog by remember { mutableStateOf(false) }
@@ -460,17 +591,104 @@ fun ChatScreen(
         }
     }
 
+    fun closeStickerPanel(immediately: Boolean = false) {
+        pendingOpenStickerPanel = false
+        dismissStickerPanelImmediately = immediately
+        isStickerPanelSettledOpen = false
+        if (immediately) {
+            syncListWithStickerPanel = false
+            isStickerPanelInLayout = false
+        } else if (showStickerPanel) {
+            syncListWithStickerPanel = true
+        }
+        if (showStickerPanel) {
+            showStickerPanel = false
+        }
+    }
+
+    fun openStickerPanelNow(syncList: Boolean) {
+        pendingOpenStickerPanel = false
+        pendingImeAfterStickerPanel = false
+        dismissStickerPanelImmediately = false
+        syncListWithStickerPanel = syncList
+        isStickerPanelInLayout = true
+        isStickerPanelSettledOpen = false
+        showStickerPanel = true
+    }
+
     LaunchedEffect(showSearch) {
         if (showSearch) {
-            showStickerPanel = false
+            pendingImeAfterStickerPanel = false
+            closeStickerPanel(immediately = false)
             showAttachPanel = false
             runCatching { searchFocusRequester.requestFocus() }
             keyboardController?.show()
         }
     }
 
+    LaunchedEffect(Unit) {
+        delay(350L)
+        val regPx = with(density) { 28.dp.roundToPx() }
+        val supPx = with(density) { 30.dp.roundToPx() }
+        QqFaceThumbnailPrewarmer.prewarmIfNeeded(
+            context = context,
+            regularIconPx = regPx,
+            superIconPx = supPx,
+            recentFaceIds = store.localStickerIndex.recentFaceIds,
+        )
+    }
+
+    LaunchedEffect(pendingOpenStickerPanel) {
+        if (!pendingOpenStickerPanel) return@LaunchedEffect
+        val thresholdPx = with(density) { 64.dp.roundToPx() }
+        withTimeoutOrNull(200L) {
+            snapshotFlow { imeInsets.getBottom(density) }
+                .first { it <= navBarInsets.getBottom(density) + thresholdPx }
+        }
+        if (pendingOpenStickerPanel) {
+            openStickerPanelNow(syncList = false)
+        }
+    }
+
+    LaunchedEffect(room.roomId, showStickerPanel, dismissStickerPanelImmediately) {
+        if (showStickerPanel) {
+            isStickerPanelInLayout = true
+            isStickerPanelSettledOpen = false
+            withFrameNanos { }
+            stickerPanelProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+            )
+            isStickerPanelSettledOpen = true
+        } else {
+            isStickerPanelSettledOpen = false
+            if (dismissStickerPanelImmediately) {
+                stickerPanelProgress.snapTo(0f)
+                isStickerPanelInLayout = false
+            } else if (isStickerPanelInLayout || stickerPanelProgress.value > 0f) {
+                stickerPanelProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 220, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)),
+                )
+                isStickerPanelInLayout = false
+            }
+        }
+    }
+
+    LaunchedEffect(pendingImeAfterStickerPanel) {
+        if (!pendingImeAfterStickerPanel) return@LaunchedEffect
+        val riseThresholdPx = with(density) { 48.dp.roundToPx() }
+        withTimeoutOrNull(320L) {
+            snapshotFlow { imeInsets.getBottom(density) }
+                .first { it >= navBarInsets.getBottom(density) + riseThresholdPx }
+        }
+        delay(180L)
+        pendingImeAfterStickerPanel = false
+    }
+
     LaunchedEffect(showStickerPanel) {
         if (showStickerPanel) {
+            delay(300L)
             store.refreshLocalStickers()
         }
     }
@@ -484,8 +702,8 @@ fun ChatScreen(
         voiceRecorder.cancel()
     }
 
-    BackHandler(enabled = showStickerPanel || showAttachPanel) {
-        showStickerPanel = false
+    BackHandler(enabled = showStickerPanel || pendingOpenStickerPanel || showAttachPanel) {
+        closeStickerPanel(immediately = false)
         showAttachPanel = false
     }
 
@@ -544,7 +762,11 @@ fun ChatScreen(
     fun triggerReply(target: Message) {
         store.startReply(target)
         showAttachPanel = false
-        showStickerPanel = false
+        val wasStickerOpen = showStickerPanel
+        closeStickerPanel(immediately = wasStickerOpen)
+        if (wasStickerOpen) {
+            pendingImeAfterStickerPanel = true
+        }
         if (voiceRecorder.mode == VoiceRecordingMode.IDLE) {
             scope.launch {
                 runCatching { composerFocusRequester.requestFocus() }
@@ -1499,7 +1721,11 @@ fun ChatScreen(
                         store.startReply(null)
                     }
                     showAttachPanel = false
-                    showStickerPanel = false
+                    val wasStickerOpen = showStickerPanel
+                    closeStickerPanel(immediately = wasStickerOpen)
+                    if (wasStickerOpen) {
+                        pendingImeAfterStickerPanel = true
+                    }
                     if (voiceRecorder.mode == VoiceRecordingMode.IDLE) {
                         scope.launch {
                             runCatching { composerFocusRequester.requestFocus() }
@@ -1538,17 +1764,17 @@ fun ChatScreen(
         )
     }
 
-    val density = LocalDensity.current
     val viewConfiguration = LocalViewConfiguration.current
-    val imeInsets = WindowInsets.ime
-    val bottomSystemInsets = WindowInsets.ime.union(WindowInsets.navigationBars)
     val dismissInputPanels = {
-        if (showStickerPanel) showStickerPanel = false
+        pendingImeAfterStickerPanel = false
+        closeStickerPanel(immediately = false)
         if (showAttachPanel) showAttachPanel = false
         focusManager.clearFocus()
         keyboardController?.hide()
     }
-    val hasActiveInputPanel = { showStickerPanel || showAttachPanel || imeInsets.getBottom(density) > 0 }
+    val hasActiveInputPanel = {
+        showStickerPanel || pendingOpenStickerPanel || showAttachPanel || imeInsets.getBottom(density) > 0
+    }
     val hasActiveInputPanelState = rememberUpdatedState(hasActiveInputPanel)
     val dismissInputPanelsState = rememberUpdatedState(dismissInputPanels)
     val dismissOnDownScrollConnection = remember(density) {
@@ -1576,12 +1802,64 @@ fun ChatScreen(
             }
         }
     }
-    var bottomBarHeightDp by remember { mutableStateOf(72.dp) }
-    val listBottomPadding = bottomBarHeightDp + 8.dp
+    var composerDockHeightDp by remember { mutableStateOf(64.dp) }
+    var chatContainerHeightDp by remember { mutableFloatStateOf(0f) }
+    var emojiPanelHeightDp by remember { mutableFloatStateOf(store.prefsState.emojiPanelHeightDp) }
+    LaunchedEffect(store.prefsState.emojiPanelHeightDp) {
+        emojiPanelHeightDp = store.prefsState.emojiPanelHeightDp
+    }
+    val composerChromeOnlyDp = (composerDockHeightDp - stickerPanelLayoutHeightDp).coerceAtLeast(56.dp)
+    val effectiveMaxEmojiPanelHeightDp = computeEffectiveMaxEmojiPanelHeightDp(
+        containerHeightDp = chatContainerHeightDp,
+        topReservedDp = listTopPadding.value,
+        composerBarDp = composerChromeOnlyDp.value,
+        bottomInsetDp = navBarBottomDp.value,
+    )
+    val clampedEmojiPanelHeightDp = emojiPanelHeightDp.coerceIn(
+        MIN_EMOJI_PANEL_HEIGHT_DP,
+        effectiveMaxEmojiPanelHeightDp,
+    )
+    val stickerPanelTotalHeightDp = (clampedEmojiPanelHeightDp + EMOJI_PANEL_BOTTOM_PADDING_DP).dp
+    val bottomSpace = resolveStickerPanelBottomSpace(
+        composerChromeOnlyDp = composerChromeOnlyDp,
+        stickerPanelTotalHeightDp = stickerPanelTotalHeightDp,
+        navBarBottomDp = navBarBottomDp,
+        isStickerPanelInLayout = isStickerPanelInLayout,
+        isStickerPanelSettledOpen = isStickerPanelSettledOpen,
+        pendingOpenStickerPanel = pendingOpenStickerPanel,
+        pendingImeAfterStickerPanel = pendingImeAfterStickerPanel,
+        syncListWithStickerPanel = syncListWithStickerPanel,
+    )
+    val settledBottomDockDp = bottomSpace.settledBottomDockDp
+    val holdListSpaceForHandoff = bottomSpace.holdListSpaceForHandoff
+    val reservedHandoffInsetDp = bottomSpace.reservedHandoffInsetDp
+    val listContentPadding = remember(
+        listTopPadding,
+        settledBottomDockDp,
+        reservedHandoffInsetDp,
+        bottomSystemInsets,
+        density,
+    ) {
+        InsetsBottomPaddingValues(
+            top = listTopPadding,
+            start = 12.dp,
+            end = 12.dp,
+            extraBottom = settledBottomDockDp + 8.dp,
+            minInsetsBottom = reservedHandoffInsetDp,
+            bottomInsets = bottomSystemInsets,
+            density = density,
+        )
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
+            .onSizeChanged { size ->
+                val measured = with(density) { size.height.toDp().value }
+                if (measured > 0f && abs(measured - chatContainerHeightDp) >= 1f) {
+                    chatContainerHeightDp = measured
+                }
+            }
             .background(pageBg),
     ) {
         Box(
@@ -1628,8 +1906,18 @@ fun ChatScreen(
                 if (isRemoteSearchMode) {
                     LazyColumn(
                         state = searchListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = listTopPadding, bottom = listBottomPadding, start = 12.dp, end = 12.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationY = computeStickerPanelListTranslationPx(
+                                    panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
+                                    progress = stickerPanelProgress.value,
+                                    isInLayout = isStickerPanelInLayout,
+                                    isSettledOpen = isStickerPanelSettledOpen,
+                                    syncListWithPanel = syncListWithStickerPanel,
+                                )
+                            },
+                        contentPadding = listContentPadding,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         itemsIndexed(
@@ -1767,10 +2055,17 @@ fun ChatScreen(
                             .fillMaxSize()
                             .graphicsLayer {
                                 val p = contentReveal.value
+                                val panelShiftY = computeStickerPanelListTranslationPx(
+                                    panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
+                                    progress = stickerPanelProgress.value,
+                                    isInLayout = isStickerPanelInLayout,
+                                    isSettledOpen = isStickerPanelSettledOpen,
+                                    syncListWithPanel = syncListWithStickerPanel,
+                                )
                                 alpha = p
-                                translationY = 14.dp.toPx() * (1f - p)
+                                translationY = 14.dp.toPx() * (1f - p) + panelShiftY
                             },
-                        contentPadding = PaddingValues(top = listTopPadding, bottom = listBottomPadding, start = 12.dp, end = 12.dp),
+                        contentPadding = listContentPadding,
                         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
                     ) {
                         if (hasLoadNewerRow) {
@@ -2221,7 +2516,8 @@ fun ChatScreen(
                             IconButton(
                                 onClick = {
                                     showSearch = true
-                                    showStickerPanel = false
+                                    pendingImeAfterStickerPanel = false
+                                    closeStickerPanel(immediately = false)
                                     showAttachPanel = false
                                     searchListViewMode = false
                                     showSearchTimeFilter = false
@@ -2366,7 +2662,8 @@ fun ChatScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(bottomBarHeightDp + 18.dp)
+                .windowInsetsPadding(imeInsets)
+                .height((composerDockHeightDp - stickerPanelLayoutHeightDp).coerceAtLeast(56.dp) + navBarBottomDp + 18.dp)
                 .edgeFadeBackground(
                     wallpaperBackdrop = wallpaperBackdrop,
                     edgeColor = wallpaperStyle.bottomEdgeFadeColor,
@@ -2454,7 +2751,17 @@ fun ChatScreen(
                 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = listBottomPadding + 4.dp),
+                    .windowInsetsPadding(bottomSystemInsets)
+                    .graphicsLayer {
+                        translationY = computeStickerPanelListTranslationPx(
+                            panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
+                            progress = stickerPanelProgress.value,
+                            isInLayout = isStickerPanelInLayout,
+                            isSettledOpen = isStickerPanelSettledOpen,
+                            syncListWithPanel = syncListWithStickerPanel,
+                        )
+                    }
+                    .padding(end = 14.dp, bottom = settledBottomDockDp + 12.dp),
             )
 
             if (showSearch && !searchListViewMode && searchMatches.isNotEmpty()) {
@@ -2490,7 +2797,17 @@ fun ChatScreen(
                     },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 14.dp, bottom = listBottomPadding + 6.dp),
+                        .windowInsetsPadding(bottomSystemInsets)
+                        .graphicsLayer {
+                            translationY = computeStickerPanelListTranslationPx(
+                                panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
+                                progress = stickerPanelProgress.value,
+                                isInLayout = isStickerPanelInLayout,
+                                isSettledOpen = isStickerPanelSettledOpen,
+                                syncListWithPanel = syncListWithStickerPanel,
+                            )
+                        }
+                        .padding(end = 14.dp, bottom = settledBottomDockDp + 14.dp),
                 )
             }
         }
@@ -2499,13 +2816,13 @@ fun ChatScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .windowInsetsPadding(bottomSystemInsets)
                 .onSizeChanged { size ->
                     val measured = with(density) { size.height.toDp() }
-                    if (measured > 0.dp && abs((measured - bottomBarHeightDp).value) >= 1f) {
-                        bottomBarHeightDp = measured
+                    if (measured > 0.dp && abs((measured - composerDockHeightDp).value) >= 1f) {
+                        composerDockHeightDp = measured
                     }
-                }
-                .windowInsetsPadding(bottomSystemInsets),
+                },
         ) {
         NonInlineColumnSection {
             if (multiSelectMode) {
@@ -2724,28 +3041,69 @@ fun ChatScreen(
                         val opening = !showAttachPanel
                         showAttachPanel = opening
                         if (opening) {
-                            showStickerPanel = false
+                            pendingImeAfterStickerPanel = false
+                            closeStickerPanel(immediately = false)
                             focusManager.clearFocus()
                             keyboardController?.hide()
                         }
                     },
                     showStickerPanel = showStickerPanel,
+                    premountStickerPanel = pendingOpenStickerPanel,
+                    dismissStickerPanelImmediately = dismissStickerPanelImmediately,
+                    stickerPanelActiveIndicator = showStickerPanel || pendingOpenStickerPanel,
+                    stickerPanelProgress = stickerPanelProgress,
+                    isStickerPanelInLayout = isStickerPanelInLayout,
+                    isStickerPanelSettledOpen = isStickerPanelSettledOpen,
                     onToggleStickerPanel = {
-                        val opening = !showStickerPanel
+                        val opening = !showStickerPanel && !pendingOpenStickerPanel
                         if (opening) {
                             showAttachPanel = false
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                            showStickerPanel = true
-                            store.loadRoamingStamps()
+                            pendingImeAfterStickerPanel = false
+                            dismissStickerPanelImmediately = false
+                            if (shouldDeferStickerPanelForIme(imeInsets.getBottom(density), navBarInsets.getBottom(density))) {
+                                syncListWithStickerPanel = false
+                                pendingOpenStickerPanel = true
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            } else {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                openStickerPanelNow(syncList = true)
+                            }
                         } else {
-                            showStickerPanel = false
+                            val wasStickerOpen = showStickerPanel
+                            closeStickerPanel(immediately = wasStickerOpen)
+                            if (wasStickerOpen) {
+                                pendingImeAfterStickerPanel = true
+                            }
                             composerFocusRequester.requestFocus()
                             keyboardController?.show()
                         }
                     },
+                    onEnsureRoamingStampsLoaded = { store.loadRoamingStamps() },
+                    onStickerPanelLayoutHeightChanged = { stickerPanelLayoutHeightDp = it },
+                    emojiPanelHeightDp = clampedEmojiPanelHeightDp,
+                    minEmojiPanelHeightDp = MIN_EMOJI_PANEL_HEIGHT_DP,
+                    maxEmojiPanelHeightDp = effectiveMaxEmojiPanelHeightDp,
+                    onResizeEmojiPanelHeightDeltaDp = { deltaDp ->
+                        val base = emojiPanelHeightDp.coerceIn(
+                            MIN_EMOJI_PANEL_HEIGHT_DP,
+                            effectiveMaxEmojiPanelHeightDp,
+                        )
+                        emojiPanelHeightDp = (base + deltaDp).coerceIn(
+                            MIN_EMOJI_PANEL_HEIGHT_DP,
+                            effectiveMaxEmojiPanelHeightDp,
+                        )
+                    },
+                    onResizeEmojiPanelHeightFinished = {
+                        store.setEmojiPanelHeightDp(emojiPanelHeightDp)
+                    },
                     onInputFocused = {
-                        showStickerPanel = false
+                        val wasStickerOpen = showStickerPanel
+                        closeStickerPanel(immediately = wasStickerOpen)
+                        if (wasStickerOpen) {
+                            pendingImeAfterStickerPanel = true
+                        }
                         showAttachPanel = false
                     },
                     recentFaceIds = store.localStickerIndex.recentFaceIds,
@@ -2769,7 +3127,7 @@ fun ChatScreen(
                         val lottieCode = QqFaceCatalog.buildSuperEmojiMessage(faceId)
                         if (lottieCode != null && store.sendMessage(room.roomId, lottieCode)) {
                             store.recordRecentQqFace(faceId)
-                            showStickerPanel = false
+                            closeStickerPanel(immediately = false)
                         }
                     },
                     onBackspaceDraft = {
@@ -2781,7 +3139,7 @@ fun ChatScreen(
                         val url = sticker.url.ifBlank { sticker.thumbnailUrl }
                         val thumb = sticker.thumbnailUrl.ifBlank { url }
                         if (url.isNotBlank() && store.sendSticker(room.roomId, url, thumb)) {
-                            showStickerPanel = false
+                            closeStickerPanel(immediately = false)
                         }
                     },
                     onSaveRemoteStickerToLocal = { sticker, targetPackId, newPackName, prepend ->
@@ -2795,7 +3153,7 @@ fun ChatScreen(
                     },
                     onSendLocalSticker = { pack, entry ->
                         if (store.sendLocalSticker(room.roomId, pack.id, entry)) {
-                            showStickerPanel = false
+                            closeStickerPanel(immediately = false)
                         }
                     },
                     onDeleteLocalSticker = { packId, stickerId ->
@@ -2848,7 +3206,7 @@ fun ChatScreen(
                     },
                     onPickImage = {
                         showAttachPanel = false
-                        showStickerPanel = false
+                        closeStickerPanel(immediately = false)
                         if (store.isBridgeConnected) {
                             showInAppImagePicker = true
                         } else {
@@ -2857,7 +3215,7 @@ fun ChatScreen(
                     },
                     onPickVideo = {
                         showAttachPanel = false
-                        showStickerPanel = false
+                        closeStickerPanel(immediately = false)
                         if (store.isBridgeConnected) {
                             showInAppVideoPicker = true
                         } else {
@@ -2898,7 +3256,8 @@ fun ChatScreen(
                     },
                     onEnterVoiceReady = {
                         showAttachPanel = false
-                        showStickerPanel = false
+                        pendingImeAfterStickerPanel = false
+                        closeStickerPanel(immediately = false)
                         focusManager.clearFocus()
                         keyboardController?.hide()
                         if (!store.isBridgeConnected) {
@@ -4133,7 +4492,8 @@ fun ChatScreen(
                 onOpenSearch = {
                     showGroupProfileDialog = false
                     showSearch = true
-                    showStickerPanel = false
+                    pendingImeAfterStickerPanel = false
+                    closeStickerPanel(immediately = false)
                     showAttachPanel = false
                     searchListViewMode = false
                     showSearchTimeFilter = false
@@ -5250,6 +5610,108 @@ private data class MentionCandidate(
 )
 
 @Composable
+private fun WarmAnimatedEmojiPanelHost(
+    roomId: Long,
+    visible: Boolean,
+    premount: Boolean = false,
+    dismissImmediately: Boolean = false,
+    panelProgress: Animatable<Float, *>,
+    isInLayout: Boolean,
+    isSettledOpen: Boolean,
+    onLayoutHeightChanged: (Dp) -> Unit,
+    content: @Composable (isVisible: Boolean) -> Unit,
+) {
+    var hasMounted by remember(roomId) { mutableStateOf(visible || premount || isInLayout) }
+    val effectiveMounted = hasMounted || visible || premount || isInLayout
+    val effectiveInLayout = isInLayout || (visible && !dismissImmediately)
+
+    SideEffect {
+        if ((visible || premount || isInLayout) && !hasMounted) {
+            hasMounted = true
+        }
+    }
+
+    val density = LocalDensity.current
+    val currentOnLayoutHeightChanged by rememberUpdatedState(onLayoutHeightChanged)
+    var lastReportedHeightPx by remember(roomId) { mutableIntStateOf(-1) }
+
+    DisposableEffect(roomId) {
+        onDispose {
+            currentOnLayoutHeightChanged(0.dp)
+        }
+    }
+
+    LaunchedEffect(effectiveInLayout) {
+        if (!effectiveInLayout) {
+            if (lastReportedHeightPx != 0) {
+                lastReportedHeightPx = 0
+                currentOnLayoutHeightChanged(0.dp)
+            }
+        }
+    }
+
+    if (effectiveMounted) {
+        Layout(
+            content = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (!isSettledOpen) Modifier.clipToBounds() else Modifier),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                val p = panelProgress.value
+                                translationY = size.height * (1f - p)
+                                alpha = (p * 3.5f).coerceIn(0f, 1f)
+                            }
+                            .then(
+                                if (visible) {
+                                    Modifier
+                                } else {
+                                    Modifier.pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    }
+                                },
+                            ),
+                    ) {
+                        content(visible)
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            if (!effectiveInLayout) {
+                if (lastReportedHeightPx != 0) {
+                    lastReportedHeightPx = 0
+                    currentOnLayoutHeightChanged(0.dp)
+                }
+                layout(0, 0) {}
+            } else {
+                val measurable = measurables.firstOrNull()
+                if (measurable == null) {
+                    layout(0, 0) {}
+                } else {
+                    val placeable = measurable.measure(constraints)
+                    if (lastReportedHeightPx != placeable.height) {
+                        lastReportedHeightPx = placeable.height
+                        currentOnLayoutHeightChanged(with(density) { placeable.height.toDp() })
+                    }
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChatComposer(
     draft: String,
     backdrop: LayerBackdrop? = null,
@@ -5271,7 +5733,20 @@ private fun ChatComposer(
     showAttachPanel: Boolean,
     onToggleAttachPanel: () -> Unit,
     showStickerPanel: Boolean,
+    premountStickerPanel: Boolean = false,
+    dismissStickerPanelImmediately: Boolean = false,
+    stickerPanelActiveIndicator: Boolean = showStickerPanel,
+    stickerPanelProgress: Animatable<Float, *>,
+    isStickerPanelInLayout: Boolean,
+    isStickerPanelSettledOpen: Boolean,
     onToggleStickerPanel: () -> Unit,
+    onEnsureRoamingStampsLoaded: () -> Unit = {},
+    onStickerPanelLayoutHeightChanged: (Dp) -> Unit = {},
+    emojiPanelHeightDp: Float = DEFAULT_EMOJI_PANEL_HEIGHT_DP,
+    minEmojiPanelHeightDp: Float = MIN_EMOJI_PANEL_HEIGHT_DP,
+    maxEmojiPanelHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
+    onResizeEmojiPanelHeightDeltaDp: (Float) -> Unit = {},
+    onResizeEmojiPanelHeightFinished: () -> Unit = {},
     onInputFocused: () -> Unit,
     recentFaceIds: List<Int>,
     recentStickers: List<RecentStickerEntry>,
@@ -5317,6 +5792,18 @@ private fun ChatComposer(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    translationY = if (isStickerPanelInLayout && !isStickerPanelSettledOpen) {
+                        (emojiPanelHeightDp + EMOJI_PANEL_BOTTOM_PADDING_DP).dp.toPx() *
+                            (1f - stickerPanelProgress.value)
+                    } else {
+                        0f
+                    }
+                },
+        ) {
         AnimatedVisibility(visible = uploadProgress != null) {
             uploadProgress?.let { progress ->
                 Column(
@@ -5513,8 +6000,18 @@ private fun ChatComposer(
                 }
             }
         }
+        }
 
-        AnimatedVisibility(visible = showStickerPanel) {
+        WarmAnimatedEmojiPanelHost(
+            roomId = roomId,
+            visible = showStickerPanel,
+            premount = premountStickerPanel,
+            dismissImmediately = dismissStickerPanelImmediately,
+            panelProgress = stickerPanelProgress,
+            isInLayout = isStickerPanelInLayout,
+            isSettledOpen = isStickerPanelSettledOpen,
+            onLayoutHeightChanged = onStickerPanelLayoutHeightChanged,
+        ) { panelVisible ->
             EmojiStickerPanel(
                 recentFaceIds = recentFaceIds,
                 recentStickers = recentStickers,
@@ -5526,6 +6023,13 @@ private fun ChatComposer(
                 isImportingLocalStickers = isImportingLocalStickers,
                 resolveLocalStickerFile = resolveLocalStickerFile,
                 initialTabKey = initialEmojiTabKey,
+                isVisible = panelVisible,
+                panelHeightDp = emojiPanelHeightDp,
+                minHeightDp = minEmojiPanelHeightDp,
+                maxHeightDp = maxEmojiPanelHeightDp,
+                onResizeHeightDeltaDp = onResizeEmojiPanelHeightDeltaDp,
+                onResizeHeightFinished = onResizeEmojiPanelHeightFinished,
+                onEnsureRoamingStampsLoaded = onEnsureRoamingStampsLoaded,
                 onTabChanged = onEmojiTabChanged,
                 onSelectQqFace = onSelectQqFace,
                 onSendSuperEmoji = onSendSuperEmoji,
@@ -5930,7 +6434,7 @@ private fun ChatComposer(
                             onClick = onToggleStickerPanel,
                             modifier = Modifier.size(38.dp),
                         ) {
-                            if (showStickerPanel) {
+                            if (stickerPanelActiveIndicator) {
                                 ComposerKeyboardIcon(
                                     tint = MiuixTheme.colorScheme.primary,
                                     modifier = Modifier.size(22.dp),

@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,7 +40,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -258,7 +256,7 @@ fun MainScreen(store: AppStore) {
     val imeHidden by remember(imeBottomPx) { derivedStateOf { imeBottomPx.value == 0 } }
     val imeOpen = rememberImeTargetVisible() || !imeHidden
     val insetResetKey = Triple(configuration.orientation, screenW, screenH)
-    val systemLive = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val systemLive = WindowInsets.systemBars
     val stableSystemInsets = rememberStableInsets(systemLive, imeOpen, insetResetKey)
 
     val twoPane = isTwoPane(screenW.dp)

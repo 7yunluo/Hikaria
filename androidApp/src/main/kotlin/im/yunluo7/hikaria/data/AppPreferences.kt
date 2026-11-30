@@ -25,12 +25,19 @@ const val MAX_UI_SCALE = 1.20f
 const val DEFAULT_TWO_PANE_LEFT_RATIO = 0.425f
 const val MIN_TWO_PANE_LEFT_RATIO = 0.28f
 const val MAX_TWO_PANE_LEFT_RATIO = 0.52f
+const val DEFAULT_EMOJI_PANEL_HEIGHT_DP = 310f
+const val MIN_EMOJI_PANEL_HEIGHT_DP = 220f
+const val MAX_EMOJI_PANEL_HEIGHT_DP = 560f
 const val DEFAULT_COMPOSER_PLACEHOLDER = "输入消息…"
 const val MAX_COMPOSER_PLACEHOLDER_LENGTH = 60
 
 fun sanitizeTwoPaneLeftRatio(ratio: Float): Float =
     if (ratio.isFinite()) ratio.coerceIn(MIN_TWO_PANE_LEFT_RATIO, MAX_TWO_PANE_LEFT_RATIO)
     else DEFAULT_TWO_PANE_LEFT_RATIO
+
+fun sanitizeEmojiPanelHeightDp(heightDp: Float): Float =
+    if (heightDp.isFinite()) heightDp.coerceIn(MIN_EMOJI_PANEL_HEIGHT_DP, MAX_EMOJI_PANEL_HEIGHT_DP)
+    else DEFAULT_EMOJI_PANEL_HEIGHT_DP
 
 @Immutable
 data class AppPreferencesState(
@@ -65,6 +72,7 @@ data class AppPreferencesState(
     val loadOriginalImagesByDefault: Boolean = false,
     val recentReactionKeys: List<String> = emptyList(),
     val twoPaneLeftRatio: Float = DEFAULT_TWO_PANE_LEFT_RATIO,
+    val emojiPanelHeightDp: Float = DEFAULT_EMOJI_PANEL_HEIGHT_DP,
     val bridgeStickerSync: Boolean = false,
     val showMessageSeconds: Boolean = true,
     val composerPlaceholder: String = "",
@@ -132,6 +140,9 @@ class AppPreferences(context: Context) {
         twoPaneLeftRatio = sanitizeTwoPaneLeftRatio(
             prefs.getFloat(KEY_TWO_PANE_LEFT_RATIO, DEFAULT_TWO_PANE_LEFT_RATIO),
         ),
+        emojiPanelHeightDp = sanitizeEmojiPanelHeightDp(
+            prefs.getFloat(KEY_EMOJI_PANEL_HEIGHT_DP, DEFAULT_EMOJI_PANEL_HEIGHT_DP),
+        ),
         bridgeStickerSync = prefs.getBoolean(KEY_BRIDGE_STICKER_SYNC, false),
         showMessageSeconds = prefs.getBoolean(KEY_SHOW_MESSAGE_SECONDS, true),
         composerPlaceholder = sanitizeComposerPlaceholder(prefs.getString(KEY_COMPOSER_PLACEHOLDER, "") ?: ""),
@@ -176,6 +187,7 @@ class AppPreferences(context: Context) {
             .putBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, state.loadOriginalImagesByDefault)
             .putString(KEY_RECENT_REACTION_KEYS, encodeRecentReactionKeys(state.recentReactionKeys))
             .putFloat(KEY_TWO_PANE_LEFT_RATIO, sanitizeTwoPaneLeftRatio(state.twoPaneLeftRatio))
+            .putFloat(KEY_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(state.emojiPanelHeightDp))
             .putBoolean(KEY_BRIDGE_STICKER_SYNC, state.bridgeStickerSync)
             .putBoolean(KEY_SHOW_MESSAGE_SECONDS, state.showMessageSeconds)
             .putString(KEY_COMPOSER_PLACEHOLDER, sanitizeComposerPlaceholder(state.composerPlaceholder))
@@ -296,6 +308,7 @@ class AppPreferences(context: Context) {
         const val KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT = "load_original_images_by_default"
         const val KEY_RECENT_REACTION_KEYS = "recent_reaction_keys"
         const val KEY_TWO_PANE_LEFT_RATIO = "two_pane_left_ratio"
+        const val KEY_EMOJI_PANEL_HEIGHT_DP = "emoji_panel_height_dp"
         const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
         const val KEY_SHOW_MESSAGE_SECONDS = "show_message_seconds"
         const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"

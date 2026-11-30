@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,10 +49,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -66,7 +69,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -84,6 +89,8 @@ import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_ROAMING
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_SEARCH
 import im.yunluo7.hikaria.data.LocalStickerEntry
 import im.yunluo7.hikaria.data.LocalStickerPack
+import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.RecentStickerEntry
 import im.yunluo7.hikaria.model.StickerItem
@@ -99,8 +106,10 @@ import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBytes
+import im.yunluo7.hikaria.ui.media.peekBundledQqFaceBitmap
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -123,6 +132,7 @@ import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.icon.extended.Send
 import top.yukonga.miuix.kmp.icon.extended.Settings
+import java.awt.Cursor
 import java.io.File
 
 private const val PAGE_QQ_FACE = 0
@@ -130,6 +140,16 @@ private const val PAGE_ROAMING_STAMPS = 1
 private const val PAGE_RECENT_STICKERS = 2
 private const val PAGE_STICKER_SEARCH = 3
 private const val PAGE_LOCAL_START = 4
+
+internal fun computeDesktopMaxEmojiPanelHeightDp(
+    viewportHeightDp: Float,
+    minHeightDp: Float = MIN_EMOJI_PANEL_HEIGHT_DP,
+    absoluteMaxHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
+): Float {
+    val safeMax = absoluteMaxHeightDp.coerceAtLeast(minHeightDp)
+    if (!viewportHeightDp.isFinite() || viewportHeightDp <= 0f) return safeMax
+    return minOf(safeMax, viewportHeightDp - 48f).coerceAtLeast(minHeightDp)
+}
 
 internal fun resolveEmojiPanelPage(
     tabKey: String,
@@ -213,6 +233,8 @@ fun StickerPanel(
     onSendSuperEmoji: (Int) -> Unit = {},
     onClose: () -> Unit,
     onPanelPress: () -> Unit = {},
+    isVisible: Boolean = true,
+    maxHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -233,6 +255,8 @@ fun StickerPanel(
     var faceQuery by remember { mutableStateOf("") }
     var stickerQuery by remember { mutableStateOf("") }
     var prevLocalPackCount by remember { mutableIntStateOf(localPacks.size) }
+    var hasSyncedInitialTab by remember { mutableStateOf(false) }
+    var lastReportedTabKey by remember { mutableStateOf(stickerIndex.lastPanelTabKey) }
     var isPickingImportSource by remember { mutableStateOf(false) }
 
     var showImportDialog by remember { mutableStateOf(false) }
@@ -250,8 +274,11 @@ fun StickerPanel(
 
     val packsById = remember(localPacks) { localPacks.associateBy { it.id } }
 
-    LaunchedEffect(Unit) {
-        store.refreshLocalStickers()
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
+            delay(300L)
+            store.refreshLocalStickers()
+        }
     }
     val validRecentStickers = remember(stickerIndex.recentStickers, packsById) {
         stickerIndex.recentStickers.filter { entry ->
@@ -261,7 +288,7 @@ fun StickerPanel(
                     val pack = packsById[entry.packId]
                     val existsInPack = pack?.stickers?.any { it.id == entry.stickerId } == true
                     val file = store.resolveLocalStickerFile(entry.packId, entry.fileName)
-                    existsInPack && file != null && file.exists()
+                    existsInPack && file != null
                 }
             }
         }
@@ -280,7 +307,8 @@ fun StickerPanel(
         prevLocalPackCount = localPacks.size
     }
 
-    LaunchedEffect(pagerState.currentPage, localPacks) {
+    LaunchedEffect(isVisible, pagerState.currentPage, localPacks) {
+        if (!isVisible) return@LaunchedEffect
         // Tab bar has a divider item at index 3, so local pack pages shift by +1.
         val tabIndex = (if (pagerState.currentPage >= PAGE_LOCAL_START) {
             pagerState.currentPage + 1
@@ -293,9 +321,18 @@ fun StickerPanel(
             visibleItem.offset >= layoutInfo.viewportStartOffset &&
             (visibleItem.offset + visibleItem.size) <= layoutInfo.viewportEndOffset
         if (!isFullyVisible) {
-            tabRowState.animateScrollToItem(tabIndex)
+            if (!hasSyncedInitialTab) {
+                tabRowState.scrollToItem(tabIndex)
+            } else {
+                tabRowState.animateScrollToItem(tabIndex)
+            }
         }
-        store.updateLastEmojiPanelTab(encodeEmojiPanelTabKey(pagerState.currentPage, localPacks))
+        hasSyncedInitialTab = true
+        val encoded = encodeEmojiPanelTabKey(pagerState.currentPage, localPacks)
+        if (encoded != lastReportedTabKey) {
+            lastReportedTabKey = encoded
+            store.updateLastEmojiPanelTab(encoded)
+        }
         if (pagerState.currentPage == PAGE_ROAMING_STAMPS &&
             store.roamingStamps.isEmpty() &&
             !store.isLoadingStamps
@@ -492,15 +529,31 @@ fun StickerPanel(
     }
 
     val importBusy = store.isImportingStickers || isPickingImportSource
+    var panelHeightDp by remember { mutableFloatStateOf(store.prefsState.emojiPanelHeightDp) }
+    LaunchedEffect(store.prefsState.emojiPanelHeightDp) {
+        panelHeightDp = store.prefsState.emojiPanelHeightDp
+    }
+    val effectiveMaxHeightDp = maxHeightDp.coerceAtLeast(MIN_EMOJI_PANEL_HEIGHT_DP)
+    val clampedHeightDp = panelHeightDp.coerceIn(MIN_EMOJI_PANEL_HEIGHT_DP, effectiveMaxHeightDp)
 
     GlassPanel(
         elevated = true,
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
-            .size(width = 420.dp, height = 368.dp)
+            .width(420.dp)
+            .height(clampedHeightDp.dp)
             .onPointerEvent(PointerEventType.Press, PointerEventPass.Main) { onPanelPress() },
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            DesktopEmojiPanelResizeHandle(
+                onDragDeltaDp = { deltaDp ->
+                    val base = panelHeightDp.coerceIn(MIN_EMOJI_PANEL_HEIGHT_DP, effectiveMaxHeightDp)
+                    panelHeightDp = (base + deltaDp).coerceIn(MIN_EMOJI_PANEL_HEIGHT_DP, effectiveMaxHeightDp)
+                },
+                onDragFinished = {
+                    store.setEmojiPanelHeightDp(panelHeightDp)
+                },
+            )
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier
@@ -824,7 +877,7 @@ fun StickerPanel(
                                 tooltip = pack.name,
                                 onClick = { scope.launch { pagerState.animateScrollToPage(targetPage) } },
                             ) { tint ->
-                                var coverFailed by remember(coverFile) { mutableStateOf(coverFile == null || !coverFile.exists()) }
+                                var coverFailed by remember(coverFile) { mutableStateOf(coverFile == null) }
                                 if (firstEntry != null && coverFile != null && !coverFailed) {
                                     CachedMediaImage(
                                         cacheKey = "local_tab_${pack.id}_${firstEntry.id}",
@@ -1426,7 +1479,7 @@ private fun RecentStickersPage(
                                     .padding(4.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                var loadFailed by remember(file) { mutableStateOf(file == null || !file.exists()) }
+                                var loadFailed by remember(file) { mutableStateOf(file == null) }
                                 if (file != null && !loadFailed) {
                                     CachedMediaImage(
                                         cacheKey = "recent_local_${entry.packId}_${entry.stickerId}",
@@ -1470,11 +1523,12 @@ private fun QqFacePage(
     onCopyFace: (Int) -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
-    val allSortedIds = remember { QqFaceCatalog.availableAssetIds.sorted() }
-    val superIds = remember { QqFaceCatalog.superEmojiIds }
-    val commonSet = remember { QqFaceCatalog.commonPickerIds.toSet() }
-    val superSet = remember { superIds.toSet() }
-    val remainingIds = remember { allSortedIds.filterNot { it in commonSet || it in superSet } }
+    val allSortedIds = QqFaceCatalog.sortedAvailableAssetIds
+    val superIds = QqFaceCatalog.superEmojiIds
+    val remainingIds = QqFaceCatalog.remainingPickerIds
+    val validRecent = remember(recentFaceIds) {
+        recentFaceIds.filter { it in QqFaceCatalog.availableAssetIds }
+    }
     val filteredIds = remember(query) {
         val clean = query.trim()
         if (clean.isEmpty()) {
@@ -1536,7 +1590,6 @@ private fun QqFacePage(
                     }
                 }
             } else {
-                val validRecent = recentFaceIds.filter { it in QqFaceCatalog.availableAssetIds }
                 if (validRecent.isNotEmpty()) {
                     item(key = "hdr_recent", span = { GridItemSpan(maxLineSpan) }) {
                         FaceSectionTitle("最近使用")
@@ -1700,7 +1753,14 @@ private fun QqFaceCell(
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
-    val bmp = remember(faceId) { loadBundledQqFaceBitmap(faceId) }
+    var bmp by remember(faceId) { mutableStateOf(peekBundledQqFaceBitmap(faceId)) }
+    var loadAttempted by remember(faceId) { mutableStateOf(bmp != null) }
+    LaunchedEffect(faceId) {
+        if (bmp == null) {
+            bmp = withContext(Dispatchers.IO) { loadBundledQqFaceBitmap(faceId) }
+            loadAttempted = true
+        }
+    }
     var hovered by remember { mutableStateOf(false) }
     Box(
         modifier = Modifier
@@ -1713,18 +1773,21 @@ private fun QqFaceCell(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        if (bmp != null) {
+        val loadedBmp = bmp
+        if (loadedBmp != null) {
             Image(
-                bitmap = bmp,
+                bitmap = loadedBmp,
                 contentDescription = name,
                 modifier = Modifier.size(iconSize),
             )
-        } else {
+        } else if (loadAttempted) {
             Text(
                 text = name.take(2),
                 fontSize = 10.sp,
                 color = liuli.onGlassSecondary,
             )
+        } else {
+            Spacer(modifier = Modifier.size(iconSize))
         }
         if (showSuperDot) {
             Box(
@@ -2030,7 +2093,7 @@ private fun LocalStickerPackPage(
                                 .padding(4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            var loadFailed by remember(file) { mutableStateOf(file == null || !file.exists()) }
+                            var loadFailed by remember(file) { mutableStateOf(file == null) }
                             if (file != null && !loadFailed) {
                                 CachedMediaImage(
                                     cacheKey = "local_${pack.id}_${entry.id}",
@@ -2288,6 +2351,67 @@ private fun PanelActionPill(
             fontSize = 12.sp,
             color = contentColor,
             maxLines = 1,
+        )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopEmojiPanelResizeHandle(
+    onDragDeltaDp: (Float) -> Unit,
+    onDragFinished: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val liuli = LocalLiuliPalette.current
+    val currentOnDrag by rememberUpdatedState(onDragDeltaDp)
+    val currentOnFinished by rememberUpdatedState(onDragFinished)
+    var hovered by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(18.dp)
+            .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.N_RESIZE_CURSOR)))
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragging = true },
+                    onDragEnd = {
+                        dragging = false
+                        currentOnFinished()
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        currentOnFinished()
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        val deltaDp = -with(density) { dragAmount.toDp().value }
+                        currentOnDrag(deltaDp)
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val pillColor = when {
+            dragging -> liuli.brand
+            hovered -> liuli.brand.copy(alpha = 0.72f)
+            else -> liuli.onGlassSecondary.copy(alpha = 0.30f)
+        }
+        Box(
+            modifier = Modifier
+                .width(
+                    when {
+                        dragging -> 46.dp
+                        hovered -> 42.dp
+                        else -> 36.dp
+                    },
+                )
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(pillColor),
         )
     }
 }

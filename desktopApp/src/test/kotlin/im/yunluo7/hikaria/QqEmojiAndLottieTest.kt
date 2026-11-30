@@ -10,6 +10,9 @@ import im.yunluo7.hikaria.ui.media.loadBundledLottieJsonBytes
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceAnimation
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
 import im.yunluo7.hikaria.ui.media.parseSkottieAnimation
+import im.yunluo7.hikaria.ui.media.peekBundledQqFaceBitmap
+import im.yunluo7.hikaria.ui.media.prewarmBundledQqFaceBitmaps
+import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.Surface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -137,5 +140,19 @@ class QqEmojiAndLottieTest {
         assertEquals(200f, wide.width, 0.01f)
         assertTrue(wide.height < 200f)
         assertEquals((200f - wide.height) / 2f, wide.top, 0.01f)
+    }
+
+    @Test
+    fun prewarmBundledQqFaceBitmapsPopulatesCache() = runBlocking {
+        val targetIds = QqFaceCatalog.prewarmPickerFaceIds(
+            recentFaceIds = listOf(14, 1, -1),
+            limit = 16,
+        )
+        assertEquals(16, targetIds.size)
+        prewarmBundledQqFaceBitmaps(targetIds)
+        for (faceId in targetIds) {
+            val cached = peekBundledQqFaceBitmap(faceId)
+            assertNotNull("Expected prewarmed bitmap in cache for face $faceId", cached)
+        }
     }
 }

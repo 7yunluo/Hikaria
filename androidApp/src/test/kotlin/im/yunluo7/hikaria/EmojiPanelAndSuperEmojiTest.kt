@@ -3,6 +3,8 @@
 
 package im.yunluo7.hikaria
 
+import androidx.compose.ui.unit.dp
+import im.yunluo7.hikaria.data.DEFAULT_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_LOCAL_EMPTY
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_PACK_PREFIX
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_QQ_FACE
@@ -12,12 +14,22 @@ import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_SEARCH
 import im.yunluo7.hikaria.data.LocalStickerPack
 import im.yunluo7.hikaria.data.LocalStickerState
 import im.yunluo7.hikaria.data.LocalStickerStateCodec
+import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.data.sanitizeEmojiPanelHeightDp
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.QqSuperEmojiLottiePaths
 import im.yunluo7.hikaria.protocol.StandaloneFaceContent
+import im.yunluo7.hikaria.ui.screens.EMOJI_PANEL_BOTTOM_PADDING_DP
+import im.yunluo7.hikaria.ui.screens.EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.ui.screens.computeEffectiveBottomPaddingDp
+import im.yunluo7.hikaria.ui.screens.computeEffectiveMaxEmojiPanelHeightDp
+import im.yunluo7.hikaria.ui.screens.computeStickerPanelListTranslationPx
 import im.yunluo7.hikaria.ui.screens.encodeEmojiPanelTabKey
 import im.yunluo7.hikaria.ui.screens.resolveEmojiPanelPage
+import im.yunluo7.hikaria.ui.screens.resolveStickerPanelBottomSpace
+import im.yunluo7.hikaria.ui.screens.shouldDeferStickerPanelForIme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -173,5 +185,340 @@ class EmojiPanelAndSuperEmojiTest {
             }
             assertTrue("Invalid Lottie JSON in ${gzFile.path}", json.contains("\"layers\""))
         }
+    }
+
+    @Test
+    fun precomputedPickerListsAndPrewarmSelectorAreConsistent() {
+        val sorted = QqFaceCatalog.sortedAvailableAssetIds
+        assertEquals(QqFaceCatalog.availableAssetIds.sorted(), sorted)
+
+        val commonSet = QqFaceCatalog.commonPickerIds.toSet()
+        val superSet = QqFaceCatalog.superEmojiIds.toSet()
+        val remaining = QqFaceCatalog.remainingPickerIds
+        assertTrue(remaining.none { it in commonSet })
+        assertTrue(remaining.none { it in superSet })
+        assertEquals(QqFaceCatalog.availableAssetIds, remaining.toSet() + commonSet + superSet)
+
+        val prewarmed = QqFaceCatalog.prewarmPickerFaceIds(
+            recentFaceIds = listOf(14, -999, 14, 21),
+            limit = 10,
+        )
+        assertEquals(10, prewarmed.size)
+        assertEquals(10, prewarmed.distinct().size)
+        assertEquals(14, prewarmed[0])
+        assertEquals(21, prewarmed[1])
+        assertTrue(prewarmed.all { it in QqFaceCatalog.availableAssetIds })
+        assertTrue(QqFaceCatalog.prewarmPickerFaceIds(limit = 0).isEmpty())
+    }
+
+    @Test
+    fun imeEmojiHandoffDefersPanelAndKeepsBottomPaddingStable() {
+        assertFalse(shouldDeferStickerPanelForIme(imeBottomPx = 0, navBarBottomPx = 72))
+        assertFalse(shouldDeferStickerPanelForIme(imeBottomPx = 72, navBarBottomPx = 72))
+        assertTrue(shouldDeferStickerPanelForIme(imeBottomPx = 900, navBarBottomPx = 72))
+
+        val navBarDp = 24.dp
+        val composerOnlyExtraDp = 70.dp
+        val reservedHandoffDp = (EMOJI_PANEL_HEIGHT_DP + EMOJI_PANEL_BOTTOM_PADDING_DP).dp + navBarDp
+
+        val atImePeak = computeEffectiveBottomPaddingDp(
+            extraBottomDp = composerOnlyExtraDp,
+            systemInsetBottomDp = 300.dp,
+            minReservedInsetBottomDp = reservedHandoffDp,
+        )
+        val midRetract = computeEffectiveBottomPaddingDp(
+            extraBottomDp = composerOnlyExtraDp,
+            systemInsetBottomDp = 150.dp,
+            minReservedInsetBottomDp = reservedHandoffDp,
+        )
+        val afterRetract = computeEffectiveBottomPaddingDp(
+            extraBottomDp = composerOnlyExtraDp,
+            systemInsetBottomDp = navBarDp,
+            minReservedInsetBottomDp = reservedHandoffDp,
+        )
+        val panelOpened = computeEffectiveBottomPaddingDp(
+            extraBottomDp = composerOnlyExtraDp + (EMOJI_PANEL_HEIGHT_DP + EMOJI_PANEL_BOTTOM_PADDING_DP).dp,
+            systemInsetBottomDp = navBarDp,
+            minReservedInsetBottomDp = 0.dp,
+        )
+
+        assertEquals(412.dp, atImePeak)
+        assertEquals(412.dp, midRetract)
+        assertEquals(412.dp, afterRetract)
+        assertEquals(412.dp, panelOpened)
+    }
+
+    @Test
+    fun androidEmojiPanelHeightSanitizationAndViewportMaxClamp() {
+        assertEquals(MIN_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(100f), 0.01f)
+        assertEquals(MAX_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(999f), 0.01f)
+        assertEquals(DEFAULT_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(Float.NaN), 0.01f)
+        assertEquals(DEFAULT_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(Float.POSITIVE_INFINITY), 0.01f)
+        assertEquals(410f, sanitizeEmojiPanelHeightDp(410f), 0.01f)
+
+        // Typical phone (~860dp): capped around 62% -> 533.2dp (below absolute max 560dp)
+        val phoneMax = computeEffectiveMaxEmojiPanelHeightDp(
+            containerHeightDp = 860f,
+            topReservedDp = 92f,
+            composerBarDp = 64f,
+            bottomInsetDp = 24f,
+        )
+        assertEquals(533.2f, phoneMax, 0.1f)
+
+        // Short screen (~620dp): chrome-available = 620 - 92 - 64 - 24 - 140 = 300dp
+        val shortMax = computeEffectiveMaxEmojiPanelHeightDp(
+            containerHeightDp = 620f,
+            topReservedDp = 92f,
+            composerBarDp = 64f,
+            bottomInsetDp = 24f,
+        )
+        assertEquals(300f, shortMax, 0.1f)
+
+        // Large tablet (~1200dp): capped at absolute max 560dp
+        val tabletMax = computeEffectiveMaxEmojiPanelHeightDp(
+            containerHeightDp = 1200f,
+            topReservedDp = 92f,
+            composerBarDp = 64f,
+            bottomInsetDp = 24f,
+        )
+        assertEquals(MAX_EMOJI_PANEL_HEIGHT_DP, tabletMax, 0.1f)
+
+        // Unmeasured / tiny container falls back safely
+        assertEquals(
+            MAX_EMOJI_PANEL_HEIGHT_DP,
+            computeEffectiveMaxEmojiPanelHeightDp(
+                containerHeightDp = 0f,
+                topReservedDp = 92f,
+                composerBarDp = 64f,
+                bottomInsetDp = 24f,
+            ),
+            0.1f,
+        )
+        assertEquals(
+            MIN_EMOJI_PANEL_HEIGHT_DP,
+            computeEffectiveMaxEmojiPanelHeightDp(
+                containerHeightDp = 300f,
+                topReservedDp = 92f,
+                composerBarDp = 64f,
+                bottomInsetDp = 24f,
+            ),
+            0.1f,
+        )
+    }
+
+    @Test
+    fun synchronizedStickerPanelListTranslationTracksProgressAndStopsWhenSettledOrDeferred() {
+        val totalPx = 900f
+        assertEquals(
+            0f,
+            computeStickerPanelListTranslationPx(
+                panelTotalHeightPx = totalPx,
+                progress = 0f,
+                isInLayout = true,
+                isSettledOpen = false,
+                syncListWithPanel = true,
+            ),
+            0.01f,
+        )
+        assertEquals(
+            -450f,
+            computeStickerPanelListTranslationPx(
+                panelTotalHeightPx = totalPx,
+                progress = 0.5f,
+                isInLayout = true,
+                isSettledOpen = false,
+                syncListWithPanel = true,
+            ),
+            0.01f,
+        )
+        assertEquals(
+            -900f,
+            computeStickerPanelListTranslationPx(
+                panelTotalHeightPx = totalPx,
+                progress = 1f,
+                isInLayout = true,
+                isSettledOpen = false,
+                syncListWithPanel = true,
+            ),
+            0.01f,
+        )
+        assertEquals(
+            0f,
+            computeStickerPanelListTranslationPx(
+                panelTotalHeightPx = totalPx,
+                progress = 1f,
+                isInLayout = true,
+                isSettledOpen = true,
+                syncListWithPanel = true,
+            ),
+            0.01f,
+        )
+        assertEquals(
+            0f,
+            computeStickerPanelListTranslationPx(
+                panelTotalHeightPx = totalPx,
+                progress = 0.5f,
+                isInLayout = true,
+                isSettledOpen = false,
+                syncListWithPanel = false,
+            ),
+            0.01f,
+        )
+        assertEquals(
+            0f,
+            computeStickerPanelListTranslationPx(
+                panelTotalHeightPx = totalPx,
+                progress = 0.5f,
+                isInLayout = false,
+                isSettledOpen = false,
+                syncListWithPanel = true,
+            ),
+            0.01f,
+        )
+    }
+
+    @Test
+    fun resolveStickerPanelBottomSpacePreventsDoubleCountOnEmojiToKeyboardHandoff() {
+        val chromeDp = 64.dp
+        val panelTotalDp = 318.dp
+        val navDp = 32.dp
+
+        // 1. Emoji panel settled open (no IME)
+        val openState = resolveStickerPanelBottomSpace(
+            composerChromeOnlyDp = chromeDp,
+            stickerPanelTotalHeightDp = panelTotalDp,
+            navBarBottomDp = navDp,
+            isStickerPanelInLayout = true,
+            isStickerPanelSettledOpen = true,
+            pendingOpenStickerPanel = false,
+            pendingImeAfterStickerPanel = false,
+            syncListWithStickerPanel = false,
+        )
+        assertEquals(382.dp, openState.settledBottomDockDp)
+        assertFalse(openState.holdListSpaceForHandoff)
+        assertEquals(0.dp, openState.reservedHandoffInsetDp)
+        assertEquals(
+            414.dp,
+            computeEffectiveBottomPaddingDp(
+                extraBottomDp = openState.settledBottomDockDp,
+                systemInsetBottomDp = navDp,
+                minReservedInsetBottomDp = openState.reservedHandoffInsetDp,
+            ),
+        )
+
+        // Even if a transient flag were true while settled open, mutual exclusion avoids 732dp spike
+        val staleFlagWhileSettled = resolveStickerPanelBottomSpace(
+            composerChromeOnlyDp = chromeDp,
+            stickerPanelTotalHeightDp = panelTotalDp,
+            navBarBottomDp = navDp,
+            isStickerPanelInLayout = true,
+            isStickerPanelSettledOpen = true,
+            pendingOpenStickerPanel = false,
+            pendingImeAfterStickerPanel = true,
+            syncListWithStickerPanel = false,
+        )
+        assertFalse(staleFlagWhileSettled.holdListSpaceForHandoff)
+        assertEquals(0.dp, staleFlagWhileSettled.reservedHandoffInsetDp)
+
+        // 2. Immediately after closeStickerPanel(immediately = true) + pendingImeAfterStickerPanel = true
+        val handoffState = resolveStickerPanelBottomSpace(
+            composerChromeOnlyDp = chromeDp,
+            stickerPanelTotalHeightDp = panelTotalDp,
+            navBarBottomDp = navDp,
+            isStickerPanelInLayout = false,
+            isStickerPanelSettledOpen = false,
+            pendingOpenStickerPanel = false,
+            pendingImeAfterStickerPanel = true,
+            syncListWithStickerPanel = false,
+        )
+        assertEquals(64.dp, handoffState.settledBottomDockDp)
+        assertTrue(handoffState.holdListSpaceForHandoff)
+        assertEquals(350.dp, handoffState.reservedHandoffInsetDp)
+        assertEquals(
+            414.dp,
+            computeEffectiveBottomPaddingDp(
+                extraBottomDp = handoffState.settledBottomDockDp,
+                systemInsetBottomDp = navDp,
+                minReservedInsetBottomDp = handoffState.reservedHandoffInsetDp,
+            ),
+        )
+        assertEquals(
+            414.dp,
+            computeEffectiveBottomPaddingDp(
+                extraBottomDp = handoffState.settledBottomDockDp,
+                systemInsetBottomDp = 240.dp,
+                minReservedInsetBottomDp = handoffState.reservedHandoffInsetDp,
+            ),
+        )
+    }
+
+    @Test
+    fun resolveStickerPanelBottomSpaceHoldsSpaceAcrossKeyboardToEmojiHandoff() {
+        val chromeDp = 64.dp
+        val panelTotalDp = 318.dp
+        val navDp = 32.dp
+
+        // 1. IME hiding while pendingOpenStickerPanel = true
+        val waitingImeHide = resolveStickerPanelBottomSpace(
+            composerChromeOnlyDp = chromeDp,
+            stickerPanelTotalHeightDp = panelTotalDp,
+            navBarBottomDp = navDp,
+            isStickerPanelInLayout = false,
+            isStickerPanelSettledOpen = false,
+            pendingOpenStickerPanel = true,
+            pendingImeAfterStickerPanel = false,
+            syncListWithStickerPanel = false,
+        )
+        assertTrue(waitingImeHide.holdListSpaceForHandoff)
+        assertEquals(
+            414.dp,
+            computeEffectiveBottomPaddingDp(
+                extraBottomDp = waitingImeHide.settledBottomDockDp,
+                systemInsetBottomDp = 120.dp,
+                minReservedInsetBottomDp = waitingImeHide.reservedHandoffInsetDp,
+            ),
+        )
+
+        // 2. openStickerPanelNow(syncList = false) flips pendingOpen=false, inLayout=true synchronously
+        val slidingUp = resolveStickerPanelBottomSpace(
+            composerChromeOnlyDp = chromeDp,
+            stickerPanelTotalHeightDp = panelTotalDp,
+            navBarBottomDp = navDp,
+            isStickerPanelInLayout = true,
+            isStickerPanelSettledOpen = false,
+            pendingOpenStickerPanel = false,
+            pendingImeAfterStickerPanel = false,
+            syncListWithStickerPanel = false,
+        )
+        assertTrue(slidingUp.holdListSpaceForHandoff)
+        assertEquals(
+            414.dp,
+            computeEffectiveBottomPaddingDp(
+                extraBottomDp = slidingUp.settledBottomDockDp,
+                systemInsetBottomDp = navDp,
+                minReservedInsetBottomDp = slidingUp.reservedHandoffInsetDp,
+            ),
+        )
+
+        // 3. Animation completes -> isStickerPanelSettledOpen = true
+        val settledOpen = resolveStickerPanelBottomSpace(
+            composerChromeOnlyDp = chromeDp,
+            stickerPanelTotalHeightDp = panelTotalDp,
+            navBarBottomDp = navDp,
+            isStickerPanelInLayout = true,
+            isStickerPanelSettledOpen = true,
+            pendingOpenStickerPanel = false,
+            pendingImeAfterStickerPanel = false,
+            syncListWithStickerPanel = false,
+        )
+        assertFalse(settledOpen.holdListSpaceForHandoff)
+        assertEquals(
+            414.dp,
+            computeEffectiveBottomPaddingDp(
+                extraBottomDp = settledOpen.settledBottomDockDp,
+                systemInsetBottomDp = navDp,
+                minReservedInsetBottomDp = settledOpen.reservedHandoffInsetDp,
+            ),
+        )
     }
 }

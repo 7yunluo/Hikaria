@@ -4,18 +4,23 @@
 package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.data.AppPreferencesState
+import im.yunluo7.hikaria.data.DEFAULT_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.DesktopPreferences
 import im.yunluo7.hikaria.data.LocalCacheStore
+import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheEntry
 import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.data.VideoPlaybackMode
+import im.yunluo7.hikaria.data.sanitizeEmojiPanelHeightDp
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.platform.DesktopPaths
+import im.yunluo7.hikaria.ui.chat.computeDesktopMaxEmojiPanelHeightDp
 import im.yunluo7.hikaria.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -126,6 +131,28 @@ class DesktopStorageTest {
         assertEquals(1.0f, recovered.uiScale, 0.001f)
         assertTrue(recovered.followSystemUiScale)
         assertEquals(VideoPlaybackMode.INTERNAL, recovered.videoPlaybackMode)
+        assertEquals(DEFAULT_EMOJI_PANEL_HEIGHT_DP, recovered.emojiPanelHeightDp, 0.001f)
+    }
+
+    @Test
+    fun desktopEmojiPanelHeightPersistsClampedAndBoundsByViewport() {
+        val prefsFile = File(tempFolder.root, "emoji-height-prefs.json")
+        val prefs = DesktopPreferences(prefsFile)
+        assertEquals(DEFAULT_EMOJI_PANEL_HEIGHT_DP, prefs.load().emojiPanelHeightDp, 0.001f)
+
+        prefs.save(AppPreferencesState(emojiPanelHeightDp = 460f))
+        assertEquals(460f, prefs.load().emojiPanelHeightDp, 0.001f)
+
+        prefs.save(AppPreferencesState(emojiPanelHeightDp = 999f))
+        assertEquals(MAX_EMOJI_PANEL_HEIGHT_DP, prefs.load().emojiPanelHeightDp, 0.001f)
+
+        prefs.save(AppPreferencesState(emojiPanelHeightDp = 120f))
+        assertEquals(MIN_EMOJI_PANEL_HEIGHT_DP, prefs.load().emojiPanelHeightDp, 0.001f)
+
+        assertEquals(DEFAULT_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(Float.NaN), 0.001f)
+        assertEquals(MAX_EMOJI_PANEL_HEIGHT_DP, computeDesktopMaxEmojiPanelHeightDp(900f), 0.001f)
+        assertEquals(452f, computeDesktopMaxEmojiPanelHeightDp(500f), 0.001f)
+        assertEquals(MIN_EMOJI_PANEL_HEIGHT_DP, computeDesktopMaxEmojiPanelHeightDp(250f), 0.001f)
     }
 
     @Test

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -147,7 +146,6 @@ fun ForwardMessagesDialog(
     val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     val parentInsets = WindowInsets.statusBars
         .union(WindowInsets.navigationBars)
-        .union(WindowInsets.displayCutout)
 
     var stack by remember(initialCard) { mutableStateOf(listOf(initialCard)) }
     val currentCard = stack.last()
