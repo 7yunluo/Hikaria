@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.ui.components.CHAT_BUBBLE_TAIL_WIDTH_DP
 import im.yunluo7.hikaria.ui.components.ChatBubbleShape
@@ -132,11 +133,16 @@ object MessageSendTransitionSpec {
         )
     }
 
-    fun shouldUseTextFlyTransition(displayBody: String): Boolean {
+    fun shouldUseTextFlyTransition(
+        displayBody: String,
+        animatedEmojiEnabled: Boolean = false,
+    ): Boolean {
         if (displayBody.isBlank()) return false
         if (displayBody.length > MAX_TEXT_TRANSITION_CHARS) return false
         if (displayBody.count { it == '\n' } + 1 > MAX_TEXT_TRANSITION_LINES) return false
-        if (MessageFormatter.parseStandaloneFaceContent(displayBody) != null) return false
+        if (MessageFormatter.parseStandaloneFaceContent(displayBody, allowUnicodeEmoji = animatedEmojiEnabled) != null) {
+            return false
+        }
         return true
     }
 }
@@ -328,11 +334,12 @@ class MessageEnterTransitionController {
         sendButtonColor: Color,
         sendButtonIconTint: Color,
         reply: ReplyTransitionSnapshot? = null,
+        animatedEmojiEnabled: Boolean = false,
     ) {
         if (stableKey.isBlank() || isTracking(stableKey)) return
         val fromText = inputFieldRect
         val fromInput = inputPillRect
-        if (!MessageSendTransitionSpec.shouldUseTextFlyTransition(displayBody) ||
+        if (!MessageSendTransitionSpec.shouldUseTextFlyTransition(displayBody, animatedEmojiEnabled) ||
             fromText == null || fromText.isEmpty ||
             fromInput == null || fromInput.isEmpty
         ) {
@@ -356,6 +363,7 @@ class MessageEnterTransitionController {
             displayBody.contains('\n') ||
             displayBody.contains("[Face:") ||
             displayBody.contains("http") ||
+            (animatedEmojiEnabled && AnimatedEmojiCatalog.containsAnimatedEmoji(displayBody)) ||
             abs(fromTextColor.luminance() - toTextColor.luminance()) > 0.2f
         rememberAnimated(stableKey)
         activeTransitions.add(

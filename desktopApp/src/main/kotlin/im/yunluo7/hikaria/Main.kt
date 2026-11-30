@@ -1007,6 +1007,7 @@ fun main() {
                 chatFontSizeSp = prefsState.chatFontSizeSp,
                 showMessageSeconds = prefsState.showMessageSeconds,
                 chatTextDisplayOptions = prefsState.chatTextDisplayOptions,
+                animatedEmojiEnabled = prefsState.animatedEmojiEnabled,
                 wallpaper = activeWallpaper,
                 colorRoles = prefsState.colorRoles,
                 glassSettings = prefsState.glassSettings,

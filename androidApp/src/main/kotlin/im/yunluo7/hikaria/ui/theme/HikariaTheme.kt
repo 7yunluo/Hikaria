@@ -47,6 +47,7 @@ val LocalBackdropBlurSupported = compositionLocalOf { false }
 val LocalChatFontSizeSp = compositionLocalOf { DEFAULT_CHAT_FONT_SIZE_SP }
 val LocalShowMessageSeconds = compositionLocalOf { true }
 val LocalChatTextDisplayOptions = compositionLocalOf { ChatTextDisplayOptions() }
+val LocalAnimatedEmojiEnabled = compositionLocalOf { true }
 
 /** 列表与看图是否默认加载原图（Android 默认关闭，按需点击加载原图）。 */
 val LocalLoadOriginalImagesByDefault = compositionLocalOf { false }
@@ -170,6 +171,7 @@ fun HikariaTheme(
     showMessageSeconds: Boolean = true,
     chatTextDisplayOptions: ChatTextDisplayOptions = ChatTextDisplayOptions(),
     loadOriginalImagesByDefault: Boolean = false,
+    animatedEmojiEnabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -217,6 +219,7 @@ fun HikariaTheme(
                 LocalShowMessageSeconds provides showMessageSeconds,
                 LocalChatTextDisplayOptions provides chatTextDisplayOptions,
                 LocalLoadOriginalImagesByDefault provides loadOriginalImagesByDefault,
+                LocalAnimatedEmojiEnabled provides animatedEmojiEnabled,
             ) {
                 content()
             }

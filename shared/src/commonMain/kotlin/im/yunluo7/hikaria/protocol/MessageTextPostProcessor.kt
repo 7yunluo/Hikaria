@@ -86,6 +86,7 @@ object MessageTextPostProcessor {
                 is FormattedSegment.Mention,
                 is FormattedSegment.Face,
                 is FormattedSegment.Link,
+                is FormattedSegment.UnicodeEmoji,
                 -> segment
             }
         }

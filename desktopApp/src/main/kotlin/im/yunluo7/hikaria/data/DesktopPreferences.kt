@@ -110,6 +110,7 @@ data class AppPreferencesState(
     val composerPlaceholder: String = "",
     val panguEnabled: Boolean = false,
     val blockedWords: List<String> = emptyList(),
+    val animatedEmojiEnabled: Boolean = true,
 ) {
     val effectiveComposerPlaceholder: String
         get() = composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
@@ -222,6 +223,7 @@ class DesktopPreferences(
                 composerPlaceholder = sanitizeComposerPlaceholder(obj.optString(KEY_COMPOSER_PLACEHOLDER, "")),
                 panguEnabled = obj.optBoolean(KEY_PANGU_ENABLED, false),
                 blockedWords = decodeBlockedWords(obj.optJSONArray(KEY_BLOCKED_WORDS)),
+                animatedEmojiEnabled = obj.optBoolean(KEY_ANIMATED_EMOJI_ENABLED, true),
             )
         }.getOrElse { AppPreferencesState() }
     }
@@ -290,6 +292,7 @@ class DesktopPreferences(
         put(KEY_COMPOSER_PLACEHOLDER, sanitizeComposerPlaceholder(state.composerPlaceholder))
         put(KEY_PANGU_ENABLED, state.panguEnabled)
         put(KEY_BLOCKED_WORDS, encodeBlockedWords(state.blockedWords))
+        put(KEY_ANIMATED_EMOJI_ENABLED, state.animatedEmojiEnabled)
     }
 
     private fun normalizeVoiceSpeed(speed: Float): Float = when {
@@ -428,5 +431,6 @@ class DesktopPreferences(
         const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"
         const val KEY_PANGU_ENABLED = "pangu_enabled"
         const val KEY_BLOCKED_WORDS = "blocked_words"
+        const val KEY_ANIMATED_EMOJI_ENABLED = "animated_emoji_enabled"
     }
 }

@@ -18,6 +18,7 @@ class ChatTextPreferencesTest {
         assertEquals("", defaults.composerPlaceholder)
         assertEquals(DEFAULT_COMPOSER_PLACEHOLDER, defaults.effectiveComposerPlaceholder)
         assertFalse(defaults.panguEnabled)
+        assertTrue(defaults.animatedEmojiEnabled)
         assertTrue(defaults.blockedWords.isEmpty())
 
         assertEquals(

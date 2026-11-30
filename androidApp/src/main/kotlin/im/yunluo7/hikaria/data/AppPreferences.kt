@@ -79,6 +79,7 @@ data class AppPreferencesState(
     val composerPlaceholder: String = "",
     val panguEnabled: Boolean = false,
     val blockedWords: List<String> = emptyList(),
+    val animatedEmojiEnabled: Boolean = true,
 ) {
     val effectiveComposerPlaceholder: String
         get() = composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
@@ -150,6 +151,7 @@ class AppPreferences(context: Context) {
         composerPlaceholder = sanitizeComposerPlaceholder(prefs.getString(KEY_COMPOSER_PLACEHOLDER, "") ?: ""),
         panguEnabled = prefs.getBoolean(KEY_PANGU_ENABLED, false),
         blockedWords = decodeBlockedWords(prefs.getString(KEY_BLOCKED_WORDS, null)),
+        animatedEmojiEnabled = prefs.getBoolean(KEY_ANIMATED_EMOJI_ENABLED, true),
     )
 
     fun save(state: AppPreferencesState) {
@@ -196,6 +198,7 @@ class AppPreferences(context: Context) {
             .putString(KEY_COMPOSER_PLACEHOLDER, sanitizeComposerPlaceholder(state.composerPlaceholder))
             .putBoolean(KEY_PANGU_ENABLED, state.panguEnabled)
             .putString(KEY_BLOCKED_WORDS, encodeBlockedWords(state.blockedWords))
+            .putBoolean(KEY_ANIMATED_EMOJI_ENABLED, state.animatedEmojiEnabled)
             .apply()
     }
 
@@ -318,5 +321,6 @@ class AppPreferences(context: Context) {
         const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"
         const val KEY_PANGU_ENABLED = "pangu_enabled"
         const val KEY_BLOCKED_WORDS = "blocked_words"
+        const val KEY_ANIMATED_EMOJI_ENABLED = "animated_emoji_enabled"
     }
 }

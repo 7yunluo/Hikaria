@@ -46,6 +46,7 @@ private val desktopLottieJsonCache = ByteBudgetLruCache<String, ByteArray>(
 
 internal fun clearDesktopLottieCache() {
     desktopLottieJsonCache.clear()
+    clearDesktopAnimatedEmojiCache()
 }
 
 internal fun loadBundledLottieJsonBytes(assetPath: String): ByteArray? {

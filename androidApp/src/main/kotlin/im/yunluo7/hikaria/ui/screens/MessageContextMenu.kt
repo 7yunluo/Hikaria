@@ -72,6 +72,7 @@ import im.yunluo7.hikaria.data.canReactToMessage
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
+import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.protocol.CloudHistoryPolicy
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
@@ -84,6 +85,8 @@ import im.yunluo7.hikaria.protocol.QqReactionCatalog
 import im.yunluo7.hikaria.protocol.ReactionChoice
 import im.yunluo7.hikaria.protocol.ReactionPickerCategory
 import im.yunluo7.hikaria.protocol.RecallInfoFormatter
+import im.yunluo7.hikaria.ui.media.AnimatedEmojiLottie
+import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import kotlinx.coroutines.coroutineScope
@@ -970,18 +973,36 @@ private fun AndroidReactionChoiceContent(
     emojiSizeSp: Int,
 ) {
     val faceUri = choice.faceId?.let { QqFaceCatalog.assetUri(it) }
-    if (faceUri != null) {
-        AsyncImage(
-            model = faceUri,
-            contentDescription = choice.label,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.size(faceSizeDp.dp),
-        )
+    val animatedCodepoint = if (faceUri == null && LocalAnimatedEmojiEnabled.current) {
+        choice.unicodeEmoji?.let { AnimatedEmojiCatalog.resolveCodepoint(it) }
     } else {
-        Text(
-            text = choice.unicodeEmoji ?: choice.displayText,
-            fontSize = emojiSizeSp.sp,
-        )
+        null
+    }
+    when {
+        faceUri != null -> {
+            AsyncImage(
+                model = faceUri,
+                contentDescription = choice.label,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(faceSizeDp.dp),
+            )
+        }
+
+        animatedCodepoint != null -> {
+            AnimatedEmojiLottie(
+                codepoint = animatedCodepoint,
+                fallbackEmoji = choice.unicodeEmoji ?: choice.displayText,
+                fallbackFontSizeSp = emojiSizeSp.toFloat(),
+                modifier = Modifier.size(faceSizeDp.dp),
+            )
+        }
+
+        else -> {
+            Text(
+                text = choice.unicodeEmoji ?: choice.displayText,
+                fontSize = emojiSizeSp.sp,
+            )
+        }
     }
 }
 

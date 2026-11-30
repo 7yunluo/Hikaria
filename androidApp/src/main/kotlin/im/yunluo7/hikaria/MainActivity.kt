@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
                 showMessageSeconds = prefs.showMessageSeconds,
                 chatTextDisplayOptions = prefs.chatTextDisplayOptions,
                 loadOriginalImagesByDefault = prefs.loadOriginalImagesByDefault,
+                animatedEmojiEnabled = prefs.animatedEmojiEnabled,
             ) {
                 MainScreen(store = store)
             }

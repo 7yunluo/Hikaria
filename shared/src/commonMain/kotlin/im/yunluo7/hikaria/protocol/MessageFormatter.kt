@@ -21,6 +21,7 @@ sealed interface FormattedSegment {
     data class Mention(val qq: Long, val display: String) : FormattedSegment
     data class Face(val id: Int, val label: String) : FormattedSegment
     data class Link(val url: String) : FormattedSegment
+    data class UnicodeEmoji(val emoji: String, val codepoint: String) : FormattedSegment
 }
 
 sealed interface StandaloneFaceContent {
@@ -32,6 +33,8 @@ sealed interface StandaloneFaceContent {
     ) : StandaloneFaceContent
 
     data class Faces(val faces: List<FormattedSegment.Face>) : StandaloneFaceContent
+
+    data class UnicodeEmojis(val items: List<StandaloneUnicodeEmoji>) : StandaloneFaceContent
 }
 
 object MessageFormatter {
@@ -662,36 +665,52 @@ object MessageFormatter {
         return localizePreviewPlaceholders(plain)
     }
 
-    fun parseStandaloneFaceContent(content: String): StandaloneFaceContent? {
+    fun parseStandaloneFaceContent(
+        content: String,
+        allowUnicodeEmoji: Boolean = false,
+    ): StandaloneFaceContent? {
         val trimmed = content.trim()
-        if (trimmed.isEmpty() || trimmed[0] != '[' || trimmed.last() != ']') return null
-        val lottieMatch = FULL_QLOTTIE_REGEX.matchEntire(trimmed)
-        if (lottieMatch != null) {
-            val packId = lottieMatch.groupValues[1].toIntOrNull() ?: return null
-            val faceId = lottieMatch.groupValues[2].toIntOrNull() ?: return null
-            if (QqFaceCatalog.assetUri(faceId) == null) return null
-            val resultId = lottieMatch.groupValues.getOrNull(3)?.toIntOrNull()
-            return StandaloneFaceContent.SuperEmoji(
-                faceId = faceId,
-                label = QqFaceCatalog.displayName(faceId),
-                packId = packId,
-                resultId = resultId,
-            )
-        }
-        val stripped = PURE_FACES_TOKEN_REGEX.replace(trimmed, "")
-        if (stripped.isNotBlank()) return null
-        val faces = PURE_FACES_TOKEN_REGEX.findAll(trimmed)
-            .mapNotNull { match ->
-                val id = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
-                FormattedSegment.Face(id = id, label = QqFaceCatalog.displayName(id))
+        if (trimmed.isEmpty()) return null
+        if (trimmed[0] == '[' && trimmed.last() == ']') {
+            val lottieMatch = FULL_QLOTTIE_REGEX.matchEntire(trimmed)
+            if (lottieMatch != null) {
+                val packId = lottieMatch.groupValues[1].toIntOrNull() ?: return null
+                val faceId = lottieMatch.groupValues[2].toIntOrNull() ?: return null
+                if (QqFaceCatalog.assetUri(faceId) == null) return null
+                val resultId = lottieMatch.groupValues.getOrNull(3)?.toIntOrNull()
+                return StandaloneFaceContent.SuperEmoji(
+                    faceId = faceId,
+                    label = QqFaceCatalog.displayName(faceId),
+                    packId = packId,
+                    resultId = resultId,
+                )
             }
-            .toList()
-        if (faces.size !in 1..3) return null
-        if (faces.any { QqFaceCatalog.assetUri(it.id) == null }) return null
-        return StandaloneFaceContent.Faces(faces)
+            val stripped = PURE_FACES_TOKEN_REGEX.replace(trimmed, "")
+            if (stripped.isBlank()) {
+                val faces = PURE_FACES_TOKEN_REGEX.findAll(trimmed)
+                    .mapNotNull { match ->
+                        val id = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+                        FormattedSegment.Face(id = id, label = QqFaceCatalog.displayName(id))
+                    }
+                    .toList()
+                if (faces.size in 1..3 && faces.all { QqFaceCatalog.assetUri(it.id) != null }) {
+                    return StandaloneFaceContent.Faces(faces)
+                }
+            }
+        }
+        if (allowUnicodeEmoji) {
+            val emojis = AnimatedEmojiCatalog.parseStandaloneEmojis(trimmed)
+            if (emojis != null) {
+                return StandaloneFaceContent.UnicodeEmojis(emojis)
+            }
+        }
+        return null
     }
 
-    fun tokenizeRichText(content: String): List<FormattedSegment> {
+    fun tokenizeRichText(
+        content: String,
+        tokenizeUnicodeEmoji: Boolean = false,
+    ): List<FormattedSegment> {
         if (content.isEmpty()) return emptyList()
         var normalized = content
         if (normalized.contains("IcalinguaAt", ignoreCase = true)) {
@@ -705,30 +724,45 @@ object MessageFormatter {
         if (normalized.contains("[QLottie:")) {
             normalized = QLOTTIE_REGEX.replace(normalized) { m -> "[Face: ${m.groupValues[1]}]" }
         }
-        if ('<' !in normalized && '[' !in normalized) {
-            return tokenizeUrls(normalized)
-        }
-
-        val segments = mutableListOf<FormattedSegment>()
-        var cursor = 0
-        for (match in INLINE_TOKEN_REGEX.findAll(normalized)) {
-            if (match.range.first > cursor) {
-                segments.addAll(tokenizeUrls(normalized.substring(cursor, match.range.first)))
+        val baseSegments = if ('<' !in normalized && '[' !in normalized) {
+            tokenizeUrls(normalized)
+        } else {
+            val segments = mutableListOf<FormattedSegment>()
+            var cursor = 0
+            for (match in INLINE_TOKEN_REGEX.findAll(normalized)) {
+                if (match.range.first > cursor) {
+                    segments.addAll(tokenizeUrls(normalized.substring(cursor, match.range.first)))
+                }
+                if (match.groupValues[1].isNotEmpty()) {
+                    val qq = match.groupValues[1].toLongOrNull() ?: 0L
+                    val name = normalizeAtDisplay(decodeXmlEntities(match.groupValues[2]))
+                    segments.add(FormattedSegment.Mention(qq = qq, display = name))
+                } else {
+                    val faceId = match.groupValues[3].toIntOrNull() ?: 0
+                    segments.add(FormattedSegment.Face(id = faceId, label = QqFaceCatalog.displayName(faceId)))
+                }
+                cursor = match.range.last + 1
             }
-            if (match.groupValues[1].isNotEmpty()) {
-                val qq = match.groupValues[1].toLongOrNull() ?: 0L
-                val name = normalizeAtDisplay(decodeXmlEntities(match.groupValues[2]))
-                segments.add(FormattedSegment.Mention(qq = qq, display = name))
+            if (cursor < normalized.length) {
+                segments.addAll(tokenizeUrls(normalized.substring(cursor)))
+            }
+            segments
+        }
+        if (!tokenizeUnicodeEmoji || baseSegments.isEmpty()) return baseSegments
+        var remainingBudget = AnimatedEmojiLayoutPolicy.MAX_INLINE_ANIMATED_EMOJIS_PER_MESSAGE
+        val expanded = ArrayList<FormattedSegment>(baseSegments.size)
+        for (segment in baseSegments) {
+            if (segment is FormattedSegment.Plain && remainingBudget > 0) {
+                val pieces = AnimatedEmojiCatalog.tokenizeAnimatedEmojis(segment.text, remainingBudget)
+                for (piece in pieces) {
+                    if (piece is FormattedSegment.UnicodeEmoji) remainingBudget--
+                    expanded.add(piece)
+                }
             } else {
-                val faceId = match.groupValues[3].toIntOrNull() ?: 0
-                segments.add(FormattedSegment.Face(id = faceId, label = QqFaceCatalog.displayName(faceId)))
+                expanded.add(segment)
             }
-            cursor = match.range.last + 1
         }
-        if (cursor < normalized.length) {
-            segments.addAll(tokenizeUrls(normalized.substring(cursor)))
-        }
-        return segments
+        return expanded
     }
 
     private fun tokenizeUrls(text: String): List<FormattedSegment> {

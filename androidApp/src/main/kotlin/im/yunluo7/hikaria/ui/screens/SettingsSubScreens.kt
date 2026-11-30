@@ -90,7 +90,9 @@ import im.yunluo7.hikaria.ui.components.ValueText
 import im.yunluo7.hikaria.ui.components.rememberLocalNetworkAction
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
+import im.yunluo7.hikaria.ui.media.AnimatedEmojiLottie
 import im.yunluo7.hikaria.ui.theme.ColorSource
+import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -197,6 +199,7 @@ fun ChatPreviewCard(
     modifier: Modifier = Modifier,
     showMessageSeconds: Boolean = LocalShowMessageSeconds.current,
     textOptions: ChatTextDisplayOptions = LocalChatTextDisplayOptions.current,
+    animatedEmojiEnabled: Boolean = LocalAnimatedEmojiEnabled.current,
 ) {
     val pageBg = MiuixTheme.colorScheme.background
     val chatColors = LocalChatColors.current
@@ -287,15 +290,35 @@ fun ChatPreviewCard(
                     .padding(start = 12.dp, end = 18.dp, top = 8.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text(
-                    text = MessageTextPostProcessor.processPlainText(
-                        "清晰又舒服，背景与字号正好！",
-                        textOptions,
-                    ),
-                    fontSize = fontSizeSp.sp,
-                    lineHeight = lineHeightSp.sp,
-                    color = chatColors.onMyBubble,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = MessageTextPostProcessor.processPlainText(
+                            "清晰又舒服，背景与字号正好！",
+                            textOptions,
+                        ),
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = lineHeightSp.sp,
+                        color = chatColors.onMyBubble,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (animatedEmojiEnabled) {
+                        AnimatedEmojiLottie(
+                            codepoint = "1f60a",
+                            fallbackEmoji = "😊",
+                            fallbackFontSizeSp = fontSizeSp,
+                            modifier = Modifier.size(lineHeightSp.dp),
+                        )
+                    } else {
+                        Text(
+                            text = "😊",
+                            fontSize = fontSizeSp.sp,
+                            lineHeight = lineHeightSp.sp,
+                        )
+                    }
+                }
                 Text(
                     text = if (showMessageSeconds) "17:22:32" else "17:22",
                     fontSize = 11.sp,
@@ -303,6 +326,38 @@ fun ChatPreviewCard(
                     color = chatColors.onMyBubble.copy(alpha = 0.52f),
                     modifier = Modifier.align(Alignment.End),
                 )
+            }
+            if (animatedEmojiEnabled) {
+                AnimatedEmojiLottie(
+                    codepoint = "2764_fe0f",
+                    fallbackEmoji = "❤️",
+                    fallbackFontSizeSp = 34f,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .size(44.dp),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .clip(outgoingShape)
+                        .background(chatColors.myBubble)
+                        .then(
+                            if (hairlineBorderColor != null) {
+                                Modifier.border(0.6.dp, hairlineBorderColor, outgoingShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(start = 12.dp, end = 18.dp, top = 7.dp, bottom = 7.dp),
+                ) {
+                    Text(
+                        text = "❤️",
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = lineHeightSp.sp,
+                        color = chatColors.onMyBubble,
+                    )
+                }
             }
         }
     }
@@ -534,6 +589,7 @@ fun ChatSettingsScreen(
                         fontSizeSp = prefs.chatFontSizeSp,
                         showMessageSeconds = prefs.showMessageSeconds,
                         textOptions = prefs.chatTextDisplayOptions,
+                        animatedEmojiEnabled = prefs.animatedEmojiEnabled,
                     )
                 }
             }
@@ -638,6 +694,14 @@ fun ChatSettingsScreen(
                     startAction = { SettingIcon(MiuixIcons.Send) },
                     checked = prefs.enterToSend,
                     onCheckedChange = store::setEnterToSend,
+                )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "动态emoji",
+                    summary = "开启后聊天与回应中的 emoji 将以动态效果展示，单独发送 1~9 个 emoji 时无气泡放大播放",
+                    startAction = { SettingIcon(MiuixIcons.Theme) },
+                    checked = prefs.animatedEmojiEnabled,
+                    onCheckedChange = store::setAnimatedEmojiEnabled,
                 )
             }
         }

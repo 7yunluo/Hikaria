@@ -124,6 +124,8 @@ import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVideoPosterManager
 import im.yunluo7.hikaria.platform.DesktopVideoPosterResult
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
+import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
+import im.yunluo7.hikaria.protocol.AnimatedEmojiLayoutPolicy
 import im.yunluo7.hikaria.protocol.DecodedMediaMeta
 import im.yunluo7.hikaria.protocol.FormattedSegment
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
@@ -152,10 +154,13 @@ import im.yunluo7.hikaria.ui.components.chatPhotoShape
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
+import im.yunluo7.hikaria.ui.media.DesktopInteractiveAnimatedEmoji
 import im.yunluo7.hikaria.ui.media.DesktopSuperEmojiView
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
+import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -851,9 +856,13 @@ fun DesktopMessageRow(
     val resolvedReplyTo = remember(message.replyTo, originalReplyMessage) {
         message.replyTo?.let { ReplyPreviewFormatter.enrich(it, originalReplyMessage) }
     }
-    val standaloneFace = remember(displayBody, message.files.size, forwardCard, message.isMarkdown) {
+    val animatedEmojiEnabled = LocalAnimatedEmojiEnabled.current
+    val standaloneFace = remember(displayBody, message.files.size, forwardCard, message.isMarkdown, animatedEmojiEnabled) {
         if (!message.isMarkdown && message.files.isEmpty() && forwardCard == null) {
-            MessageFormatter.parseStandaloneFaceContent(displayBody)
+            MessageFormatter.parseStandaloneFaceContent(
+                displayBody,
+                allowUnicodeEmoji = animatedEmojiEnabled,
+            )
         } else {
             null
         }
@@ -1680,6 +1689,63 @@ private fun DesktopMessageVisualContent(
                                         )
                                     } else {
                                         Text(text = "[${face.label}]", fontSize = 18.sp, color = liuli.onGlass)
+                                    }
+                                }
+                            }
+                        }
+
+                        is StandaloneFaceContent.UnicodeEmojis -> {
+                            val items = standaloneFace.items
+                            val isSingleAnimated = items.size == 1 && items[0].codepoint != null
+                            val sizeDp = AnimatedEmojiLayoutPolicy.standaloneEmojiSizeDp(
+                                count = items.size,
+                                isSingleAnimated = isSingleAnimated,
+                            ).dp
+                            if (items.size == 1) {
+                                val item = items[0]
+                                val cp = item.codepoint
+                                if (cp != null) {
+                                    DesktopInteractiveAnimatedEmoji(
+                                        codepoint = cp,
+                                        fallbackEmoji = item.emoji,
+                                        sizeDp = sizeDp,
+                                        interactive = !selectionMode,
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier.size(sizeDp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(text = item.emoji, fontSize = 52.sp, color = liuli.onGlass)
+                                    }
+                                }
+                            } else {
+                                FlowRow(
+                                    modifier = Modifier.widthIn(max = 320.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    items.forEach { item ->
+                                        val cp = item.codepoint
+                                        if (cp != null) {
+                                            DesktopInteractiveAnimatedEmoji(
+                                                codepoint = cp,
+                                                fallbackEmoji = item.emoji,
+                                                sizeDp = sizeDp,
+                                                interactive = !selectionMode,
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier.size(sizeDp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = item.emoji,
+                                                    fontSize = (sizeDp.value * 0.80f).sp,
+                                                    color = liuli.onGlass,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2741,8 +2807,15 @@ internal fun DesktopRichMessageText(
     val chatFontSizeSp = LocalChatFontSizeSp.current
     val fontFamily = LocalLiuliFontFamily.current
     val textOptions = LocalChatTextDisplayOptions.current
-    val segments = remember(displayBody, textOptions) {
-        MessageTextPostProcessor.processRichSegments(MessageFormatter.tokenizeRichText(displayBody), textOptions)
+    val animatedEmojiEnabled = LocalAnimatedEmojiEnabled.current
+    val segments = remember(displayBody, textOptions, animatedEmojiEnabled) {
+        MessageTextPostProcessor.processRichSegments(
+            MessageFormatter.tokenizeRichText(
+                content = displayBody,
+                tokenizeUnicodeEmoji = animatedEmojiEnabled,
+            ),
+            textOptions,
+        )
     }
     val currentOnMentionClick by rememberUpdatedState(onOpenUserProfile)
     val (annotated, inlineContent) = remember(
@@ -2885,6 +2958,27 @@ private fun buildBubbleRichText(
                     ) {
                         append(seg.url)
                     }
+                }
+
+                is FormattedSegment.UnicodeEmoji -> {
+                    val key = "uemoji_${seg.codepoint}"
+                    if (!inlineMap.containsKey(key)) {
+                        inlineMap[key] = InlineTextContent(
+                            Placeholder(
+                                width = faceSizeSp,
+                                height = faceSizeSp,
+                                placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
+                            ),
+                        ) {
+                            DesktopAnimatedEmojiView(
+                                codepoint = seg.codepoint,
+                                fallbackEmoji = seg.emoji,
+                                fallbackFontSizeSp = fontSizeSp,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    appendInlineContent(key, seg.emoji)
                 }
 
                 is FormattedSegment.Face -> {
@@ -4193,28 +4287,51 @@ private fun ReactionBar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 val faceId = if (reaction.type == 1) reaction.id.trim().toIntOrNull() else null
-                if (faceId != null && faceId in QqFaceCatalog.availableAssetIds && loadBundledQqFaceBitmap(faceId) != null) {
-                    BundledQqFace(
-                        faceId = faceId,
-                        contentDescription = QqFaceCatalog.reactionContentDescription(
-                            reaction.id,
-                            reaction.type,
-                            reaction.emoji,
-                        ),
-                        animated = true,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = reaction.count.toString(),
-                        fontSize = 12.sp,
-                        color = if (reaction.isClicked) liuli.brand else liuli.onGlassSecondary,
-                    )
+                val animatedCodepoint = if (faceId == null && LocalAnimatedEmojiEnabled.current) {
+                    AnimatedEmojiCatalog.resolveReactionCodepoint(reaction.id, reaction.type, reaction.emoji)
                 } else {
-                    Text(
-                        text = "${reaction.emoji} ${reaction.count}",
-                        fontSize = 12.sp,
-                        color = if (reaction.isClicked) liuli.brand else liuli.onGlassSecondary,
-                    )
+                    null
+                }
+                when {
+                    faceId != null && faceId in QqFaceCatalog.availableAssetIds && loadBundledQqFaceBitmap(faceId) != null -> {
+                        BundledQqFace(
+                            faceId = faceId,
+                            contentDescription = QqFaceCatalog.reactionContentDescription(
+                                reaction.id,
+                                reaction.type,
+                                reaction.emoji,
+                            ),
+                            animated = true,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = reaction.count.toString(),
+                            fontSize = 12.sp,
+                            color = if (reaction.isClicked) liuli.brand else liuli.onGlassSecondary,
+                        )
+                    }
+
+                    animatedCodepoint != null -> {
+                        DesktopAnimatedEmojiView(
+                            codepoint = animatedCodepoint,
+                            fallbackEmoji = reaction.emoji,
+                            fallbackFontSizeSp = 12f,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = reaction.count.toString(),
+                            fontSize = 12.sp,
+                            color = if (reaction.isClicked) liuli.brand else liuli.onGlassSecondary,
+                        )
+                    }
+
+                    else -> {
+                        Text(
+                            text = "${reaction.emoji} ${reaction.count}",
+                            fontSize = 12.sp,
+                            color = if (reaction.isClicked) liuli.brand else liuli.onGlassSecondary,
+                        )
+                    }
                 }
             }
         }

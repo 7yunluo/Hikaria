@@ -232,6 +232,7 @@ import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
+import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.protocol.RecallInfoFormatter
 import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
@@ -257,11 +258,13 @@ import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.components.voiceStandbyPressGesture
 import im.yunluo7.hikaria.ui.media.AndroidAudioDecoder
+import im.yunluo7.hikaria.ui.media.AnimatedEmojiLottie
 import im.yunluo7.hikaria.ui.media.PhotoEditorTab
 import im.yunluo7.hikaria.ui.media.PickerMediaType
 import im.yunluo7.hikaria.ui.media.VoicePlayerController
 import im.yunluo7.hikaria.ui.media.VoiceRecorderController
 import im.yunluo7.hikaria.ui.media.saveImageUrlToGallery
+import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
@@ -3069,6 +3072,7 @@ fun ChatScreen(
                             sendButtonColor = sendAnimPrimary,
                             sendButtonIconTint = sendAnimOnPrimary,
                             reply = replySnapshot,
+                            animatedEmojiEnabled = store.prefsState.animatedEmojiEnabled,
                         )
                     }
                 }
@@ -5763,6 +5767,11 @@ internal fun MessageRow(
                             MiuixTheme.colorScheme.onSurface
                         }
                         val faceUri = QqFaceCatalog.reactionAssetUri(reaction.id, reaction.type)
+                        val animatedCodepoint = if (faceUri == null && LocalAnimatedEmojiEnabled.current) {
+                            AnimatedEmojiCatalog.resolveReactionCodepoint(reaction.id, reaction.type, reaction.emoji)
+                        } else {
+                            null
+                        }
                         Row(
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -5779,20 +5788,34 @@ internal fun MessageRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (faceUri != null) {
-                                AsyncImage(
-                                    model = faceUri,
-                                    contentDescription = QqFaceCatalog.reactionContentDescription(
-                                        reaction.id,
-                                        reaction.type,
-                                        reaction.emoji,
-                                    ),
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(text = reaction.count.toString(), fontSize = 12.sp, color = activeTextColor)
-                            } else {
-                                Text(text = "${reaction.emoji} ${reaction.count}", fontSize = 12.sp, color = activeTextColor)
+                            when {
+                                faceUri != null -> {
+                                    AsyncImage(
+                                        model = faceUri,
+                                        contentDescription = QqFaceCatalog.reactionContentDescription(
+                                            reaction.id,
+                                            reaction.type,
+                                            reaction.emoji,
+                                        ),
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(text = reaction.count.toString(), fontSize = 12.sp, color = activeTextColor)
+                                }
+
+                                animatedCodepoint != null -> {
+                                    AnimatedEmojiLottie(
+                                        codepoint = animatedCodepoint,
+                                        fallbackEmoji = reaction.emoji,
+                                        fallbackFontSizeSp = 12f,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(text = reaction.count.toString(), fontSize = 12.sp, color = activeTextColor)
+                                }
+
+                                else -> {
+                                    Text(text = "${reaction.emoji} ${reaction.count}", fontSize = 12.sp, color = activeTextColor)
+                                }
                             }
                         }
                     }

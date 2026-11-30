@@ -72,6 +72,7 @@ import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.SendStatus
+import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.CloudHistoryPolicy
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
@@ -91,7 +92,9 @@ import im.yunluo7.hikaria.ui.components.DesktopContextMenuDivider
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuRow
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.media.BundledQqFace
+import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
+import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.coroutineScope
@@ -1374,18 +1377,36 @@ private fun DesktopReactionChoiceContent(
     animated: Boolean,
 ) {
     val faceId = choice.faceId
-    if (faceId != null && loadBundledQqFaceBitmap(faceId) != null) {
-        BundledQqFace(
-            faceId = faceId,
-            contentDescription = choice.label,
-            animated = animated,
-            modifier = Modifier.size(faceSizeDp.dp),
-        )
+    val animatedCodepoint = if (faceId == null && animated && LocalAnimatedEmojiEnabled.current) {
+        choice.unicodeEmoji?.let { AnimatedEmojiCatalog.resolveCodepoint(it) }
     } else {
-        Text(
-            text = choice.unicodeEmoji ?: choice.displayText,
-            fontSize = emojiSizeSp.sp,
-        )
+        null
+    }
+    when {
+        faceId != null && loadBundledQqFaceBitmap(faceId) != null -> {
+            BundledQqFace(
+                faceId = faceId,
+                contentDescription = choice.label,
+                animated = animated,
+                modifier = Modifier.size(faceSizeDp.dp),
+            )
+        }
+
+        animatedCodepoint != null -> {
+            DesktopAnimatedEmojiView(
+                codepoint = animatedCodepoint,
+                fallbackEmoji = choice.unicodeEmoji ?: choice.displayText,
+                fallbackFontSizeSp = emojiSizeSp.toFloat(),
+                modifier = Modifier.size(faceSizeDp.dp),
+            )
+        }
+
+        else -> {
+            Text(
+                text = choice.unicodeEmoji ?: choice.displayText,
+                fontSize = emojiSizeSp.sp,
+            )
+        }
     }
 }
 

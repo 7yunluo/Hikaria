@@ -90,6 +90,7 @@ import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
+import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
 import im.yunluo7.hikaria.ui.media.decodeStaticOrFirstFrame
 import im.yunluo7.hikaria.ui.theme.AccentSlotChoice
 import im.yunluo7.hikaria.ui.theme.ColorSource
@@ -97,6 +98,7 @@ import im.yunluo7.hikaria.ui.theme.LIULI_DEFAULT_SEED
 import im.yunluo7.hikaria.ui.theme.LeftNavMode
 import im.yunluo7.hikaria.ui.theme.LiuliColorRoles
 import im.yunluo7.hikaria.ui.theme.LiuliGlassSettings
+import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalEffectiveSeedArgb
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -520,6 +522,7 @@ private fun ChatSettingsTab(
             fontSizeSp = prefs.chatFontSizeSp,
             showMessageSeconds = prefs.showMessageSeconds,
             textOptions = prefs.chatTextDisplayOptions,
+            animatedEmojiEnabled = prefs.animatedEmojiEnabled,
         )
     }
 
@@ -618,6 +621,14 @@ private fun ChatSettingsTab(
             icon = MiuixIcons.Tune,
             checked = prefs.markdownEnabled,
             onCheckedChange = store::setMarkdownEnabled,
+        )
+        SettingsGroupDivider()
+        SettingsSwitchRow(
+            title = "动态emoji",
+            summary = "开启后聊天与回应中的 emoji 将以动态效果展示，单独发送 1~9 个 emoji 时无气泡放大播放",
+            icon = MiuixIcons.Theme,
+            checked = prefs.animatedEmojiEnabled,
+            onCheckedChange = store::setAnimatedEmojiEnabled,
         )
         SettingsGroupDivider()
         SettingsLabelRow("群成员昵称着色")
@@ -784,6 +795,7 @@ private fun DesktopChatPreviewCard(
     fontSizeSp: Float,
     showMessageSeconds: Boolean,
     textOptions: ChatTextDisplayOptions,
+    animatedEmojiEnabled: Boolean = LocalAnimatedEmojiEnabled.current,
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
@@ -941,15 +953,35 @@ private fun DesktopChatPreviewCard(
                     .padding(start = 12.dp, end = 18.dp, top = 8.dp, bottom = 7.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text(
-                    text = MessageTextPostProcessor.processPlainText(
-                        "清晰又舒服，背景与字号正好！",
-                        textOptions,
-                    ),
-                    fontSize = fontSizeSp.sp,
-                    lineHeight = lineHeightSp.sp,
-                    color = chatColors.onMyBubble,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = MessageTextPostProcessor.processPlainText(
+                            "清晰又舒服，背景与字号正好！",
+                            textOptions,
+                        ),
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = lineHeightSp.sp,
+                        color = chatColors.onMyBubble,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (animatedEmojiEnabled) {
+                        DesktopAnimatedEmojiView(
+                            codepoint = "1f60a",
+                            fallbackEmoji = "😊",
+                            fallbackFontSizeSp = fontSizeSp,
+                            modifier = Modifier.size(lineHeightSp.dp),
+                        )
+                    } else {
+                        Text(
+                            text = "😊",
+                            fontSize = fontSizeSp.sp,
+                            lineHeight = lineHeightSp.sp,
+                        )
+                    }
+                }
                 Text(
                     text = if (showMessageSeconds) "17:22:32" else "17:22",
                     fontSize = 11.sp,
@@ -957,6 +989,38 @@ private fun DesktopChatPreviewCard(
                     color = chatColors.onMyBubble.copy(alpha = 0.52f),
                     modifier = Modifier.align(Alignment.End),
                 )
+            }
+            if (animatedEmojiEnabled) {
+                DesktopAnimatedEmojiView(
+                    codepoint = "2764_fe0f",
+                    fallbackEmoji = "❤️",
+                    fallbackFontSizeSp = 34f,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .size(44.dp),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .clip(outgoingShape)
+                        .background(chatColors.myBubble)
+                        .then(
+                            if (hairlineBorderColor != null) {
+                                Modifier.border(0.6.dp, hairlineBorderColor, outgoingShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(start = 12.dp, end = 18.dp, top = 7.dp, bottom = 7.dp),
+                ) {
+                    Text(
+                        text = "❤️",
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = lineHeightSp.sp,
+                        color = chatColors.onMyBubble,
+                    )
+                }
             }
         }
     }

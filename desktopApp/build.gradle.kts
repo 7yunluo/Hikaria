@@ -13,6 +13,8 @@ kotlin {
     jvmToolchain(25)
 }
 
+sourceSets["main"].resources.srcDir(rootProject.file("shared/assets"))
+
 val jdk25Metadata = javaToolchains.launcherFor {
     languageVersion.set(JavaLanguageVersion.of(25))
 }.get().metadata

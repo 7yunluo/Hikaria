@@ -894,6 +894,7 @@ fun ChatComposer(
                     sendButtonColor = liuli.brand,
                     sendButtonIconTint = liuli.onBrand,
                     reply = replySnapshot,
+                    animatedEmojiEnabled = store.prefsState.animatedEmojiEnabled,
                 )
             }
         }

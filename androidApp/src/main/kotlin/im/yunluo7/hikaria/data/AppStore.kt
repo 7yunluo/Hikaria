@@ -5814,6 +5814,7 @@ class AppStore(
         )
     }
     fun setPanguEnabled(enabled: Boolean) = updatePrefs { it.copy(panguEnabled = enabled) }
+    fun setAnimatedEmojiEnabled(enabled: Boolean) = updatePrefs { it.copy(animatedEmojiEnabled = enabled) }
     fun addBlockedWord(rawWord: String): Boolean {
         val clean = rawWord.replace("\r", "").replace("\n", "").trim()
         if (clean.isEmpty()) return false

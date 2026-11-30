@@ -129,6 +129,9 @@ class MessageSendTransitionTest {
     fun standaloneFaceIsRejectedButMixedTextAccepted() {
         assertFalse(MessageSendTransitionSpec.shouldUseTextFlyTransition("[Face: 14]"))
         assertTrue(MessageSendTransitionSpec.shouldUseTextFlyTransition("hi [Face: 14]"))
+        assertFalse(MessageSendTransitionSpec.shouldUseTextFlyTransition("❤️", animatedEmojiEnabled = true))
+        assertTrue(MessageSendTransitionSpec.shouldUseTextFlyTransition("❤️", animatedEmojiEnabled = false))
+        assertTrue(MessageSendTransitionSpec.shouldUseTextFlyTransition("hi ❤️", animatedEmojiEnabled = true))
     }
 
     @Test

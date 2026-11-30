@@ -69,6 +69,7 @@ val LocalLiquidGlass = compositionLocalOf { false }
 val LocalChatFontSizeSp = compositionLocalOf { DEFAULT_CHAT_FONT_SIZE_SP }
 val LocalShowMessageSeconds = compositionLocalOf { true }
 val LocalChatTextDisplayOptions = compositionLocalOf { ChatTextDisplayOptions() }
+val LocalAnimatedEmojiEnabled = compositionLocalOf { true }
 val LocalWallpaperAnalysis = compositionLocalOf<WallpaperColorAnalysis?> { null }
 val LocalEffectiveSeedArgb = compositionLocalOf { LIULI_DEFAULT_SEED }
 val LocalLiuliFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.Default }
@@ -204,6 +205,7 @@ fun HikariaDesktopTheme(
     chatFontSizeSp: Float = DEFAULT_CHAT_FONT_SIZE_SP,
     showMessageSeconds: Boolean = true,
     chatTextDisplayOptions: ChatTextDisplayOptions = ChatTextDisplayOptions(),
+    animatedEmojiEnabled: Boolean = true,
     wallpaper: ChatWallpaper = ChatWallpaper(),
     colorRoles: LiuliColorRoles = LiuliColorRoles(),
     glassSettings: LiuliGlassSettings = LiuliGlassSettings(),
@@ -333,6 +335,7 @@ fun HikariaDesktopTheme(
                 LocalChatFontSizeSp provides chatFontSizeSp,
                 LocalShowMessageSeconds provides showMessageSeconds,
                 LocalChatTextDisplayOptions provides chatTextDisplayOptions,
+                LocalAnimatedEmojiEnabled provides animatedEmojiEnabled,
                 LocalLiuliPalette provides liuliPalette,
                 LocalWallpaperAnalysis provides wallpaperAnalysis,
                 LocalEffectiveSeedArgb provides effectiveSeed,

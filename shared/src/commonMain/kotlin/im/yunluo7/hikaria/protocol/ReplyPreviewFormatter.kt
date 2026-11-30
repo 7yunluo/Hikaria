@@ -151,6 +151,7 @@ object ReplyPreviewFormatter {
         val firstFaceId = when (standaloneFace) {
             is StandaloneFaceContent.SuperEmoji -> standaloneFace.faceId
             is StandaloneFaceContent.Faces -> standaloneFace.faces.firstOrNull()?.id
+            is StandaloneFaceContent.UnicodeEmojis -> null
             null -> null
         }
         val assetUri = firstFaceId?.let { QqFaceCatalog.assetUri(it) }

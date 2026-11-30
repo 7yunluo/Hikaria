@@ -93,6 +93,8 @@ import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.RichCardInfo
 import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.model.SenderBadge
+import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
+import im.yunluo7.hikaria.protocol.AnimatedEmojiLayoutPolicy
 import im.yunluo7.hikaria.protocol.DecodedMediaMeta
 import im.yunluo7.hikaria.protocol.FormattedSegment
 import im.yunluo7.hikaria.protocol.ImageVisualKind
@@ -114,10 +116,13 @@ import im.yunluo7.hikaria.ui.components.CHAT_BUBBLE_TAIL_WIDTH_DP
 import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.chatPhotoShape
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
+import im.yunluo7.hikaria.ui.media.AnimatedEmojiLottie
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.InteractiveAnimatedEmoji
 import im.yunluo7.hikaria.ui.media.QqSuperEmojiLottie
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.VideoPosterManager
+import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -547,9 +552,13 @@ internal fun MessageVisualContent(
     val detectedAnimatedFlags = remember(message.id) { mutableStateMapOf<Int, Boolean>() }
     val detectedRatios = remember(message.id) { mutableStateMapOf<Int, Float>() }
 
-    val standaloneFace = remember(displayBody, message.files.size, forwardCard) {
+    val animatedEmojiEnabled = LocalAnimatedEmojiEnabled.current
+    val standaloneFace = remember(displayBody, message.files.size, forwardCard, animatedEmojiEnabled) {
         if (message.files.isEmpty() && forwardCard == null) {
-            MessageFormatter.parseStandaloneFaceContent(displayBody)
+            MessageFormatter.parseStandaloneFaceContent(
+                displayBody,
+                allowUnicodeEmoji = animatedEmojiEnabled,
+            )
         } else {
             null
         }
@@ -786,6 +795,74 @@ internal fun MessageVisualContent(
                                                 contentScale = ContentScale.Fit,
                                                 modifier = Modifier.size(size),
                                             )
+                                        }
+                                    }
+                                }
+                            }
+
+                            is StandaloneFaceContent.UnicodeEmojis -> {
+                                val items = standaloneFace.items
+                                val isSingleAnimated = items.size == 1 && items[0].codepoint != null
+                                val sizeDp = AnimatedEmojiLayoutPolicy.standaloneEmojiSizeDp(
+                                    count = items.size,
+                                    isSingleAnimated = isSingleAnimated,
+                                ).dp
+                                val interactive = !previewMode && !multiSelectMode && !isSearchActive
+                                if (items.size == 1) {
+                                    val item = items[0]
+                                    val cp = item.codepoint
+                                    if (cp != null) {
+                                        InteractiveAnimatedEmoji(
+                                            codepoint = cp,
+                                            fallbackEmoji = item.emoji,
+                                            sizeDp = sizeDp,
+                                            interactive = interactive,
+                                            onLongClick = onLongPressAction,
+                                            onPassiveClick = onPassiveClick,
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(sizeDp)
+                                                .combinedClickable(
+                                                    onClick = onPassiveClick,
+                                                    onLongClick = onLongPressAction,
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(text = item.emoji, fontSize = 52.sp)
+                                        }
+                                    }
+                                } else {
+                                    FlowRow(
+                                        modifier = Modifier
+                                            .widthIn(max = 264.dp)
+                                            .combinedClickable(
+                                                onClick = onPassiveClick,
+                                                onLongClick = onLongPressAction,
+                                            ),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        items.forEach { item ->
+                                            val cp = item.codepoint
+                                            if (cp != null) {
+                                                InteractiveAnimatedEmoji(
+                                                    codepoint = cp,
+                                                    fallbackEmoji = item.emoji,
+                                                    sizeDp = sizeDp,
+                                                    interactive = interactive,
+                                                    onLongClick = onLongPressAction,
+                                                    onPassiveClick = onPassiveClick,
+                                                )
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier.size(sizeDp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(text = item.emoji, fontSize = (sizeDp.value * 0.80f).sp)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2389,9 +2466,13 @@ internal fun RichMessageText(
 ) {
     val primaryAccent = MiuixTheme.colorScheme.primary
     val textOptions = LocalChatTextDisplayOptions.current
-    val segments = remember(displayBody, textOptions) {
+    val animatedEmojiEnabled = LocalAnimatedEmojiEnabled.current
+    val segments = remember(displayBody, textOptions, animatedEmojiEnabled) {
         MessageTextPostProcessor.processRichSegments(
-            MessageFormatter.tokenizeRichText(displayBody),
+            MessageFormatter.tokenizeRichText(
+                content = displayBody,
+                tokenizeUnicodeEmoji = animatedEmojiEnabled,
+            ),
             textOptions,
         )
     }
@@ -2411,6 +2492,9 @@ internal fun RichMessageText(
                         } else {
                             append("[${seg.label}]")
                         }
+                    }
+                    is FormattedSegment.UnicodeEmoji -> {
+                        appendInlineContent("uemoji_${seg.codepoint}", seg.emoji)
                     }
                     is FormattedSegment.Link -> withLink(
                         LinkAnnotation.Url(
@@ -2434,34 +2518,63 @@ internal fun RichMessageText(
     val lineHeightSp = chatFontSizeSp * 1.4f
     val faceSizeSp = lineHeightSp
     val facePx = with(LocalDensity.current) { faceSizeSp.sp.roundToPx().coerceAtLeast(1) }
-    val inlineFaces = remember(segments, context, facePx) {
+    val inlineFaces = remember(segments, context, facePx, chatFontSizeSp) {
         buildMap {
-            segments.filterIsInstance<FormattedSegment.Face>().forEach { face ->
-                val uri = QqFaceCatalog.assetUri(face.id) ?: return@forEach
-                val key = "face_${face.id}"
-                if (!containsKey(key)) {
-                    val req = ImageRequest.Builder(context)
-                        .data(uri)
-                        .size(facePx, facePx)
-                        .crossfade(false)
-                        .build()
-                    put(
-                        key,
-                        InlineTextContent(
-                            Placeholder(
-                                width = faceSizeSp.sp,
-                                height = faceSizeSp.sp,
-                                placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
-                            ),
-                        ) {
-                            AsyncImage(
-                                model = req,
-                                contentDescription = face.label,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize(),
+            segments.forEach { seg ->
+                when (seg) {
+                    is FormattedSegment.Face -> {
+                        val uri = QqFaceCatalog.assetUri(seg.id) ?: return@forEach
+                        val key = "face_${seg.id}"
+                        if (!containsKey(key)) {
+                            val req = ImageRequest.Builder(context)
+                                .data(uri)
+                                .size(facePx, facePx)
+                                .crossfade(false)
+                                .build()
+                            put(
+                                key,
+                                InlineTextContent(
+                                    Placeholder(
+                                        width = faceSizeSp.sp,
+                                        height = faceSizeSp.sp,
+                                        placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
+                                    ),
+                                ) {
+                                    AsyncImage(
+                                        model = req,
+                                        contentDescription = seg.label,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                },
                             )
-                        },
-                    )
+                        }
+                    }
+
+                    is FormattedSegment.UnicodeEmoji -> {
+                        val key = "uemoji_${seg.codepoint}"
+                        if (!containsKey(key)) {
+                            put(
+                                key,
+                                InlineTextContent(
+                                    Placeholder(
+                                        width = faceSizeSp.sp,
+                                        height = faceSizeSp.sp,
+                                        placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
+                                    ),
+                                ) {
+                                    AnimatedEmojiLottie(
+                                        codepoint = seg.codepoint,
+                                        fallbackEmoji = seg.emoji,
+                                        fallbackFontSizeSp = chatFontSizeSp,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                },
+                            )
+                        }
+                    }
+
+                    else -> Unit
                 }
             }
         }
