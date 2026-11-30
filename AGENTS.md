@@ -43,6 +43,8 @@ Hikaria/
 - **`:desktopApp`**:
   - Keeps `project.file(...)` / `project.layout.projectDirectory` relative to `desktopApp/` (`native/macos`, `packaging/app-resources`, `packaging/macos`, `packaging/windows`, `packaging/arch`, `src/main/resources/icons`).
   - Packaging scripts in `desktopApp/packaging/**` invoke root `./gradlew :desktopApp:... -Phikaria.desktopOnly=true`.
+- **Naming & Comment Hygiene**:
+  - Never include `telegram` (case-insensitive) or other third-party reference client names in source code — including filenames, class/object/function/constant/variable names, comments, KDoc, or test strings. Always use neutral, feature-descriptive naming (e.g., `MessageSendTransition`, `PHOTO_EDITOR_PALETTE`).
 - **Deferred to Phase 5 (currently platform-specific)**:
   - `ui/components/Avatar.kt` (Android uses Coil 3 `AsyncImage` + `HikariaTheme`; Desktop uses `DesktopMediaLoader`'s `CachedMediaImage` + `DesktopTheme`).
   - Static QQ face `.webp` assets (`androidApp/src/main/assets/faces/` vs `desktopApp/src/main/resources/qq_faces/`).

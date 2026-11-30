@@ -127,6 +127,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -199,6 +200,12 @@ import im.yunluo7.hikaria.model.MessageReaction
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.QqWebAppTarget
 import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
+import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
+import im.yunluo7.hikaria.ui.animation.ReplyTransitionSnapshot
+import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
+import im.yunluo7.hikaria.ui.animation.isFreshOutgoingMessage
+import im.yunluo7.hikaria.ui.animation.rememberMessageBottomEnterModifier
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.SearchTimeRange
 import im.yunluo7.hikaria.model.SenderBadge
@@ -221,6 +228,7 @@ import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.protocol.RecallInfoFormatter
 import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
@@ -951,7 +959,11 @@ fun ChatScreen(
     val hasLoadOlderRow = !isSearchActive &&
         (hasMoreHistory || isLoadingHistory || windowState.olderLoadError != null)
     val showHistoryStartMarker = !isSearchActive && !hasLoadOlderRow && displayedMessages.isNotEmpty()
-    val bottomOffset = if (hasLoadNewerRow) 1 else 0
+    val bottomOffset = if (isSearchActive) 0 else computeAndroidBottomOffset(hasLoadNewerRow)
+    val transitionController = remember(room.roomId) { MessageEnterTransitionController() }
+    DisposableEffect(room.roomId) {
+        onDispose { transitionController.clearAll() }
+    }
     val displayedMessagesState = rememberUpdatedState(displayedMessages)
     val searchMatchesState = rememberUpdatedState(searchMatches)
     val allMessagesState = rememberUpdatedState(allMessages)
@@ -975,12 +987,12 @@ fun ChatScreen(
         val searchActive = isSearchActiveState.value
         val msgs = if (remoteActive) allMessagesState.value else displayedMessagesState.value
         val curWin = store.windowStateFor(room.roomId)
-        val curBottomOff = if (!searchActive &&
-            (curWin.hasMoreNewer || curWin.isLoadingNewer || curWin.newerLoadError != null)
-        ) {
-            1
-        } else {
+        val curBottomOff = if (searchActive) {
             0
+        } else {
+            computeAndroidBottomOffset(
+                curWin.hasMoreNewer || curWin.isLoadingNewer || curWin.newerLoadError != null,
+            )
         }
         val atBottomOrigin = if (remoteActive) {
             !curWin.hasMoreNewer && (msgs.isEmpty() || listState.firstVisibleItemIndex <= curBottomOff + 1)
@@ -1027,12 +1039,14 @@ fun ChatScreen(
                 val curMsgs = displayedMessagesState.value
                 val curIdx = curMsgs.indexOfFirst { it.id == resolvedTargetId }
                 if (curIdx >= 0) {
-                    val curBottomOffset = if (!isSearchActiveState.value &&
-                        (store.windowStateFor(room.roomId).let { it.hasMoreNewer || it.isLoadingNewer || it.newerLoadError != null })
-                    ) {
-                        1
-                    } else {
+                    val curBottomOffset = if (isSearchActiveState.value) {
                         0
+                    } else {
+                        computeAndroidBottomOffset(
+                            store.windowStateFor(room.roomId).let {
+                                it.hasMoreNewer || it.isLoadingNewer || it.newerLoadError != null
+                            },
+                        )
                     }
                     val itemIdx = MessageWindowReducer.chronoToListIndex(curIdx, curMsgs.size, curBottomOffset)
                         .coerceAtLeast(0)
@@ -1197,7 +1211,7 @@ fun ChatScreen(
                 !isProgrammaticScrolling &&
                 previousTailMsgId != null &&
                 newest.id != previousTailMsgId &&
-                listState.firstVisibleItemIndex == 0
+                listState.firstVisibleItemIndex <= 1
             ) {
                 val anchorChrono = displayedMessages.indexOfFirst { it.id == previousTailMsgId }
                 if (anchorChrono >= 0) {
@@ -1220,7 +1234,7 @@ fun ChatScreen(
                     newlyAdded.all { isPokeNoticeMessage(it, nowMs, lastPokeSentAtMs) }
                 val nearBottom = listState.firstVisibleItemIndex <= bottomOffset + 2
                 if (isOnlyPokeNotices) {
-                    if (listState.firstVisibleItemIndex == 0 && previousTailMsgId != null) {
+                    if (listState.firstVisibleItemIndex <= 1 && previousTailMsgId != null) {
                         val anchorChrono = displayedMessages.indexOfFirst { it.id == previousTailMsgId }
                         if (anchorChrono >= 0) {
                             isProgrammaticScrolling = true
@@ -1239,7 +1253,11 @@ fun ChatScreen(
                 } else if (newest.isSelf || nearBottom) {
                     isProgrammaticScrolling = true
                     try {
-                        listState.animateScrollToItem(0)
+                        val atExactBottom = listState.firstVisibleItemIndex == 0 &&
+                            listState.firstVisibleItemScrollOffset == 0
+                        if (!atExactBottom) {
+                            if (newest.isSelf) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+                        }
                         jumpNavigator.clearAll()
                         jumpStateVersion++
                     } finally {
@@ -1321,7 +1339,7 @@ fun ChatScreen(
                 null
             } else {
                 val win = store.windowStateFor(room.roomId)
-                val bottomOff = if (win.hasMoreNewer || win.isLoadingNewer || win.newerLoadError != null) 1 else 0
+                val bottomOff = computeAndroidBottomOffset(win.hasMoreNewer || win.isLoadingNewer || win.newerLoadError != null)
                 val newestVis = computeNewestVisibleChronoIndex(listState, total, bottomOff)
                 val oldestVis = computeOldestVisibleChronoIndex(listState, total, bottomOff)
                 val atBottom = computeIsAtBottom(listState, total, bottomOff, win.hasMoreNewer)
@@ -1844,13 +1862,16 @@ fun ChatScreen(
             top = listTopPadding,
             start = 12.dp,
             end = 12.dp,
-            extraBottom = settledBottomDockDp + 8.dp,
+            extraBottom = settledBottomDockDp + 6.dp,
             minInsetsBottom = reservedHandoffInsetDp,
             bottomInsets = bottomSystemInsets,
             density = density,
         )
     }
 
+    SideEffect {
+        transitionController.listTopY = with(density) { listTopPadding.toPx() }
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1860,6 +1881,7 @@ fun ChatScreen(
                     chatContainerHeightDp = measured
                 }
             }
+            .onGloballyPositioned { transitionController.containerCoords = it }
             .background(pageBg),
     ) {
         Box(
@@ -2068,6 +2090,9 @@ fun ChatScreen(
                         contentPadding = listContentPadding,
                         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
                     ) {
+                        item(key = "bottom_anchor", contentType = "bottom_anchor") {
+                            Spacer(modifier = Modifier.height(0.dp))
+                        }
                         if (hasLoadNewerRow) {
                             item(key = "load_newer", contentType = "loader_newer") {
                                 Box(
@@ -2114,7 +2139,7 @@ fun ChatScreen(
                         }
                         items(
                             count = displayedMessages.size,
-                            key = { r -> displayedMessages[displayedMessages.lastIndex - r].id },
+                            key = { r -> store.stableMessageKey(displayedMessages[displayedMessages.lastIndex - r]) },
                             contentType = { r ->
                                 val m = displayedMessages[displayedMessages.lastIndex - r]
                                 if (m.system || (m.deleted && !shouldRenderAsRecalledBubble(m, antiRecallEnabled))) {
@@ -2130,8 +2155,17 @@ fun ChatScreen(
                             val showDateHeader = meta.showDateHeader
                             val dateLabel = meta.dateLabel
                             val grouping = meta.grouping
+                            val stableKey = store.stableMessageKey(msg)
                             Column(
                                 modifier = Modifier
+                                    .animateItem(
+                                        fadeInSpec = null,
+                                        placementSpec = tween(
+                                            durationMillis = MessageSendTransitionSpec.LIST_PUSH_DURATION_MS,
+                                            easing = MessageSendTransitionSpec.DefaultInterpolator,
+                                        ),
+                                        fadeOutSpec = null,
+                                    )
                                     .fillMaxWidth()
                                     .padding(top = if (grouping.sameSenderAsPrev || showDateHeader) 0.dp else 6.dp),
                             ) {
@@ -2162,6 +2196,8 @@ fun ChatScreen(
                                 }
                                 ChatMessageListRow(
                                     message = msg,
+                                    stableKey = stableKey,
+                                    transitionController = transitionController,
                                     originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { roomMessagesById[it] },
                                     isGroup = room.isGroup,
                                     canSetMessageReaction = store.canSetMessageReaction,
@@ -2978,13 +3014,56 @@ fun ChatScreen(
                         }
                     }
                 }
-                val dispatchComposerSend = {
+                val sendAnimColors = LocalChatColors.current
+                val sendAnimSurface = MiuixTheme.colorScheme.surfaceContainer
+                val sendAnimOnSurface = MiuixTheme.colorScheme.onSurface
+                val sendAnimPrimary = MiuixTheme.colorScheme.primary
+                val sendAnimOnPrimary = MiuixTheme.colorScheme.onPrimary
+                val sendAnimOnVariant = MiuixTheme.colorScheme.onBackgroundVariant
+                val sendAnimTextOptions = store.prefsState.chatTextDisplayOptions
+                val dispatchTextSend: () -> Unit = {
                     val currentDraft = store.draftFor(room.roomId)
                     val activeMentions = filterActiveMentions(currentDraft, pendingMentions)
-                    if (store.sendMessage(room.roomId, currentDraft, activeMentions)) {
+                    val trimmedDraft = currentDraft.trim()
+                    val replySnapshot = store.replyingTo?.takeIf { it.roomId == room.roomId }?.let { src ->
+                        val info = ReplyPreviewFormatter.resolve(ReplyPreview.fromMessage(src))
+                        ReplyTransitionSnapshot(
+                            senderName = info.username,
+                            previewText = MessageTextPostProcessor.processPlainPreviewText(info.text, sendAnimTextOptions),
+                            fromRect = Rect.Zero,
+                            fromBgColor = sendAnimSurface,
+                            fromAccentColor = sendAnimPrimary,
+                            fromNameColor = sendAnimPrimary,
+                            fromTextColor = sendAnimOnVariant,
+                            toBgColor = sendAnimColors.onMyBubble.copy(alpha = 0.08f),
+                            toAccentColor = sendAnimColors.replyBar,
+                            toNameColor = sendAnimPrimary,
+                            toTextColor = sendAnimColors.onMyBubble.copy(alpha = 0.82f),
+                        )
+                    }
+                    val pendingId = store.sendMessageReturningPendingId(room.roomId, currentDraft, activeMentions)
+                    if (pendingId != null) {
                         pendingMentions = emptyList()
+                        transitionController.enqueueTextTransition(
+                            stableKey = pendingId,
+                            rawInputText = trimmedDraft,
+                            displayBody = MessageFormatter.formatOutgoingWithMentions(trimmedDraft, activeMentions),
+                            timestamp = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                                .format(java.util.Date()),
+                            fromBubbleColor = sendAnimSurface,
+                            toBubbleColor = sendAnimColors.myBubble,
+                            fromTextColor = sendAnimOnSurface,
+                            toTextColor = sendAnimColors.onMyBubble,
+                            isLightTheme = !sendAnimColors.isDark,
+                            fontSizeSp = chatFontSizeSp,
+                            lineHeightSp = chatFontSizeSp * 1.4f,
+                            sendButtonColor = sendAnimPrimary,
+                            sendButtonIconTint = sendAnimOnPrimary,
+                            reply = replySnapshot,
+                        )
                     }
                 }
+                val dispatchComposerSend = dispatchTextSend
                 ChatComposer(
                     draft = draft,
                     backdrop = backdrop,
@@ -3019,17 +3098,35 @@ fun ChatScreen(
                     uploadProgress = store.fileUploadProgress?.takeIf { it.roomId == room.roomId },
                     voiceRecorder = voiceRecorder,
                     voicePlayer = voicePlayer,
+                    transitionController = transitionController,
                     onSendVoiceRecord = {
                         scope.launch {
                             voiceRecorder.finishForSendSuspend()
                                 .onSuccess { payload ->
-                                    store.sendVoice(
+                                    val voicePendingId = store.sendVoiceReturningPendingId(
                                         roomId = room.roomId,
                                         audioBytes = payload.wavBytes,
                                         mimeType = payload.mimeType,
                                         durationMs = payload.durationMs,
                                         waveform = payload.waveform,
                                     )
+                                    if (voicePendingId != null) {
+                                        val voiceDark = sendAnimColors.myBubble.luminance() < 0.45f
+                                        transitionController.enqueueVoiceTransition(
+                                            stableKey = voicePendingId,
+                                            fromCircleColor = sendAnimPrimary,
+                                            toCircleColor = if (voiceDark) Color.White else sendAnimPrimary,
+                                            toBubbleColor = sendAnimColors.myBubble,
+                                            toBubbleFgColor = sendAnimColors.onMyBubble,
+                                            toIconTint = if (voiceDark) sendAnimColors.myBubble.copy(alpha = 1f) else Color.White,
+                                            fromIconTint = sendAnimOnPrimary,
+                                            durationText = VoiceWaveformCodec.formatVoiceDuration(payload.durationMs),
+                                            timestamp = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                                                .format(java.util.Date()),
+                                            waveform = payload.waveform,
+                                            isLightTheme = !sendAnimColors.isDark,
+                                        )
+                                    }
                                 }
                                 .onFailure { err ->
                                     Toast.makeText(context, err.message ?: "录音失败", Toast.LENGTH_SHORT).show()
@@ -3193,13 +3290,7 @@ fun ChatScreen(
                     onDeleteLocalPack = { packId ->
                         store.deleteLocalStickerPack(packId)
                     },
-                    onSend = {
-                        val currentDraft = store.draftFor(room.roomId)
-                        val activeMentions = filterActiveMentions(currentDraft, pendingMentions)
-                        if (store.sendMessage(room.roomId, currentDraft, activeMentions)) {
-                            pendingMentions = emptyList()
-                        }
-                    },
+                    onSend = { dispatchTextSend() },
                     onQuickInsert = { snippet ->
                         store.updateDraft(room.roomId, store.draftFor(room.roomId) + snippet)
                         showAttachPanel = false
@@ -3292,6 +3383,21 @@ fun ChatScreen(
             }
         }
         }
+
+        MessageEnterTransitionOverlay(
+            controller = transitionController,
+            targetTextContent = { body, color ->
+                RichMessageText(displayBody = body, textColor = color)
+            },
+            sendIconContent = { tint ->
+                Icon(
+                    imageVector = MiuixIcons.Send,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+        )
 
         val chatSelfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
             ?: store.selfAccount?.uin
@@ -4574,7 +4680,11 @@ fun ChatScreen(
                                 timestamp = "",
                                 time = now,
                             ),
-                            file = MessageFile(type = "image/jpeg", url = url),
+                            file = MessageFile(
+                                type = QqImageUrlPolicy.inferImageMimeFromUrl(url, fallback = "image/jpeg"),
+                                url = url,
+                            ),
+                            autoLoadOriginal = true,
                         )
                     }
                     if (items.isNotEmpty()) {
@@ -4612,7 +4722,11 @@ fun ChatScreen(
                                 timestamp = "",
                                 time = now,
                             ),
-                            file = MessageFile(type = "image/jpeg", url = url),
+                            file = MessageFile(
+                                type = QqImageUrlPolicy.inferImageMimeFromUrl(url, fallback = "image/jpeg"),
+                                url = url,
+                            ),
+                            autoLoadOriginal = true,
                         )
                     }
                     if (items.isNotEmpty()) {
@@ -4646,7 +4760,11 @@ fun ChatScreen(
                                 timestamp = "",
                                 time = now,
                             ),
-                            file = MessageFile(type = "image/jpeg", url = url),
+                            file = MessageFile(
+                                type = QqImageUrlPolicy.inferImageMimeFromUrl(url, fallback = "image/jpeg"),
+                                url = url,
+                            ),
+                            autoLoadOriginal = true,
                         )
                     }
                     if (items.isNotEmpty()) {
@@ -4977,9 +5095,13 @@ private fun ChatMessageListRow(
     showPlusOne: Boolean = false,
     cacheRevision: Int,
     callbacks: ChatRowCallbacks,
+    stableKey: String = message.id,
+    transitionController: MessageEnterTransitionController? = null,
 ) {
     MessageRow(
         message = message,
+        stableKey = stableKey,
+        transitionController = transitionController,
         originalReplyMessage = originalReplyMessage,
         isGroup = isGroup,
         canSetMessageReaction = canSetMessageReaction,
@@ -5099,6 +5221,8 @@ internal fun MessageRow(
     canSwipeReply: Boolean = false,
     isListScrolling: () -> Boolean = { false },
     onSwipeReply: () -> Unit = {},
+    stableKey: String = message.id,
+    transitionController: MessageEnterTransitionController? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val showAsRecalledBubble = shouldRenderAsRecalledBubble(message, antiRecallEnabled)
@@ -5314,6 +5438,14 @@ internal fun MessageRow(
                 message.replyTo?.let { ReplyPreviewFormatter.enrich(it, originalReplyMessage) }
             }
             val bubbleCoordsHolder = remember(message.id) { LayoutCoordsHolder() }
+            val isTrackingGeometry = transitionController?.isTracking(stableKey) == true
+            val bottomEnterModifier = rememberMessageBottomEnterModifier(
+                controller = transitionController,
+                stableKey = stableKey,
+                eligibleByAge = remember(message.id) {
+                    isFreshOutgoingMessage(message.id, message.isSelf, message.time, System.currentTimeMillis())
+                },
+            )
 
             MessageVisualContent(
                 message = message,
@@ -5359,11 +5491,54 @@ internal fun MessageRow(
                         onLongClick(bounds)
                     }
                 },
-                modifier = Modifier.onGloballyPositioned { coords ->
-                    bubbleCoordsHolder.coords = coords
-                },
+                modifier = Modifier
+                    .then(bottomEnterModifier)
+                    .then(
+                        if (isTrackingGeometry) {
+                            Modifier.graphicsLayer {
+                                alpha = if (transitionController.isBubbleHidden(stableKey)) 0f else 1f
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .onGloballyPositioned { coords ->
+                        bubbleCoordsHolder.coords = coords
+                        if (isTrackingGeometry) {
+                            transitionController.relativeRectOf(coords)?.let {
+                                transitionController.reportTargetBubble(stableKey, it, grouping)
+                            }
+                        }
+                    },
                 grouping = grouping,
                 senderHeader = bubbleSenderHeader,
+                onTextPositioned = if (isTrackingGeometry) {
+                    { coords ->
+                        transitionController.relativeRectOf(coords)?.let {
+                            transitionController.reportTargetText(stableKey, it)
+                        }
+                    }
+                } else {
+                    null
+                },
+                onReplyPositioned = if (isTrackingGeometry) {
+                    { coords ->
+                        transitionController.relativeRectOf(coords)?.let {
+                            transitionController.reportTargetReply(stableKey, it)
+                        }
+                    }
+                } else {
+                    null
+                },
+                onVoicePlayButtonPositioned = if (isTrackingGeometry) {
+                    { coords ->
+                        transitionController.relativeRectOf(coords)?.let {
+                            transitionController.reportTargetVoicePlayCircle(stableKey, it)
+                        }
+                    }
+                } else {
+                    null
+                },
             )
 
             val belowBubbleStart = if (message.isSelf) 0.dp else CHAT_BUBBLE_TAIL_WIDTH_DP.dp
@@ -5711,6 +5886,9 @@ private fun WarmAnimatedEmojiPanelHost(
     }
 }
 
+internal fun computeAndroidBottomOffset(hasLoadNewerRow: Boolean): Int =
+    1 + if (hasLoadNewerRow) 1 else 0
+
 @Composable
 private fun ChatComposer(
     draft: String,
@@ -5730,6 +5908,7 @@ private fun ChatComposer(
     voiceRecorder: VoiceRecorderController,
     voicePlayer: VoicePlayerController,
     onSendVoiceRecord: () -> Unit,
+    transitionController: MessageEnterTransitionController,
     showAttachPanel: Boolean,
     onToggleAttachPanel: () -> Unit,
     showStickerPanel: Boolean,
@@ -5926,6 +6105,9 @@ private fun ChatComposer(
             }
         }
 
+        LaunchedEffect(replyTo == null) {
+            if (replyTo == null) transitionController.clearReplyBannerRect()
+        }
         AnimatedVisibility(visible = replyTo != null) {
             replyTo?.let { reply ->
                 val textOptions = LocalChatTextDisplayOptions.current
@@ -5937,6 +6119,7 @@ private fun ChatComposer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 6.dp)
+                        .onGloballyPositioned { transitionController.updateReplyBannerRect(it) }
                         .clip(RoundedCornerShape(14.dp))
                         .background(MiuixTheme.colorScheme.surfaceContainer)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -6422,6 +6605,7 @@ private fun ChatComposer(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 46.dp)
+                            .onGloballyPositioned { transitionController.updateInputPillRect(it) }
                             .glassPillSurface(
                                 shape = pillShape,
                                 backdrop = backdrop,
@@ -6489,6 +6673,8 @@ private fun ChatComposer(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(inputFocusRequester)
+                                    .onGloballyPositioned { transitionController.updateInputFieldRect(it) }
+                                    .graphicsLayer { alpha = transitionController.composerFieldAlpha }
                                     .onPreviewKeyEvent { keyEvent ->
                                         if (enterToSend &&
                                             keyEvent.type == KeyEventType.KeyDown &&
@@ -6553,6 +6739,7 @@ private fun ChatComposer(
                 Box(
                     modifier = Modifier
                         .size(46.dp)
+                        .onGloballyPositioned { transitionController.updateSendButtonRect(it) }
                         .voiceStandbyPressGesture(
                             key = roomId,
                             mode = recMode,
@@ -6609,6 +6796,7 @@ private fun ChatComposer(
                 Box(
                     modifier = Modifier
                         .size(46.dp)
+                        .onGloballyPositioned { transitionController.updateSendButtonRect(it) }
                         .glassPillSurface(
                             shape = CircleShape,
                             backdrop = backdrop,

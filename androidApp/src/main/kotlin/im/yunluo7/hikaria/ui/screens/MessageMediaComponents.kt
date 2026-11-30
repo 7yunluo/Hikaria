@@ -58,6 +58,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.LinkAnnotation
@@ -375,6 +377,9 @@ internal fun MessageVisualContent(
     previewMode: Boolean = false,
     grouping: MessageBubbleGrouping = MessageBubbleGrouping(),
     senderHeader: BubbleSenderHeader? = null,
+    onTextPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    onReplyPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    onVoicePlayButtonPositioned: ((LayoutCoordinates) -> Unit)? = null,
 ) {
     val chatColors = LocalChatColors.current
     val bubbleShape = remember(message.isSelf, grouping) {
@@ -1231,7 +1236,13 @@ internal fun MessageVisualContent(
                         )
                     }
                     resolvedReplyTo?.let { reply ->
-                        Box(modifier = Modifier.padding(bottom = 6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .padding(bottom = 6.dp)
+                                .then(
+                                    if (onReplyPositioned != null) Modifier.onGloballyPositioned(onReplyPositioned) else Modifier,
+                                ),
+                        ) {
                             BubbleReplyBlock(
                                 roomId = message.roomId,
                                 reply = reply,
@@ -1353,6 +1364,7 @@ internal fun MessageVisualContent(
                                             if (multiSelectMode) onToggleSelect() else onSeekVoice(file, frac)
                                         }
                                     },
+                                    onPlayButtonPositioned = onVoicePlayButtonPositioned,
                                     modifier = Modifier
                                         .padding(bottom = bottomGap, top = 2.dp),
                                 )
@@ -1562,6 +1574,7 @@ internal fun MessageVisualContent(
                     if (useInlineTimestamp) {
                         BubbleContentWithInlineTimestamp(
                             hasAboveContent = hasAboveContent,
+                            modifier = if (onTextPositioned != null) Modifier.onGloballyPositioned(onTextPositioned) else Modifier,
                             aboveContent = aboveContentBlock,
                             textContent = { onTextLayout ->
                                 RichMessageText(
@@ -2178,7 +2191,7 @@ private fun BubbleTimestampRow(
 }
 
 @Composable
-private fun RichMessageText(
+internal fun RichMessageText(
     displayBody: String,
     textColor: Color,
     onTextLayout: (TextLayoutResult) -> Unit = {},

@@ -3,6 +3,12 @@
 
 package im.yunluo7.hikaria.ui.chat
 
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.animation.ReplyTransitionSnapshot
+import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -305,9 +311,16 @@ fun ChatComposer(
     onJumpToReply: (String) -> Unit = {},
     onHighlightReplyTarget: (String) -> Unit = onJumpToReply,
     onPreviewVideo: (DesktopVideoViewerTarget) -> Unit = {},
+    transitionController: MessageEnterTransitionController? = null,
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
+    val sendAnimChatColors = LocalChatColors.current
+    val sendAnimTextOptions = LocalChatTextDisplayOptions.current
+    val hasReplyBanner = store.replyingTo?.roomId == room.roomId
+    LaunchedEffect(hasReplyBanner) {
+        if (!hasReplyBanner) transitionController?.clearReplyBannerRect()
+    }
     val chatFontSizeSp = LocalChatFontSizeSp.current
     val fontFamily = LocalLiuliFontFamily.current
     val scope = rememberCoroutineScope()
@@ -397,13 +410,30 @@ fun ChatComposer(
         }
         voiceRecorder.finishForSend()
             .onSuccess { payload ->
-                store.sendVoice(
+                val voicePendingId = store.sendVoiceReturningPendingId(
                     roomId = room.roomId,
                     audioBytes = payload.wavBytes,
                     mimeType = payload.mimeType,
                     durationMs = payload.durationMs,
                     waveform = payload.waveform,
                 )
+                if (voicePendingId != null) {
+                    val voiceDark = sendAnimChatColors.myBubble.luminance() < 0.45f
+                    transitionController?.enqueueVoiceTransition(
+                        stableKey = voicePendingId,
+                        fromCircleColor = liuli.brand,
+                        toCircleColor = if (voiceDark) Color.White else liuli.brand,
+                        toBubbleColor = sendAnimChatColors.myBubble,
+                        toBubbleFgColor = sendAnimChatColors.onMyBubble,
+                        toIconTint = if (voiceDark) sendAnimChatColors.myBubble.copy(alpha = 1f) else Color.White,
+                        fromIconTint = liuli.onBrand,
+                        durationText = VoiceWaveformCodec.formatVoiceDuration(payload.durationMs),
+                        timestamp = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                            .format(java.util.Date()),
+                        waveform = payload.waveform,
+                        isLightTheme = !sendAnimChatColors.isDark,
+                    )
+                }
             }
             .onFailure { err ->
                 store.emitLocalToast(err.message ?: "录音失败")
@@ -825,9 +855,43 @@ fun ChatComposer(
         }
 
         if (text.isNotEmpty()) {
-            if (store.sendMessage(room.roomId, fieldValue.text, activeMentions)) {
+            val replySnapshot = store.replyingTo?.takeIf { it.roomId == room.roomId }?.let { src ->
+                val info = ReplyPreviewFormatter.resolve(ReplyPreview.fromMessage(src))
+                ReplyTransitionSnapshot(
+                    senderName = info.username,
+                    previewText = MessageTextPostProcessor.processPlainPreviewText(info.text, sendAnimTextOptions),
+                    fromRect = androidx.compose.ui.geometry.Rect.Zero,
+                    fromBgColor = liuli.brand.copy(alpha = 0.10f),
+                    fromAccentColor = liuli.brand,
+                    fromNameColor = liuli.brand,
+                    fromTextColor = liuli.onGlassSecondary,
+                    toBgColor = sendAnimChatColors.onMyBubble.copy(alpha = 0.08f),
+                    toAccentColor = sendAnimChatColors.replyBar,
+                    toNameColor = liuli.brand,
+                    toTextColor = sendAnimChatColors.onMyBubble.copy(alpha = 0.82f),
+                )
+            }
+            val pendingId = store.sendMessageReturningPendingId(room.roomId, fieldValue.text, activeMentions)
+            if (pendingId != null) {
                 fieldValue = TextFieldValue("", TextRange.Zero)
                 selectedMentions.clear()
+                transitionController?.enqueueTextTransition(
+                    stableKey = pendingId,
+                    rawInputText = text,
+                    displayBody = MessageFormatter.formatOutgoingWithMentions(text, activeMentions),
+                    timestamp = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                        .format(java.util.Date()),
+                    fromBubbleColor = liuli.acrylicBase,
+                    toBubbleColor = sendAnimChatColors.myBubble,
+                    fromTextColor = liuli.onGlass,
+                    toTextColor = sendAnimChatColors.onMyBubble,
+                    isLightTheme = !sendAnimChatColors.isDark,
+                    fontSizeSp = chatFontSizeSp,
+                    lineHeightSp = chatFontSizeSp * 1.4f,
+                    sendButtonColor = liuli.brand,
+                    sendButtonIconTint = liuli.onBrand,
+                    reply = replySnapshot,
+                )
             }
         }
     }
@@ -972,6 +1036,7 @@ fun ChatComposer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onGloballyPositioned { transitionController?.updateReplyBannerRect(it) }
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(liuli.brand.copy(alpha = 0.10f))
                                 .clickable { onJumpToReply(replyMsg.id) }
@@ -1528,6 +1593,7 @@ fun ChatComposer(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 46.dp)
+                            .onGloballyPositioned { transitionController?.updateInputPillRect(it) }
                             .then(
                                 if (editAndResendTarget != null) {
                                     Modifier.border(1.dp, liuli.brand.copy(alpha = 0.55f), pillShape)
@@ -1593,6 +1659,8 @@ fun ChatComposer(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .focusRequester(inputFocusRequester)
+                                        .onGloballyPositioned { transitionController?.updateInputFieldRect(it) }
+                                        .graphicsLayer { alpha = transitionController?.composerFieldAlpha ?: 1f }
                                         .onFocusChanged { isInputFocused = it.isFocused }
                                         .onPreviewKeyEvent { event ->
                                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -1706,6 +1774,7 @@ fun ChatComposer(
                 Box(
                     modifier = Modifier
                         .size(46.dp)
+                        .onGloballyPositioned { transitionController?.updateSendButtonRect(it) }
                         .voiceStandbyPressGesture(
                             key = room.roomId,
                             mode = recMode,
@@ -1760,6 +1829,7 @@ fun ChatComposer(
                     Box(
                         modifier = Modifier
                             .size(46.dp)
+                            .onGloballyPositioned { transitionController?.updateSendButtonRect(it) }
                             .clip(CircleShape)
                             .background(if (sendEnabled) liuli.brand else Color.Transparent)
                             .clickable(

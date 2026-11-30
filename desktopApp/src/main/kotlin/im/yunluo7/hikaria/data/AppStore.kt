@@ -488,6 +488,21 @@ class AppStore(
     private var globalSearchSessionToken = 0L
     private val pendingSessionToken = UUID.randomUUID().toString().replace("-", "").take(12)
     private var nextMessageSeq = 1000
+    private val stableMessageKeyAliases = LinkedHashMap<String, String>()
+
+    /** 乐观消息被服务端回显替换后仍沿用原 pending key，避免 LazyColumn key 切换导致动画闪烁。 */
+    fun stableMessageKey(message: Message): String =
+        stableMessageKeyAliases[message.id] ?: message.id
+
+    private fun recordStableMessageKeyAlias(pendingId: String, resolvedId: String) {
+        if (pendingId.isBlank() || resolvedId.isBlank() || pendingId == resolvedId) return
+        val canonical = stableMessageKeyAliases[pendingId] ?: pendingId
+        stableMessageKeyAliases[resolvedId] = canonical
+        while (stableMessageKeyAliases.size > 256) {
+            val firstKey = stableMessageKeyAliases.keys.firstOrNull() ?: break
+            stableMessageKeyAliases.remove(firstKey)
+        }
+    }
     private var qrPollJob: Job? = null
     private var hasReceivedLiveSnapshot = false
     private val ioScope: CoroutineScope by lazy {
@@ -2348,9 +2363,15 @@ class AppStore(
         roomId: Long,
         rawContent: String,
         mentions: List<AtMention> = emptyList(),
-    ): Boolean {
+    ): Boolean = sendMessageReturningPendingId(roomId, rawContent, mentions) != null
+
+    fun sendMessageReturningPendingId(
+        roomId: Long,
+        rawContent: String,
+        mentions: List<AtMention> = emptyList(),
+    ): String? {
         val text = rawContent.trim()
-        if (text.isEmpty()) return false
+        if (text.isEmpty()) return null
         val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
         val activeMentions = if (prefsState.disableAtAll) {
             mentions.filterNot { it.isAll }
@@ -2389,7 +2410,7 @@ class AppStore(
         } else {
             emitToast(if (isConnectedNow) "发送失败，可点击重试" else "Bridge 未连接，消息发送失败")
         }
-        return true
+        return pendingId
     }
 
     internal fun reconcileIncomingMessage(
@@ -2408,6 +2429,7 @@ class AppStore(
                 val dropped = existing[idxToDrop]
                 val removedMeta = pendingOutgoingMeta.remove(dropped.id)
                 resolvedMessage = enrichIncomingFromPending(roomId, dropped, removedMeta, message)
+                recordStableMessageKeyAlias(dropped.id, resolvedMessage.id)
                 aliasPendingImageCacheIfPresent(roomId, removedMeta, resolvedMessage)
                 existing.filterIndexed { i, _ -> i != idxToDrop }
             } else {
@@ -2460,6 +2482,7 @@ class AppStore(
             if (matchedMsg != null) {
                 val removedMeta = pendingOutgoingMeta.remove(m.id)
                 val enriched = enrichIncomingFromPending(roomId, m, removedMeta, matchedMsg)
+                recordStableMessageKeyAlias(m.id, enriched.id)
                 byId[enriched.id] = enriched
                 aliasPendingImageCacheIfPresent(roomId, removedMeta, enriched)
                 false
@@ -3502,11 +3525,21 @@ class AppStore(
         durationMs: Long = 0L,
         waveform: List<Int> = emptyList(),
     ) {
+        sendVoiceReturningPendingId(roomId, audioBytes, mimeType, durationMs, waveform)
+    }
+
+    fun sendVoiceReturningPendingId(
+        roomId: Long,
+        audioBytes: ByteArray,
+        mimeType: String = "audio/wav",
+        durationMs: Long = 0L,
+        waveform: List<Int> = emptyList(),
+    ): String? {
         if (!bridgeClient.isConnected) {
             emitToast("Bridge 未连接，无法发送语音")
-            return
+            return null
         }
-        if (audioBytes.isEmpty()) return
+        if (audioBytes.isEmpty()) return null
         val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
@@ -3604,6 +3637,7 @@ class AppStore(
                 }
             }
         }
+        return pendingId
     }
 
     fun sendFile(

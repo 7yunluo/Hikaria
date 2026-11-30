@@ -1301,4 +1301,48 @@ class AppStoreTest {
         store.applyRenewMessage(roomId, syncId, JSONObject().put("deleted", true))
         assertTrue(store.messagesFor(roomId).single().deleted)
     }
+
+    @Test
+    fun sendMessageReturningPendingIdMatchesOptimisticMessage() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+        store.openRoom(roomId)
+
+        assertNull(store.sendMessageReturningPendingId(roomId, "   "))
+
+        val pendingId = store.sendMessageReturningPendingId(roomId, "动画测试")
+        assertTrue(pendingId != null && pendingId.startsWith("pending-"))
+        val last = store.messagesFor(roomId).last()
+        assertEquals(pendingId, last.id)
+        assertEquals(pendingId, store.stableMessageKey(last))
+    }
+
+    @Test
+    fun stableMessageKeyKeepsPendingKeyAfterServerEcho() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+        val pending = Message(
+            id = "pending-3001",
+            roomId = roomId,
+            senderId = 1000L,
+            username = "我",
+            content = "你好",
+            timestamp = "14:41",
+            time = 1700000001000L,
+            isSelf = true,
+            sendStatus = SendStatus.SENDING,
+        )
+        val echo = pending.copy(
+            id = "srv-msg-stable",
+            timestamp = "14:41:02",
+            time = 1700000002000L,
+            sendStatus = SendStatus.SENT,
+        )
+        assertEquals("pending-3001", store.stableMessageKey(pending))
+        assertEquals("srv-msg-stable", store.stableMessageKey(echo))
+
+        val reconciled = store.reconcileIncomingMessage(roomId, listOf(pending), echo)
+        assertEquals(listOf("srv-msg-stable"), reconciled.map { it.id })
+        assertEquals("pending-3001", store.stableMessageKey(reconciled.single()))
+    }
 }

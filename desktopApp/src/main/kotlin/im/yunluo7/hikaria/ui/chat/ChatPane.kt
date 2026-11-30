@@ -3,6 +3,11 @@
 
 package im.yunluo7.hikaria.ui.chat
 
+import top.yukonga.miuix.kmp.icon.extended.Send
+import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
+import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
+import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -345,8 +350,12 @@ fun WindowScope.ChatPane(
     val isProgrammaticState = rememberUpdatedState(isProgrammaticScrolling)
 
     val hasLoadNewerRow = windowState.hasMoreNewer || windowState.isLoadingNewer || windowState.newerLoadError != null
-    val bottomOffset = if (hasLoadNewerRow) 1 else 0
+    val bottomOffset = 1 + if (hasLoadNewerRow) 1 else 0
     val bottomOffsetState = rememberUpdatedState(bottomOffset)
+    val transitionController = remember(room.roomId) { MessageEnterTransitionController() }
+    DisposableEffect(room.roomId) {
+        onDispose { transitionController.clearAll() }
+    }
 
     val newestVisibleChronoIndex by remember(room.roomId) {
         derivedStateOf {
@@ -453,7 +462,9 @@ fun WindowScope.ChatPane(
                 if ((isAtBottom && !windowState.hasMoreNewer) || newTail.isSelf) {
                     isProgrammaticScrolling = true
                     try {
-                        listState.scrollToItem(0)
+                        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                            listState.scrollToItem(0)
+                        }
                     } finally {
                         isProgrammaticScrolling = false
                     }
@@ -471,13 +482,13 @@ fun WindowScope.ChatPane(
         try {
             val idx = messages.indexOfFirst { it.id == targetId }
             if (idx >= 0) {
-                val bOff = if (windowState.hasMoreNewer || windowState.isLoadingNewer || windowState.newerLoadError != null) 1 else 0
+                val bOff = 1 + if (windowState.hasMoreNewer || windowState.isLoadingNewer || windowState.newerLoadError != null) 1 else 0
                 listState.animateScrollToItem(ChatListScrollMath.chronoToLazyIndex(idx, messages.size, bOff))
                 highlightedMessageId = targetId
             } else if (store.loadMessagesAround(room.roomId, targetId)) {
                 val after = store.messagesFor(room.roomId)
                 val winAfter = store.windowStateFor(room.roomId)
-                val bOff = if (winAfter.hasMoreNewer || winAfter.isLoadingNewer || winAfter.newerLoadError != null) 1 else 0
+                val bOff = 1 + if (winAfter.hasMoreNewer || winAfter.isLoadingNewer || winAfter.newerLoadError != null) 1 else 0
                 val newIdx = after.indexOfFirst { it.id == targetId }
                 if (newIdx >= 0) {
                     listState.scrollToItem(ChatListScrollMath.chronoToLazyIndex(newIdx, after.size, bOff))
@@ -612,13 +623,13 @@ fun WindowScope.ChatPane(
                 val localIdx = currentMsgs.indexOfFirst { it.id == targetId }
                 if (localIdx >= 0) {
                     val winNow = store.windowStateFor(room.roomId)
-                    val bOff = if (winNow.hasMoreNewer || winNow.isLoadingNewer || winNow.newerLoadError != null) 1 else 0
+                    val bOff = 1 + if (winNow.hasMoreNewer || winNow.isLoadingNewer || winNow.newerLoadError != null) 1 else 0
                     listState.animateScrollToItem(ChatListScrollMath.chronoToLazyIndex(localIdx, currentMsgs.size, bOff))
                     highlightedMessageId = targetId
                 } else if (store.loadMessagesAround(room.roomId, targetId)) {
                     val after = store.messagesFor(room.roomId)
                     val winAfter = store.windowStateFor(room.roomId)
-                    val bOff = if (winAfter.hasMoreNewer || winAfter.isLoadingNewer || winAfter.newerLoadError != null) 1 else 0
+                    val bOff = 1 + if (winAfter.hasMoreNewer || winAfter.isLoadingNewer || winAfter.newerLoadError != null) 1 else 0
                     val loadedIdx = after.indexOfFirst { it.id == targetId }
                     if (loadedIdx >= 0) {
                         listState.scrollToItem(ChatListScrollMath.chronoToLazyIndex(loadedIdx, after.size, bOff))
@@ -650,12 +661,12 @@ fun WindowScope.ChatPane(
                         val idx = currentMsgs.indexOfFirst { it.id == origin.anchorMessageId }
                         if (idx >= 0) {
                             val winNow = store.windowStateFor(room.roomId)
-                            val bOff = if (winNow.hasMoreNewer || winNow.isLoadingNewer || winNow.newerLoadError != null) 1 else 0
+                            val bOff = 1 + if (winNow.hasMoreNewer || winNow.isLoadingNewer || winNow.newerLoadError != null) 1 else 0
                             listState.animateScrollToItem(ChatListScrollMath.chronoToLazyIndex(idx, currentMsgs.size, bOff))
                         } else if (store.loadMessagesAround(room.roomId, origin.anchorMessageId)) {
                             val after = store.messagesFor(room.roomId)
                             val winAfter = store.windowStateFor(room.roomId)
-                            val bOff = if (winAfter.hasMoreNewer || winAfter.isLoadingNewer || winAfter.newerLoadError != null) 1 else 0
+                            val bOff = 1 + if (winAfter.hasMoreNewer || winAfter.isLoadingNewer || winAfter.newerLoadError != null) 1 else 0
                             val loadedIdx = after.indexOfFirst { it.id == origin.anchorMessageId }
                             if (loadedIdx >= 0) {
                                 listState.scrollToItem(ChatListScrollMath.chronoToLazyIndex(loadedIdx, after.size, bOff))
@@ -683,7 +694,7 @@ fun WindowScope.ChatPane(
                 val localIdx = currentMsgs.indexOfFirst { it.id == targetId }
                 if (localIdx >= 0) {
                     val winNow = store.windowStateFor(room.roomId)
-                    val bOff = if (winNow.hasMoreNewer || winNow.isLoadingNewer || winNow.newerLoadError != null) 1 else 0
+                    val bOff = 1 + if (winNow.hasMoreNewer || winNow.isLoadingNewer || winNow.newerLoadError != null) 1 else 0
                     listState.animateScrollToItem(ChatListScrollMath.chronoToLazyIndex(localIdx, currentMsgs.size, bOff))
                     highlightedMessageId = targetId
                 }
@@ -719,7 +730,11 @@ fun WindowScope.ChatPane(
         }
     }
 
-    Box(modifier = modifier.fillMaxHeight()) {
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .onGloballyPositioned { transitionController.containerCoords = it },
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
             TransparentChatHeader(
             room = room,
@@ -843,6 +858,7 @@ fun WindowScope.ChatPane(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .onGloballyPositioned { transitionController.updateListTop(it) }
                 .onSizeChanged { size ->
                     val measured = with(density) { size.height.toDp().value }
                     if (measured > 0f && kotlin.math.abs(measured - messageViewportHeightDp) >= 1f) {
@@ -863,6 +879,9 @@ fun WindowScope.ChatPane(
                 contentPadding = PaddingValues(top = 8.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.Bottom,
             ) {
+                item(key = "bottom_anchor", contentType = "bottom_anchor") {
+                    Spacer(modifier = Modifier.height(0.dp))
+                }
                 if (hasLoadNewerRow) {
                     item(key = "load_newer") {
                         val label = when {
@@ -898,7 +917,7 @@ fun WindowScope.ChatPane(
                     count = messages.size,
                     key = { revIdx ->
                         val msg = messages[messages.lastIndex - revIdx]
-                        msg.id.ifBlank { "${msg.time}_${msg.senderId}_$revIdx" }
+                        store.stableMessageKey(msg).ifBlank { "${msg.time}_${msg.senderId}_$revIdx" }
                     },
                 ) { revIdx ->
                     val idx = messages.lastIndex - revIdx
@@ -918,8 +937,20 @@ fun WindowScope.ChatPane(
                             MessageDayLabelFormatter.formatLabel(msg) != MessageDayLabelFormatter.formatLabel(next)
                         })
                     val dateLabel = if (showDate) MessageDayLabelFormatter.formatLabel(msg) else ""
+                    val stableKey = store.stableMessageKey(msg)
 
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .animateItem(
+                                fadeInSpec = null,
+                                placementSpec = tween(
+                                    durationMillis = MessageSendTransitionSpec.LIST_PUSH_DURATION_MS,
+                                    easing = MessageSendTransitionSpec.DefaultInterpolator,
+                                ),
+                                fadeOutSpec = null,
+                            )
+                            .fillMaxWidth(),
+                    ) {
                         if (showDate && dateLabel.isNotBlank()) {
                             Box(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -940,6 +971,8 @@ fun WindowScope.ChatPane(
                         DesktopMessageRow(
                             store = store,
                             message = msg,
+                            stableKey = stableKey,
+                            transitionController = transitionController,
                             originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { roomMessagesById[it] },
                             senderMember = if (room.isGroup) {
                                 val memberUid = msg.senderId.takeIf { it > 0L }
@@ -1213,10 +1246,37 @@ fun WindowScope.ChatPane(
                 onJumpToReply = ::jumpToMessage,
                 onHighlightReplyTarget = ::highlightReplyTarget,
                 onPreviewVideo = onOpenVideoViewer,
+                transitionController = transitionController,
                 modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp, top = 4.dp),
             )
         }
         }
+
+        MessageEnterTransitionOverlay(
+            controller = transitionController,
+            fontFamily = im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily.current,
+            targetTextContent = { body, color ->
+                DesktopRichMessageText(
+                    displayBody = body,
+                    textColor = color,
+                    linkColor = color,
+                    selfUin = store.selfAccount?.uin ?: 0L,
+                    roomId = room.roomId,
+                    selectionMode = true,
+                    onToggleSelect = {},
+                    onOpenLink = {},
+                    onOpenUserProfile = {},
+                )
+            },
+            sendIconContent = { tint ->
+                Icon(
+                    imageVector = MiuixIcons.Send,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+        )
 
         LaunchedEffect(menuAnchor?.message?.id, room.roomId, selfGroupRole) {
             val anchorMsg = menuAnchor?.message

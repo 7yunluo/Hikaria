@@ -79,7 +79,7 @@ object MessageRepeatPolicy {
         }
 
     /**
-     * Computes message IDs eligible for the Telegram-style "+1" side button:
+     * Computes message IDs eligible for the quick "+1" side button:
      * for each maximal contiguous run of identical repeatable messages (length >= 2,
      * >= 2 distinct senders), only the latest message in that run shows "+1"
      * provided it is not self-sent and not a pending local message.

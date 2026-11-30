@@ -78,6 +78,10 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.graphicsLayer
+import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
+import im.yunluo7.hikaria.ui.animation.isFreshOutgoingMessage
+import im.yunluo7.hikaria.ui.animation.rememberMessageBottomEnterModifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
@@ -591,6 +595,8 @@ fun DesktopMessageRow(
     onCustomMuteMember: (Long, GroupMember) -> Unit = { _, _ -> },
     showPlusOne: Boolean = false,
     onRepeatMessage: ((Message) -> Unit)? = null,
+    stableKey: String = message.id,
+    transitionController: MessageEnterTransitionController? = null,
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
@@ -1019,9 +1025,34 @@ fun DesktopMessageRow(
                 }
             }
 
+            val isTrackingGeometry = transitionController?.isTracking(stableKey) == true
+            val bottomEnterModifier = rememberMessageBottomEnterModifier(
+                controller = transitionController,
+                stableKey = stableKey,
+                eligibleByAge = remember(message.id) {
+                    isFreshOutgoingMessage(message.id, message.isSelf, message.time, System.currentTimeMillis())
+                },
+            )
             Box(
                 modifier = Modifier
-                    .onGloballyPositioned { bubbleCoords = it },
+                    .then(bottomEnterModifier)
+                    .then(
+                        if (isTrackingGeometry) {
+                            Modifier.graphicsLayer {
+                                alpha = if (transitionController.isBubbleHidden(stableKey)) 0f else 1f
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .onGloballyPositioned { coords ->
+                        bubbleCoords = coords
+                        if (isTrackingGeometry) {
+                            transitionController.relativeRectOf(coords)?.let {
+                                transitionController.reportTargetBubble(stableKey, it, grouping)
+                            }
+                        }
+                    },
             ) {
                 DesktopMessageVisualContent(
                     store = store,
@@ -1056,6 +1087,33 @@ fun DesktopMessageRow(
                     onAutoRenewReplyImage = { onAutoRenewReplyImage(message) },
                     onOpenVideoViewer = onOpenVideoViewer,
                     onRetryPending = { store.retryPendingMessage(message.roomId, message.id) },
+                    onTextPositioned = if (isTrackingGeometry) {
+                        { coords ->
+                            transitionController.relativeRectOf(coords)?.let {
+                                transitionController.reportTargetText(stableKey, it)
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onReplyPositioned = if (isTrackingGeometry) {
+                        { coords ->
+                            transitionController.relativeRectOf(coords)?.let {
+                                transitionController.reportTargetReply(stableKey, it)
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onVoicePlayButtonPositioned = if (isTrackingGeometry) {
+                        { coords ->
+                            transitionController.relativeRectOf(coords)?.let {
+                                transitionController.reportTargetVoicePlayCircle(stableKey, it)
+                            }
+                        }
+                    } else {
+                        null
+                    },
                 )
             }
 
@@ -1286,6 +1344,9 @@ private fun DesktopMessageVisualContent(
     onAutoRenewReplyImage: () -> Unit,
     onOpenVideoViewer: (DesktopVideoViewerTarget) -> Unit = {},
     onRetryPending: () -> Unit,
+    onTextPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    onReplyPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    onVoicePlayButtonPositioned: ((LayoutCoordinates) -> Unit)? = null,
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
@@ -1818,7 +1879,13 @@ private fun DesktopMessageVisualContent(
                     )
                 }
                 resolvedReplyTo?.let { reply ->
-                    Box(modifier = Modifier.padding(bottom = 6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .padding(bottom = 6.dp)
+                            .then(
+                                if (onReplyPositioned != null) Modifier.onGloballyPositioned(onReplyPositioned) else Modifier,
+                            ),
+                    ) {
                         BubbleReplyBlock(
                             roomId = message.roomId,
                             reply = reply,
@@ -1884,6 +1951,7 @@ private fun DesktopMessageVisualContent(
                                 fgColor = bubbleFg,
                                 showInlineTimestamp = isPureVoiceMessage,
                                 onRetryPending = onRetryPending,
+                                onPlayButtonPositioned = onVoicePlayButtonPositioned,
                                 modifier = Modifier.padding(bottom = bottomGap, top = 2.dp),
                             )
                         }
@@ -1972,6 +2040,7 @@ private fun DesktopMessageVisualContent(
                 if (useInlineTimestamp) {
                     BubbleContentWithInlineTimestamp(
                         hasAboveContent = hasAboveContent,
+                        modifier = if (onTextPositioned != null) Modifier.onGloballyPositioned(onTextPositioned) else Modifier,
                         aboveContent = aboveContentBlock,
                         textContent = { onTextLayout ->
                             DesktopRichMessageText(
@@ -2358,7 +2427,7 @@ private fun MediaErrorPlaceholder(label: String) {
 }
 
 @Composable
-private fun DesktopRichMessageText(
+internal fun DesktopRichMessageText(
     displayBody: String,
     textColor: Color,
     linkColor: Color,
@@ -3163,6 +3232,7 @@ private fun VoiceAudioBar(
     fgColor: Color,
     showInlineTimestamp: Boolean,
     onRetryPending: () -> Unit,
+    onPlayButtonPositioned: ((LayoutCoordinates) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -3215,6 +3285,7 @@ private fun VoiceAudioBar(
         accentColor = liuli.brand,
         downloadProgress = store.fileDownloadProgress[cacheKey],
         showInlineTimestamp = showInlineTimestamp,
+        onPlayButtonPositioned = onPlayButtonPositioned,
         inlineTimestampContent = if (showInlineTimestamp) {
             {
                 BubbleTimestampRow(

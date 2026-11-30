@@ -258,7 +258,7 @@ enum class PhotoFilterPreset(
     VINTAGE("复古", PhotoAdjustmentState(warmth = 0.28f, saturation = -0.28f, fade = 0.4f, vignette = 0.45f)),
 }
 
-val TELEGRAM_EDITOR_PALETTE: List<Int> = listOf(
+val PHOTO_EDITOR_PALETTE: List<Int> = listOf(
     0xFFFF453A.toInt(),
     0xFFFF8A00.toInt(),
     0xFFFFD60A.toInt(),

@@ -111,7 +111,7 @@ import im.yunluo7.hikaria.ui.media.PhotoTextAlign
 import im.yunluo7.hikaria.ui.media.PhotoTextEntity
 import im.yunluo7.hikaria.ui.media.PhotoTextFont
 import im.yunluo7.hikaria.ui.media.PhotoTextStyle
-import im.yunluo7.hikaria.ui.media.TELEGRAM_EDITOR_PALETTE
+import im.yunluo7.hikaria.ui.media.PHOTO_EDITOR_PALETTE
 import im.yunluo7.hikaria.ui.media.toAndroidMatrix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -172,7 +172,7 @@ fun PhotoEditorDialog(
     // Draw state
     var nextEntityId by remember(sourceUri) { mutableLongStateOf(System.currentTimeMillis()) }
     var selectedBrush by remember { mutableStateOf(PhotoBrushType.PEN) }
-    var brushColor by remember { mutableStateOf(TELEGRAM_EDITOR_PALETTE.first()) }
+    var brushColor by remember { mutableStateOf(PHOTO_EDITOR_PALETTE.first()) }
     var brushWidthFraction by remember { mutableFloatStateOf(0.014f) }
     var activeStroke by remember { mutableStateOf<PhotoStroke?>(null) }
     var isShapeSubMode by remember { mutableStateOf(false) }
@@ -1463,7 +1463,7 @@ fun PhotoEditorDialog(
                 }
             }
 
-            // Full-screen Telegram-style Text Input Overlay
+            // Full-screen Text Input Overlay
             editingTextEntity?.let { target ->
                 TextInputOverlay(
                     initialEntity = target,
@@ -1705,7 +1705,7 @@ private fun CropAreaOverlay(
                 style = Stroke(width = 1.5.dp.toPx()),
             )
 
-            // Telegram-style L-shaped corner brackets and edge mid bars
+            // L-shaped corner brackets and edge mid bars
             val cornerLen = min(20.dp.toPx(), min(cW, cH) * 0.35f)
             val cornerStroke = 3.2.dp.toPx()
             val edgeLen = min(18.dp.toPx(), min(cW, cH) * 0.25f)
@@ -1784,7 +1784,7 @@ private fun CropSubPanel(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Telegram CropRotationWheel: Rotate 90 | Straighten ruler | Mirror horizontal
+        // CropRotationWheel: Rotate 90 | Straighten ruler | Mirror horizontal
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2145,7 +2145,7 @@ private fun AdjustSubPanel(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Telegram parameter carousel
+        // Parameter carousel
         LazyRow(
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2279,7 +2279,7 @@ private fun ColorPaletteStrip(
                 }
             }
         }
-        items(TELEGRAM_EDITOR_PALETTE) { colorArgb ->
+        items(PHOTO_EDITOR_PALETTE) { colorArgb ->
             val selected = colorArgb == selectedColor
             Box(
                 modifier = Modifier

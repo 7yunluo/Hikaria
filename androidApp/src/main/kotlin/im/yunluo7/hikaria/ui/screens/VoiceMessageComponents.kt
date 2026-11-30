@@ -49,6 +49,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -225,6 +227,7 @@ fun VoiceMessageContent(
     inlineTimestampContent: (@Composable () -> Unit)? = null,
     onTogglePlay: () -> Unit,
     onSeek: (Float) -> Unit,
+    onPlayButtonPositioned: ((LayoutCoordinates) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val isDarkOrSaturatedBubble = bubbleBg.luminance() < 0.45f
@@ -285,6 +288,9 @@ fun VoiceMessageContent(
         Box(
             modifier = Modifier
                 .size(42.dp)
+                .then(
+                    if (onPlayButtonPositioned != null) Modifier.onGloballyPositioned(onPlayButtonPositioned) else Modifier,
+                )
                 .clip(CircleShape)
                 .background(buttonBg)
                 .clickable(enabled = !isDecoding, onClick = onTogglePlay),
