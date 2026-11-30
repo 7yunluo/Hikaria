@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -45,6 +46,7 @@ import im.yunluo7.hikaria.ui.components.GlassSearchField
 import im.yunluo7.hikaria.ui.components.GroupedListRowContainer
 import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.ValueText
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
@@ -80,10 +82,13 @@ fun ContactsScreen(
         filtered.groupBy { it.category.ifEmpty { if (tabIndex == 0) "好友" else "群聊" } }
     }
 
+    val contactsListState = rememberLazyListState()
     LazyColumn(
+        state = contactsListState,
         modifier = modifier
             .fillMaxSize()
-            .nestedScroll(collapse.connection),
+            .nestedScroll(collapse.connection)
+            .verticalScrollbar(contactsListState),
         contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomSpacer),
     ) {
         item(key = "contact_search") {

@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -65,6 +66,7 @@ import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.components.GroupDivider
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -276,10 +278,13 @@ fun GroupAnnouncementsDialog(
                 }
             }
             else -> {
+                val announcementsListState = rememberLazyListState()
                 LazyColumn(
+                    state = announcementsListState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp),
+                        .heightIn(max = 420.dp)
+                        .verticalScrollbar(announcementsListState, compact = true),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(announcements, key = { it.fid }) { item ->
@@ -446,11 +451,13 @@ fun GroupAnnouncementsDialog(
             summary = "${activeDetail.senderName.ifBlank { activeDetail.senderUin.toString() }} · ${formatAnnouncementTime(activeDetail.publishTimeSec)}",
             onDismissRequest = { detailAnnouncement = null },
         ) {
+            val detailScrollState = rememberScrollState()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScrollbar(detailScrollState, compact = true)
+                    .verticalScroll(detailScrollState),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -749,11 +756,13 @@ private fun AndroidAnnouncementEditorDialog(
         summary = if (isEditing) "修改正文、配图、入群须知或确认设置后将重新通知群成员" else "支持正文、配图与公告提醒设置",
         onDismissRequest = { if (!isSubmitting) onDismiss() },
     ) {
+        val editorScrollState = rememberScrollState()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 440.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScrollbar(editorScrollState, compact = true)
+                .verticalScroll(editorScrollState),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             TextField(

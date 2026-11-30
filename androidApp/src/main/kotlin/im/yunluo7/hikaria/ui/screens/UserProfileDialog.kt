@@ -74,6 +74,7 @@ import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.GroupDivider
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
@@ -557,10 +558,12 @@ fun UserProfileDialog(
                 .clip(RoundedCornerShape(24.dp))
                 .background(MiuixTheme.colorScheme.background),
         ) {
+            val profileScrollState = rememberScrollState()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScrollbar(profileScrollState, compact = true)
+                    .verticalScroll(profileScrollState),
             ) {
                 // 顶部渐变横幅头部
                 Box(

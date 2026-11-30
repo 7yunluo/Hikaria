@@ -22,7 +22,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +51,7 @@ import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.ui.components.CenteredDialog
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -204,11 +207,14 @@ fun RoomMediaGalleryDialog(
                 modifier = Modifier.padding(vertical = 24.dp),
             )
         } else {
+            val mediaGridState = rememberLazyGridState()
             LazyVerticalGrid(
+                state = mediaGridState,
                 columns = GridCells.Fixed(columns),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 340.dp),
+                    .heightIn(max = 340.dp)
+                    .verticalScrollbar(mediaGridState, compact = true),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -356,10 +362,13 @@ fun SenderMessagesDialog(
             )
         } else {
             val textOptions = LocalChatTextDisplayOptions.current
+            val senderListState = rememberLazyListState()
             LazyColumn(
+                state = senderListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 340.dp),
+                    .heightIn(max = 340.dp)
+                    .verticalScrollbar(senderListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(messages, key = { it.id }) { msg ->

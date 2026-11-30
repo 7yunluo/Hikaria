@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.ui.components.CenteredDialog
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -105,11 +106,13 @@ fun BridgeLoginDialog(
         },
         onDismissRequest = onDismiss,
     ) {
+        val formScrollState = rememberScrollState()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 520.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScrollbar(formScrollState, compact = true)
+                .verticalScroll(formScrollState),
         ) {
             if (smsChallenge != null) {
                 if (smsChallenge.isNtVerify) {

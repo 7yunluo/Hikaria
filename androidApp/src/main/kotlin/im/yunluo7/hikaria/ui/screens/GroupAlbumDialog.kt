@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +63,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.GroupDivider
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.saveImageUrlToGallery
 import kotlinx.coroutines.launch
@@ -274,11 +276,14 @@ fun GroupAlbumDialog(
                     }
                 }
                 else -> {
+                    val albumGridState = rememberLazyGridState()
                     LazyVerticalGrid(
+                        state = albumGridState,
                         columns = GridCells.Fixed(2),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 460.dp),
+                            .heightIn(max = 460.dp)
+                            .verticalScrollbar(albumGridState, compact = true),
                         contentPadding = PaddingValues(2.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -402,11 +407,14 @@ fun GroupAlbumDialog(
                     val viewerUrls = remember(photos) {
                         photos.map { it.originalUrl.ifBlank { it.previewUrl } }
                     }
+                    val photoGridState = rememberLazyGridState()
                     LazyVerticalGrid(
+                        state = photoGridState,
                         columns = GridCells.Fixed(3),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 460.dp),
+                            .heightIn(max = 460.dp)
+                            .verticalScrollbar(photoGridState, compact = true),
                         contentPadding = PaddingValues(2.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),

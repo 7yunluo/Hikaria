@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -67,6 +68,7 @@ import im.yunluo7.hikaria.ui.components.SectionGroup
 import im.yunluo7.hikaria.ui.components.SettingIcon
 import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.ValueText
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -158,11 +160,14 @@ fun StorageUsageScreen(
             summary?.byCategory?.get(cat)?.bytes ?: 0L
         }
 
+        val storageListState = rememberLazyListState()
         LazyColumn(
+            state = storageListState,
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
-                .nestedScroll(collapse.connection),
+                .nestedScroll(collapse.connection)
+                .verticalScrollbar(storageListState),
             contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomInset + 28.dp),
         ) {
             item(key = "overview_donut") {

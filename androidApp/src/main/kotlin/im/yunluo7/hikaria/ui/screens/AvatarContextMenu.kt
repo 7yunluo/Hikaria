@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -282,6 +283,7 @@ internal fun AvatarContextMenu(
             Layout(
                 modifier = Modifier.fillMaxSize(),
                 content = {
+                    val menuScrollState = rememberScrollState()
                     Column(
                         modifier = Modifier
                             .width(224.dp)
@@ -306,7 +308,8 @@ internal fun AvatarContextMenu(
                                 interactionSource = remember { MutableInteractionSource() },
                                 onClick = {},
                             )
-                            .verticalScroll(rememberScrollState())
+                            .verticalScrollbar(menuScrollState, compact = true)
+                            .verticalScroll(menuScrollState)
                             .padding(vertical = 4.dp),
                     ) {
                         if (!inMuteSubmenu) {

@@ -70,6 +70,7 @@ import im.yunluo7.hikaria.ui.components.BackButton
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.CompactChatTopBar
 import im.yunluo7.hikaria.ui.components.computeMessageGrouping
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.AndroidAudioDecoder
 import im.yunluo7.hikaria.ui.media.VoicePlayerController
 import im.yunluo7.hikaria.ui.media.saveImageUrlToGallery
@@ -367,7 +368,9 @@ fun ForwardMessagesDialog(
 
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScrollbar(listState),
                                 contentPadding = PaddingValues(
                                     top = listTopPadding,
                                     bottom = listBottomPadding,
@@ -922,13 +925,15 @@ fun ForwardMessagesDialog(
                 summary = "长按文本可选择复制片段，或点击下方一键复制完整内容",
                 onDismissRequest = { viewingCardSource = null },
             ) {
+                val cardSourceScrollState = rememberScrollState()
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 120.dp, max = 340.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScrollbar(cardSourceScrollState, compact = true)
+                        .verticalScroll(cardSourceScrollState)
                         .padding(10.dp),
                 ) {
                     SelectionContainer {

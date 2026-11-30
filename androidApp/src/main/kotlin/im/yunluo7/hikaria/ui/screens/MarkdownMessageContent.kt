@@ -63,6 +63,7 @@ import coil3.request.crossfade
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.protocol.MarkdownBlock
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.protocol.MarkdownInline
 import im.yunluo7.hikaria.protocol.MarkdownTexNode
 import im.yunluo7.hikaria.protocol.MessageMarkdownParser
@@ -588,10 +589,12 @@ private fun MarkdownCodeBlock(
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
+        val codeScrollState = rememberScrollState()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+                .horizontalScrollbar(codeScrollState, compact = true)
+                .horizontalScroll(codeScrollState),
         ) {
             BasicText(
                 text = block.code,
@@ -650,10 +653,12 @@ private fun MarkdownDisplayMathBlock(
                 )
             }
         }
+        val mathScrollState = rememberScrollState()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScrollbar(mathScrollState, compact = true)
+                .horizontalScroll(mathScrollState)
                 .padding(vertical = 2.dp),
         ) {
             BasicText(
@@ -684,10 +689,12 @@ private fun MarkdownTableBlock(
 
     val currentOnLinkClick by rememberUpdatedState(onLinkClick)
     val linkClickForwarder: (String) -> Unit = remember { { url -> currentOnLinkClick(url) } }
+    val tableScrollState = rememberScrollState()
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+            .horizontalScrollbar(tableScrollState, compact = true)
+            .horizontalScroll(tableScrollState),
     ) {
         Column(
             modifier = Modifier

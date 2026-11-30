@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -78,10 +80,13 @@ fun IgnoredChatsDialog(
                 modifier = Modifier.padding(vertical = 20.dp),
             )
         } else {
+            val ignoredListState = rememberLazyListState()
             LazyColumn(
+                state = ignoredListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp),
+                    .heightIn(max = 320.dp)
+                    .verticalScrollbar(ignoredListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(store.ignoredChats, key = { it.id }) { item ->

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,6 +39,7 @@ import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.GlassSwitchPreference
 import im.yunluo7.hikaria.ui.components.GroupDivider
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -90,10 +92,13 @@ fun ChatGroupManagerDialog(
                 modifier = Modifier.padding(vertical = 18.dp),
             )
         } else {
+            val groupsListState = rememberLazyListState()
             LazyColumn(
+                state = groupsListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 300.dp),
+                    .heightIn(max = 300.dp)
+                    .verticalScrollbar(groupsListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(store.chatGroups, key = { it.name }) { group ->
@@ -199,10 +204,13 @@ private fun ChatGroupEditorDialog(
             color = MiuixTheme.colorScheme.onBackgroundVariant,
         )
         Spacer(modifier = Modifier.height(6.dp))
+        val editorRoomsListState = rememberLazyListState()
         LazyColumn(
+            state = editorRoomsListState,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 220.dp),
+                .heightIn(max = 220.dp)
+                .verticalScrollbar(editorRoomsListState, compact = true),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             items(rooms, key = { it.roomId }) { room ->

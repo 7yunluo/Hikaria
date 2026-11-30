@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -89,6 +90,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.ui.components.CenteredDialog
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.ui.media.CropAspectPreset
 import im.yunluo7.hikaria.ui.media.CropHandle
 import im.yunluo7.hikaria.ui.media.EditedImageExportResult
@@ -1748,10 +1750,13 @@ private fun CropSubPanel(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         // Aspect ratio row
+        val aspectRowState = rememberLazyListState()
         LazyRow(
+            state = aspectRowState,
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.horizontalScrollbar(aspectRowState, compact = true, bottomPadding = 0.dp),
         ) {
             items(CropAspectPreset.entries) { preset ->
                 val selected = cropState.aspectPreset == preset
@@ -1934,10 +1939,13 @@ private fun DrawSubPanel(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         // Brush & shape mode row
+        val brushRowState = rememberLazyListState()
         LazyRow(
+            state = brushRowState,
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.horizontalScrollbar(brushRowState, compact = true, bottomPadding = 0.dp),
         ) {
             items(PhotoBrushType.entries) { brush ->
                 EditorPillChip(
@@ -1957,10 +1965,13 @@ private fun DrawSubPanel(
 
         if (isShapeMode) {
             Spacer(modifier = Modifier.height(6.dp))
+            val shapeRowState = rememberLazyListState()
             LazyRow(
+                state = shapeRowState,
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.horizontalScrollbar(shapeRowState, compact = true, bottomPadding = 0.dp),
             ) {
                 items(PhotoShapeType.entries) { shapeType ->
                     EditorPillChip(
@@ -2039,10 +2050,13 @@ private fun TextSubPanel(
     onCommitScale: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
+        val textStyleRowState = rememberLazyListState()
         LazyRow(
+            state = textStyleRowState,
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.horizontalScrollbar(textStyleRowState, compact = true, bottomPadding = 0.dp),
         ) {
             item(key = "add_text") {
                 EditorPillChip(
@@ -2128,10 +2142,13 @@ private fun AdjustSubPanel(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         // Quick filter presets
+        val presetRowState = rememberLazyListState()
         LazyRow(
+            state = presetRowState,
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.horizontalScrollbar(presetRowState, compact = true, bottomPadding = 0.dp),
         ) {
             items(PhotoFilterPreset.entries) { preset ->
                 val isSelected = preset.state == adjustments
@@ -2146,10 +2163,13 @@ private fun AdjustSubPanel(
         Spacer(modifier = Modifier.height(8.dp))
 
         // Parameter carousel
+        val toolRowState = rememberLazyListState()
         LazyRow(
+            state = toolRowState,
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.horizontalScrollbar(toolRowState, compact = true, bottomPadding = 0.dp),
         ) {
             items(PhotoAdjustTool.entries) { tool ->
                 val active = tool == selectedTool
@@ -2253,10 +2273,13 @@ private fun ColorPaletteStrip(
     onToggleEyedropper: () -> Unit,
     onSelectColor: (Int) -> Unit,
 ) {
+    val paletteRowState = rememberLazyListState()
     LazyRow(
+        state = paletteRowState,
         contentPadding = PaddingValues(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.horizontalScrollbar(paletteRowState, compact = true, bottomPadding = 0.dp),
     ) {
         if (showEyedropper) {
             item(key = "eyedropper") {
@@ -2447,10 +2470,12 @@ private fun TextInputOverlay(
             }
         }
 
+        val textToolbarScrollState = rememberScrollState()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScrollbar(textToolbarScrollState, compact = true, bottomPadding = 0.dp)
+                .horizontalScroll(textToolbarScrollState)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +30,7 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.SystemRequest
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -80,10 +82,13 @@ fun SystemRequestsDialog(
                 modifier = Modifier.padding(vertical = 20.dp),
             )
         } else {
+            val reqListState = rememberLazyListState()
             LazyColumn(
+                state = reqListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 340.dp),
+                    .heightIn(max = 340.dp)
+                    .verticalScrollbar(reqListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(requests, key = { it.flag }) { req ->

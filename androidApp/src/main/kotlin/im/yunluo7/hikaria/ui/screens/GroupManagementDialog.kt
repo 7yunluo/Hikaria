@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +52,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.GlassSwitch
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -275,10 +277,13 @@ fun GroupManagementDialog(
                 )
             }
         } else {
+            val membersListState = rememberLazyListState()
             LazyColumn(
+                state = membersListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp),
+                    .heightIn(max = 320.dp)
+                    .verticalScrollbar(membersListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(filteredMembers, key = { it.userId }) { member ->
@@ -580,11 +585,13 @@ fun GroupMemberManageDialog(
             (if (isMuted) " · 禁言至 ${formatMuteUntil(liveMember.shutupTime)}" else ""),
         onDismissRequest = { if (!isBusy) onDismiss() },
     ) {
+        val manageDetailScrollState = rememberScrollState()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 440.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScrollbar(manageDetailScrollState, compact = true)
+                .verticalScroll(manageDetailScrollState),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (!canEditCard && !canSetTitle && !canSetAdmin && !canMute && !canKick) {
@@ -897,11 +904,13 @@ fun GroupMemberCustomMuteDialog(
         summary = "$groupName · ${liveMember.displayName} (QQ ${liveMember.userId})",
         onDismissRequest = { if (!isBusy) onDismiss() },
     ) {
+        val customMuteScrollState = rememberScrollState()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 420.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScrollbar(customMuteScrollState, compact = true)
+                .verticalScroll(customMuteScrollState),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (isMuted) {

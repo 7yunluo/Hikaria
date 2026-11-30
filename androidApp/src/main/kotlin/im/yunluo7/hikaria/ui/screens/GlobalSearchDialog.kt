@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -47,6 +48,8 @@ import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -129,10 +132,12 @@ fun GlobalSearchDialog(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        val filterScrollState = rememberScrollState()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+                .horizontalScrollbar(filterScrollState, compact = true, bottomPadding = 0.dp)
+                .horizontalScroll(filterScrollState),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             SearchTimeRange.entries.forEach { range ->
@@ -233,10 +238,13 @@ fun GlobalSearchDialog(
                 color = MiuixTheme.colorScheme.onBackgroundVariant,
                 modifier = Modifier.padding(bottom = 6.dp),
             )
+            val resultsListState = rememberLazyListState()
             LazyColumn(
+                state = resultsListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp),
+                    .heightIn(max = 360.dp)
+                    .verticalScrollbar(resultsListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(results, key = { "${it.roomId}:${it.id}" }) { msg ->

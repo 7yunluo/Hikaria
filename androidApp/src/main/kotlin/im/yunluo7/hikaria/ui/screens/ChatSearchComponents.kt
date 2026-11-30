@@ -51,6 +51,7 @@ import im.yunluo7.hikaria.model.SearchTimeRange
 import im.yunluo7.hikaria.ui.components.BackButton
 import im.yunluo7.hikaria.ui.components.edgeFadeBackground
 import im.yunluo7.hikaria.ui.components.glassPillSurface
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
@@ -444,6 +445,7 @@ internal fun ChatSearchBottomBar(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         AnimatedVisibility(visible = showTimeRangeBar) {
+            val rangeScrollState = rememberScrollState()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -452,7 +454,8 @@ internal fun ChatSearchBottomBar(
                         backdrop = backdrop,
                     )
                     .clip(RoundedCornerShape(22.dp))
-                    .horizontalScroll(rememberScrollState())
+                    .horizontalScrollbar(rangeScrollState, compact = true)
+                    .horizontalScroll(rangeScrollState)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,

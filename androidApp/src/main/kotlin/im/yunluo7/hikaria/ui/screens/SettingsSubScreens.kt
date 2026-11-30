@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -88,6 +89,7 @@ import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.ValueText
 import im.yunluo7.hikaria.ui.components.rememberLocalNetworkAction
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
@@ -174,11 +176,14 @@ fun SettingsSubPageScaffold(
         containerColor = pageBg,
     ) { padding ->
         val topPadding = padding.calculateTopPadding()
+        val listState = rememberLazyListState()
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
-                .nestedScroll(collapse.connection),
+                .nestedScroll(collapse.connection)
+                .verticalScrollbar(listState),
             contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomInset + 24.dp),
             content = content,
         )

@@ -90,6 +90,8 @@ import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.GroupedListRowContainer
 import im.yunluo7.hikaria.ui.components.TitleCollapse
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -318,7 +320,8 @@ fun RoomsScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .nestedScroll(collapse.connection),
+                .nestedScroll(collapse.connection)
+                .verticalScrollbar(listState),
             contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomSpacer),
         ) {
         item(key = "search") {
@@ -389,10 +392,12 @@ fun RoomsScreen(
 
         if (!isSearchMode) {
             item(key = "filters") {
+                val filtersScrollState = rememberScrollState()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                        .horizontalScrollbar(filtersScrollState, compact = true)
+                        .horizontalScroll(filtersScrollState)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -417,10 +422,12 @@ fun RoomsScreen(
                         .fillMaxWidth()
                         .padding(vertical = 6.dp),
                 ) {
+                    val searchFiltersScrollState = rememberScrollState()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
+                            .horizontalScrollbar(searchFiltersScrollState, compact = true)
+                            .horizontalScroll(searchFiltersScrollState)
                             .padding(horizontal = 14.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -834,11 +841,14 @@ fun GroupAssistantScreen(
     }
 
     val listContent: @Composable (PaddingValues, TitleCollapse?) -> Unit = { innerPadding, collapse ->
+        val assistantListState = rememberLazyListState()
         LazyColumn(
+            state = assistantListState,
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (!embedded) Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal)) else Modifier)
-                .then(if (collapse != null) Modifier.nestedScroll(collapse.connection) else Modifier),
+                .then(if (collapse != null) Modifier.nestedScroll(collapse.connection) else Modifier)
+                .verticalScrollbar(assistantListState),
             contentPadding = innerPadding,
         ) {
             if (assistantRooms.isNotEmpty()) {

@@ -250,6 +250,8 @@ import im.yunluo7.hikaria.ui.components.computeMessageGrouping
 import im.yunluo7.hikaria.ui.components.rememberChatWallpaperStyle
 import im.yunluo7.hikaria.ui.components.edgeFadeBackground
 import im.yunluo7.hikaria.ui.components.glassPillSurface
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.components.voiceStandbyPressGesture
 import im.yunluo7.hikaria.ui.media.AndroidAudioDecoder
 import im.yunluo7.hikaria.ui.media.PhotoEditorTab
@@ -1938,7 +1940,8 @@ fun ChatScreen(
                                     isSettledOpen = isStickerPanelSettledOpen,
                                     syncListWithPanel = syncListWithStickerPanel,
                                 )
-                            },
+                            }
+                            .verticalScrollbar(searchListState),
                         contentPadding = listContentPadding,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -2086,7 +2089,8 @@ fun ChatScreen(
                                 )
                                 alpha = p
                                 translationY = 14.dp.toPx() * (1f - p) + panelShiftY
-                            },
+                            }
+                            .verticalScrollbar(listState, reverseLayout = true),
                         contentPadding = listContentPadding,
                         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
                     ) {
@@ -3827,7 +3831,13 @@ fun ChatScreen(
                 summary = "选择要检索的发言成员",
                 onDismissRequest = { showSearchSenderPicker = false },
             ) {
-                LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                val senderPickerState = rememberLazyListState()
+                LazyColumn(
+                    state = senderPickerState,
+                    modifier = Modifier
+                        .heightIn(max = 280.dp)
+                        .verticalScrollbar(senderPickerState, compact = true),
+                ) {
                     item(key = "all_members") {
                         BasicComponent(
                             title = "全部成员",
@@ -4109,13 +4119,15 @@ fun ChatScreen(
                 summary = "长按文本可选择复制片段，或点击下方一键复制完整内容",
                 onDismissRequest = { viewingCardSource = null },
             ) {
+                val cardSourceScrollState = rememberScrollState()
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 120.dp, max = 340.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScrollbar(cardSourceScrollState, compact = true)
+                        .verticalScroll(cardSourceScrollState)
                         .padding(10.dp),
                 ) {
                     SelectionContainer {
@@ -4439,10 +4451,13 @@ fun ChatScreen(
                         modifier = Modifier.padding(vertical = 12.dp),
                     )
                 } else {
+                    val memberDialogListState = rememberLazyListState()
                     LazyColumn(
+                        state = memberDialogListState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 320.dp),
+                            .heightIn(max = 320.dp)
+                            .verticalScrollbar(memberDialogListState, compact = true),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         items(groupMembers, key = { it.userId }) { member ->
@@ -6048,13 +6063,16 @@ private fun ChatComposer(
         }
 
         AnimatedVisibility(visible = mentionCandidates.isNotEmpty()) {
+            val mentionListState = rememberLazyListState()
             LazyColumn(
+                state = mentionListState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 6.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                    .heightIn(max = 220.dp),
+                    .heightIn(max = 220.dp)
+                    .verticalScrollbar(mentionListState, compact = true),
             ) {
                 itemsIndexed(
                     items = mentionCandidates,
@@ -6255,10 +6273,12 @@ private fun ChatComposer(
                     .fillMaxWidth()
                     .padding(bottom = 8.dp),
             ) {
+                val actionsScrollState = rememberScrollState()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                        .horizontalScrollbar(actionsScrollState, compact = true)
+                        .horizontalScroll(actionsScrollState)
                         .padding(horizontal = 12.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {

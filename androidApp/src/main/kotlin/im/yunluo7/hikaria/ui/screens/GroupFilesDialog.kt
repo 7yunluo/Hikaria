@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -54,6 +55,8 @@ import im.yunluo7.hikaria.model.GfsEntry
 import im.yunluo7.hikaria.protocol.GfsClient
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.GroupDivider
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -265,10 +268,12 @@ fun GroupFilesDialog(
         },
     ) {
         // Breadcrumbs + toolbar
+        val breadcrumbScrollState = rememberScrollState()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+                .horizontalScrollbar(breadcrumbScrollState, compact = true, bottomPadding = 0.dp)
+                .horizontalScroll(breadcrumbScrollState),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -422,10 +427,13 @@ fun GroupFilesDialog(
                 )
             }
         } else {
+            val filesListState = rememberLazyListState()
             LazyColumn(
+                state = filesListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 340.dp),
+                    .heightIn(max = 340.dp)
+                    .verticalScrollbar(filesListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(entries, key = { it.fid }) { entry ->
@@ -730,7 +738,13 @@ fun GroupFilesDialog(
                     modifier = Modifier.padding(vertical = 12.dp),
                 )
             } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                val destListState = rememberLazyListState()
+                LazyColumn(
+                    state = destListState,
+                    modifier = Modifier
+                        .heightIn(max = 260.dp)
+                        .verticalScrollbar(destListState, compact = true),
+                ) {
                     items(destinations, key = { it.first }) { (dirFid, dirName) ->
                         BasicComponent(
                             title = dirName,

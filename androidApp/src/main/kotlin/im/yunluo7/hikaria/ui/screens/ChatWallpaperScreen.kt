@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -55,6 +56,7 @@ import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.SectionGroup
 import im.yunluo7.hikaria.ui.components.SettingIcon
 import im.yunluo7.hikaria.ui.components.ValueText
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.theme.themeSliderColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -405,10 +407,13 @@ fun ChatWallpaperScreen(
                     color = MiuixTheme.colorScheme.onBackgroundVariant,
                 )
             } else {
+                val roomPickerState = rememberLazyListState()
                 LazyColumn(
+                    state = roomPickerState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp),
+                        .heightIn(max = 360.dp)
+                        .verticalScrollbar(roomPickerState, compact = true),
                 ) {
                     items(store.rooms, key = { it.roomId }) { room ->
                         val hasCustom = room.roomId in prefs.roomChatWallpapers

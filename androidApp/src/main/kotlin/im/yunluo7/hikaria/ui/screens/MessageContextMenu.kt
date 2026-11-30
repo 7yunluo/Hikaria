@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import coil3.compose.AsyncImage
 import im.yunluo7.hikaria.data.canReactToMessage
 import im.yunluo7.hikaria.model.GroupMember
@@ -450,11 +452,14 @@ internal fun MessageContextMenu(
                                     )
                                 }
                             }
+                            val reactionGridState = rememberLazyGridState()
                             LazyVerticalGrid(
+                                state = reactionGridState,
                                 columns = GridCells.Fixed(8),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .weight(1f),
+                                    .weight(1f)
+                                    .verticalScrollbar(reactionGridState, compact = true),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),

@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -109,6 +110,8 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.GalleryAccessLevel
 import im.yunluo7.hikaria.ui.media.LocalGalleryImage
 import im.yunluo7.hikaria.ui.media.LocalVideoThumbnail
@@ -674,7 +677,9 @@ fun InAppImagePickerSheet(
                                     contentPadding = PaddingValues(2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .horizontalScrollbar(horizontalGridState, compact = true),
                                 ) {
                                     if (takePhotoHandler != null) {
                                         item(key = "camera_tile", contentType = "camera_tile") {
@@ -781,7 +786,9 @@ fun InAppImagePickerSheet(
                                     ),
                                     horizontalArrangement = Arrangement.spacedBy(gridSpacing),
                                     verticalArrangement = Arrangement.spacedBy(gridSpacing),
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScrollbar(verticalGridState),
                                 ) {
                                     if (takePhotoHandler != null) {
                                         item(key = "camera_tile", contentType = "camera_tile") {
@@ -855,11 +862,14 @@ fun InAppImagePickerSheet(
                         enter = fadeIn(tween(150)),
                         exit = fadeOut(tween(150)),
                     ) {
+                        val albumListState = rememberLazyListState()
                         LazyColumn(
+                            state = albumListState,
                             contentPadding = PaddingValues(bottom = bottomBarHeightDp),
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(MiuixTheme.colorScheme.surface),
+                                .background(MiuixTheme.colorScheme.surface)
+                                .verticalScrollbar(albumListState),
                         ) {
                             items(
                                 items = albums,

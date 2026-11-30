@@ -63,6 +63,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.GroupDivider
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.MaterialSchemes
 import im.yunluo7.hikaria.ui.theme.PaletteSeeds
@@ -301,10 +302,12 @@ fun GroupProfileDialog(
                 .clip(RoundedCornerShape(24.dp))
                 .background(MiuixTheme.colorScheme.background),
         ) {
+            val profileScrollState = rememberScrollState()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScrollbar(profileScrollState, compact = true)
+                    .verticalScroll(profileScrollState),
             ) {
                 Box(
                     modifier = Modifier

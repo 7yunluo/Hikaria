@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -88,6 +89,8 @@ import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_SEARCH
 import im.yunluo7.hikaria.data.LocalStickerEntry
 import im.yunluo7.hikaria.data.LocalStickerPack
 import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.RecentStickerEntry
 import im.yunluo7.hikaria.model.StickerItem
@@ -646,7 +649,9 @@ internal fun EmojiStickerPanel(
             ) {
                 LazyRow(
                     state = tabRowState,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScrollbar(tabRowState, compact = true, bottomPadding = 0.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1333,11 +1338,14 @@ private fun QqFacePage(
             onQueryChange = onQueryChange,
             onClear = { onQueryChange("") },
         )
+        val faceGridState = rememberLazyGridState()
         LazyVerticalGrid(
+            state = faceGridState,
             columns = GridCells.Adaptive(minSize = 40.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .weight(1f)
+                .verticalScrollbar(faceGridState, compact = true),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1538,9 +1546,13 @@ private fun RecentStickersPage(
     } else {
         val density = LocalDensity.current
         val thumbPx = with(density) { 96.dp.roundToPx().coerceAtLeast(1) }
+        val recentGridState = rememberLazyGridState()
         LazyVerticalGrid(
+            state = recentGridState,
             columns = GridCells.Adaptive(minSize = 68.dp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScrollbar(recentGridState, compact = true),
             contentPadding = PaddingValues(10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1653,9 +1665,13 @@ private fun RemoteStickerGridPage(
     } else {
         val density = LocalDensity.current
         val thumbPx = with(density) { 96.dp.roundToPx().coerceAtLeast(1) }
+        val remoteGridState = rememberLazyGridState()
         LazyVerticalGrid(
+            state = remoteGridState,
             columns = GridCells.Adaptive(minSize = minCellSize),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScrollbar(remoteGridState, compact = true),
             contentPadding = PaddingValues(10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1852,11 +1868,14 @@ private fun LocalStickerPackPage(
         } else {
             val density = LocalDensity.current
             val thumbPx = with(density) { 96.dp.roundToPx().coerceAtLeast(1) }
+            val localGridState = rememberLazyGridState()
             LazyVerticalGrid(
+                state = localGridState,
                 columns = GridCells.Adaptive(minSize = 68.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .verticalScrollbar(localGridState, compact = true),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2153,10 +2172,13 @@ internal fun SaveToLocalStickerPackDialog(
             Spacer(modifier = Modifier.height(10.dp))
             val density = LocalDensity.current
             val coverPx = with(density) { 36.dp.roundToPx().coerceAtLeast(1) }
+            val packsListState = rememberLazyListState()
             LazyColumn(
+                state = packsListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 240.dp),
+                    .heightIn(max = 240.dp)
+                    .verticalScrollbar(packsListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(packs, key = { it.id }) { pack ->

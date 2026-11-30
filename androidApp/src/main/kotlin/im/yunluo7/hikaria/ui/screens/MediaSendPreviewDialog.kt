@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -59,6 +60,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.ui.media.OutgoingImageOptimizer
 import im.yunluo7.hikaria.ui.media.PhotoEditState
 import im.yunluo7.hikaria.ui.media.PhotoEditorMath
@@ -406,10 +408,13 @@ fun MediaSendPreviewDialog(
 
             // Thumbnail strip
             if (!isVideoMode || items.size > 1) {
+                val thumbRowState = rememberLazyListState()
                 LazyRow(
+                    state = thumbRowState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .horizontalScrollbar(thumbRowState, compact = true, bottomPadding = 0.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

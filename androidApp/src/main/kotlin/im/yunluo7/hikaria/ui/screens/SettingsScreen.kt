@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -57,6 +58,7 @@ import im.yunluo7.hikaria.ui.components.SectionGroup
 import im.yunluo7.hikaria.ui.components.SettingIcon
 import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.ValueText
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
@@ -154,10 +156,13 @@ fun SettingsScreen(
         "已开启"
     }
 
+    val settingsListState = rememberLazyListState()
     LazyColumn(
+        state = settingsListState,
         modifier = modifier
             .fillMaxSize()
-            .nestedScroll(collapse.connection),
+            .nestedScroll(collapse.connection)
+            .verticalScrollbar(settingsListState),
         contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomSpacer),
     ) {
         if (connectedSession != null) {
