@@ -101,6 +101,7 @@ import im.yunluo7.hikaria.platform.snapUiScale
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.platform.DesktopPaths
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.platform.DesktopAppRestarter
 import im.yunluo7.hikaria.platform.DesktopTrayMenuBuilder
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.platform.DesktopVoicePlayer
@@ -190,6 +191,8 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.SwingUtilities
+import kotlin.concurrent.thread
+import kotlin.system.exitProcess
 
 private fun loadBundledAppIconPainter(): BitmapPainter? = runCatching {
     DesktopPlatform::class.java.getResourceAsStream("/icons/hikaria.png")?.use { stream ->
@@ -257,6 +260,7 @@ private fun MenuScope.renderTrayMenuNodes(
 fun main() {
     MacOsAppLifecycle.configurePreLaunchSystemProperties()
     LinuxSkikoFrameLimiterGuard.install()
+    DesktopAppRestarter.preload()
     application {
         val basePaths = remember { DesktopPaths.default().apply { ensureDirectories() } }
         val registryStore = remember { DesktopAccountRegistryStore(basePaths.accountsRegistryFile) }
@@ -596,8 +600,7 @@ fun main() {
 
     val quitInvoked = remember { AtomicBoolean(false) }
 
-    fun quitApplication() {
-        if (!quitInvoked.compareAndSet(false, true)) return
+    fun cleanupBeforeExit() {
         store.setWindowSizeDp(
             windowState.size.width.value,
             windowState.size.height.value,
@@ -609,7 +612,34 @@ fun main() {
         store.close()
         DesktopVoicePlaybackController.stop()
         DesktopVoicePlayer.stop()
+    }
+
+    fun quitApplication() {
+        if (!quitInvoked.compareAndSet(false, true)) return
+        cleanupBeforeExit()
         exitApplication()
+    }
+
+    fun restartApplication() {
+        val command = DesktopAppRestarter.resolveRestartCommand()
+        if (command == null) {
+            store.emitLocalToast("无法确定重启启动路径，请手动重启")
+            return
+        }
+        if (!quitInvoked.compareAndSet(false, true)) return
+        val relaunchResult = DesktopAppRestarter.relaunchDetachedAfterExit(command)
+        if (relaunchResult.isFailure) {
+            quitInvoked.set(false)
+            val reason = relaunchResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "拉起新进程失败"
+            store.emitLocalToast("重启失败：$reason")
+            return
+        }
+        cleanupBeforeExit()
+        exitApplication()
+        thread(isDaemon = true, name = "hikaria-restart-hard-exit") {
+            runCatching { Thread.sleep(500L) }
+            exitProcess(0)
+        }
     }
 
     fun handleCloseRequest() {
@@ -638,6 +668,7 @@ fun main() {
                 )
             }
             is TrayAction.SetOnlineStatus -> store.setOnlineStatus(action.status)
+            TrayAction.Restart -> restartApplication()
             TrayAction.Quit -> quitApplication()
         }
     }

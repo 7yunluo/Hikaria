@@ -6,6 +6,7 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.MentionType
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.QqOnlineStatus
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
@@ -179,7 +180,10 @@ class DesktopTrayTest {
         assertTrue("通知设置" in labels)
         assertTrue("隐藏标题栏" in labels)
         assertTrue("在线状态" in labels)
+        assertEquals("重启", labels[labels.size - 2])
         assertEquals("退出", labels.last())
+        val restartNode = menu.filterIsInstance<TrayMenuNode.Item>().first { it.label == "重启" }
+        assertEquals(TrayAction.Restart, restartNode.action)
 
         val titleBarNode = menu.filterIsInstance<TrayMenuNode.Checkbox>().first { it.label == "隐藏标题栏" }
         assertTrue(titleBarNode.checked)
@@ -206,6 +210,25 @@ class DesktopTrayTest {
         assertEquals(6, statusRadios.size)
         assertTrue(statusRadios.first { it.label == "离开" }.checked)
         assertFalse(statusRadios.first { it.label == "在线" }.checked)
+
+        val emptyPriorityMenu = DesktopTrayMenuBuilder.buildMenu(
+            DesktopTrayMenuBuilder.buildSnapshot(
+                accountNick = "北原七七",
+                accountUin = 762300446L,
+                rooms = emptyList(),
+                prefs = AppPreferencesState(notificationsEnabled = false),
+                isBridgeConnected = true,
+                onlineStatus = QqOnlineStatus.ONLINE,
+                notificationMode = NotificationMode.PRIORITY,
+            ),
+        )
+        val restartItemWithUnread = menu.filterIsInstance<TrayMenuNode.Item>().first { it.label == "重启" }
+        val quitItemWithUnread = menu.filterIsInstance<TrayMenuNode.Item>().first { it.label == "退出" }
+        val restartItemEmpty = emptyPriorityMenu.filterIsInstance<TrayMenuNode.Item>().first { it.label == "重启" }
+        val quitItemEmpty = emptyPriorityMenu.filterIsInstance<TrayMenuNode.Item>().first { it.label == "退出" }
+        assertEquals(restartItemWithUnread.id, restartItemEmpty.id)
+        assertEquals(quitItemWithUnread.id, quitItemEmpty.id)
+        assertTrue(restartItemEmpty.id != quitItemEmpty.id)
     }
 
     @Test
@@ -439,6 +462,7 @@ class DesktopTrayTest {
         assertTrue(separators.size >= 2)
         assertTrue(separators.all { it.label == null && it.id !in result.actions })
 
+        assertEquals(TrayAction.Restart, result.actions[find("重启").id])
         assertEquals(TrayAction.Quit, result.actions[find("退出").id])
 
         val loggedOut = buildWin32MenuSpecs(

@@ -61,6 +61,7 @@ sealed interface TrayAction {
     data class SetNotifyPriority(val priority: Int) : TrayAction
     data class SetTitleBarHidden(val hidden: Boolean) : TrayAction
     data class SetOnlineStatus(val status: QqOnlineStatus) : TrayAction
+    data object Restart : TrayAction
     data object Quit : TrayAction
 }
 
@@ -105,6 +106,26 @@ sealed interface TrayMenuNode {
 object DesktopTrayMenuBuilder {
     private const val MAX_UNREAD_ROOMS_IN_TRAY = 12
     private const val MAX_PREVIEW_CHARS = 25
+
+    // 固定项使用常量 ID，避免未读会话或通知状态变化导致菜单 ID 漂移错位
+    private const val ID_ACCOUNT = 1
+    private const val ID_OPEN = 2
+    private const val ID_SEP_TOP = 3
+    private const val ID_MARK_ALL_READ = 4
+    private const val ID_SEP_UNREAD = 5
+    private const val ID_SETTINGS = 6
+    private const val ID_NOTIFY_SUBMENU = 7
+    private const val ID_PRIORITY_SUBMENU = 8
+    private const val ID_PRIORITY_BASE = 10
+    private const val ID_DISABLE_NOTIF = 20
+    private const val ID_DISABLE_AT_ALL = 21
+    private const val ID_HIDE_TITLEBAR = 22
+    private const val ID_STATUS_SUBMENU = 23
+    private const val ID_STATUS_BASE = 30
+    private const val ID_SEP_BOTTOM = 40
+    private const val ID_RESTART = 41
+    private const val ID_QUIT = 42
+    private const val ID_UNREAD_ROOM_BASE = 1000
 
     private val TRAY_ONLINE_STATUS_ORDER = listOf(
         QqOnlineStatus.ONLINE,
@@ -193,31 +214,29 @@ object DesktopTrayMenuBuilder {
     }
 
     fun buildMenu(snapshot: TraySnapshot): List<TrayMenuNode> {
-        var nextId = 1
-        fun allocId(): Int = nextId++
-
         return buildList {
             add(
                 TrayMenuNode.Item(
-                    id = allocId(),
+                    id = ID_ACCOUNT,
                     label = snapshot.accountLabel,
                     enabled = false,
                 ),
             )
             add(
                 TrayMenuNode.Item(
-                    id = allocId(),
+                    id = ID_OPEN,
                     label = "打开",
                     action = TrayAction.ShowWindow,
                 ),
             )
-            add(TrayMenuNode.Separator(id = allocId()))
+            add(TrayMenuNode.Separator(id = ID_SEP_TOP))
 
             if (snapshot.unreadRooms.isNotEmpty()) {
-                for (room in snapshot.unreadRooms) {
+                snapshot.unreadRooms.forEachIndexed { index, room ->
+                    val roomNodeId = ID_UNREAD_ROOM_BASE + index * 2
                     add(
                         TrayMenuNode.Item(
-                            id = allocId(),
+                            id = roomNodeId,
                             label = "${room.roomName} (${room.unreadCount})",
                             action = TrayAction.OpenRoom(room.roomId),
                         ),
@@ -225,7 +244,7 @@ object DesktopTrayMenuBuilder {
                     if (room.previewText.isNotBlank()) {
                         add(
                             TrayMenuNode.Item(
-                                id = allocId(),
+                                id = roomNodeId + 1,
                                 label = room.previewText,
                                 enabled = false,
                             ),
@@ -234,17 +253,17 @@ object DesktopTrayMenuBuilder {
                 }
                 add(
                     TrayMenuNode.Item(
-                        id = allocId(),
+                        id = ID_MARK_ALL_READ,
                         label = "全部已读",
                         action = TrayAction.MarkAllRead,
                     ),
                 )
-                add(TrayMenuNode.Separator(id = allocId()))
+                add(TrayMenuNode.Separator(id = ID_SEP_UNREAD))
             }
 
             add(
                 TrayMenuNode.Item(
-                    id = allocId(),
+                    id = ID_SETTINGS,
                     label = "设置",
                     action = TrayAction.OpenSettings,
                 ),
@@ -254,7 +273,7 @@ object DesktopTrayMenuBuilder {
                 if (snapshot.notificationMode == NotificationMode.PRIORITY) {
                     val priorityChildren = (1..5).map { level ->
                         TrayMenuNode.Radio(
-                            id = allocId(),
+                            id = ID_PRIORITY_BASE + level,
                             label = level.toString(),
                             checked = snapshot.notifyPriority == level,
                             action = TrayAction.SetNotifyPriority(level),
@@ -262,7 +281,7 @@ object DesktopTrayMenuBuilder {
                     }
                     add(
                         TrayMenuNode.Submenu(
-                            id = allocId(),
+                            id = ID_PRIORITY_SUBMENU,
                             label = "通知优先级",
                             children = priorityChildren,
                         ),
@@ -270,7 +289,7 @@ object DesktopTrayMenuBuilder {
                 }
                 add(
                     TrayMenuNode.Checkbox(
-                        id = allocId(),
+                        id = ID_DISABLE_NOTIF,
                         label = "禁用通知",
                         checked = !snapshot.notificationsEnabled,
                         action = TrayAction.SetNotificationsEnabled(!snapshot.notificationsEnabled),
@@ -279,7 +298,7 @@ object DesktopTrayMenuBuilder {
                 if (snapshot.notificationsEnabled) {
                     add(
                         TrayMenuNode.Checkbox(
-                            id = allocId(),
+                            id = ID_DISABLE_AT_ALL,
                             label = "禁用全体通知",
                             checked = snapshot.disableAtAll,
                             action = TrayAction.SetDisableAtAll(!snapshot.disableAtAll),
@@ -289,7 +308,7 @@ object DesktopTrayMenuBuilder {
             }
             add(
                 TrayMenuNode.Submenu(
-                    id = allocId(),
+                    id = ID_NOTIFY_SUBMENU,
                     label = "通知设置",
                     children = notifyChildren,
                 ),
@@ -297,16 +316,16 @@ object DesktopTrayMenuBuilder {
 
             add(
                 TrayMenuNode.Checkbox(
-                    id = allocId(),
+                    id = ID_HIDE_TITLEBAR,
                     label = "隐藏标题栏",
                     checked = snapshot.titleBarHidden,
                     action = TrayAction.SetTitleBarHidden(!snapshot.titleBarHidden),
                 ),
             )
 
-            val statusChildren = TRAY_ONLINE_STATUS_ORDER.map { status ->
+            val statusChildren = TRAY_ONLINE_STATUS_ORDER.mapIndexed { index, status ->
                 TrayMenuNode.Radio(
-                    id = allocId(),
+                    id = ID_STATUS_BASE + index,
                     label = status.label,
                     checked = snapshot.onlineStatus == status,
                     enabled = snapshot.isBridgeConnected,
@@ -315,17 +334,24 @@ object DesktopTrayMenuBuilder {
             }
             add(
                 TrayMenuNode.Submenu(
-                    id = allocId(),
+                    id = ID_STATUS_SUBMENU,
                     label = "在线状态",
                     enabled = snapshot.isBridgeConnected,
                     children = statusChildren,
                 ),
             )
 
-            add(TrayMenuNode.Separator(id = allocId()))
+            add(TrayMenuNode.Separator(id = ID_SEP_BOTTOM))
             add(
                 TrayMenuNode.Item(
-                    id = allocId(),
+                    id = ID_RESTART,
+                    label = "重启",
+                    action = TrayAction.Restart,
+                ),
+            )
+            add(
+                TrayMenuNode.Item(
+                    id = ID_QUIT,
                     label = "退出",
                     action = TrayAction.Quit,
                 ),
