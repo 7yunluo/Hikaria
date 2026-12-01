@@ -240,7 +240,7 @@ fun ForwardMessagesDialog(
     }
 
     Dialog(
-        onDismissRequest = ::handleBackNavigation,
+        onDismissRequest = { handleBackNavigation() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
@@ -251,7 +251,7 @@ fun ForwardMessagesDialog(
             dialogWindow?.setDimAmount(0f)
         }
 
-        BackHandler(onBack = ::handleBackNavigation)
+        BackHandler(onBack = { handleBackNavigation() })
 
         val pageBg = MiuixTheme.colorScheme.background
         val blurSupported = LocalBackdropBlurSupported.current

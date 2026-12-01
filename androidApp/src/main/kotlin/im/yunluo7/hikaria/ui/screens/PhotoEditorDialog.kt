@@ -308,7 +308,7 @@ fun PhotoEditorDialog(
     }
 
     Dialog(
-        onDismissRequest = ::attemptDismiss,
+        onDismissRequest = { attemptDismiss() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
@@ -339,14 +339,14 @@ fun PhotoEditorDialog(
                 ) {
                     EditorTopActionButton(
                         enabled = undoStack.canUndo && !isExporting,
-                        onClick = ::performUndo,
+                        onClick = { performUndo() },
                     ) { tint ->
                         UndoIcon(tint = tint, modifier = Modifier.size(20.dp))
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                     EditorTopActionButton(
                         enabled = undoStack.canRedo && !isExporting,
-                        onClick = ::performRedo,
+                        onClick = { performRedo() },
                     ) { tint ->
                         RedoIcon(tint = tint, modifier = Modifier.size(20.dp))
                     }
@@ -1351,7 +1351,7 @@ fun PhotoEditorDialog(
                     ) {
                         IconButton(
                             enabled = !isExporting,
-                            onClick = ::attemptDismiss,
+                            onClick = { attemptDismiss() },
                         ) {
                             Icon(
                                 imageVector = MiuixIcons.Close,

@@ -317,7 +317,7 @@ fun InAppImagePickerSheet(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = ::dismissSheet,
+                        onClick = { dismissSheet() },
                     ),
             )
 
@@ -479,7 +479,7 @@ fun InAppImagePickerSheet(
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = ::dismissSheet) {
+                        IconButton(onClick = { dismissSheet() }) {
                             Icon(
                                 imageVector = MiuixIcons.Close,
                                 contentDescription = "关闭",
