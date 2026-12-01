@@ -10,8 +10,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -23,9 +26,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,13 +40,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.ContactAlphabetDirectory
+import im.yunluo7.hikaria.data.ContactAlphabetIndex
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.UserProfileTarget
+import im.yunluo7.hikaria.ui.components.AlphabetIndexBar
+import im.yunluo7.hikaria.ui.components.AlphabetIndexBarColors
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -68,23 +78,31 @@ fun ContactsDialog(
         }
     }
 
-    val q = store.contactQuery.trim().lowercase()
-    val filteredContacts = remember(store.contacts, tabIndex, q) {
-        if (tabIndex >= 2) emptyList()
-        else store.contacts.filter { c ->
-            val matchType = if (tabIndex == 0) !c.isGroup else c.isGroup
-            val matchQuery = q.isEmpty() ||
-                c.name.lowercase().contains(q) ||
-                c.remark.lowercase().contains(q) ||
-                abs(c.id).toString().contains(q) ||
-                c.signature.lowercase().contains(q)
-            matchType && matchQuery
+    val directory = remember(store.contacts, tabIndex, store.contactQuery) {
+        if (tabIndex >= 2) {
+            ContactAlphabetDirectory.EMPTY
+        } else {
+            ContactAlphabetIndex.buildDirectory(
+                contacts = store.contacts,
+                isGroup = tabIndex == 1,
+                query = store.contactQuery,
+            )
         }
     }
-    val groupedContacts = remember(filteredContacts, tabIndex) {
-        filteredContacts.groupBy {
-            it.category.ifBlank { if (tabIndex == 0) "好友" else "群聊" }
-        }
+    val scope = rememberCoroutineScope()
+    val indexColors = remember(liuli) {
+        AlphabetIndexBarColors(
+            activeTextColor = liuli.onBrand,
+            activeBackgroundColor = liuli.brand,
+            availableTextColor = liuli.onGlass,
+            unavailableTextColor = liuli.onGlassTertiary.copy(alpha = 0.45f),
+            hoveredBackgroundColor = liuli.hoverOverlay,
+            trackBackgroundColor = liuli.surfaceCardSubtle,
+            trackBorderColor = liuli.hairline,
+            previewBackgroundColor = liuli.brand,
+            previewBorderColor = liuli.onBrand.copy(alpha = 0.22f),
+            previewTextColor = liuli.onBrand,
+        )
     }
 
     DesktopModalDialog(
@@ -122,111 +140,164 @@ fun ContactsDialog(
             DesktopSearchField(
                 query = store.contactQuery,
                 onQueryChange = store::updateContactQuery,
-                placeholder = "搜索好友、群名或号码",
+                placeholder = "搜索好友、群名、拼音或号码",
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            if (filteredContacts.isEmpty()) {
+            if (directory.sections.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) {
                     Text("没有符合条件的联系人", fontSize = 13.sp, color = liuli.onGlassSecondary)
                 }
             } else {
                 val contactsListState = rememberLazyListState()
-                Box(modifier = Modifier.fillMaxWidth().heightIn(max = 450.dp)) {
-                    LazyColumn(
-                        state = contactsListState,
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                    groupedContacts.forEach { (category, list) ->
-                        item(key = "header_$category") {
-                            Text(
-                                text = "$category (${list.size})",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = liuli.onGlassSecondary,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                            )
-                        }
-                        items(list, key = { "contact_${it.isGroup}_${it.id}" }) { contact ->
-                            val rawId = abs(contact.id)
-                            val menuItems = buildList {
-                                add(LiuliContextMenuItem("打开会话", icon = MiuixIcons.Messages) {
-                                    onOpenContact(contact)
-                                    onDismiss()
-                                })
-                                if (!contact.isGroup) {
-                                    add(LiuliContextMenuItem("查看资料", icon = MiuixIcons.ContactsCircle) {
-                                        onOpenUserProfile(
-                                            UserProfileTarget(userId = contact.id, nameHint = contact.name),
+                LaunchedEffect(tabIndex, store.contactQuery) {
+                    contactsListState.scrollToItem(0)
+                }
+                val sectionIndexMap = remember(directory) {
+                    directory.buildSectionItemIndexMap(headerOffset = 0)
+                }
+                val activeLetter by remember(directory, contactsListState) {
+                    derivedStateOf {
+                        directory.resolveActiveLetter(contactsListState.firstVisibleItemIndex, headerOffset = 0)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = 450.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        LazyColumn(
+                            state = contactsListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            directory.sections.forEach { section ->
+                                item(key = "header_${section.letter}", contentType = "section_header") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = section.letter,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = liuli.brand,
                                         )
-                                    })
+                                        Text(
+                                            text = "${section.contacts.size}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = liuli.onGlassSecondary,
+                                        )
+                                    }
                                 }
-                            }
-                            ContextMenuArea(items = { menuItems }) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(liuli.surfaceCardSubtle)
-                                        .clickable {
+                                items(
+                                    items = section.contacts,
+                                    key = { "contact_${it.isGroup}_${it.id}" },
+                                    contentType = { "contact_row" },
+                                ) { contact ->
+                                    val rawId = abs(contact.id)
+                                    val menuItems = buildList {
+                                        add(LiuliContextMenuItem("打开会话", icon = MiuixIcons.Messages) {
                                             onOpenContact(contact)
                                             onDismiss()
+                                        })
+                                        if (!contact.isGroup) {
+                                            add(LiuliContextMenuItem("查看资料", icon = MiuixIcons.ContactsCircle) {
+                                                onOpenUserProfile(
+                                                    UserProfileTarget(userId = contact.id, nameHint = contact.name),
+                                                )
+                                            })
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    ChatAvatar(
-                                        id = contact.id,
-                                        name = contact.name,
-                                        isGroup = contact.isGroup,
-                                        size = 36.dp,
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = contact.name,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = liuli.onGlass,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        val sub = buildList {
-                                            add(if (contact.isGroup) "群 $rawId" else "QQ $rawId")
-                                            if (contact.isGroup && contact.memberCount > 0) add("${contact.memberCount} 人")
-                                            if (contact.signature.isNotBlank()) add(contact.signature)
-                                        }.joinToString(" · ")
-                                        Text(
-                                            text = sub,
-                                            fontSize = 11.sp,
-                                            color = liuli.onGlassSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
                                     }
-                                    if (!contact.isGroup) {
-                                        Text(
-                                            text = "资料",
-                                            fontSize = 11.sp,
-                                            color = liuli.brand,
+                                    ContextMenuArea(items = { menuItems }) {
+                                        Row(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(liuli.surfaceCardSubtle)
                                                 .clickable {
-                                                    onOpenUserProfile(
-                                                        UserProfileTarget(userId = contact.id, nameHint = contact.name),
-                                                    )
+                                                    onOpenContact(contact)
+                                                    onDismiss()
                                                 }
-                                                .padding(horizontal = 6.dp, vertical = 3.dp),
-                                        )
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            ChatAvatar(
+                                                id = contact.id,
+                                                name = contact.name,
+                                                isGroup = contact.isGroup,
+                                                size = 36.dp,
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = contact.name,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = liuli.onGlass,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                val sub = buildList {
+                                                    add(if (contact.isGroup) "群 $rawId" else "QQ $rawId")
+                                                    if (contact.isGroup && contact.memberCount > 0) add("${contact.memberCount} 人")
+                                                    if (contact.signature.isNotBlank()) add(contact.signature)
+                                                }.joinToString(" · ")
+                                                Text(
+                                                    text = sub,
+                                                    fontSize = 11.sp,
+                                                    color = liuli.onGlassSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (!contact.isGroup) {
+                                                Text(
+                                                    text = "资料",
+                                                    fontSize = 11.sp,
+                                                    color = liuli.brand,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clickable {
+                                                            onOpenUserProfile(
+                                                                UserProfileTarget(userId = contact.id, nameHint = contact.name),
+                                                            )
+                                                        }
+                                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
+                        DesktopVerticalScrollbarOverlay(listState = contactsListState)
                     }
-                    }
-                    DesktopVerticalScrollbarOverlay(listState = contactsListState)
+
+                    AlphabetIndexBar(
+                        availableLetters = directory.availableLetters,
+                        activeLetter = activeLetter,
+                        colors = indexColors,
+                        onSelectLetter = { tapped ->
+                            val targetLetter = directory.resolveJumpTargetLetter(tapped) ?: return@AlphabetIndexBar
+                            val targetIndex = sectionIndexMap[targetLetter] ?: return@AlphabetIndexBar
+                            scope.launch { contactsListState.scrollToItem(targetIndex) }
+                        },
+                        modifier = Modifier.fillMaxHeight(),
+                        barWidth = 22.dp,
+                        touchWidth = 24.dp,
+                        enableHaptics = false,
+                    )
                 }
             }
         } else {

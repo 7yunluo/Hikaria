@@ -55,6 +55,7 @@ kotlin {
                 exclude(group = "org.json", module = "json")
             }
             api(libs.bouncycastle)
+            implementation(libs.tinypinyin)
             compileOnly(libs.org.json)
         }
 

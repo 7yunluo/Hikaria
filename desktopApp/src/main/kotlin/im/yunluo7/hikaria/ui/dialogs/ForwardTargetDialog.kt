@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.data.ContactAlphabetIndex
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.MessageFormatter
@@ -87,7 +88,7 @@ fun ForwardTargetDialog(
                         )
                     }
                 }
-            store.contacts.forEach { c ->
+            ContactAlphabetIndex.sortContacts(store.contacts).forEach { c ->
                 if (seen.add(c.id)) {
                     add(
                         ForwardTargetEntry(

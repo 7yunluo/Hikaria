@@ -21,6 +21,7 @@ window = "1.5.1"
 work = "2.10.1"
 lottie = "6.7.1"
 media3 = "1.11.1"
+tinyPinyin = "2.0.3.RELEASE"
 
 [libraries]
 # Compose / Miuix
@@ -78,6 +79,9 @@ media3-effect = { module = "androidx.media3:media3-effect", version.ref = "media
 
 # Testing
 junit = { module = "junit:junit", version.ref = "junit" }
+
+# Pinyin sorting & search
+tinypinyin = { module = "io.github.biezhi:TinyPinyin", version.ref = "tinyPinyin" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -22,10 +22,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,8 +41,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.ContactAlphabetIndex
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.UserProfileTarget
+import im.yunluo7.hikaria.ui.components.AlphabetIndexBar
+import im.yunluo7.hikaria.ui.components.AlphabetIndexBarColors
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GlassSearchField
@@ -47,6 +53,8 @@ import im.yunluo7.hikaria.ui.components.GroupedListRowContainer
 import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.ValueText
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
+import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
@@ -67,119 +75,166 @@ fun ContactsScreen(
     var profileTarget by remember { mutableStateOf<UserProfileTarget?>(null) }
     var groupProfileTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
     val pendingRequestCount = store.systemRequests.size
-    val q = store.contactQuery.trim().lowercase()
-    val filtered = remember(store.contacts, tabIndex, q) {
-        store.contacts.filter { item ->
-            val matchesType = if (tabIndex == 0) !item.isGroup else item.isGroup
-            val matchesQuery = q.isEmpty() ||
-                item.name.lowercase().contains(q) ||
-                item.id.toString().contains(q) ||
-                item.signature.lowercase().contains(q)
-            matchesType && matchesQuery
-        }
-    }
-    val grouped = remember(filtered, tabIndex) {
-        filtered.groupBy { it.category.ifEmpty { if (tabIndex == 0) "好友" else "群聊" } }
+    val friendCount = remember(store.contacts) { store.contacts.count { !it.isGroup } }
+    val groupCount = remember(store.contacts) { store.contacts.count { it.isGroup } }
+    val directory = remember(store.contacts, tabIndex, store.contactQuery) {
+        ContactAlphabetIndex.buildDirectory(
+            contacts = store.contacts,
+            isGroup = tabIndex == 1,
+            query = store.contactQuery,
+        )
     }
 
     val contactsListState = rememberLazyListState()
-    LazyColumn(
-        state = contactsListState,
-        modifier = modifier
-            .fillMaxSize()
-            .nestedScroll(collapse.connection)
-            .verticalScrollbar(contactsListState),
-        contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomSpacer),
-    ) {
-        item(key = "contact_search") {
-            GlassSearchField(
-                query = store.contactQuery,
-                onQueryChange = store::updateContactQuery,
-                label = "搜索好友、群名或号码",
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            )
-        }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(tabIndex, store.contactQuery) {
+        contactsListState.scrollToItem(0)
+    }
 
-        item(key = "contact_segment") {
-            SegmentedSelector(
-                options = listOf("好友", "群聊"),
-                selectedIndex = tabIndex,
-                onSelect = { tabIndex = it },
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
+    val hasRequestsCard = store.isBridgeConnected || pendingRequestCount > 0 || store.contacts.isNotEmpty()
+    val headerOffset = 2 + if (hasRequestsCard) 1 else 0
+    val sectionIndexMap = remember(directory, headerOffset) {
+        directory.buildSectionItemIndexMap(headerOffset)
+    }
+    val activeLetter by remember(directory, headerOffset, contactsListState) {
+        derivedStateOf {
+            directory.resolveActiveLetter(contactsListState.firstVisibleItemIndex, headerOffset)
         }
+    }
+    val showIndexBar = directory.sections.isNotEmpty()
+    val useGlass = LocalLiquidGlass.current
+    val colorScheme = MiuixTheme.colorScheme
+    val indexColors = remember(colorScheme, useGlass) {
+        AlphabetIndexBarColors(
+            activeTextColor = colorScheme.onPrimary,
+            activeBackgroundColor = colorScheme.primary,
+            availableTextColor = colorScheme.onSurface,
+            unavailableTextColor = colorScheme.onBackgroundVariant.copy(alpha = 0.35f),
+            hoveredBackgroundColor = colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+            trackBackgroundColor = colorScheme.surfaceContainer.copy(alpha = if (useGlass) 0.56f else 0.82f),
+            trackBorderColor = colorScheme.outline.copy(alpha = if (useGlass) 0.18f else 0.12f),
+            previewBackgroundColor = colorScheme.primary,
+            previewBorderColor = colorScheme.onPrimary.copy(alpha = 0.2f),
+            previewTextColor = colorScheme.onPrimary,
+        )
+    }
 
-        if (store.isBridgeConnected || pendingRequestCount > 0 || store.contacts.isNotEmpty()) {
-            item(key = "system_requests") {
-                GlassCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                ) {
-                    BasicComponent(
-                        title = "验证消息",
-                        summary = if (pendingRequestCount > 0) "$pendingRequestCount 条待处理" else "查看好友与加群申请",
-                        endActions = {
-                            ValueText(if (pendingRequestCount > 0) "$pendingRequestCount" else "查看")
-                        },
-                        onClick = { showRequestsDialog = true },
-                    )
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            state = contactsListState,
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(collapse.connection)
+                .then(if (!showIndexBar) Modifier.verticalScrollbar(contactsListState) else Modifier),
+            contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomSpacer),
+        ) {
+            item(key = "contact_search") {
+                GlassSearchField(
+                    query = store.contactQuery,
+                    onQueryChange = store::updateContactQuery,
+                    label = "搜索好友、群名、拼音或号码",
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+
+            item(key = "contact_segment") {
+                SegmentedSelector(
+                    options = listOf("好友 ($friendCount)", "群聊 ($groupCount)"),
+                    selectedIndex = tabIndex,
+                    onSelect = { tabIndex = it },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+
+            if (hasRequestsCard) {
+                item(key = "system_requests") {
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        BasicComponent(
+                            title = "验证消息",
+                            summary = if (pendingRequestCount > 0) "$pendingRequestCount 条待处理" else "查看好友与加群申请",
+                            endActions = {
+                                ValueText(if (pendingRequestCount > 0) "$pendingRequestCount" else "查看")
+                            },
+                            onClick = { showRequestsDialog = true },
+                        )
+                    }
                 }
             }
-        }
 
-        grouped.forEach { (category, items) ->
-            item(key = "cat_header_$category", contentType = "section_header") {
-                SmallTitle(text = "$category (${items.size})")
-            }
-            itemsIndexed(
-                items = items,
-                key = { _, contact -> "contact_${contact.isGroup}_${contact.id}" },
-                contentType = { _, _ -> "contact_row" },
-            ) { index, contact ->
-                GroupedListRowContainer(
-                    isFirst = index == 0,
-                    isLast = index == items.lastIndex,
-                ) {
-                    ContactRow(
-                        contact = contact,
-                        onClick = { onOpenContact(contact) },
-                        onAvatarClick = when {
-                            !contact.isGroup && contact.id > 0L -> {
-                                {
-                                    profileTarget = UserProfileTarget(
-                                        userId = contact.id,
-                                        nameHint = contact.name,
-                                    )
+            directory.sections.forEach { section ->
+                item(key = "alpha_header_${section.letter}", contentType = "section_header") {
+                    SmallTitle(text = "${section.letter} (${section.contacts.size})")
+                }
+                itemsIndexed(
+                    items = section.contacts,
+                    key = { _, contact -> "contact_${contact.isGroup}_${contact.id}" },
+                    contentType = { _, _ -> "contact_row" },
+                ) { index, contact ->
+                    GroupedListRowContainer(
+                        isFirst = index == 0,
+                        isLast = index == section.contacts.lastIndex,
+                        modifier = if (showIndexBar) Modifier.padding(end = 18.dp) else Modifier,
+                    ) {
+                        ContactRow(
+                            contact = contact,
+                            onClick = { onOpenContact(contact) },
+                            onAvatarClick = when {
+                                !contact.isGroup && contact.id > 0L -> {
+                                    {
+                                        profileTarget = UserProfileTarget(
+                                            userId = contact.id,
+                                            nameHint = contact.name,
+                                        )
+                                    }
                                 }
-                            }
-                            contact.isGroup && contact.id < 0L -> {
-                                {
-                                    groupProfileTarget = contact.id to contact.name
+                                contact.isGroup && contact.id < 0L -> {
+                                    {
+                                        groupProfileTarget = contact.id to contact.name
+                                    }
                                 }
-                            }
-                            else -> null
-                        },
-                    )
+                                else -> null
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (directory.sections.isEmpty()) {
+                item(key = "contact_empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 64.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "没有找到匹配的联系人",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                    }
                 }
             }
         }
 
-        if (filtered.isEmpty()) {
-            item(key = "contact_empty") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 64.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "没有找到匹配的联系人",
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onBackgroundVariant,
-                    )
-                }
-            }
+        if (showIndexBar) {
+            AlphabetIndexBar(
+                availableLetters = directory.availableLetters,
+                activeLetter = activeLetter,
+                colors = indexColors,
+                onSelectLetter = { tapped ->
+                    val targetLetter = directory.resolveJumpTargetLetter(tapped) ?: return@AlphabetIndexBar
+                    val targetIndex = sectionIndexMap[targetLetter] ?: return@AlphabetIndexBar
+                    scope.launch { contactsListState.scrollToItem(targetIndex) }
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(top = topPadding + 10.dp, bottom = bottomSpacer + 10.dp, end = 2.dp),
+            )
         }
     }
 
