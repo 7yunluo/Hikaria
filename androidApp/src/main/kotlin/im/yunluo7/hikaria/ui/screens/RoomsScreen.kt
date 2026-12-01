@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -1519,68 +1520,77 @@ private fun RoomActionDialog(
         },
         onDismissRequest = onDismiss,
     ) {
-        BasicComponent(
-            title = if (room.isPinned) "取消置顶" else "置顶该会话",
-            onClick = onTogglePin,
-        )
-        GroupDivider()
-        BasicComponent(
-            title = if (room.unreadCount > 0 || room.effectiveMention != MentionType.NONE) "标为已读" else "标为未读",
-            onClick = onToggleRead,
-        )
-        GroupDivider()
-        if (notificationMode == NotificationMode.QQ_NATIVE) {
-            RoomNotifyModeSection(
-                room = room,
-                onSelectMode = onSetNotifyMode,
+        val actionScrollState = rememberScrollState()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScrollbar(actionScrollState, compact = true)
+                .verticalScroll(actionScrollState),
+        ) {
+            BasicComponent(
+                title = if (room.isPinned) "取消置顶" else "置顶该会话",
+                onClick = onTogglePin,
             )
-        } else {
-            RoomPrioritySection(
-                room = room,
-                onSelectPriority = onSetPriority,
-            )
-        }
-        if (chatGroups.isNotEmpty()) {
             GroupDivider()
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                Text(
-                    text = "加入/移出分组",
-                    fontSize = 14.sp,
-                    color = MiuixTheme.colorScheme.onSurface,
+            BasicComponent(
+                title = if (room.unreadCount > 0 || room.effectiveMention != MentionType.NONE) "标为已读" else "标为未读",
+                onClick = onToggleRead,
+            )
+            GroupDivider()
+            if (notificationMode == NotificationMode.QQ_NATIVE) {
+                RoomNotifyModeSection(
+                    room = room,
+                    onSelectMode = onSetNotifyMode,
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    chatGroups.forEach { group ->
-                        val inGroup = room.roomId in group.rooms
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (inGroup) MiuixTheme.colorScheme.primary
-                                    else MiuixTheme.colorScheme.surfaceContainerHigh,
+            } else {
+                RoomPrioritySection(
+                    room = room,
+                    onSelectPriority = onSetPriority,
+                )
+            }
+            if (chatGroups.isNotEmpty()) {
+                GroupDivider()
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text(
+                        text = "加入/移出分组",
+                        fontSize = 14.sp,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        chatGroups.forEach { group ->
+                            val inGroup = room.roomId in group.rooms
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (inGroup) MiuixTheme.colorScheme.primary
+                                        else MiuixTheme.colorScheme.surfaceContainerHigh,
+                                    )
+                                    .clickable { onToggleGroup(group.name) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = group.name,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (inGroup) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
                                 )
-                                .clickable { onToggleGroup(group.name) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = group.name,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (inGroup) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
-                            )
+                            }
                         }
                     }
                 }
             }
+            GroupDivider()
+            BasicComponent(
+                title = "忽略该会话",
+                onClick = onIgnoreRoom,
+            )
         }
-        GroupDivider()
-        BasicComponent(
-            title = "忽略该会话",
-            onClick = onIgnoreRoom,
-        )
         Spacer(modifier = Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(

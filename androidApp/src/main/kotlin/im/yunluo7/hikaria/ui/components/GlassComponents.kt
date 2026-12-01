@@ -453,7 +453,11 @@ fun CenteredDialog(
 ) {
     if (!show) return
     Dialog(onDismissRequest = onDismissRequest) {
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 16.dp),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
