@@ -3,6 +3,7 @@ kotlin = "2.4.21"
 compose = "1.12.0"
 agp = "9.5.1"
 miuix = "0.9.4"
+kyantBackdrop = "2.0.1"
 coil3 = "3.6.3"
 coroutines = "1.10.2"
 okhttp = "4.12.0"
@@ -40,6 +41,7 @@ miuix-ui-android = { module = "top.yukonga.miuix.kmp:miuix-ui-android", version.
 miuix-icons-android = { module = "top.yukonga.miuix.kmp:miuix-icons-android", version.ref = "miuix" }
 miuix-preference-android = { module = "top.yukonga.miuix.kmp:miuix-preference-android", version.ref = "miuix" }
 miuix-blur-android = { module = "top.yukonga.miuix.kmp:miuix-blur-android", version.ref = "miuix" }
+kyant-backdrop = { module = "io.github.kyant0:backdrop", version.ref = "kyantBackdrop" }
 
 # Coil 3 (Desktop & Android)
 coil3-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil3" }

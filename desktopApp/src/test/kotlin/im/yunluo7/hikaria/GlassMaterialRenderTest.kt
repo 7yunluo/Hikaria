@@ -1,0 +1,267 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop as rememberKyantCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantLayerBackdrop
+import im.yunluo7.hikaria.data.ChatWallpaper
+import im.yunluo7.hikaria.data.ChatWallpaperType
+import im.yunluo7.hikaria.ui.components.ChatBubbleShape
+import im.yunluo7.hikaria.ui.liquid.CombinedBackdrop
+import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
+import im.yunluo7.hikaria.ui.liquid.LocalBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalLiquidBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeBlurOverlay
+import im.yunluo7.hikaria.ui.liquid.liquidChatMessageEdgeBlurOverlay
+import im.yunluo7.hikaria.ui.liquid.liuliBackdropBlur
+import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
+import im.yunluo7.hikaria.ui.theme.HikariaDesktopTheme
+import im.yunluo7.hikaria.ui.theme.LiuliGlassSettings
+import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import im.yunluo7.hikaria.ui.theme.ThemeMode
+import org.jetbrains.skia.EncodedImageFormat
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+
+class GlassMaterialRenderTest {
+
+    @Test
+    fun rendersFrostedAndLiquidGlassScenesHeadlesslyWithoutError() {
+        val frostedPng = renderSceneBytes(
+            glassSettings = LiuliGlassSettings(
+                materialStyle = GlassMaterialStyle.FROSTED,
+                bubbleClear = true,
+            ),
+            themeMode = ThemeMode.DARK,
+        )
+        assertTrue("Expected non-empty frosted PNG, got ${frostedPng.size}", frostedPng.size > 1000)
+
+        val liquidDarkPng = renderSceneBytes(
+            glassSettings = LiuliGlassSettings(
+                materialStyle = GlassMaterialStyle.LIQUID,
+                bubbleClear = true,
+            ),
+            themeMode = ThemeMode.DARK,
+        )
+        assertTrue("Expected non-empty liquid dark PNG, got ${liquidDarkPng.size}", liquidDarkPng.size > 1000)
+
+        val liquidLightPng = renderSceneBytes(
+            glassSettings = LiuliGlassSettings(
+                materialStyle = GlassMaterialStyle.LIQUID,
+                bubbleClear = true,
+                liquidDispersion = false,
+            ),
+            themeMode = ThemeMode.LIGHT,
+        )
+        assertTrue("Expected non-empty liquid light PNG, got ${liquidLightPng.size}", liquidLightPng.size > 1000)
+    }
+
+    private fun renderSceneBytes(
+        glassSettings: LiuliGlassSettings,
+        themeMode: ThemeMode,
+    ): ByteArray {
+        val wallpaper = ChatWallpaper(
+            type = ChatWallpaperType.GRADIENT,
+            primaryColor = 0xFF1F3B73.toInt(),
+            secondaryColor = 0xFFE06D53.toInt(),
+        )
+        val scene = ImageComposeScene(
+            width = 900,
+            height = 600,
+            density = Density(1f),
+        ) {
+            HikariaDesktopTheme(
+                themeMode = themeMode,
+                liquidGlassEnabled = true,
+                wallpaper = wallpaper,
+                glassSettings = glassSettings,
+            ) {
+                GlassRenderFixture(glassSettings = glassSettings)
+            }
+        }
+        return try {
+            scene.render(0L)
+            val surface = scene.render(16_000_000L)
+            val encoded = surface.encodeToData(EncodedImageFormat.PNG)
+                ?: error("Failed to encode GlassMaterialRenderTest PNG")
+            encoded.bytes
+        } finally {
+            scene.close()
+        }
+    }
+}
+
+@Composable
+private fun GlassRenderFixture(glassSettings: LiuliGlassSettings) {
+    val liuli = LocalLiuliPalette.current
+    val isLiquid = glassSettings.materialStyle == GlassMaterialStyle.LIQUID
+    val frostedRoot = if (!isLiquid) rememberLayerBackdrop() else null
+    val frostedChat = if (!isLiquid) rememberLayerBackdrop() else null
+    val liquidRoot = if (isLiquid) rememberKyantLayerBackdrop() else null
+    val liquidChat = if (isLiquid) rememberKyantLayerBackdrop() else null
+
+    val frostedCombined = if (frostedRoot != null && frostedChat != null) {
+        CombinedBackdrop(frostedRoot, frostedChat)
+    } else {
+        frostedRoot
+    }
+    val liquidCombined = if (liquidRoot != null && liquidChat != null) {
+        rememberKyantCombinedBackdrop(liquidRoot, liquidChat)
+    } else {
+        liquidRoot
+    }
+
+    CompositionLocalProvider(
+        LocalRootBackdrop provides frostedRoot,
+        LocalLiquidRootBackdrop provides liquidRoot,
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (frostedRoot != null) Modifier.layerBackdrop(frostedRoot) else Modifier)
+                    .then(if (liquidRoot != null) Modifier.kyantLayerBackdrop(liquidRoot) else Modifier)
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(Color(0xFF0E1B3D), Color(0xFF6B2D5C), Color(0xFFE06D53)),
+                        ),
+                    ),
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(Color(0xFF4CC9F0), radius = 140.dp.toPx(), center = Offset(240f, 220f))
+                    drawCircle(Color(0xFFF72585), radius = 140.dp.toPx(), center = Offset(620f, 380f))
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (frostedChat != null) Modifier.layerBackdrop(frostedChat) else Modifier)
+                    .then(if (liquidChat != null) Modifier.kyantLayerBackdrop(liquidChat) else Modifier)
+                    .padding(32.dp),
+            ) {
+                val bubbleShape = ChatBubbleShape(isSelf = false, isTopNear = false, isBottomNear = false)
+                CompositionLocalProvider(
+                    LocalBackdrop provides frostedRoot,
+                    LocalLiquidBackdrop provides liquidRoot,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .liuliBackdropBlur(shape = RoundedCornerShape(12.dp), enabled = true)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(liuli.otherBubble)
+                                .padding(12.dp),
+                        ) {
+                            Text("Rounded blur card", color = liuli.onOtherBubble)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .liuliBackdropBlur(shape = bubbleShape, enabled = true)
+                                .clip(bubbleShape)
+                                .background(liuli.otherBubble)
+                                .padding(start = 18.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                        ) {
+                            Text("Custom bubble shape", color = liuli.onOtherBubble)
+                        }
+                    }
+                }
+            }
+
+            if (frostedChat != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .chatMessageEdgeBlurOverlay(contentBackdrop = frostedChat, fromTop = true),
+                )
+            } else if (liquidChat != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .liquidChatMessageEdgeBlurOverlay(contentBackdrop = liquidChat, fromTop = true),
+                )
+            }
+
+            CompositionLocalProvider(
+                LocalBackdrop provides frostedCombined,
+                LocalLiquidBackdrop provides liquidCombined,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassPanel(
+                        role = GlassPanelRole.PANEL,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.width(140.dp).height(64.dp),
+                    ) {
+                        Text("Panel", color = liuli.onGlass, modifier = Modifier.align(Alignment.Center))
+                    }
+                    GlassPanel(
+                        role = GlassPanelRole.CAPSULE,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.width(180.dp).height(46.dp),
+                    ) {
+                        Text("Capsule", color = liuli.onGlass, modifier = Modifier.align(Alignment.Center))
+                    }
+                    GlassPanel(
+                        role = GlassPanelRole.POPOVER,
+                        elevated = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.width(140.dp).height(64.dp),
+                    ) {
+                        Text("Popover", color = liuli.onGlass, modifier = Modifier.align(Alignment.Center))
+                    }
+                    GlassPanel(
+                        role = GlassPanelRole.CAPSULE,
+                        shape = CircleShape,
+                        containerColor = liuli.brand,
+                        modifier = Modifier.size(46.dp),
+                    ) {
+                        Text("+", color = liuli.onBrand, modifier = Modifier.align(Alignment.Center))
+                    }
+                }
+            }
+        }
+    }
+}

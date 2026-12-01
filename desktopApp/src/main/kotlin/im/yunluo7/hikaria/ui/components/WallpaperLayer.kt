@@ -22,6 +22,8 @@ import im.yunluo7.hikaria.ui.media.decodeStaticOrFirstFrame
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.kyant.backdrop.backdrops.LayerBackdrop as KyantLayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -30,7 +32,8 @@ import java.io.File
 @Composable
 fun WallpaperLayer(
     wallpaper: ChatWallpaper,
-    rootBackdrop: LayerBackdrop,
+    rootBackdrop: LayerBackdrop?,
+    liquidRootBackdrop: KyantLayerBackdrop? = null,
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -61,7 +64,8 @@ fun WallpaperLayer(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .layerBackdrop(rootBackdrop)
+            .then(if (rootBackdrop != null) Modifier.layerBackdrop(rootBackdrop) else Modifier)
+            .then(if (liquidRootBackdrop != null) Modifier.kyantLayerBackdrop(liquidRootBackdrop) else Modifier)
             .background(baseColor),
     ) {
         when (wallpaper.type) {

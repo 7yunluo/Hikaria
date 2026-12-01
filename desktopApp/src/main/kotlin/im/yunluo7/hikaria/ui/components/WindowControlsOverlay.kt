@@ -36,6 +36,7 @@ import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
 import kotlinx.coroutines.delay
@@ -94,6 +95,7 @@ fun BoxScope.WindowControlsOverlay(
             .padding(top = 8.dp, end = 10.dp),
     ) {
         GlassPanel(
+            role = GlassPanelRole.CAPSULE,
             shape = RoundedCornerShape(12.dp),
             elevated = true,
             modifier = Modifier

@@ -110,6 +110,17 @@ enum class OtherBubbleChoice(val id: String, val label: String) {
     }
 }
 
+enum class GlassMaterialStyle(val id: String, val label: String, val hint: String) {
+    FROSTED("frosted", "磨砂玻璃", "经典亚克力高斯模糊，柔和均匀、高可读性"),
+    LIQUID("liquid", "液态玻璃", "曲面透镜光学折射、镜面高光与色彩活力"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): GlassMaterialStyle =
+            entries.firstOrNull { it.id == id } ?: FROSTED
+    }
+}
+
 @Immutable
 data class LiuliColorRoles(
     val accent: AccentSlotChoice = AccentSlotChoice.PRIMARY,
@@ -139,11 +150,21 @@ data class LiuliColorRoles(
 
 @Immutable
 data class LiuliGlassSettings(
+    val materialStyle: GlassMaterialStyle = GlassMaterialStyle.FROSTED,
     val blurDp: Float = 18f,
     val opacityLight: Float = 0.55f,
     val opacityDark: Float = 0.50f,
     val glowStrength: Float = 0.15f,
     val shadowStrength: Float = 0.60f,
+    val liquidBlurDp: Float = 4f,
+    val liquidRefractionHeightDp: Float = 14f,
+    val liquidRefractionAmountDp: Float = 28f,
+    val liquidSurfaceAlphaLight: Float = 0.18f,
+    val liquidSurfaceAlphaDark: Float = 0.22f,
+    val liquidHighlightStrength: Float = 0.75f,
+    val liquidShadowStrength: Float = 0.55f,
+    val liquidVibrancy: Boolean = true,
+    val liquidDispersion: Boolean = true,
     val scrimLightAlpha: Float = 0.18f,
     val scrimLightDarkTint: Boolean = false,
     val scrimDarkAlpha: Float = 0.18f,
@@ -159,16 +180,71 @@ data class LiuliGlassSettings(
         opacityDark = opacityDark.coerceIn(0.10f, 0.92f),
         glowStrength = glowStrength.coerceIn(0f, 1.0f),
         shadowStrength = shadowStrength.coerceIn(0f, 1.0f),
+        liquidBlurDp = liquidBlurDp.coerceIn(0f, 32f),
+        liquidRefractionHeightDp = liquidRefractionHeightDp.coerceIn(0f, 32f),
+        liquidRefractionAmountDp = liquidRefractionAmountDp.coerceIn(0f, 64f),
+        liquidSurfaceAlphaLight = liquidSurfaceAlphaLight.coerceIn(0.02f, 0.60f),
+        liquidSurfaceAlphaDark = liquidSurfaceAlphaDark.coerceIn(0.02f, 0.60f),
+        liquidHighlightStrength = liquidHighlightStrength.coerceIn(0f, 1.0f),
+        liquidShadowStrength = liquidShadowStrength.coerceIn(0f, 1.0f),
         scrimLightAlpha = scrimLightAlpha.coerceIn(0f, 0.80f),
         scrimDarkAlpha = scrimDarkAlpha.coerceIn(0f, 0.80f),
     )
 
+    /**
+     * Resets only the currently active glass material parameters along with bubble/scrim defaults,
+     * keeping [materialStyle], wallpaper/font options, and the inactive material's custom settings intact.
+     */
+    fun resetActiveMaterialDefaults(): LiuliGlassSettings {
+        val defaults = LiuliGlassSettings()
+        return when (materialStyle) {
+            GlassMaterialStyle.FROSTED -> copy(
+                blurDp = defaults.blurDp,
+                opacityLight = defaults.opacityLight,
+                opacityDark = defaults.opacityDark,
+                glowStrength = defaults.glowStrength,
+                shadowStrength = defaults.shadowStrength,
+                scrimLightAlpha = defaults.scrimLightAlpha,
+                scrimLightDarkTint = defaults.scrimLightDarkTint,
+                scrimDarkAlpha = defaults.scrimDarkAlpha,
+                scrimDarkLightTint = defaults.scrimDarkLightTint,
+                bubbleClear = defaults.bubbleClear,
+            )
+            GlassMaterialStyle.LIQUID -> copy(
+                liquidBlurDp = defaults.liquidBlurDp,
+                liquidRefractionHeightDp = defaults.liquidRefractionHeightDp,
+                liquidRefractionAmountDp = defaults.liquidRefractionAmountDp,
+                liquidSurfaceAlphaLight = defaults.liquidSurfaceAlphaLight,
+                liquidSurfaceAlphaDark = defaults.liquidSurfaceAlphaDark,
+                liquidHighlightStrength = defaults.liquidHighlightStrength,
+                liquidShadowStrength = defaults.liquidShadowStrength,
+                liquidVibrancy = defaults.liquidVibrancy,
+                liquidDispersion = defaults.liquidDispersion,
+                scrimLightAlpha = defaults.scrimLightAlpha,
+                scrimLightDarkTint = defaults.scrimLightDarkTint,
+                scrimDarkAlpha = defaults.scrimDarkAlpha,
+                scrimDarkLightTint = defaults.scrimDarkLightTint,
+                bubbleClear = defaults.bubbleClear,
+            )
+        }
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
+        put("materialStyle", materialStyle.id)
         put("blurDp", blurDp.toDouble())
         put("opacityLight", opacityLight.toDouble())
         put("opacityDark", opacityDark.toDouble())
         put("glowStrength", glowStrength.toDouble())
         put("shadowStrength", shadowStrength.toDouble())
+        put("liquidBlurDp", liquidBlurDp.toDouble())
+        put("liquidRefractionHeightDp", liquidRefractionHeightDp.toDouble())
+        put("liquidRefractionAmountDp", liquidRefractionAmountDp.toDouble())
+        put("liquidSurfaceAlphaLight", liquidSurfaceAlphaLight.toDouble())
+        put("liquidSurfaceAlphaDark", liquidSurfaceAlphaDark.toDouble())
+        put("liquidHighlightStrength", liquidHighlightStrength.toDouble())
+        put("liquidShadowStrength", liquidShadowStrength.toDouble())
+        put("liquidVibrancy", liquidVibrancy)
+        put("liquidDispersion", liquidDispersion)
         put("scrimLightAlpha", scrimLightAlpha.toDouble())
         put("scrimLightDarkTint", scrimLightDarkTint)
         put("scrimDarkAlpha", scrimDarkAlpha.toDouble())
@@ -183,11 +259,21 @@ data class LiuliGlassSettings(
         fun fromJson(obj: JSONObject?): LiuliGlassSettings {
             if (obj == null) return LiuliGlassSettings()
             return LiuliGlassSettings(
+                materialStyle = GlassMaterialStyle.fromId(obj.optString("materialStyle", "")),
                 blurDp = obj.optDouble("blurDp", 18.0).toFloat(),
                 opacityLight = obj.optDouble("opacityLight", 0.55).toFloat(),
                 opacityDark = obj.optDouble("opacityDark", 0.50).toFloat(),
                 glowStrength = obj.optDouble("glowStrength", 0.15).toFloat(),
                 shadowStrength = obj.optDouble("shadowStrength", 0.60).toFloat(),
+                liquidBlurDp = obj.optDouble("liquidBlurDp", 4.0).toFloat(),
+                liquidRefractionHeightDp = obj.optDouble("liquidRefractionHeightDp", 14.0).toFloat(),
+                liquidRefractionAmountDp = obj.optDouble("liquidRefractionAmountDp", 28.0).toFloat(),
+                liquidSurfaceAlphaLight = obj.optDouble("liquidSurfaceAlphaLight", 0.18).toFloat(),
+                liquidSurfaceAlphaDark = obj.optDouble("liquidSurfaceAlphaDark", 0.22).toFloat(),
+                liquidHighlightStrength = obj.optDouble("liquidHighlightStrength", 0.75).toFloat(),
+                liquidShadowStrength = obj.optDouble("liquidShadowStrength", 0.55).toFloat(),
+                liquidVibrancy = obj.optBoolean("liquidVibrancy", true),
+                liquidDispersion = obj.optBoolean("liquidDispersion", true),
                 scrimLightAlpha = obj.optDouble("scrimLightAlpha", 0.18).toFloat(),
                 scrimLightDarkTint = obj.optBoolean("scrimLightDarkTint", false),
                 scrimDarkAlpha = obj.optDouble("scrimDarkAlpha", 0.18).toFloat(),
@@ -339,6 +425,15 @@ data class LiuliPalette(
     val mentionAtMeBg: Color,
     val mentionAtMeFg: Color,
     val wallpaperFitCover: Boolean = true,
+    val bubbleClear: Boolean = false,
+    val materialStyle: GlassMaterialStyle = GlassMaterialStyle.FROSTED,
+    val liquidBlurDp: Float = 4f,
+    val liquidRefractionHeightDp: Float = 14f,
+    val liquidRefractionAmountDp: Float = 28f,
+    val liquidSurfaceAlpha: Float = 0.18f,
+    val liquidHighlightStrength: Float = 0.75f,
+    val liquidVibrancy: Boolean = true,
+    val liquidDispersion: Boolean = true,
 ) {
     val hoverOverlay: Color
         get() = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
@@ -425,8 +520,19 @@ fun resolveLiuliPalette(
     val onGlassSecondary = Color(scheme.onSurfaceVariant)
     val onGlassTertiary = Color(scheme.outline)
 
-    val materialOpacity = if (isDark) cleanGlass.opacityDark else cleanGlass.opacityLight
-    val bubbleAlpha = if (cleanGlass.bubbleClear) materialOpacity.coerceIn(0.28f, 0.85f) else 1f
+    val liquidSurfaceAlpha = if (isDark) cleanGlass.liquidSurfaceAlphaDark else cleanGlass.liquidSurfaceAlphaLight
+    val materialOpacity = if (cleanGlass.materialStyle == GlassMaterialStyle.LIQUID) {
+        (liquidSurfaceAlpha + 0.18f).coerceIn(0.20f, 0.85f)
+    } else if (isDark) {
+        cleanGlass.opacityDark
+    } else {
+        cleanGlass.opacityLight
+    }
+    val bubbleAlpha = if (cleanGlass.bubbleClear) {
+        if (!hasWallpaper) maxOf(materialOpacity, 0.88f) else materialOpacity.coerceIn(0.20f, 0.96f)
+    } else {
+        1f
+    }
 
     val (rawSelfBubble, onSelfBubble, selfBubbleLink) = when (roles.selfBubble) {
         SelfBubbleChoice.PRIMARY -> containerColors(scheme, AccentSlotChoice.PRIMARY)
@@ -434,7 +540,7 @@ fun resolveLiuliPalette(
         SelfBubbleChoice.TERTIARY -> containerColors(scheme, AccentSlotChoice.TERTIARY)
         SelfBubbleChoice.SOLID -> Triple(brand, onBrand, onBrand)
         SelfBubbleChoice.SURFACE -> Triple(
-            acrylicBase.copy(alpha = if (hasWallpaper) 0.90f else 0.98f),
+            acrylicBase,
             onGlass,
             brand,
         )
@@ -444,16 +550,12 @@ fun resolveLiuliPalette(
             Color(oppositeScheme.tertiary),
         )
     }
-    val selfBubble = if (cleanGlass.bubbleClear) {
-        rawSelfBubble.copy(alpha = minOf(rawSelfBubble.alpha, bubbleAlpha))
-    } else {
-        rawSelfBubble
-    }
+    val selfBubble = rawSelfBubble.copy(alpha = bubbleAlpha)
 
     val (rawOtherBubble, onOtherBubble, otherBubbleLink) = when (roles.otherBubble) {
         OtherBubbleChoice.SURFACE -> Triple(
             if (hasWallpaper) {
-                acrylicBase.copy(alpha = if (isDark) 0.84f else 0.92f)
+                acrylicBase
             } else {
                 Color(scheme.surfaceContainerHigh)
             },
@@ -464,11 +566,7 @@ fun resolveLiuliPalette(
         OtherBubbleChoice.SECONDARY -> containerColors(scheme, AccentSlotChoice.SECONDARY)
         OtherBubbleChoice.TERTIARY -> containerColors(scheme, AccentSlotChoice.TERTIARY)
     }
-    val otherBubble = if (cleanGlass.bubbleClear) {
-        rawOtherBubble.copy(alpha = minOf(rawOtherBubble.alpha, bubbleAlpha))
-    } else {
-        rawOtherBubble
-    }
+    val otherBubble = rawOtherBubble.copy(alpha = bubbleAlpha)
 
     val scrimAlpha = if (!hasWallpaper) 0f else if (isDark) cleanGlass.scrimDarkAlpha else cleanGlass.scrimLightAlpha
     val scrimColor = if (isDark) {
@@ -480,7 +578,12 @@ fun resolveLiuliPalette(
     val hairline = if (isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.08f)
     val mentionAtMeBg = if (isDark) Color(0xFF4A2518).copy(alpha = 0.85f) else Color(0xFFFFE4D6)
     val mentionAtMeFg = if (isDark) Color(0xFFFFB59D) else Color(0xFFB33814)
-    val effectiveShadowAlpha = (cleanGlass.shadowStrength * 0.45f * if (isDark) 1f else 0.6f).coerceIn(0f, 0.70f)
+    val activeShadowStrength = if (cleanGlass.materialStyle == GlassMaterialStyle.LIQUID) {
+        cleanGlass.liquidShadowStrength
+    } else {
+        cleanGlass.shadowStrength
+    }
+    val effectiveShadowAlpha = (activeShadowStrength * 0.45f * if (isDark) 1f else 0.6f).coerceIn(0f, 0.70f)
 
     return LiuliPalette(
         isDark = isDark,
@@ -514,5 +617,14 @@ fun resolveLiuliPalette(
         mentionAtMeBg = mentionAtMeBg,
         mentionAtMeFg = mentionAtMeFg,
         wallpaperFitCover = cleanGlass.wallpaperFitCover,
+        bubbleClear = cleanGlass.bubbleClear,
+        materialStyle = cleanGlass.materialStyle,
+        liquidBlurDp = cleanGlass.liquidBlurDp,
+        liquidRefractionHeightDp = cleanGlass.liquidRefractionHeightDp,
+        liquidRefractionAmountDp = cleanGlass.liquidRefractionAmountDp,
+        liquidSurfaceAlpha = liquidSurfaceAlpha,
+        liquidHighlightStrength = cleanGlass.liquidHighlightStrength,
+        liquidVibrancy = cleanGlass.liquidVibrancy,
+        liquidDispersion = cleanGlass.liquidDispersion,
     )
 }

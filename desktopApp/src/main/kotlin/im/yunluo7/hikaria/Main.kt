@@ -151,12 +151,15 @@ import im.yunluo7.hikaria.ui.dialogs.GroupMemberManageDialog
 import im.yunluo7.hikaria.ui.dialogs.SETTINGS_TAB_ACCOUNTS
 import im.yunluo7.hikaria.ui.dialogs.SettingsDialog
 import im.yunluo7.hikaria.ui.dialogs.UserProfileDialog
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantLayerBackdrop
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
 import im.yunluo7.hikaria.ui.media.DesktopImageLoaderHolder
 import im.yunluo7.hikaria.ui.media.LocalDesktopImageLoader
 import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
+import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
 import im.yunluo7.hikaria.ui.theme.HikariaDesktopTheme
 import im.yunluo7.hikaria.ui.theme.LeftNavMode
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -1146,8 +1149,10 @@ fun main() {
                 colorRoles = prefsState.colorRoles,
                 glassSettings = prefsState.glassSettings,
             ) {
-                val rootBackdrop = rememberLayerBackdrop()
                 val liuli = LocalLiuliPalette.current
+                val isLiquidMaterial = liuli.materialStyle == GlassMaterialStyle.LIQUID
+                val rootBackdrop = if (!isLiquidMaterial) rememberLayerBackdrop() else null
+                val liquidRootBackdrop = if (isLiquidMaterial) rememberKyantLayerBackdrop() else null
 
                 LaunchedEffect(window, liuli.isDark, applyWindowRounding, prefsState.titleBarMode, prefsState.themeMode) {
                     WindowsWindowIntegration.applyWindowAppearance(
@@ -1183,6 +1188,7 @@ fun main() {
                 CompositionLocalProvider(
                     LocalWindowInfo provides effectiveWindowInfo,
                     LocalRootBackdrop provides rootBackdrop,
+                    LocalLiquidRootBackdrop provides liquidRootBackdrop,
                     LocalMediaCache provides store.mediaCache,
                     LocalDesktopImageLoader provides imageLoader,
                     LocalLoadOriginalImagesByDefault provides prefsState.loadOriginalImagesByDefault,
@@ -1230,6 +1236,7 @@ fun main() {
                         WallpaperLayer(
                             wallpaper = activeWallpaper,
                             rootBackdrop = rootBackdrop,
+                            liquidRootBackdrop = liquidRootBackdrop,
                             modifier = Modifier.fillMaxSize(),
                         )
 
@@ -1242,16 +1249,13 @@ fun main() {
                             }
                         }
 
-                        // 四岛主布局
+                        // 四岛主布局（中间 ChatPane 纵贯顶底，左右浮岛各自保留上下外边距）
+                        val islandTopInset = safeInsets.topRowPaddingDp.dp
+                        val islandBottomInset = 8.dp
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(
-                                    start = 8.dp,
-                                    end = 8.dp,
-                                    bottom = 8.dp,
-                                    top = safeInsets.topRowPaddingDp.dp,
-                                ),
+                                .padding(horizontal = 8.dp),
                         ) {
                             if (prefsState.leftNavMode == LeftNavMode.PINNED) {
                                 LeftNavPinnedIsland(
@@ -1266,6 +1270,7 @@ fun main() {
                                     onOpenAddAccount = { showAddAccountDialog = true },
                                     onOpenManageAccounts = { showSettingsTab = SETTINGS_TAB_ACCOUNTS },
                                     onFilterSelected = { showGroupAssistant = false },
+                                    modifier = Modifier.padding(top = islandTopInset, bottom = islandBottomInset),
                                 )
                                 Box(modifier = Modifier.width(8.dp))
                             }
@@ -1285,7 +1290,9 @@ fun main() {
                                 isUndecorated = isUndecorated || safeInsets.isFusedTitleBar,
                                 onToggleWindowMaximize = { toggleWindowMaximize() },
                                 onRestoreBeforeDrag = { restoreWindowBeforeDrag() },
-                                modifier = Modifier.width(roomsWidthDp.dp),
+                                modifier = Modifier
+                                    .padding(top = islandTopInset, bottom = islandBottomInset)
+                                    .width(roomsWidthDp.dp),
                             )
 
                             ResizerHandle(
@@ -1294,6 +1301,7 @@ fun main() {
                                         .coerceIn(MIN_ROOMS_PANE_WIDTH_DP, MAX_ROOMS_PANE_WIDTH_DP)
                                 },
                                 onDragFinished = { store.setRoomsPaneWidthDp(roomsWidthDp) },
+                                modifier = Modifier.padding(top = islandTopInset, bottom = islandBottomInset),
                             )
 
                             ChatPane(
@@ -1358,6 +1366,8 @@ fun main() {
                                         )
                                     }
                                 },
+                                topSafeInsetDp = islandTopInset,
+                                bottomSafeInsetDp = islandBottomInset,
                                 modifier = Modifier.weight(1f),
                             )
 
@@ -1368,6 +1378,7 @@ fun main() {
                                             .coerceIn(MIN_RIGHT_PANEL_WIDTH_DP, MAX_RIGHT_PANEL_WIDTH_DP)
                                     },
                                     onDragFinished = { store.setRightSidePanelWidthDp(rightWidthDp) },
+                                    modifier = Modifier.padding(top = islandTopInset, bottom = islandBottomInset),
                                 )
                                 RightSidePanel(
                                     store = store,
@@ -1393,7 +1404,9 @@ fun main() {
                                     isUndecorated = isUndecorated || safeInsets.isFusedTitleBar,
                                     onToggleWindowMaximize = { toggleWindowMaximize() },
                                     onRestoreBeforeDrag = { restoreWindowBeforeDrag() },
-                                    modifier = Modifier.width(rightWidthDp.dp),
+                                    modifier = Modifier
+                                        .padding(top = islandTopInset, bottom = islandBottomInset)
+                                        .width(rightWidthDp.dp),
                                 )
                             }
                         }

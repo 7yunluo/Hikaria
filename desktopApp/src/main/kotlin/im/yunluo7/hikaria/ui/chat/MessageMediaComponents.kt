@@ -152,6 +152,7 @@ import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.computeMessageGrouping
 import im.yunluo7.hikaria.ui.components.chatPhotoShape
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
+import im.yunluo7.hikaria.ui.liquid.liuliBackdropBlur
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
@@ -1596,7 +1597,7 @@ private fun DesktopMessageVisualContent(
     val tailInsetEnd = if (message.isSelf) CHAT_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
     val bubbleBg = if (message.isSelf) liuli.selfBubble else liuli.otherBubble
     val effectiveBubbleBg = if (isRecalled) {
-        bubbleBg.copy(alpha = if (liuli.isDark) 0.78f else 0.86f)
+        bubbleBg.copy(alpha = (bubbleBg.alpha * if (liuli.isDark) 0.78f else 0.86f).coerceIn(0.20f, 1f))
     } else {
         bubbleBg
     }
@@ -1964,6 +1965,7 @@ private fun DesktopMessageVisualContent(
                             Modifier
                         },
                     )
+                    .liuliBackdropBlur(shape = bubbleShape, enabled = liuli.bubbleClear)
                     .clip(bubbleShape)
                     .background(effectiveBubbleBg)
                     .then(
@@ -2364,6 +2366,7 @@ private fun DesktopMessageVisualContent(
                             Modifier
                         },
                     )
+                    .liuliBackdropBlur(shape = bubbleShape, enabled = liuli.bubbleClear)
                     .clip(bubbleShape)
                     .background(effectiveBubbleBg)
                     .then(
@@ -3197,7 +3200,7 @@ private fun StandaloneReplyCard(
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
     val textOptions = LocalChatTextDisplayOptions.current
-    val cardBg = if (isSelf) liuli.selfBubble.copy(alpha = 0.88f) else liuli.otherBubble.copy(alpha = 0.88f)
+    val cardBg = if (isSelf) liuli.selfBubble else liuli.otherBubble
     val fg = if (isSelf) liuli.onSelfBubble else liuli.onOtherBubble
     val displayInfo = remember(reply, textOptions) {
         val resolved = ReplyPreviewFormatter.resolve(reply)
@@ -3206,6 +3209,7 @@ private fun StandaloneReplyCard(
     Row(
         modifier = modifier
             .widthIn(min = 120.dp, max = 260.dp)
+            .liuliBackdropBlur(shape = ReplyCardShape, enabled = liuli.bubbleClear)
             .clip(ReplyCardShape)
             .background(cardBg)
             .clickable(enabled = reply.messageId.isNotBlank(), onClick = onClick)

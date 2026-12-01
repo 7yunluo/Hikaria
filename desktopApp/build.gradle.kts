@@ -53,6 +53,7 @@ dependencies {
 
     implementation(libs.miuix.ui.desktop)
     implementation(libs.miuix.blur.desktop)
+    implementation(libs.kyant.backdrop)
     implementation(libs.miuix.icons.desktop)
     implementation(libs.miuix.preference.desktop)
 

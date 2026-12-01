@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.ui.dialogs
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -91,11 +94,18 @@ import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
+import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantLayerBackdrop
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
+import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
+import im.yunluo7.hikaria.ui.liquid.LocalBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalLiquidBackdrop
 import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
 import im.yunluo7.hikaria.ui.media.decodeStaticOrFirstFrame
 import im.yunluo7.hikaria.ui.theme.AccentSlotChoice
 import im.yunluo7.hikaria.ui.theme.ColorSource
+import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
 import im.yunluo7.hikaria.ui.theme.LIULI_DEFAULT_SEED
 import im.yunluo7.hikaria.ui.theme.LeftNavMode
 import im.yunluo7.hikaria.ui.theme.LiuliColorRoles
@@ -103,6 +113,7 @@ import im.yunluo7.hikaria.ui.theme.LiuliGlassSettings
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalEffectiveSeedArgb
+import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import im.yunluo7.hikaria.ui.theme.LocalWallpaperAnalysis
 import im.yunluo7.hikaria.ui.theme.OtherBubbleChoice
@@ -123,6 +134,8 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextButtonColors
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.CloudFill
@@ -1246,6 +1259,166 @@ private fun DesktopChatPreviewCard(
     }
 }
 
+@Composable
+private fun GlassMaterialPreviewCard(
+    wallpaper: ChatWallpaper,
+    glass: LiuliGlassSettings,
+) {
+    val liuli = LocalLiuliPalette.current
+    val realtimeEnabled = LocalLiquidGlass.current
+    val isLiquid = glass.materialStyle == GlassMaterialStyle.LIQUID
+    val previewBackdrop = if (!isLiquid && realtimeEnabled) rememberLayerBackdrop() else null
+    val previewLiquidBackdrop = if (isLiquid && realtimeEnabled) rememberKyantLayerBackdrop() else null
+    val cardShape = RoundedCornerShape(14.dp)
+
+    val imageBitmap = produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = wallpaper.type,
+        key2 = wallpaper.imagePath,
+    ) {
+        value = if (wallpaper.type == ChatWallpaperType.IMAGE) {
+            val path = wallpaper.imagePath?.takeIf { it.isNotBlank() }
+            if (path != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes = File(path).readBytes()
+                        decodeStaticOrFirstFrame(bytes, maxDimensionPx = 960)?.bitmap
+                    }.getOrNull()
+                }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+    }.value
+
+    val summaryText = if (!realtimeEnabled) {
+        "实时玻璃 Backdrop 已关闭 · 当前使用实色降级面板"
+    } else if (isLiquid) {
+        val parts = buildList {
+            add("模糊 ${glass.liquidBlurDp.roundToInt()}dp")
+            add("折射 ${glass.liquidRefractionHeightDp.roundToInt()}/${glass.liquidRefractionAmountDp.roundToInt()}dp")
+            if (glass.liquidDispersion) add("色散")
+            if (glass.liquidVibrancy) add("活力")
+        }
+        parts.joinToString(" · ")
+    } else {
+        val opacity = if (liuli.isDark) glass.opacityDark else glass.opacityLight
+        "模糊 ${glass.blurDp.roundToInt()}dp · 不透明 ${(opacity * 100).roundToInt()}% · 泛光 ${(glass.glowStrength * 100).roundToInt()}%"
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(112.dp)
+            .clip(cardShape)
+            .border(1.dp, liuli.hairline, cardShape),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (previewBackdrop != null) Modifier.layerBackdrop(previewBackdrop) else Modifier)
+                .then(if (previewLiquidBackdrop != null) Modifier.kyantLayerBackdrop(previewLiquidBackdrop) else Modifier),
+        ) {
+            when (wallpaper.type) {
+                ChatWallpaperType.IMAGE if imageBitmap != null -> {
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = null,
+                        contentScale = if (liuli.wallpaperFitCover) ContentScale.Crop else ContentScale.Fit,
+                        modifier = if (wallpaper.blurDp > 0.5f) {
+                            Modifier.fillMaxSize().blur(wallpaper.blurDp.dp)
+                        } else {
+                            Modifier.fillMaxSize()
+                        },
+                    )
+                    if (wallpaper.dimAlpha > 0.005f) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = wallpaper.dimAlpha)))
+                    }
+                }
+                ChatWallpaperType.SOLID -> {
+                    val c = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else liuli.brand
+                    Box(modifier = Modifier.fillMaxSize().background(c))
+                }
+                ChatWallpaperType.GRADIENT -> {
+                    val c1 = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else liuli.brand
+                    val c2 = if (wallpaper.secondaryColor != 0) Color(wallpaper.secondaryColor) else liuli.tertiary
+                    Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = listOf(c1, c2))))
+                }
+                else -> {
+                    val gradColors = if (liuli.isDark) {
+                        listOf(Color(0xFF102042), Color(0xFF28437A), Color(0xFF6A2E5E), Color(0xFFD2644B))
+                    } else {
+                        listOf(Color(0xFF5FA8F5), Color(0xFF83C5BE), Color(0xFFE994B2), Color(0xFFF6BD60))
+                    }
+                    Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = gradColors)))
+                }
+            }
+            if (liuli.hasWallpaper && liuli.scrimAlpha > 0.005f) {
+                Box(modifier = Modifier.fillMaxSize().background(liuli.scrimColor.copy(alpha = liuli.scrimAlpha)))
+            }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val step = 28.dp.toPx()
+                val lineColor = (if (liuli.isDark) Color.White else Color.Black).copy(alpha = 0.10f)
+                var x = step
+                while (x < size.width) {
+                    drawLine(lineColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.5f)
+                    x += step
+                }
+                var y = step
+                while (y < size.height) {
+                    drawLine(lineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.5f)
+                    y += step
+                }
+                drawCircle(
+                    color = liuli.brand.copy(alpha = 0.42f),
+                    radius = 44.dp.toPx(),
+                    center = Offset(size.width * 0.22f, size.height * 0.48f),
+                )
+                drawCircle(
+                    color = liuli.tertiary.copy(alpha = 0.40f),
+                    radius = 52.dp.toPx(),
+                    center = Offset(size.width * 0.78f, size.height * 0.56f),
+                )
+            }
+        }
+
+        CompositionLocalProvider(
+            LocalBackdrop provides previewBackdrop,
+            LocalLiquidBackdrop provides previewLiquidBackdrop,
+        ) {
+            GlassPanel(
+                role = GlassPanelRole.CAPSULE,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 20.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "${glass.materialStyle.label}预览",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = liuli.onGlass,
+                    )
+                    Text(
+                        text = summaryText,
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AppearanceSettingsTab(
@@ -1302,7 +1475,7 @@ private fun AppearanceSettingsTab(
     when (subTab) {
         0 -> {
             // ── 材质页 ──
-            SettingsSectionGroup("主题与毛玻璃") {
+            SettingsSectionGroup("主题与材质") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1316,60 +1489,237 @@ private fun AppearanceSettingsTab(
                     SegmentedPillRow(
                         options = ThemeMode.entries.map { it to it.label },
                         selected = prefs.themeMode,
-                        onSelect = store::setThemeMode,
+                        onSelect = { mode -> store.setThemeMode(mode) },
+                    )
+                }
+                SettingsGroupDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "玻璃材质",
+                            fontSize = 13.sp,
+                            color = liuli.onGlass,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SegmentedPillRow(
+                            options = GlassMaterialStyle.entries.map { it to it.label },
+                            selected = glass.materialStyle,
+                            onSelect = { style -> store.setGlassSettings(glass.copy(materialStyle = style)) },
+                        )
+                    }
+                    Text(
+                        text = if (prefs.liquidGlassEnabled) {
+                            glass.materialStyle.hint
+                        } else {
+                            "${glass.materialStyle.hint}（需开启下方实时玻璃材质）"
+                        },
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary,
                     )
                 }
                 SettingsGroupDivider()
                 SettingsSwitchRow(
-                    title = "实时毛玻璃 Backdrop",
-                    summary = "外层浮窗面板采样底层壁纸，内层气泡与卡片保持清晰对比",
+                    title = "实时玻璃材质 Backdrop",
+                    summary = "开启后由 GPU 实时采样底层壁纸与消息流；关闭后降级为轻量纯色面板",
                     icon = MiuixIcons.Theme,
                     checked = prefs.liquidGlassEnabled,
-                    onCheckedChange = store::setLiquidGlassEnabled,
+                    onCheckedChange = { enabled -> store.setLiquidGlassEnabled(enabled) },
                 )
             }
 
-            SettingsSectionGroup("材质参数") {
-                SettingsSliderRow(
-                    label = "材质模糊",
-                    hint = "玻璃层的背景模糊半径",
-                    valueText = "${glass.blurDp.roundToInt()} px",
-                    value = glass.blurDp,
-                    range = 0f..40f,
-                    onValueChange = { store.setGlassSettings(glass.copy(blurDp = it)) },
-                )
-                SettingsSliderRow(
-                    label = "不透明度（浅色）",
-                    hint = "浅色模式下亚克力底的实底比例，过低会影响可读性",
-                    valueText = formatDec(glass.opacityLight),
-                    value = glass.opacityLight,
-                    range = 0.10f..0.92f,
-                    onValueChange = { store.setGlassSettings(glass.copy(opacityLight = it)) },
-                )
-                SettingsSliderRow(
-                    label = "不透明度（深色）",
-                    hint = "深色模式下亚克力底的实底比例，过低会影响可读性",
-                    valueText = formatDec(glass.opacityDark),
-                    value = glass.opacityDark,
-                    range = 0.10f..0.92f,
-                    onValueChange = { store.setGlassSettings(glass.copy(opacityDark = it)) },
-                )
-                SettingsSliderRow(
-                    label = "泛光强度",
-                    hint = "品牌色在面板边缘的发光量",
-                    valueText = formatDec(glass.glowStrength),
-                    value = glass.glowStrength,
-                    range = 0f..1.0f,
-                    onValueChange = { store.setGlassSettings(glass.copy(glowStrength = it)) },
-                )
-                SettingsSliderRow(
-                    label = "阴影强度",
-                    hint = "玻璃卡片的投影浓度",
-                    valueText = formatDec(glass.shadowStrength),
-                    value = glass.shadowStrength,
-                    range = 0f..1.0f,
-                    onValueChange = { store.setGlassSettings(glass.copy(shadowStrength = it)) },
-                )
+            GlassMaterialPreviewCard(
+                wallpaper = prefs.globalChatWallpaper,
+                glass = glass,
+            )
+
+            SettingsSectionGroup(
+                title = if (glass.materialStyle == GlassMaterialStyle.LIQUID) "液态玻璃参数" else "磨砂玻璃参数",
+            ) {
+                if (glass.materialStyle == GlassMaterialStyle.LIQUID) {
+                    val isClearPreset = glass.liquidBlurDp in 2.5f..3.5f &&
+                        glass.liquidRefractionHeightDp in 15.5f..16.5f &&
+                        glass.liquidRefractionAmountDp in 31.5f..32.5f &&
+                        glass.liquidDispersion
+                    val isBalancedPreset = glass.liquidBlurDp in 3.5f..4.5f &&
+                        glass.liquidRefractionHeightDp in 13.5f..14.5f &&
+                        glass.liquidRefractionAmountDp in 27.5f..28.5f &&
+                        glass.liquidDispersion
+                    val isSoftPreset = glass.liquidBlurDp in 9.5f..10.5f &&
+                        glass.liquidRefractionHeightDp in 9.5f..10.5f &&
+                        glass.liquidRefractionAmountDp in 17.5f..18.5f &&
+                        !glass.liquidDispersion
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("预设风格", fontSize = 12.sp, color = liuli.onGlassSecondary)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ChoiceChip("清透透镜", isClearPreset) {
+                                store.setGlassSettings(
+                                    glass.copy(
+                                        liquidBlurDp = 3f,
+                                        liquidRefractionHeightDp = 16f,
+                                        liquidRefractionAmountDp = 32f,
+                                        liquidSurfaceAlphaLight = 0.14f,
+                                        liquidSurfaceAlphaDark = 0.18f,
+                                        liquidHighlightStrength = 0.85f,
+                                        liquidShadowStrength = 0.55f,
+                                        liquidVibrancy = true,
+                                        liquidDispersion = true,
+                                    ),
+                                )
+                            }
+                            ChoiceChip("均衡标准", isBalancedPreset) {
+                                store.setGlassSettings(
+                                    glass.copy(
+                                        liquidBlurDp = 4f,
+                                        liquidRefractionHeightDp = 14f,
+                                        liquidRefractionAmountDp = 28f,
+                                        liquidSurfaceAlphaLight = 0.18f,
+                                        liquidSurfaceAlphaDark = 0.22f,
+                                        liquidHighlightStrength = 0.75f,
+                                        liquidShadowStrength = 0.55f,
+                                        liquidVibrancy = true,
+                                        liquidDispersion = true,
+                                    ),
+                                )
+                            }
+                            ChoiceChip("柔润护眼", isSoftPreset) {
+                                store.setGlassSettings(
+                                    glass.copy(
+                                        liquidBlurDp = 10f,
+                                        liquidRefractionHeightDp = 10f,
+                                        liquidRefractionAmountDp = 18f,
+                                        liquidSurfaceAlphaLight = 0.28f,
+                                        liquidSurfaceAlphaDark = 0.34f,
+                                        liquidHighlightStrength = 0.55f,
+                                        liquidShadowStrength = 0.50f,
+                                        liquidVibrancy = true,
+                                        liquidDispersion = false,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsSliderRow(
+                        label = "通透模糊",
+                        hint = "液态透镜下层背景模糊半径（侧边与大面板会自动增强柔化）",
+                        valueText = "${glass.liquidBlurDp.roundToInt()} dp",
+                        value = glass.liquidBlurDp,
+                        range = 0f..32f,
+                        onValueChange = { store.setGlassSettings(glass.copy(liquidBlurDp = it)) },
+                    )
+                    SettingsSliderRow(
+                        label = "折射边缘厚度",
+                        hint = "曲面边缘向内弯曲的光学折射带宽",
+                        valueText = "${glass.liquidRefractionHeightDp.roundToInt()} dp",
+                        value = glass.liquidRefractionHeightDp,
+                        range = 0f..32f,
+                        onValueChange = { store.setGlassSettings(glass.copy(liquidRefractionHeightDp = it)) },
+                    )
+                    SettingsSliderRow(
+                        label = "折射强度",
+                        hint = "光线经过曲面边缘时的偏移幅度",
+                        valueText = "${glass.liquidRefractionAmountDp.roundToInt()} dp",
+                        value = glass.liquidRefractionAmountDp,
+                        range = 0f..64f,
+                        onValueChange = { store.setGlassSettings(glass.copy(liquidRefractionAmountDp = it)) },
+                    )
+                    SettingsSliderRow(
+                        label = "表面膜层（浅色）",
+                        hint = "浅色模式下液态玻璃表面的通透着色浓度",
+                        valueText = "${(glass.liquidSurfaceAlphaLight * 100).roundToInt()}%",
+                        value = glass.liquidSurfaceAlphaLight,
+                        range = 0.02f..0.60f,
+                        onValueChange = { store.setGlassSettings(glass.copy(liquidSurfaceAlphaLight = it)) },
+                    )
+                    SettingsSliderRow(
+                        label = "表面膜层（深色）",
+                        hint = "深色模式下液态玻璃表面的通透着色浓度",
+                        valueText = "${(glass.liquidSurfaceAlphaDark * 100).roundToInt()}%",
+                        value = glass.liquidSurfaceAlphaDark,
+                        range = 0.02f..0.60f,
+                        onValueChange = { store.setGlassSettings(glass.copy(liquidSurfaceAlphaDark = it)) },
+                    )
+                    SettingsSliderRow(
+                        label = "镜面高光",
+                        hint = "玻璃轮廓上的斜向光学高光强度",
+                        valueText = formatDec(glass.liquidHighlightStrength),
+                        value = glass.liquidHighlightStrength,
+                        range = 0f..1.0f,
+                        onValueChange = { store.setGlassSettings(glass.copy(liquidHighlightStrength = it)) },
+                    )
+                    SettingsSliderRow(
+                        label = "阴影强度",
+                        hint = "液态浮岛卡片的环境投影浓度",
+                        valueText = formatDec(glass.liquidShadowStrength),
+                        value = glass.liquidShadowStrength,
+                        range = 0f..1.0f,
+                        onValueChange = { store.setGlassSettings(glass.copy(liquidShadowStrength = it)) },
+                    )
+                    SettingsSwitchRow(
+                        title = "色彩活力 (Vibrancy)",
+                        summary = "提升透过液态玻璃的底层色彩饱和度与明亮度",
+                        checked = glass.liquidVibrancy,
+                        onCheckedChange = { store.setGlassSettings(glass.copy(liquidVibrancy = it)) },
+                    )
+                    SettingsSwitchRow(
+                        title = "边缘色散 (Dispersion)",
+                        summary = "在曲面边缘呈现红蓝折射色散光晕",
+                        checked = glass.liquidDispersion,
+                        onCheckedChange = { store.setGlassSettings(glass.copy(liquidDispersion = it)) },
+                    )
+                } else {
+                    SettingsSliderRow(
+                        label = "材质模糊",
+                        hint = "玻璃层的背景模糊半径",
+                        valueText = "${glass.blurDp.roundToInt()} px",
+                        value = glass.blurDp,
+                        range = 0f..40f,
+                        onValueChange = { store.setGlassSettings(glass.copy(blurDp = it)) },
+                    )
+                    SettingsSliderRow(
+                        label = "不透明度（浅色）",
+                        hint = "浅色模式下亚克力底的实底比例，过低会影响可读性",
+                        valueText = formatDec(glass.opacityLight),
+                        value = glass.opacityLight,
+                        range = 0.10f..0.92f,
+                        onValueChange = { store.setGlassSettings(glass.copy(opacityLight = it)) },
+                    )
+                    SettingsSliderRow(
+                        label = "不透明度（深色）",
+                        hint = "深色模式下亚克力底的实底比例，过低会影响可读性",
+                        valueText = formatDec(glass.opacityDark),
+                        value = glass.opacityDark,
+                        range = 0.10f..0.92f,
+                        onValueChange = { store.setGlassSettings(glass.copy(opacityDark = it)) },
+                    )
+                    SettingsSliderRow(
+                        label = "泛光强度",
+                        hint = "品牌色在面板边缘的发光量",
+                        valueText = formatDec(glass.glowStrength),
+                        value = glass.glowStrength,
+                        range = 0f..1.0f,
+                        onValueChange = { store.setGlassSettings(glass.copy(glowStrength = it)) },
+                    )
+                    SettingsSliderRow(
+                        label = "阴影强度",
+                        hint = "玻璃卡片的投影浓度",
+                        valueText = formatDec(glass.shadowStrength),
+                        value = glass.shadowStrength,
+                        range = 0f..1.0f,
+                        onValueChange = { store.setGlassSettings(glass.copy(shadowStrength = it)) },
+                    )
+                }
 
                 SettingsGroupDivider()
 
@@ -1379,10 +1729,10 @@ private fun AppearanceSettingsTab(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("气泡背景", fontSize = 13.sp, color = liuli.onGlass)
-                        Text("透明时按不透明度降低气泡底色", fontSize = 11.sp, color = liuli.onGlassSecondary)
+                        Text("不透明为实心底色，透明时跟随当前材质的模糊与透明度", fontSize = 11.sp, color = liuli.onGlassSecondary)
                     }
                     SegmentedPillRow(
-                        options = listOf(false to "有底色", true to "透明"),
+                        options = listOf(false to "不透明", true to "透明"),
                         selected = glass.bubbleClear,
                         onSelect = { store.setGlassSettings(glass.copy(bubbleClear = it)) },
                     )
@@ -1438,21 +1788,15 @@ private fun AppearanceSettingsTab(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "恢复默认",
+                        text = "恢复当前材质默认",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = liuli.brand,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .clickable {
-                                store.setGlassSettings(
-                                    LiuliGlassSettings(
-                                        followWallpaperSeed = glass.followWallpaperSeed,
-                                        wallpaperFitCover = glass.wallpaperFitCover,
-                                        fontFamilyName = glass.fontFamilyName,
-                                    ),
-                                )
-                                store.emitLocalToast("已恢复材质与遮罩默认值")
+                                store.setGlassSettings(glass.resetActiveMaterialDefaults())
+                                store.emitLocalToast("已恢复${glass.materialStyle.label}与遮罩默认值")
                             }
                             .padding(horizontal = 6.dp, vertical = 3.dp),
                     )

@@ -19,6 +19,7 @@ import im.yunluo7.hikaria.ui.chat.MessageVisualMode
 import im.yunluo7.hikaria.ui.chat.classifyMessageVisualMode
 import im.yunluo7.hikaria.ui.chat.shouldRenderAsRecalledBubble
 import im.yunluo7.hikaria.ui.theme.AccentSlotChoice
+import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
 import im.yunluo7.hikaria.ui.theme.LeftNavMode
 import im.yunluo7.hikaria.ui.theme.LiuliColorRoles
 import im.yunluo7.hikaria.ui.theme.LiuliGlassSettings
@@ -140,8 +141,152 @@ class LiuliAppearanceAndRolesTest {
             0.587f * darkPalette.dialogSurface.green +
             0.114f * darkPalette.dialogSurface.blue
         assertTrue("Expected dark dialogSurface, got $darkLuminance", darkLuminance < 0.35f)
+        assertTrue(darkPalette.bubbleClear)
         assertEquals(0.45f, darkPalette.selfBubble.alpha, 0.01f)
+        assertEquals(0.45f, darkPalette.otherBubble.alpha, 0.01f)
         assertFalse(darkPalette.wallpaperFitCover)
+
+        val opaqueWithWallpaper = resolveLiuliPalette(
+            scheme = dark,
+            oppositeScheme = light,
+            roles = LiuliColorRoles(
+                selfBubble = SelfBubbleChoice.SURFACE,
+                otherBubble = OtherBubbleChoice.SURFACE,
+            ),
+            glass = glass.copy(bubbleClear = false, opacityDark = 0.45f),
+            isDark = true,
+            hasWallpaper = true,
+        )
+        assertFalse(opaqueWithWallpaper.bubbleClear)
+        assertEquals(1f, opaqueWithWallpaper.selfBubble.alpha, 0.001f)
+        assertEquals(1f, opaqueWithWallpaper.otherBubble.alpha, 0.001f)
+
+        val opaqueDefaultRoles = resolveLiuliPalette(
+            scheme = light,
+            oppositeScheme = dark,
+            roles = LiuliColorRoles(),
+            glass = glass.copy(bubbleClear = false, opacityLight = 0.45f),
+            isDark = false,
+            hasWallpaper = true,
+        )
+        assertFalse(opaqueDefaultRoles.bubbleClear)
+        assertEquals(1f, opaqueDefaultRoles.selfBubble.alpha, 0.001f)
+        assertEquals(1f, opaqueDefaultRoles.otherBubble.alpha, 0.001f)
+
+        val clearWithoutWallpaper = resolveLiuliPalette(
+            scheme = dark,
+            oppositeScheme = light,
+            roles = LiuliColorRoles(),
+            glass = glass.copy(bubbleClear = true, opacityDark = 0.45f),
+            isDark = true,
+            hasWallpaper = false,
+        )
+        assertTrue(clearWithoutWallpaper.bubbleClear)
+        assertEquals(0.88f, clearWithoutWallpaper.selfBubble.alpha, 0.01f)
+        assertEquals(0.88f, clearWithoutWallpaper.otherBubble.alpha, 0.01f)
+    }
+
+    @Test
+    fun glassMaterialStyleAndLiquidSettingsNormalizeSerializeAndResolve() {
+        assertEquals(GlassMaterialStyle.FROSTED, GlassMaterialStyle.fromId("frosted"))
+        assertEquals(GlassMaterialStyle.LIQUID, GlassMaterialStyle.fromId("liquid"))
+        assertEquals(GlassMaterialStyle.FROSTED, GlassMaterialStyle.fromId(null))
+        assertEquals(GlassMaterialStyle.FROSTED, GlassMaterialStyle.fromId("unknown_style"))
+
+        val clamped = LiuliGlassSettings(
+            materialStyle = GlassMaterialStyle.LIQUID,
+            liquidBlurDp = 99f,
+            liquidRefractionHeightDp = -5f,
+            liquidRefractionAmountDp = 120f,
+            liquidSurfaceAlphaLight = 0.99f,
+            liquidSurfaceAlphaDark = 0.0f,
+            liquidHighlightStrength = 2.0f,
+            liquidShadowStrength = -1.0f,
+        ).normalized()
+        assertEquals(32f, clamped.liquidBlurDp, 0.001f)
+        assertEquals(0f, clamped.liquidRefractionHeightDp, 0.001f)
+        assertEquals(64f, clamped.liquidRefractionAmountDp, 0.001f)
+        assertEquals(0.60f, clamped.liquidSurfaceAlphaLight, 0.001f)
+        assertEquals(0.02f, clamped.liquidSurfaceAlphaDark, 0.001f)
+        assertEquals(1.0f, clamped.liquidHighlightStrength, 0.001f)
+        assertEquals(0f, clamped.liquidShadowStrength, 0.001f)
+
+        // Legacy JSON without materialStyle / liquid* keys decodes cleanly to FROSTED + defaults
+        val legacyJson = org.json.JSONObject().apply {
+            put("blurDp", 22.0)
+            put("opacityLight", 0.65)
+            put("opacityDark", 0.48)
+        }
+        val legacyDecoded = LiuliGlassSettings.fromJson(legacyJson)
+        assertEquals(GlassMaterialStyle.FROSTED, legacyDecoded.materialStyle)
+        assertEquals(22f, legacyDecoded.blurDp, 0.001f)
+        assertEquals(4f, legacyDecoded.liquidBlurDp, 0.001f)
+        assertEquals(14f, legacyDecoded.liquidRefractionHeightDp, 0.001f)
+        assertEquals(28f, legacyDecoded.liquidRefractionAmountDp, 0.001f)
+        assertTrue(legacyDecoded.liquidVibrancy)
+        assertTrue(legacyDecoded.liquidDispersion)
+
+        // Active material reset preserves materialStyle, font/wallpaper flags, and inactive material params
+        val mixed = LiuliGlassSettings(
+            materialStyle = GlassMaterialStyle.LIQUID,
+            blurDp = 30f,
+            opacityLight = 0.72f,
+            liquidBlurDp = 12f,
+            liquidRefractionHeightDp = 24f,
+            liquidDispersion = false,
+            scrimLightAlpha = 0.45f,
+            bubbleClear = true,
+            followWallpaperSeed = false,
+            wallpaperFitCover = false,
+            fontFamilyName = "Noto Sans CJK SC",
+        )
+        val resetLiquid = mixed.resetActiveMaterialDefaults()
+        assertEquals(GlassMaterialStyle.LIQUID, resetLiquid.materialStyle)
+        assertEquals(4f, resetLiquid.liquidBlurDp, 0.001f)
+        assertEquals(14f, resetLiquid.liquidRefractionHeightDp, 0.001f)
+        assertTrue(resetLiquid.liquidDispersion)
+        assertEquals(0.18f, resetLiquid.scrimLightAlpha, 0.001f)
+        assertFalse(resetLiquid.bubbleClear)
+        assertEquals(30f, resetLiquid.blurDp, 0.001f)
+        assertEquals(0.72f, resetLiquid.opacityLight, 0.001f)
+        assertFalse(resetLiquid.followWallpaperSeed)
+        assertFalse(resetLiquid.wallpaperFitCover)
+        assertEquals("Noto Sans CJK SC", resetLiquid.fontFamilyName)
+
+        // Palette resolves liquid fields, shadow strength, and transparent bubble alpha
+        val light = MaterialSchemes.tonalSpot(0xFF1D9BF0.toInt(), dark = false)
+        val dark = MaterialSchemes.tonalSpot(0xFF1D9BF0.toInt(), dark = true)
+        val liquidPalette = resolveLiuliPalette(
+            scheme = dark,
+            oppositeScheme = light,
+            roles = LiuliColorRoles(),
+            glass = LiuliGlassSettings(
+                materialStyle = GlassMaterialStyle.LIQUID,
+                liquidBlurDp = 8f,
+                liquidRefractionHeightDp = 18f,
+                liquidRefractionAmountDp = 36f,
+                liquidSurfaceAlphaLight = 0.14f,
+                liquidSurfaceAlphaDark = 0.30f,
+                liquidHighlightStrength = 0.90f,
+                liquidShadowStrength = 0.80f,
+                liquidVibrancy = false,
+                liquidDispersion = true,
+                bubbleClear = true,
+            ),
+            isDark = true,
+            hasWallpaper = true,
+        )
+        assertEquals(GlassMaterialStyle.LIQUID, liquidPalette.materialStyle)
+        assertEquals(8f, liquidPalette.liquidBlurDp, 0.001f)
+        assertEquals(18f, liquidPalette.liquidRefractionHeightDp, 0.001f)
+        assertEquals(36f, liquidPalette.liquidRefractionAmountDp, 0.001f)
+        assertEquals(0.30f, liquidPalette.liquidSurfaceAlpha, 0.001f)
+        assertEquals(0.90f, liquidPalette.liquidHighlightStrength, 0.001f)
+        assertFalse(liquidPalette.liquidVibrancy)
+        assertTrue(liquidPalette.liquidDispersion)
+        assertEquals(0.48f, liquidPalette.materialOpacity, 0.001f)
+        assertEquals(0.48f, liquidPalette.selfBubble.alpha, 0.01f)
+        assertEquals(0.36f, liquidPalette.shadowAlpha, 0.01f)
     }
 
     @Test
@@ -179,11 +324,21 @@ class LiuliAppearanceAndRolesTest {
                 otherBubble = OtherBubbleChoice.PRIMARY,
             ),
             glassSettings = LiuliGlassSettings(
+                materialStyle = GlassMaterialStyle.LIQUID,
                 blurDp = 24f,
                 opacityLight = 0.62f,
                 opacityDark = 0.44f,
                 glowStrength = 0.22f,
                 shadowStrength = 0.35f,
+                liquidBlurDp = 9f,
+                liquidRefractionHeightDp = 20f,
+                liquidRefractionAmountDp = 42f,
+                liquidSurfaceAlphaLight = 0.16f,
+                liquidSurfaceAlphaDark = 0.28f,
+                liquidHighlightStrength = 0.85f,
+                liquidShadowStrength = 0.45f,
+                liquidVibrancy = false,
+                liquidDispersion = true,
                 scrimLightAlpha = 0.18f,
                 scrimLightDarkTint = true,
                 scrimDarkAlpha = 0.32f,

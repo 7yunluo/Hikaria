@@ -19,6 +19,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +41,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -63,7 +65,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -75,9 +76,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowScope
@@ -106,6 +107,7 @@ import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.StandaloneFaceContent
 import im.yunluo7.hikaria.protocol.VoicePlaybackSpeed
 import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
+import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.dialogs.DesktopCardSourceDialog
@@ -113,11 +115,26 @@ import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSaveToStickerPackDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSenderMessagesDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardTargetRequest
+import com.kyant.backdrop.Backdrop as KyantBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop as rememberKyantCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantLayerBackdrop
+import im.yunluo7.hikaria.ui.liquid.CombinedBackdrop
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
+import im.yunluo7.hikaria.ui.liquid.LocalBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalLiquidBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeBlurOverlay
+import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeFadeMask
+import im.yunluo7.hikaria.ui.liquid.liquidChatMessageEdgeBlurOverlay
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.detectImageExtension
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBytes
 import im.yunluo7.hikaria.ui.media.prewarmBundledQqFaceBitmaps
+import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
+import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
 import kotlinx.coroutines.Dispatchers
@@ -131,14 +148,15 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.Favorites
 import top.yukonga.miuix.kmp.icon.extended.Folder
-import top.yukonga.miuix.kmp.icon.extended.GridView
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.Info
-import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.icon.extended.Sidebar
 import top.yukonga.miuix.kmp.icon.extended.Tune
@@ -235,6 +253,8 @@ fun WindowScope.ChatPane(
     onOpenForwardTargets: (ForwardTargetRequest) -> Unit,
     onOpenUserProfile: (UserProfileTarget) -> Unit,
     stickerPanelContent: @Composable (onInsertFace: (String) -> Unit, onBackspace: () -> Unit, onClose: () -> Unit, maxHeightDp: Float) -> Unit,
+    topSafeInsetDp: Dp = 0.dp,
+    bottomSafeInsetDp: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -253,7 +273,7 @@ fun WindowScope.ChatPane(
     }
 
     if (room == null) {
-        Column(modifier = modifier.fillMaxHeight()) {
+        Column(modifier = modifier.fillMaxHeight().padding(top = topSafeInsetDp, bottom = bottomSafeInsetDp)) {
             TransparentChatHeader(
                 room = null,
                 titleBarMode = store.prefsState.titleBarMode,
@@ -267,8 +287,6 @@ fun WindowScope.ChatPane(
                 onOpenGroupEssence = {},
                 onOpenGroupAlbum = {},
                 onOpenGroupFiles = {},
-                onOpenMediaGallery = {},
-                onRefresh = { store.syncRoomsAndHistory() },
                 onToggleRightPanel = onToggleRightPanel,
             )
             Box(
@@ -838,6 +856,32 @@ fun WindowScope.ChatPane(
         }
     }
 
+    var topOverlayHeightDp by remember(topSafeInsetDp) { mutableStateOf(topSafeInsetDp + 54.dp) }
+    var bottomOverlayHeightDp by remember(bottomSafeInsetDp) { mutableStateOf(bottomSafeInsetDp + 66.dp) }
+    val topFadeHeightDp = topOverlayHeightDp + 12.dp
+    val bottomFadeHeightDp = bottomOverlayHeightDp + 12.dp
+    val rootBackdrop = LocalRootBackdrop.current
+    val liquidRootBackdrop = LocalLiquidRootBackdrop.current
+    val isLiquidMaterial = liuli.materialStyle == GlassMaterialStyle.LIQUID
+    val useFrostedGlass = LocalLiquidGlass.current && !isLiquidMaterial && rootBackdrop != null
+    val useLiquidGlass = LocalLiquidGlass.current && isLiquidMaterial && liquidRootBackdrop != null
+    val chatContentBackdrop = if (useFrostedGlass) rememberLayerBackdrop() else null
+    val liquidChatContentBackdrop = if (useLiquidGlass) rememberKyantLayerBackdrop() else null
+    val chatOverlayBackdrop: Backdrop? = remember(rootBackdrop, chatContentBackdrop, useFrostedGlass) {
+        if (useFrostedGlass && chatContentBackdrop != null) {
+            CombinedBackdrop(rootBackdrop, chatContentBackdrop)
+        } else {
+            rootBackdrop
+        }
+    }
+    val liquidChatOverlayBackdrop: KyantBackdrop? = if (
+        useLiquidGlass && liquidChatContentBackdrop != null
+    ) {
+        rememberKyantCombinedBackdrop(liquidRootBackdrop, liquidChatContentBackdrop)
+    } else {
+        liquidRootBackdrop
+    }
+
     Box(
         modifier = modifier
             .fillMaxHeight()
@@ -846,66 +890,6 @@ fun WindowScope.ChatPane(
                 dissolveController.updateContainerCoords(it)
             },
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            TransparentChatHeader(
-            room = room,
-            titleBarMode = store.prefsState.titleBarMode,
-            isRightPanelExpanded = isRightPanelExpanded,
-            onToggleMaximize = onToggleWindowMaximize,
-            onRestoreBeforeDrag = onRestoreBeforeDrag,
-            onOpenRoomProfile = {
-                if (!room.isGroup) {
-                    onOpenUserProfile(
-                        UserProfileTarget(
-                            userId = room.roomId,
-                            nameHint = room.roomName,
-                        ),
-                    )
-                } else {
-                    onOpenGroupProfile(room.roomId)
-                }
-            },
-            onToggleSearch = { onSetShowSessionSearch(!showSessionSearch) },
-            onOpenGroupManagement = { onOpenGroupManagement(room.roomId) },
-            onOpenGroupAnnouncements = { onOpenGroupAnnouncements(room.roomId) },
-            onOpenGroupEssence = { onOpenGroupEssence(room.roomId) },
-            onOpenGroupAlbum = { onOpenGroupAlbum(room.roomId) },
-            onOpenGroupFiles = { onOpenGroupFiles(room.roomId) },
-            onOpenMediaGallery = { onOpenMediaGallery(room.roomId) },
-            onRefresh = { store.loadInitialMessages(room.roomId) },
-            onToggleRightPanel = onToggleRightPanel,
-        )
-
-        AnimatedVisibility(visible = showSessionSearch) {
-            SessionSearchBar(
-                query = searchQuery,
-                onQueryChange = { q ->
-                    searchQuery = q
-                    searchCursorIdx = 0
-                    if (q.isNotBlank()) {
-                        store.searchMessagesRemote(room.roomId, q)
-                    } else {
-                        store.clearRemoteSearch()
-                    }
-                },
-                results = store.remoteSearchResults.orEmpty(),
-                currentIndex = searchCursorIdx,
-                isSearching = store.isSearchingRemote,
-                onStepResult = { delta ->
-                    val list = store.remoteSearchResults.orEmpty()
-                    if (list.isNotEmpty()) {
-                        val nextIdx = (searchCursorIdx + delta).coerceIn(0, list.lastIndex)
-                        searchCursorIdx = nextIdx
-                        jumpToMessage(list[nextIdx].id)
-                    }
-                },
-                onClose = {
-                    onSetShowSessionSearch(false)
-                    store.clearRemoteSearch()
-                },
-            )
-        }
-
         DisposableEffect(room.roomId, messagesState) {
             DesktopVoicePlaybackController.onTrackCompleted = { completedRoomId, completedMsgId ->
                 val roomMsgs = if (completedRoomId == room.roomId) {
@@ -930,72 +914,51 @@ fun WindowScope.ChatPane(
         }
 
         val activeVoiceId = DesktopVoicePlaybackController.activeMessageId
-        AnimatedVisibility(visible = activeVoiceId != null && !DesktopVoicePlaybackController.isPreviewMode) {
-            VoicePlaybackTopBar(
-                senderName = DesktopVoicePlaybackController.activeSenderName,
-                isPlaying = DesktopVoicePlaybackController.isPlaying,
-                currentPositionMs = DesktopVoicePlaybackController.currentPositionMs,
-                durationMs = DesktopVoicePlaybackController.durationMs,
-                progress = DesktopVoicePlaybackController.progress,
-                playbackSpeed = DesktopVoicePlaybackController.playbackSpeed,
-                onTogglePlayPause = {
-                    if (DesktopVoicePlaybackController.isPlaying) {
-                        DesktopVoicePlaybackController.pause()
-                    } else {
-                        DesktopVoicePlaybackController.resume()
-                    }
-                },
-                onCycleSpeed = {
-                    val nextSpeed = VoicePlaybackSpeed.fromRate(DesktopVoicePlaybackController.playbackSpeed).next().rate
-                    DesktopVoicePlaybackController.setSpeed(nextSpeed)
-                    store.setVoicePlaybackSpeed(nextSpeed)
-                },
-                onJumpToMessage = {
-                    val targetRoom = DesktopVoicePlaybackController.activeRoomId
-                    val targetMsg = DesktopVoicePlaybackController.activeMessageId
-                    if (targetRoom != null && targetMsg != null) {
-                        if (targetRoom == room.roomId) {
-                            jumpToMessage(targetMsg)
-                        } else {
-                            store.openRoom(targetRoom)
-                        }
-                    }
-                },
-                onClose = { DesktopVoicePlaybackController.stop() },
-            )
-        }
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .onGloballyPositioned {
-                    transitionController.updateListTop(it)
-                    dissolveController.updateListTop(it)
-                }
-                .onSizeChanged { size ->
-                    val measured = with(density) { size.height.toDp().value }
-                    if (measured > 0f && kotlin.math.abs(measured - messageViewportHeightDp) >= 1f) {
-                        messageViewportHeightDp = measured
-                    }
-                },
-        ) {
-            val suppressPlacementAnim = isProgrammaticScrolling ||
-                isNavigatingJump ||
-                windowState.isJumping
-            LazyColumn(
-                state = listState,
-                reverseLayout = true,
+        Box(modifier = Modifier.fillMaxSize()) {
+            // 第一层：全铺滚动消息列表（外层对屏幕显示应用消息边缘淡出，内层由 chatContentBackdrop 捕获完整清晰消息供浮层采样）
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer {
-                        val p = contentReveal.value
-                        alpha = p
-                        translationY = 14.dp.toPx() * (1f - p)
+                    .chatMessageEdgeFadeMask(
+                        topFadeHeight = topFadeHeightDp,
+                        bottomFadeHeight = bottomFadeHeightDp,
+                    )
+                    .then(
+                        when {
+                            useFrostedGlass && chatContentBackdrop != null -> Modifier.layerBackdrop(chatContentBackdrop)
+                            useLiquidGlass && liquidChatContentBackdrop != null -> Modifier.kyantLayerBackdrop(liquidChatContentBackdrop)
+                            else -> Modifier
+                        },
+                    )
+                    .onGloballyPositioned {
+                        transitionController.updateListTop(it)
+                        dissolveController.updateListTop(it)
+                    }
+                    .onSizeChanged { size ->
+                        val fullDp = with(density) { size.height.toDp().value }
+                        val viewport = (fullDp - topOverlayHeightDp.value - bottomOverlayHeightDp.value).coerceAtLeast(120f)
+                        if (kotlin.math.abs(viewport - messageViewportHeightDp) >= 1f) {
+                            messageViewportHeightDp = viewport
+                        }
                     },
-                contentPadding = PaddingValues(top = 8.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.Bottom,
             ) {
+                val suppressPlacementAnim = isProgrammaticScrolling ||
+                    isNavigatingJump ||
+                    windowState.isJumping
+                LazyColumn(
+                    state = listState,
+                    reverseLayout = true,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = contentReveal.value
+                            alpha = p
+                            translationY = 14.dp.toPx() * (1f - p)
+                        },
+                    contentPadding = PaddingValues(top = topOverlayHeightDp + 8.dp, bottom = bottomOverlayHeightDp + 10.dp),
+                    verticalArrangement = Arrangement.Bottom,
+                ) {
                 item(key = "bottom_anchor", contentType = "bottom_anchor") {
                     Spacer(modifier = Modifier.height(0.dp))
                 }
@@ -1218,191 +1181,366 @@ fun WindowScope.ChatPane(
                 }
             }
 
-            DesktopVerticalScrollbarOverlay(
-                listState = listState,
-                reverseLayout = true,
-            )
+            } // 结束消息列表 .layerBackdrop(chatContentBackdrop) 容器
 
-            // 顶部未读定位横幅
-            val remainingUnread = unreadTracker.peekRemaining(
-                messages,
-                if (oldestVisibleChronoIndex >= 0) oldestVisibleChronoIndex else 0,
-            )
-            val unreadBannerText = unreadTracker.formatBannerText(remainingUnread)
-            if (unreadBannerText != null) {
-                GlassPanel(
-                    elevated = true,
-                    shape = RoundedCornerShape(12.dp),
+            // 第二层：仅对消息内容本身在顶/底边缘叠加模糊过渡（空白壁纸透明，无矩形边界）
+            if (useFrostedGlass && chatContentBackdrop != null) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 10.dp, end = 16.dp)
-                        .clickable {
-                            unreadTracker.resolveTargetMessageId(messages)?.let { tid ->
-                                jumpToMessage(tid)
-                            }
-                            unreadTracker.dismiss()
-                            store.dismissRoomUnreadBanner(room.roomId)
-                        },
-                ) {
-                    Text(
-                        text = unreadBannerText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = liuli.brand,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(topFadeHeightDp)
+                        .chatMessageEdgeBlurOverlay(
+                            contentBackdrop = chatContentBackdrop,
+                            fromTop = true,
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(bottomFadeHeightDp)
+                        .chatMessageEdgeBlurOverlay(
+                            contentBackdrop = chatContentBackdrop,
+                            fromTop = false,
+                        ),
+                )
+            } else if (useLiquidGlass && liquidChatContentBackdrop != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(topFadeHeightDp)
+                        .liquidChatMessageEdgeBlurOverlay(
+                            contentBackdrop = liquidChatContentBackdrop,
+                            fromTop = true,
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(bottomFadeHeightDp)
+                        .liquidChatMessageEdgeBlurOverlay(
+                            contentBackdrop = liquidChatContentBackdrop,
+                            fromTop = false,
+                        ),
+                )
             }
 
-            // 右下角回底 / 返回跳转浮钮
-            val badgeText = jumpNavigator.formatBadgeText(windowState.deferredIncomingCount)
-            if (!isAtBottom || jumpNavigator.hasJumpBack || windowState.hasMoreNewer) {
-                GlassPanel(
-                    elevated = true,
-                    shape = RoundedCornerShape(16.dp),
+            // 第三层：悬浮控件、顶栏与底栏（置于 .layerBackdrop(chatContentBackdrop) 之外避免递归）
+            CompositionLocalProvider(
+                LocalBackdrop provides chatOverlayBackdrop,
+                LocalLiquidBackdrop provides liquidChatOverlayBackdrop,
+            ) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = 10.dp)
-                        .clickable { jumpBackOrBottom() },
+                        .fillMaxSize()
+                        .padding(top = topOverlayHeightDp, bottom = bottomOverlayHeightDp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    DesktopVerticalScrollbarOverlay(
+                        listState = listState,
+                        reverseLayout = true,
+                    )
+                }
+
+                // 顶部未读定位横幅
+                val remainingUnread = unreadTracker.peekRemaining(
+                    messages,
+                    if (oldestVisibleChronoIndex >= 0) oldestVisibleChronoIndex else 0,
+                )
+                val unreadBannerText = unreadTracker.formatBannerText(remainingUnread)
+                if (unreadBannerText != null) {
+                    GlassPanel(
+                        role = GlassPanelRole.CAPSULE,
+                        elevated = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = topOverlayHeightDp + 10.dp, end = 16.dp)
+                            .clickable {
+                                unreadTracker.resolveTargetMessageId(messages)?.let { tid ->
+                                    jumpToMessage(tid)
+                                }
+                                unreadTracker.dismiss()
+                                store.dismissRoomUnreadBanner(room.roomId)
+                            },
                     ) {
                         Text(
-                            text = if (jumpNavigator.hasJumpBack) "↩ 返回" else "↓ 回到底部",
+                            text = unreadBannerText,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = liuli.onGlass,
+                            fontWeight = FontWeight.SemiBold,
+                            color = liuli.brand,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
-                        if (badgeText != null && !badgeText.startsWith("↩")) {
+                    }
+                }
+
+                // 右下角回底 / 返回跳转浮钮
+                val badgeText = jumpNavigator.formatBadgeText(windowState.deferredIncomingCount)
+                if (!isAtBottom || jumpNavigator.hasJumpBack || windowState.hasMoreNewer) {
+                    GlassPanel(
+                        role = GlassPanelRole.CAPSULE,
+                        elevated = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = bottomOverlayHeightDp + 10.dp)
+                            .clickable { jumpBackOrBottom() },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
                             Text(
-                                text = badgeText,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = liuli.brand,
+                                text = if (jumpNavigator.hasJumpBack) "↩ 返回" else "↓ 回到底部",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = liuli.onGlass,
                             )
+                            if (badgeText != null && !badgeText.startsWith("↩")) {
+                                Text(
+                                    text = badgeText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = liuli.brand,
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            // 贴纸表情面板浮层
-            val maxStickerPanelHeightDp = computeDesktopMaxEmojiPanelHeightDp(messageViewportHeightDp)
-            WarmAnimatedDesktopStickerPanelHost(
-                visible = showStickerPanel,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 10.dp, bottom = 6.dp),
-            ) {
-                stickerPanelContent(
-                    { faceToken ->
-                        insertSeq += 1
-                        insertFaceRequest = insertSeq.toLong() to faceToken
-                    },
-                    { backspaceSeq += 1 },
-                    { onSetShowStickerPanel(false) },
-                    maxStickerPanelHeightDp,
-                )
-            }
-        }
-
-        // 多选操作栏 / 悬浮输入胶囊
-        if (selectionMode) {
-            GlassPanel(
-                shape = RoundedCornerShape(14.dp),
-                elevated = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                // 贴纸表情面板浮层
+                val maxStickerPanelHeightDp = computeDesktopMaxEmojiPanelHeightDp(messageViewportHeightDp)
+                WarmAnimatedDesktopStickerPanelHost(
+                    visible = showStickerPanel,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 10.dp, bottom = bottomOverlayHeightDp + 6.dp),
                 ) {
-                    Text(
-                        text = "已选择 ${selectedIds.size} 条消息",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = liuli.onGlass,
+                    stickerPanelContent(
+                        { faceToken ->
+                            insertSeq += 1
+                            insertFaceRequest = insertSeq.toLong() to faceToken
+                        },
+                        { backspaceSeq += 1 },
+                        { onSetShowStickerPanel(false) },
+                        maxStickerPanelHeightDp,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            text = "取消",
-                            onClick = {
-                                selectionMode = false
-                                selectedIds.clear()
+                }
+
+                // 顶部透明标题栏、会话搜索条与语音播放条
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { size ->
+                            val h = with(density) { size.height.toDp() }
+                            if (h > 0.dp) topOverlayHeightDp = h
+                        }
+                        .padding(top = topSafeInsetDp),
+                ) {
+                    TransparentChatHeader(
+                        room = room,
+                        titleBarMode = store.prefsState.titleBarMode,
+                        isRightPanelExpanded = isRightPanelExpanded,
+                        onToggleMaximize = onToggleWindowMaximize,
+                        onRestoreBeforeDrag = onRestoreBeforeDrag,
+                        onOpenRoomProfile = {
+                            if (!room.isGroup) {
+                                onOpenUserProfile(
+                                    UserProfileTarget(
+                                        userId = room.roomId,
+                                        nameHint = room.roomName,
+                                    ),
+                                )
+                            } else {
+                                onOpenGroupProfile(room.roomId)
+                            }
+                        },
+                        onToggleSearch = { onSetShowSessionSearch(!showSessionSearch) },
+                        onOpenGroupManagement = { onOpenGroupManagement(room.roomId) },
+                        onOpenGroupAnnouncements = { onOpenGroupAnnouncements(room.roomId) },
+                        onOpenGroupEssence = { onOpenGroupEssence(room.roomId) },
+                        onOpenGroupAlbum = { onOpenGroupAlbum(room.roomId) },
+                        onOpenGroupFiles = { onOpenGroupFiles(room.roomId) },
+                        onToggleRightPanel = onToggleRightPanel,
+                    )
+
+                    AnimatedVisibility(visible = showSessionSearch) {
+                        SessionSearchBar(
+                            query = searchQuery,
+                            onQueryChange = { q ->
+                                searchQuery = q
+                                searchCursorIdx = 0
+                                if (q.isNotBlank()) {
+                                    store.searchMessagesRemote(room.roomId, q)
+                                } else {
+                                    store.clearRemoteSearch()
+                                }
+                            },
+                            results = store.remoteSearchResults.orEmpty(),
+                            currentIndex = searchCursorIdx,
+                            isSearching = store.isSearchingRemote,
+                            onStepResult = { delta ->
+                                val list = store.remoteSearchResults.orEmpty()
+                                if (list.isNotEmpty()) {
+                                    val nextIdx = (searchCursorIdx + delta).coerceIn(0, list.lastIndex)
+                                    searchCursorIdx = nextIdx
+                                    jumpToMessage(list[nextIdx].id)
+                                }
+                            },
+                            onClose = {
+                                onSetShowSessionSearch(false)
+                                store.clearRemoteSearch()
                             },
                         )
-                        TextButton(
-                            text = "转发",
-                            enabled = selectedIds.isNotEmpty(),
-                            onClick = {
-                                val chosen = messages.filter { it.id in selectedIds }
-                                if (chosen.isNotEmpty()) {
-                                    onOpenForwardTargets(ForwardTargetRequest(chosen, merged = false))
+                    }
+
+                    AnimatedVisibility(visible = activeVoiceId != null && !DesktopVoicePlaybackController.isPreviewMode) {
+                        VoicePlaybackTopBar(
+                            senderName = DesktopVoicePlaybackController.activeSenderName,
+                            isPlaying = DesktopVoicePlaybackController.isPlaying,
+                            currentPositionMs = DesktopVoicePlaybackController.currentPositionMs,
+                            durationMs = DesktopVoicePlaybackController.durationMs,
+                            progress = DesktopVoicePlaybackController.progress,
+                            playbackSpeed = DesktopVoicePlaybackController.playbackSpeed,
+                            onTogglePlayPause = {
+                                if (DesktopVoicePlaybackController.isPlaying) {
+                                    DesktopVoicePlaybackController.pause()
+                                } else {
+                                    DesktopVoicePlaybackController.resume()
                                 }
-                                selectionMode = false
-                                selectedIds.clear()
                             },
+                            onCycleSpeed = {
+                                val nextSpeed = VoicePlaybackSpeed.fromRate(DesktopVoicePlaybackController.playbackSpeed).next().rate
+                                DesktopVoicePlaybackController.setSpeed(nextSpeed)
+                                store.setVoicePlaybackSpeed(nextSpeed)
+                            },
+                            onJumpToMessage = {
+                                val targetRoom = DesktopVoicePlaybackController.activeRoomId
+                                val targetMsg = DesktopVoicePlaybackController.activeMessageId
+                                if (targetRoom != null && targetMsg != null) {
+                                    if (targetRoom == room.roomId) {
+                                        jumpToMessage(targetMsg)
+                                    } else {
+                                        store.openRoom(targetRoom)
+                                    }
+                                }
+                            },
+                            onClose = { DesktopVoicePlaybackController.stop() },
                         )
-                        TextButton(
-                            text = "删除",
-                            colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
-                            enabled = selectedIds.isNotEmpty(),
-                            onClick = {
-                                val chosen = messages.filter { it.id in selectedIds }
-                                if (chosen.isNotEmpty()) {
-                                    pendingDeleteMessages = chosen
+                    }
+                }
+
+                // 底部多选操作栏 / 悬浮输入胶囊
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { size ->
+                            val h = with(density) { size.height.toDp() }
+                            if (h > 0.dp) bottomOverlayHeightDp = h
+                        }
+                        .padding(bottom = bottomSafeInsetDp),
+                ) {
+                    if (selectionMode) {
+                        GlassPanel(
+                            shape = RoundedCornerShape(14.dp),
+                            elevated = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "已选择 ${selectedIds.size} 条消息",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = liuli.onGlass,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        text = "取消",
+                                        onClick = {
+                                            selectionMode = false
+                                            selectedIds.clear()
+                                        },
+                                    )
+                                    TextButton(
+                                        text = "转发",
+                                        enabled = selectedIds.isNotEmpty(),
+                                        onClick = {
+                                            val chosen = messages.filter { it.id in selectedIds }
+                                            if (chosen.isNotEmpty()) {
+                                                onOpenForwardTargets(ForwardTargetRequest(chosen, merged = false))
+                                            }
+                                            selectionMode = false
+                                            selectedIds.clear()
+                                        },
+                                    )
+                                    TextButton(
+                                        text = "删除",
+                                        colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
+                                        enabled = selectedIds.isNotEmpty(),
+                                        onClick = {
+                                            val chosen = messages.filter { it.id in selectedIds }
+                                            if (chosen.isNotEmpty()) {
+                                                pendingDeleteMessages = chosen
+                                            }
+                                        },
+                                    )
+                                    TextButton(
+                                        text = "合并转发",
+                                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                                        enabled = selectedIds.isNotEmpty(),
+                                        onClick = {
+                                            val chosen = messages.filter { it.id in selectedIds }
+                                            if (chosen.isNotEmpty()) {
+                                                onOpenForwardTargets(ForwardTargetRequest(chosen, merged = true))
+                                            }
+                                            selectionMode = false
+                                            selectedIds.clear()
+                                        },
+                                    )
                                 }
-                            },
-                        )
-                        TextButton(
-                            text = "合并转发",
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            enabled = selectedIds.isNotEmpty(),
-                            onClick = {
-                                val chosen = messages.filter { it.id in selectedIds }
-                                if (chosen.isNotEmpty()) {
-                                    onOpenForwardTargets(ForwardTargetRequest(chosen, merged = true))
-                                }
-                                selectionMode = false
-                                selectedIds.clear()
-                            },
+                            }
+                        }
+                    } else {
+                        ChatComposer(
+                            store = store,
+                            room = room,
+                            messages = messages,
+                            pendingAttachments = pendingAttachments,
+                            showStickerPanel = showStickerPanel,
+                            onToggleStickerPanel = { onSetShowStickerPanel(!showStickerPanel) },
+                            externalInsertRequest = insertFaceRequest,
+                            externalBackspaceRequest = backspaceSeq.toLong(),
+                            externalReplaceDraftRequest = replaceDraftRequest,
+                            externalMentionRequest = externalMentionRequest,
+                            onConsumeExternalMention = onConsumeExternalMention,
+                            externalReEditRequest = reEditRequest,
+                            externalFocusRequest = focusComposerRequest,
+                            canAutoFocus = canAutoFocusComposer &&
+                                !selectionMode &&
+                                menuAnchor == null &&
+                                senderHistoryTarget == null &&
+                                viewingCardSource == null &&
+                                pendingSaveStickerTarget == null,
+                            onJumpToReply = { jumpToMessage(it) },
+                            onHighlightReplyTarget = { highlightReplyTarget(it) },
+                            onPreviewVideo = onOpenVideoViewer,
+                            transitionController = transitionController,
+                            modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp, top = 4.dp),
                         )
                     }
                 }
             }
-        } else {
-            ChatComposer(
-                store = store,
-                room = room,
-                messages = messages,
-                pendingAttachments = pendingAttachments,
-                showStickerPanel = showStickerPanel,
-                onToggleStickerPanel = { onSetShowStickerPanel(!showStickerPanel) },
-                externalInsertRequest = insertFaceRequest,
-                externalBackspaceRequest = backspaceSeq.toLong(),
-                externalReplaceDraftRequest = replaceDraftRequest,
-                externalMentionRequest = externalMentionRequest,
-                onConsumeExternalMention = onConsumeExternalMention,
-                externalReEditRequest = reEditRequest,
-                externalFocusRequest = focusComposerRequest,
-                canAutoFocus = canAutoFocusComposer &&
-                    !selectionMode &&
-                    menuAnchor == null &&
-                    senderHistoryTarget == null &&
-                    viewingCardSource == null &&
-                    pendingSaveStickerTarget == null,
-                onJumpToReply = { jumpToMessage(it) },
-                onHighlightReplyTarget = { highlightReplyTarget(it) },
-                onPreviewVideo = onOpenVideoViewer,
-                transitionController = transitionController,
-                modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp, top = 4.dp),
-            )
-        }
         }
 
         MessageEnterTransitionOverlay(
@@ -1882,158 +2020,164 @@ private fun WindowScope.TransparentChatHeader(
     onOpenGroupEssence: () -> Unit,
     onOpenGroupAlbum: () -> Unit,
     onOpenGroupFiles: () -> Unit,
-    onOpenMediaGallery: () -> Unit,
-    onRefresh: () -> Unit,
     onToggleRightPanel: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
-    val haloShadow = if (liuli.hasWallpaper) {
-        if (liuli.isDark) {
-            Shadow(Color.Black.copy(alpha = 0.65f), Offset(0f, 1f), blurRadius = 4f)
-        } else {
-            Shadow(Color.White.copy(alpha = 0.90f), Offset(0f, 0f), blurRadius = 6f)
-        }
-    } else {
-        Shadow.None
-    }
-
     val isCustomTitleBar = titleBarMode != WindowTitleBarMode.NATIVE || DesktopPlatform.isMacOs()
-    val rowModifier = Modifier
-        .fillMaxWidth()
-        .height(48.dp)
-        .let { base ->
-            if (!isCustomTitleBar) {
-                base.combinedClickable(onClick = {}, onDoubleClick = onToggleMaximize)
-            } else {
-                base
-            }
-        }
-        .padding(start = 8.dp, end = if (titleBarMode == WindowTitleBarMode.PINNED_BUTTONS) 124.dp else 14.dp)
+    val pillShape = RoundedCornerShape(24.dp)
+    val outerEndPadding = if (titleBarMode == WindowTitleBarMode.PINNED_BUTTONS && !isRightPanelExpanded) 124.dp else 10.dp
 
-    HikariaWindowDragArea(
-        enabled = isCustomTitleBar,
-        onDoubleClick = onToggleMaximize,
-        onRestoreBeforeDrag = onRestoreBeforeDrag,
-        modifier = Modifier.fillMaxWidth(),
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, end = outerEndPadding, top = 4.dp, bottom = 4.dp),
     ) {
-        Row(
-            modifier = rowModifier,
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        GlassPanel(
+            role = GlassPanelRole.CAPSULE,
+            shape = pillShape,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp),
         ) {
-            if (room != null) {
-                var titleHovered by remember { mutableStateOf(false) }
+            HikariaWindowDragArea(
+                enabled = isCustomTitleBar,
+                onDoubleClick = onToggleMaximize,
+                onRestoreBeforeDrag = onRestoreBeforeDrag,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .let { base ->
+                        if (!isCustomTitleBar) {
+                            base.combinedClickable(onClick = {}, onDoubleClick = onToggleMaximize)
+                        } else {
+                            base
+                        }
+                    },
+            ) {
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 6.dp, end = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    HikariaWindowDragArea(
-                        enabled = isCustomTitleBar,
-                        onClick = onOpenRoomProfile,
-                        onRestoreBeforeDrag = onRestoreBeforeDrag,
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (titleHovered) liuli.onGlass.copy(alpha = 0.08f) else Color.Transparent)
-                            .onPointerEvent(PointerEventType.Enter) { titleHovered = true }
-                            .onPointerEvent(PointerEventType.Exit) { titleHovered = false }
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                    ) {
-                        Column {
-                            Text(
-                                text = room.roomName.ifBlank { room.roomId.toString() },
-                                style = TextStyle(
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = liuli.onGlass,
-                                    shadow = haloShadow,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val sub = if (room.isGroup) {
-                                if (room.memberCount > 0) "${room.memberCount} 名成员" else "群聊"
-                            } else {
-                                when (room.online) {
-                                    true -> "在线"
-                                    false -> "离线"
-                                    null -> "私聊"
+                    if (room != null) {
+                        var titleHovered by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            HikariaWindowDragArea(
+                                enabled = isCustomTitleBar,
+                                onClick = onOpenRoomProfile,
+                                onRestoreBeforeDrag = onRestoreBeforeDrag,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(if (titleHovered) liuli.onGlass.copy(alpha = 0.08f) else Color.Transparent)
+                                    .onPointerEvent(PointerEventType.Enter) { titleHovered = true }
+                                    .onPointerEvent(PointerEventType.Exit) { titleHovered = false }
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .padding(start = 2.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ChatAvatar(
+                                        id = room.roomId,
+                                        name = room.roomName,
+                                        isGroup = room.isGroup,
+                                        size = 34.dp,
+                                        online = room.online,
+                                    )
+                                    Spacer(modifier = Modifier.width(9.dp))
+                                    Column {
+                                        Text(
+                                            text = room.roomName.ifBlank { room.roomId.toString() },
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = liuli.onGlass,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val sub = if (room.isGroup) {
+                                            if (room.memberCount > 0) "${room.memberCount} 名成员" else "群聊"
+                                        } else {
+                                            when (room.online) {
+                                                true -> "在线"
+                                                false -> "离线"
+                                                null -> "私聊"
+                                            }
+                                        }
+                                        Text(
+                                            text = sub,
+                                            fontSize = 11.sp,
+                                            color = liuli.onGlassSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
-                            Text(
-                                text = sub,
-                                style = TextStyle(
-                                    fontSize = 11.sp,
-                                    color = liuli.onGlassSecondary,
-                                    shadow = haloShadow,
-                                ),
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (room.isGroup) {
+                                HeaderGhostButton(
+                                    icon = MiuixIcons.Tune,
+                                    contentDescription = "群管理",
+                                    onClick = onOpenGroupManagement,
+                                )
+                                HeaderGhostButton(
+                                    icon = MiuixIcons.Info,
+                                    contentDescription = "群公告",
+                                    onClick = onOpenGroupAnnouncements,
+                                )
+                                HeaderGhostButton(
+                                    icon = MiuixIcons.Favorites,
+                                    contentDescription = "群精华",
+                                    onClick = onOpenGroupEssence,
+                                )
+                                HeaderGhostButton(
+                                    icon = MiuixIcons.Image,
+                                    contentDescription = "群相册",
+                                    onClick = onOpenGroupAlbum,
+                                )
+                                HeaderGhostButton(
+                                    icon = MiuixIcons.Folder,
+                                    contentDescription = "群文件",
+                                    onClick = onOpenGroupFiles,
+                                )
+                            }
+                            HeaderGhostButton(
+                                icon = MiuixIcons.Search,
+                                contentDescription = "搜索本会话 (${DesktopPlatform.shortcutLabel("F")})",
+                                onClick = onToggleSearch,
+                            )
+                            HeaderGhostButton(
+                                icon = MiuixIcons.Sidebar,
+                                contentDescription = if (isRightPanelExpanded) {
+                                    "折叠右侧栏 (${DesktopPlatform.shortcutLabel("\\")})"
+                                } else {
+                                    "展开右侧栏 (${DesktopPlatform.shortcutLabel("\\")})"
+                                },
+                                active = isRightPanelExpanded,
+                                onClick = onToggleRightPanel,
                             )
                         }
+                    } else {
+                        Text(
+                            text = "Hikaria 琉光",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = liuli.onGlass,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 10.dp),
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (room.isGroup) {
-                        HeaderGhostButton(
-                            icon = MiuixIcons.Tune,
-                            contentDescription = "群管理",
-                            onClick = onOpenGroupManagement,
-                        )
-                        HeaderGhostButton(
-                            icon = MiuixIcons.Info,
-                            contentDescription = "群公告",
-                            onClick = onOpenGroupAnnouncements,
-                        )
-                        HeaderGhostButton(
-                            icon = MiuixIcons.Favorites,
-                            contentDescription = "群精华",
-                            onClick = onOpenGroupEssence,
-                        )
-                        HeaderGhostButton(
-                            icon = MiuixIcons.Image,
-                            contentDescription = "群相册",
-                            onClick = onOpenGroupAlbum,
-                        )
-                        HeaderGhostButton(
-                            icon = MiuixIcons.Folder,
-                            contentDescription = "群文件",
-                            onClick = onOpenGroupFiles,
-                        )
-                    }
-                    HeaderGhostButton(
-                        icon = MiuixIcons.GridView,
-                        contentDescription = "会话图片墙",
-                        onClick = onOpenMediaGallery,
-                    )
-                    HeaderGhostButton(
-                        icon = MiuixIcons.Search,
-                        contentDescription = "搜索本会话 (${DesktopPlatform.shortcutLabel("F")})",
-                        onClick = onToggleSearch,
-                    )
-                    HeaderGhostButton(
-                        icon = MiuixIcons.Refresh,
-                        contentDescription = "刷新消息",
-                        onClick = onRefresh,
-                    )
-                    HeaderGhostButton(
-                        icon = MiuixIcons.Sidebar,
-                        contentDescription = if (isRightPanelExpanded) {
-                            "折叠右侧栏 (${DesktopPlatform.shortcutLabel("\\")})"
-                        } else {
-                            "展开右侧栏 (${DesktopPlatform.shortcutLabel("\\")})"
-                        },
-                        active = isRightPanelExpanded,
-                        onClick = onToggleRightPanel,
-                    )
-                }
-            } else {
-                Spacer(modifier = Modifier.weight(1f))
-                HeaderGhostButton(
-                    icon = MiuixIcons.Refresh,
-                    contentDescription = "同步消息",
-                    onClick = onRefresh,
-                )
             }
         }
     }
@@ -2050,17 +2194,20 @@ private fun HeaderGhostButton(
     val liuli = LocalLiuliPalette.current
     var hovered by remember { mutableStateOf(false) }
     val bg = when {
-        hovered -> liuli.acrylicElevated.copy(alpha = 0.72f)
-        active -> liuli.brand.copy(alpha = 0.14f)
-        else -> Color.Transparent
+        active -> liuli.brand.copy(alpha = 0.20f)
+        hovered -> liuli.brand.copy(alpha = 0.14f)
+        else -> liuli.onGlass.copy(alpha = if (liuli.isDark) 0.08f else 0.06f)
     }
+    val borderColor = if (active || hovered) liuli.brand.copy(alpha = 0.35f) else liuli.hairline
     Box(
         modifier = Modifier
-            .size(30.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .size(32.dp)
+            .clip(CircleShape)
             .background(bg)
+            .border(0.6.dp, borderColor, CircleShape)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

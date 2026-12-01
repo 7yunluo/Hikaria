@@ -121,6 +121,7 @@ import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.voiceStandbyPressGesture
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -981,7 +982,6 @@ fun ChatComposer(
             val textOptions = LocalChatTextDisplayOptions.current
             GlassPanel(
                 shape = RoundedCornerShape(16.dp),
-                opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -1211,7 +1211,6 @@ fun ChatComposer(
         AnimatedVisibility(visible = showAttachPanel && recMode == VoiceRecordingMode.IDLE) {
             GlassPanel(
                 shape = RoundedCornerShape(16.dp),
-                opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 val actionsScrollState = rememberScrollState()
@@ -1333,8 +1332,8 @@ fun ChatComposer(
                 VoiceRecordingMode.READY,
                 VoiceRecordingMode.HOLD_RECORDING -> {
                     GlassPanel(
+                        role = GlassPanelRole.CAPSULE,
                         shape = pillShape,
-                        opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 46.dp),
@@ -1455,8 +1454,8 @@ fun ChatComposer(
 
                 VoiceRecordingMode.LOCKED -> {
                     GlassPanel(
+                        role = GlassPanelRole.CAPSULE,
                         shape = pillShape,
-                        opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 46.dp),
@@ -1528,8 +1527,8 @@ fun ChatComposer(
                     }
 
                     GlassPanel(
+                        role = GlassPanelRole.CAPSULE,
                         shape = pillShape,
-                        opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 46.dp),
@@ -1620,8 +1619,8 @@ fun ChatComposer(
 
                 VoiceRecordingMode.IDLE -> {
                     GlassPanel(
+                        role = GlassPanelRole.CAPSULE,
                         shape = pillShape,
-                        opacityOverride = maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 46.dp)
@@ -1830,15 +1829,15 @@ fun ChatComposer(
                         )
                     } else {
                         GlassPanel(
+                            role = GlassPanelRole.CAPSULE,
                             shape = CircleShape,
-                            opacityOverride = 0.94f,
+                            containerColor = liuli.brand,
                             modifier = Modifier.size(46.dp),
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(liuli.brand),
+                                    .clip(CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 VoiceMicIcon(
@@ -1854,8 +1853,9 @@ fun ChatComposer(
                     recMode == VoiceRecordingMode.PAUSED_PREVIEW
                 val sendEnabled = isVoiceSend || canSend
                 GlassPanel(
+                    role = GlassPanelRole.CAPSULE,
                     shape = CircleShape,
-                    opacityOverride = if (sendEnabled) 0.94f else maxOf(liuli.materialOpacity + 0.24f, 0.78f).coerceAtMost(0.95f),
+                    containerColor = if (sendEnabled) liuli.brand else null,
                     modifier = Modifier.size(46.dp),
                 ) {
                     Box(
@@ -1863,7 +1863,6 @@ fun ChatComposer(
                             .size(46.dp)
                             .onGloballyPositioned { transitionController?.updateSendButtonRect(it) }
                             .clip(CircleShape)
-                            .background(if (sendEnabled) liuli.brand else Color.Transparent)
                             .clickable(
                                 enabled = sendEnabled,
                                 onClick = {
