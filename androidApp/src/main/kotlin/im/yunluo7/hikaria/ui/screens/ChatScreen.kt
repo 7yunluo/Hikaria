@@ -225,6 +225,7 @@ import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.CloudHistoryPolicy
 import im.yunluo7.hikaria.protocol.DecodedMediaMeta
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.protocol.GroupMentionPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageEssenceState
@@ -3158,60 +3159,47 @@ fun ChatScreen(
             } else {
                 val draft = store.draftFor(room.roomId)
                 val mentionToken = remember(draft, room.isGroup) {
-                    if (!room.isGroup) null else extractTrailingMentionQuery(draft)
+                    if (!room.isGroup) null else GroupMentionPolicy.extractMentionQuery(draft)
+                }
+                LaunchedEffect(room.roomId, room.isGroup, mentionToken != null, store.isBridgeConnected) {
+                    if (room.isGroup && mentionToken != null && store.isBridgeConnected) {
+                        store.loadGroupMembersIfNeeded(room.roomId, forceIfStale = true)
+                    }
                 }
                 val mentionCandidates = remember(mentionToken, groupMembers, store.prefsState.disableAtAll) {
-                    if (mentionToken == null) {
-                        emptyList()
-                    } else {
-                        val q = mentionToken.second.lowercase()
-                        buildList {
-                            val allText = "@全体成员"
-                            if (!store.prefsState.disableAtAll &&
-                                (q.isEmpty() || "all".contains(q) || "全体".contains(q))
-                            ) {
+                    val token = mentionToken ?: return@remember emptyList()
+                    buildList {
+                        val allText = "@全体成员"
+                        if (!store.prefsState.disableAtAll &&
+                            GroupMentionPolicy.matchesAllMention(token.query)
+                        ) {
+                            add(
+                                MentionCandidate(
+                                    mention = AtMention(userId = null, text = allText, isAll = true),
+                                    displayName = "全体成员",
+                                    subtitle = "通知所有群成员",
+                                ),
+                            )
+                        }
+                        GroupMentionPolicy.filterAndSortMembers(groupMembers, token.query)
+                            .forEach { member ->
                                 add(
                                     MentionCandidate(
-                                        mention = AtMention(userId = null, text = allText, isAll = true),
-                                        displayName = "全体成员",
-                                        subtitle = "通知所有群成员",
+                                        mention = AtMention(
+                                            userId = member.userId,
+                                            text = "@${member.displayName}",
+                                            isAll = false,
+                                        ),
+                                        displayName = member.displayName,
+                                        subtitle = GroupMentionPolicy.formatMemberSubtitle(member),
                                     ),
                                 )
                             }
-                            groupMembers
-                                .asSequence()
-                                .filter { member ->
-                                    q.isEmpty() ||
-                                        member.displayName.lowercase().contains(q) ||
-                                        member.nickname.lowercase().contains(q) ||
-                                        member.userId.toString().contains(q)
-                                }
-                                .take(40)
-                                .forEach { member ->
-                                    val sub = if (
-                                        member.card.isNotBlank() &&
-                                        member.nickname.isNotBlank() &&
-                                        member.card != member.nickname
-                                    ) {
-                                        "${member.nickname} · ${member.userId}"
-                                    } else {
-                                        member.userId.toString()
-                                    }
-                                    add(
-                                        MentionCandidate(
-                                            mention = AtMention(
-                                                userId = member.userId,
-                                                text = "@${member.displayName}",
-                                                isAll = false,
-                                            ),
-                                            displayName = member.displayName,
-                                            subtitle = sub,
-                                        ),
-                                    )
-                                }
-                        }
                     }
                 }
+                val isLoadingMentionCandidates = mentionToken != null &&
+                    groupMembers.isEmpty() &&
+                    (room.roomId in store.loadingGroupMemberRoomIds)
                 val sendAnimColors = LocalChatColors.current
                 val sendAnimSurface = MiuixTheme.colorScheme.surfaceContainer
                 val sendAnimOnSurface = MiuixTheme.colorScheme.onSurface
@@ -3305,10 +3293,12 @@ fun ChatScreen(
                     composerPlaceholder = store.prefsState.effectiveComposerPlaceholder,
                     isGroup = room.isGroup,
                     mentionCandidates = mentionCandidates,
+                    isLoadingMentionCandidates = isLoadingMentionCandidates,
                     onSelectMention = { mention ->
                         val token = mentionToken ?: return@ChatComposer
                         val currentDraft = store.draftFor(room.roomId)
-                        store.updateDraft(room.roomId, currentDraft.substring(0, token.first) + mention.text + " ")
+                        val safeStart = token.startIndex.coerceIn(0, currentDraft.length)
+                        store.updateDraft(room.roomId, currentDraft.substring(0, safeStart) + mention.text + " ")
                         if (pendingMentions.none { it.isAll == mention.isAll && it.userId == mention.userId && it.text == mention.text }) {
                             pendingMentions = pendingMentions + mention
                         }
@@ -6332,6 +6322,7 @@ private fun ChatComposer(
     composerPlaceholder: String = DEFAULT_COMPOSER_PLACEHOLDER,
     isGroup: Boolean,
     mentionCandidates: List<MentionCandidate>,
+    isLoadingMentionCandidates: Boolean = false,
     onSelectMention: (AtMention) -> Unit,
     replyTo: ReplyPreview?,
     roomId: Long = 0L,
@@ -6475,7 +6466,7 @@ private fun ChatComposer(
             }
         }
 
-        AnimatedVisibility(visible = mentionCandidates.isNotEmpty()) {
+        AnimatedVisibility(visible = mentionCandidates.isNotEmpty() || isLoadingMentionCandidates) {
             val mentionListState = rememberLazyListState()
             LazyColumn(
                 state = mentionListState,
@@ -6546,6 +6537,16 @@ private fun ChatComposer(
                     }
                     if (index < mentionCandidates.lastIndex) {
                         HorizontalDivider(modifier = Modifier.padding(start = 54.dp))
+                    }
+                }
+                if (mentionCandidates.isEmpty() && isLoadingMentionCandidates) {
+                    item(key = "mention_loading") {
+                        Text(
+                            text = "正在加载群成员...",
+                            fontSize = 13.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        )
                     }
                 }
             }
@@ -7623,14 +7624,6 @@ private fun MultiSelectBottomBar(
             }
         }
     }
-}
-
-private fun extractTrailingMentionQuery(draft: String): Pair<Int, String>? {
-    val lastAt = draft.lastIndexOf('@')
-    if (lastAt < 0) return null
-    val query = draft.substring(lastAt + 1)
-    if (query.contains('\n') || query.contains(' ') || query.length > 24) return null
-    return lastAt to query
 }
 
 private fun filterActiveMentions(draft: String, pendingMentions: List<AtMention>): List<AtMention> =

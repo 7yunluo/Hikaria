@@ -1079,7 +1079,7 @@ class BridgeClient(
 
     suspend fun fetchGroupMembers(groupId: Long): List<GroupMember> {
         val s = socket?.takeIf { it.connected() } ?: return emptyList()
-        val arr = withTimeoutOrNull(12_000L) {
+        val arr = withTimeoutOrNull(30_000L) {
             suspendCancellableCoroutine<JSONArray?> { cont ->
                 s.emit(
                     "getGroupMembers",
@@ -1090,11 +1090,12 @@ class BridgeClient(
                 )
             }
         } ?: return emptyList()
-        return buildList(arr.length()) {
+        val parsed = buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 arr.optJSONObject(i)?.let { add(BridgeJsonMapper.parseGroupMember(it)) }
             }
         }
+        return GroupMentionPolicy.dedupeMembers(parsed)
     }
 
     suspend fun fetchGroupFileUrl(groupId: Long, fid: String): Result<String> {

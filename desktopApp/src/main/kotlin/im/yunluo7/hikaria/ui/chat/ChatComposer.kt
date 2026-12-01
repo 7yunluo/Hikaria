@@ -112,6 +112,7 @@ import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.platform.DesktopVoiceRecorder
 import im.yunluo7.hikaria.platform.macos.MacOsAudioPermission
 import im.yunluo7.hikaria.platform.macos.MacOsMicAuthStatus
+import im.yunluo7.hikaria.protocol.GroupMentionPolicy
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.RecallInfoFormatter
@@ -808,37 +809,31 @@ fun ChatComposer(
     }
 
     // 检测当前光标前是否在输入 @ 提及
-    val atQuery = remember(fieldValue, room.isGroup) {
-        if (!room.isGroup) return@remember null
-        val cursor = fieldValue.selection.start.coerceIn(0, fieldValue.text.length)
-        val prefix = fieldValue.text.substring(0, cursor)
-        val atIdx = prefix.lastIndexOf('@')
-        if (atIdx < 0) return@remember null
-        val query = prefix.substring(atIdx + 1)
-        if (query.contains('\n') || query.contains(' ')) null else query
+    val mentionToken = remember(fieldValue, room.isGroup) {
+        if (!room.isGroup) {
+            null
+        } else {
+            GroupMentionPolicy.extractMentionQuery(fieldValue.text, fieldValue.selection.start)
+        }
+    }
+
+    LaunchedEffect(room.roomId, room.isGroup, mentionToken != null, store.isBridgeConnected) {
+        if (room.isGroup && mentionToken != null && store.isBridgeConnected) {
+            store.loadGroupMembersIfNeeded(room.roomId, forceIfStale = true)
+        }
     }
 
     val groupMembers = store.groupMembersByRoom[room.roomId].orEmpty()
-    val filteredMembers = remember(atQuery, groupMembers) {
-        val q = atQuery?.trim().orEmpty()
-        if (atQuery == null) {
-            emptyList()
-        } else if (q.isEmpty()) {
-            groupMembers.take(12)
-        } else {
-            groupMembers.filter {
-                it.displayName.contains(q, ignoreCase = true) ||
-                    it.nickname.contains(q, ignoreCase = true) ||
-                    it.userId.toString().contains(q)
-            }.take(12)
-        }
+    val filteredMembers = remember(mentionToken, groupMembers) {
+        val token = mentionToken ?: return@remember emptyList()
+        GroupMentionPolicy.filterAndSortMembers(groupMembers, token.query)
     }
 
     fun insertMentionFromPicker(userId: Long?, displayText: String, isAll: Boolean) {
         val cursor = fieldValue.selection.start.coerceIn(0, fieldValue.text.length)
         val prefix = fieldValue.text.substring(0, cursor)
-        val atIdx = prefix.lastIndexOf('@')
-        if (atIdx < 0) return
+        val atIdx = mentionToken?.startIndex ?: prefix.lastIndexOf('@')
+        if (atIdx < 0 || atIdx > cursor) return
         val tag = if (isAll) "@全体成员" else "@$displayText"
         val after = fieldValue.text.substring(cursor)
         val nextText = fieldValue.text.substring(0, atIdx) + "$tag " + after
@@ -956,13 +951,18 @@ fun ChatComposer(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         // @ 提及自动补全浮层
-        if (atQuery != null && (filteredMembers.isNotEmpty() || (!store.prefsState.disableAtAll && "全体成员".contains(atQuery)))) {
+        val activeToken = mentionToken
+        val showAllOption = activeToken != null &&
+            !store.prefsState.disableAtAll &&
+            GroupMentionPolicy.matchesAllMention(activeToken.query)
+        val isLoadingMembers = room.roomId in store.loadingGroupMemberRoomIds
+        if (activeToken != null && (filteredMembers.isNotEmpty() || showAllOption || isLoadingMembers)) {
             GlassPanel(
                 elevated = true,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
-                    .width(260.dp)
-                    .heightIn(max = 220.dp),
+                    .width(300.dp)
+                    .heightIn(max = 260.dp),
             ) {
                 val mentionListState = rememberLazyListState()
                 Box(modifier = Modifier.fillMaxWidth()) {
@@ -972,51 +972,73 @@ fun ChatComposer(
                             .fillMaxWidth()
                             .padding(6.dp),
                     ) {
-                    if (!store.prefsState.disableAtAll && ("全体成员".contains(atQuery) || atQuery.isEmpty())) {
-                        item(key = "mention_all") {
+                        if (showAllOption) {
+                            item(key = "mention_all") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { insertMentionFromPicker(null, "全体成员", true) }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "@全体成员",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = liuli.brand,
+                                    )
+                                }
+                            }
+                        }
+                        items(filteredMembers, key = { it.userId }) { member ->
+                            val subtitle = GroupMentionPolicy.formatMemberSubtitle(member)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { insertMentionFromPicker(null, "全体成员", true) }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    .clickable { insertMentionFromPicker(member.userId, member.displayName, false) }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                ChatAvatar(
+                                    id = member.userId,
+                                    name = member.displayName,
+                                    isGroup = false,
+                                    size = 24.dp,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = member.displayName,
+                                        fontSize = 13.sp,
+                                        color = liuli.onGlass,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (subtitle.isNotBlank()) {
+                                        Text(
+                                            text = subtitle,
+                                            fontSize = 11.sp,
+                                            color = liuli.onGlassSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (filteredMembers.isEmpty() && isLoadingMembers) {
+                            item(key = "mention_loading") {
                                 Text(
-                                    text = "@全体成员",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = liuli.brand,
+                                    text = "正在加载群成员...",
+                                    fontSize = 12.sp,
+                                    color = liuli.onGlassSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                 )
                             }
                         }
-                    }
-                    items(filteredMembers, key = { it.userId }) { member ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { insertMentionFromPicker(member.userId, member.displayName, false) }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ChatAvatar(
-                                id = member.userId,
-                                name = member.displayName,
-                                isGroup = false,
-                                size = 24.dp,
-                            )
-                            Text(
-                                text = member.displayName,
-                                fontSize = 13.sp,
-                                color = liuli.onGlass,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
                     }
                     DesktopVerticalScrollbarOverlay(listState = mentionListState, compact = true)
                 }

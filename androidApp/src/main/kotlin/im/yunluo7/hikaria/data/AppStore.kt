@@ -21,6 +21,7 @@ import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ConnectionState
+import im.yunluo7.hikaria.data.ContactAlphabetIndex
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.DeviceVerifyChallenge
 import im.yunluo7.hikaria.model.FileUploadProgress
@@ -74,6 +75,7 @@ import im.yunluo7.hikaria.protocol.GroupEssenceClient
 import im.yunluo7.hikaria.protocol.GroupEssenceIndex
 import im.yunluo7.hikaria.protocol.GroupHonorClient
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.protocol.GroupMentionPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.GroupWebApiException
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
@@ -214,6 +216,9 @@ class AppStore(
         private set
 
     var groupMembersByRoom by mutableStateOf<Map<Long, List<GroupMember>>>(emptyMap())
+        private set
+
+    var loadingGroupMemberRoomIds by mutableStateOf<Set<Long>>(emptySet())
         private set
 
     var groupEssenceIndexByRoom by mutableStateOf<Map<Long, GroupEssenceIndex>>(emptyMap())
@@ -726,6 +731,9 @@ class AppStore(
                     historyCursor: Boolean,
                 ) = onMain {
                     cachedCookiesByDomain.clear()
+                    groupMembersRefreshedAtMs.clear()
+                    groupMembersLoadingRooms.clear()
+                    loadingGroupMemberRoomIds = emptySet()
                     groupEssenceIndexByRoom = emptyMap()
                     groupEssenceLoadingRooms.clear()
                     groupEssenceMutationEpoch.clear()
@@ -1083,6 +1091,9 @@ class AppStore(
 
                 override fun onDisconnected() = onMain {
                     cachedCookiesByDomain.clear()
+                    groupMembersRefreshedAtMs.clear()
+                    groupMembersLoadingRooms.clear()
+                    loadingGroupMemberRoomIds = emptySet()
                     groupEssenceIndexByRoom = emptyMap()
                     groupEssenceLoadingRooms.clear()
                     groupEssenceMutationEpoch.clear()
@@ -1188,6 +1199,9 @@ class AppStore(
     fun disconnectBridge() {
         manuallyDisconnected = true
         cachedCookiesByDomain.clear()
+        groupMembersRefreshedAtMs.clear()
+        groupMembersLoadingRooms.clear()
+        loadingGroupMemberRoomIds = emptySet()
         groupEssenceIndexByRoom = emptyMap()
         groupEssenceLoadingRooms.clear()
         groupEssenceMutationEpoch.clear()
@@ -4312,24 +4326,54 @@ class AppStore(
             if (force && !silent) emitToast("Bridge 未连接，无法刷新群成员")
             return
         }
+        val expectedCount = maxOf(
+            rooms.firstOrNull { it.roomId == roomId }?.memberCount ?: 0,
+            groupMemberCounts[roomId] ?: 0,
+        )
         val lastLoaded = groupMembersRefreshedAtMs[roomId] ?: 0L
-        val isStale = forceIfStale && (System.currentTimeMillis() - lastLoaded >= GROUP_MEMBERS_REFRESH_COOLDOWN_MS)
-        if (!force && groupMembersByRoom.containsKey(roomId) && !isStale) return
+        val nowMs = System.currentTimeMillis()
+        if (
+            !GroupMentionPolicy.shouldFetchGroupMembers(
+                cachedMembers = groupMembersByRoom[roomId],
+                lastFullLoadedAtMs = lastLoaded,
+                expectedMemberCount = expectedCount,
+                nowMs = nowMs,
+                cooldownMs = GROUP_MEMBERS_REFRESH_COOLDOWN_MS,
+                forceIfStale = forceIfStale,
+                force = force,
+            )
+        ) {
+            return
+        }
         if (!groupMembersLoadingRooms.add(roomId)) return
+        loadingGroupMemberRoomIds = loadingGroupMemberRoomIds + roomId
         ioScope.launch {
-            val members = bridgeClient.fetchGroupMembers(-roomId)
-            onMain {
-                groupMembersLoadingRooms.remove(roomId)
-                if (members.isNotEmpty()) {
-                    groupMembersRefreshedAtMs[roomId] = System.currentTimeMillis()
-                    groupMembersByRoom = groupMembersByRoom + (roomId to members)
-                    applyGroupMemberCounts(mapOf(roomId to members.size))
-                    if (GroupManagementPolicy.resolveSelfRole(members, selfAccount?.uin ?: 0L).rank >= GroupRoleRank.ADMIN.rank) {
-                        ensureGroupEssenceIndexLoaded(roomId)
+            var members: List<GroupMember> = emptyList()
+            try {
+                members = bridgeClient.fetchGroupMembers(-roomId)
+            } finally {
+                onMain {
+                    groupMembersLoadingRooms.remove(roomId)
+                    loadingGroupMemberRoomIds = loadingGroupMemberRoomIds - roomId
+                    if (members.isNotEmpty()) {
+                        val merged = GroupMentionPolicy.mergeFetchedMembers(
+                            existing = groupMembersByRoom[roomId],
+                            fetched = members,
+                            expectedMemberCount = expectedCount,
+                            force = force,
+                        )
+                        groupMembersRefreshedAtMs[roomId] = System.currentTimeMillis()
+                        groupMembersByRoom = groupMembersByRoom + (roomId to merged)
+                        if (force || merged.size >= expectedCount) {
+                            applyGroupMemberCounts(mapOf(roomId to merged.size))
+                        }
+                        if (GroupManagementPolicy.resolveSelfRole(merged, selfAccount?.uin ?: 0L).rank >= GroupRoleRank.ADMIN.rank) {
+                            ensureGroupEssenceIndexLoaded(roomId)
+                        }
                     }
-                }
-                if (force && !silent) {
-                    emitToast(if (members.isNotEmpty()) "已刷新群成员 (${members.size})" else "刷新群成员失败")
+                    if (force && !silent) {
+                        emitToast(if (members.isNotEmpty()) "已刷新群成员 (${members.size})" else "刷新群成员失败")
+                    }
                 }
             }
         }
@@ -6922,7 +6966,7 @@ class AppStore(
             }
             onMain {
                 if (friends.isNotEmpty() || groups.isNotEmpty()) {
-                    val combined = friends + groups
+                    val combined = ContactAlphabetIndex.sortContacts(friends) + ContactAlphabetIndex.sortContacts(groups)
                     contacts = combined
                     persistContacts(combined)
                     applyContactNamesToRooms(friends, groups)
