@@ -746,7 +746,7 @@ fun main() {
             icon = awtTrayPainter,
             tooltip = "${tooltip.title}\n${tooltip.description}",
             onAction = { showMainWindow() },
-            menu = { renderTrayMenuNodes(menuNodes, ::dispatchTrayAction) },
+            menu = { renderTrayMenuNodes(menuNodes, onAction = { dispatchTrayAction(it) }) },
         )
     }
 
@@ -1262,7 +1262,7 @@ fun main() {
                                     onOpenGlobalSearch = { showGlobalSearch = true },
                                     onOpenGroupManager = { showGroupManager = true },
                                     onOpenSettings = { showSettingsTab = 0 },
-                                    onSwitchAccount = ::switchAccount,
+                                    onSwitchAccount = { switchAccount(it) },
                                     onOpenAddAccount = { showAddAccountDialog = true },
                                     onOpenManageAccounts = { showSettingsTab = SETTINGS_TAB_ACCOUNTS },
                                     onFilterSelected = { showGroupAssistant = false },
@@ -1279,12 +1279,12 @@ fun main() {
                                 onOpenSelfProfile = openSelfProfile,
                                 onOpenBridgeConfig = { showSettingsTab = 0 },
                                 onOpenGroupManager = { showGroupManager = true },
-                                onSwitchAccount = ::switchAccount,
+                                onSwitchAccount = { switchAccount(it) },
                                 onOpenAddAccount = { showAddAccountDialog = true },
                                 onOpenManageAccounts = { showSettingsTab = SETTINGS_TAB_ACCOUNTS },
                                 isUndecorated = isUndecorated || safeInsets.isFusedTitleBar,
-                                onToggleWindowMaximize = ::toggleWindowMaximize,
-                                onRestoreBeforeDrag = ::restoreWindowBeforeDrag,
+                                onToggleWindowMaximize = { toggleWindowMaximize() },
+                                onRestoreBeforeDrag = { restoreWindowBeforeDrag() },
                                 modifier = Modifier.width(roomsWidthDp.dp),
                             )
 
@@ -1318,8 +1318,8 @@ fun main() {
                                 canAutoFocusComposer = canAutoFocusComposer,
                                 isRightPanelExpanded = prefsState.rightSidePanelExpanded,
                                 onToggleRightPanel = { store.toggleRightSidePanel() },
-                                onToggleWindowMaximize = ::toggleWindowMaximize,
-                                onRestoreBeforeDrag = ::restoreWindowBeforeDrag,
+                                onToggleWindowMaximize = { toggleWindowMaximize() },
+                                onRestoreBeforeDrag = { restoreWindowBeforeDrag() },
                                 onOpenGroupProfile = { gid -> groupProfileRoomId = gid },
                                 onOpenGroupManagement = { gid -> groupManagementRoomId = gid },
                                 onManageGroupMember = { gid, member -> managingGroupMember = gid to member },
@@ -1391,8 +1391,8 @@ fun main() {
                                         externalMentionRequest = mentionSeq.toLong() to member
                                     },
                                     isUndecorated = isUndecorated || safeInsets.isFusedTitleBar,
-                                    onToggleWindowMaximize = ::toggleWindowMaximize,
-                                    onRestoreBeforeDrag = ::restoreWindowBeforeDrag,
+                                    onToggleWindowMaximize = { toggleWindowMaximize() },
+                                    onRestoreBeforeDrag = { restoreWindowBeforeDrag() },
                                     modifier = Modifier.width(rightWidthDp.dp),
                                 )
                             }
@@ -1408,7 +1408,7 @@ fun main() {
                             onOpenGlobalSearch = { showGlobalSearch = true },
                             onOpenGroupManager = { showGroupManager = true },
                             onOpenSettings = { showSettingsTab = 0 },
-                            onSwitchAccount = ::switchAccount,
+                            onSwitchAccount = { switchAccount(it) },
                             onOpenAddAccount = { showAddAccountDialog = true },
                             onOpenManageAccounts = { showSettingsTab = SETTINGS_TAB_ACCOUNTS },
                             onFilterSelected = { showGroupAssistant = false },
@@ -1423,8 +1423,8 @@ fun main() {
                             }
                             HikariaWindowDragArea(
                                 enabled = true,
-                                onDoubleClick = ::toggleWindowMaximize,
-                                onRestoreBeforeDrag = ::restoreWindowBeforeDrag,
+                                onDoubleClick = { toggleWindowMaximize() },
+                                onRestoreBeforeDrag = { restoreWindowBeforeDrag() },
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .fillMaxWidth()
@@ -1439,7 +1439,7 @@ fun main() {
                                 mode = prefsState.titleBarMode,
                                 isMaximized = isMaximized,
                                 onMinimize = { window.extendedState = Frame.ICONIFIED },
-                                onToggleMaximize = ::toggleWindowMaximize,
+                                onToggleMaximize = { toggleWindowMaximize() },
                                 onClose = { handleCloseRequest() },
                             )
                         }
@@ -1505,10 +1505,10 @@ fun main() {
                                 store = store,
                                 paths = paths,
                                 accountRegistry = accountRegistry,
-                                onSwitchAccount = ::switchAccount,
+                                onSwitchAccount = { switchAccount(it) },
                                 onOpenAddAccount = { showAddAccountDialog = true },
-                                onRenameAccount = ::renameAccount,
-                                onDeleteAccount = ::deleteAccount,
+                                onRenameAccount = { targetId, label -> renameAccount(targetId, label) },
+                                onDeleteAccount = { deleteAccount(it) },
                                 initialTab = settingsTab,
                                 detectedDisplayScale = detectedDisplayScale,
                                 onRedetectDisplayScale = { scaleDetectSeq += 1 },
@@ -1525,7 +1525,7 @@ fun main() {
                         if (showAddAccountDialog) {
                             AddAccountDialog(
                                 onDismiss = { showAddAccountDialog = false },
-                                onAdd = ::addAccount,
+                                onAdd = { serverUrl, privateKey, label -> addAccount(serverUrl, privateKey, label) },
                             )
                         }
 

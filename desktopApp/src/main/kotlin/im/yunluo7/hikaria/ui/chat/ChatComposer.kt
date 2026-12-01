@@ -1229,13 +1229,13 @@ fun ChatComposer(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (room.isGroup) {
-                            DesktopComposerActionChip("@ 成员", onClick = ::insertAtTrigger)
+                            DesktopComposerActionChip("@ 成员", onClick = { insertAtTrigger() })
                         }
-                        DesktopComposerActionChip("图片", onClick = ::pickImages)
-                        DesktopComposerActionChip("视频", onClick = ::pickVideos)
-                        DesktopComposerActionChip("粘贴图片", onClick = ::pasteClipboardMedia)
-                        DesktopComposerActionChip("文件", onClick = ::pickFiles)
-                        DesktopComposerActionChip("语音", onClick = ::enterVoiceStandby)
+                        DesktopComposerActionChip("图片", onClick = { pickImages() })
+                        DesktopComposerActionChip("视频", onClick = { pickVideos() })
+                        DesktopComposerActionChip("粘贴图片", onClick = { pasteClipboardMedia() })
+                        DesktopComposerActionChip("文件", onClick = { pickFiles() })
+                        DesktopComposerActionChip("语音", onClick = { enterVoiceStandby() })
                     }
                     DesktopHorizontalScrollbarOverlay(
                         scrollState = actionsScrollState,

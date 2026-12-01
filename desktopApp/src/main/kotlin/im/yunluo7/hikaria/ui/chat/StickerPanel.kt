@@ -518,20 +518,24 @@ fun StickerPanel(
         }
     }
 
+    val currentRoomId by rememberUpdatedState(roomId)
+    val currentOnClose by rememberUpdatedState(onClose)
+    val currentOnSendSuperEmoji by rememberUpdatedState(onSendSuperEmoji)
+
     fun sendRemoteSticker(sticker: StickerItem) {
         val targetUrl = sticker.url.ifBlank { sticker.thumbnailUrl }
         val thumbUrl = sticker.thumbnailUrl.ifBlank { targetUrl }
-        if (targetUrl.isNotBlank() && store.sendSticker(roomId, targetUrl, thumbUrl)) {
+        if (targetUrl.isNotBlank() && store.sendSticker(currentRoomId, targetUrl, thumbUrl)) {
             if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
-                onClose()
+                currentOnClose()
             }
         }
     }
 
     fun sendLocalSticker(pack: LocalStickerPack, entry: LocalStickerEntry) {
-        if (store.sendLocalSticker(roomId, pack.id, entry)) {
+        if (store.sendLocalSticker(currentRoomId, pack.id, entry)) {
             if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
-                onClose()
+                currentOnClose()
             }
         }
     }
@@ -582,8 +586,8 @@ fun StickerPanel(
                                 store.recordRecentQqFace(faceId)
                                 onInsertFaceToken("[Face: $faceId]")
                             },
-                            onSendSuperEmoji = onSendSuperEmoji,
-                            onCopyFace = ::copyQqFace,
+                            onSendSuperEmoji = { currentOnSendSuperEmoji(it) },
+                            onCopyFace = { copyQqFace(it) },
                         )
                     }
 
@@ -604,7 +608,7 @@ fun StickerPanel(
                                     roomId = roomId,
                                     cachePrefix = "roam",
                                     messageIdTag = "roaming",
-                                    onClickSticker = ::sendRemoteSticker,
+                                    onClickSticker = { sendRemoteSticker(it) },
                                     onPreviewSticker = { previewRemoteSticker = it },
                                     onCopySticker = { copyRemoteSticker(it.url.ifBlank { it.thumbnailUrl }) },
                                     onSaveSticker = { pendingSaveRemoteSticker = it },
@@ -702,7 +706,7 @@ fun StickerPanel(
                                     roomId = roomId,
                                     cachePrefix = "search",
                                     messageIdTag = "sticker_search",
-                                    onClickSticker = ::sendRemoteSticker,
+                                    onClickSticker = { sendRemoteSticker(it) },
                                     onPreviewSticker = { previewRemoteSticker = it },
                                     onCopySticker = { copyRemoteSticker(it.url.ifBlank { it.thumbnailUrl }) },
                                     onSaveSticker = { pendingSaveRemoteSticker = it },

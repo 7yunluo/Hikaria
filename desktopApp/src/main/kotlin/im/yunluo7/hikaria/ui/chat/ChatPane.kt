@@ -1138,14 +1138,14 @@ fun WindowScope.ChatPane(
                                 selectionMode = true
                                 if (msg.id !in selectedIds) selectedIds.add(msg.id)
                             },
-                            onJumpToMessage = ::jumpToMessage,
+                            onJumpToMessage = { jumpToMessage(it) },
                             onOpenImageViewer = onOpenImageViewer,
                             onOpenVideoViewer = onOpenVideoViewer,
                             onOpenForward = onOpenForward,
                             onOpenForwardTarget = { onOpenForwardTargets(ForwardTargetRequest(listOf(it), merged = false)) },
                             onOpenUserProfile = onOpenUserProfile,
                             onOpenContextMenu = { menuAnchor = it },
-                            onDoubleClickReply = ::startReplyInRoom,
+                            onDoubleClickReply = { startReplyInRoom(it) },
                             onAutoRenewImage = { targetMsg ->
                                 if (targetMsg.id.isNotBlank() && targetMsg.id !in autoRenewedMsgIds) {
                                     autoRenewedMsgIds.add(targetMsg.id)
@@ -1161,7 +1161,7 @@ fun WindowScope.ChatPane(
                             onViewCardSource = { targetMsg ->
                                 viewingCardSource = targetMsg.code
                             },
-                            onHandleActionUrl = ::handleMessageActionUrl,
+                            onHandleActionUrl = { msg, rawUrl -> handleMessageActionUrl(msg, rawUrl) },
                             onReEditRecalled = { targetMsg ->
                                 reEditSeq += 1
                                 reEditRequest = reEditSeq.toLong() to targetMsg
@@ -1396,8 +1396,8 @@ fun WindowScope.ChatPane(
                     senderHistoryTarget == null &&
                     viewingCardSource == null &&
                     pendingSaveStickerTarget == null,
-                onJumpToReply = ::jumpToMessage,
-                onHighlightReplyTarget = ::highlightReplyTarget,
+                onJumpToReply = { jumpToMessage(it) },
+                onHighlightReplyTarget = { highlightReplyTarget(it) },
                 onPreviewVideo = onOpenVideoViewer,
                 transitionController = transitionController,
                 modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp, top = 4.dp),
@@ -1773,7 +1773,7 @@ fun WindowScope.ChatPane(
                 senderId = senderId,
                 senderName = senderName,
                 store = store,
-                onLocateMessage = ::jumpToMessage,
+                onLocateMessage = { jumpToMessage(it) },
                 onDismiss = { senderHistoryTarget = null },
             )
         }
