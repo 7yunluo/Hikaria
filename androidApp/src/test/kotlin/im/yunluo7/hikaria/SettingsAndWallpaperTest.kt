@@ -169,6 +169,14 @@ class SettingsAndWallpaperTest {
             handleComposerDraftChange("   ", "   \n", enterToSend = true),
         )
         assertEquals(
+            ComposerDraftResult.Send,
+            handleComposerDraftChange("", "\n", enterToSend = true, hasPendingAttachments = true),
+        )
+        assertEquals(
+            ComposerDraftResult.Send,
+            handleComposerDraftChange("   ", "   \n", enterToSend = true, hasPendingAttachments = true),
+        )
+        assertEquals(
             ComposerDraftResult.Update("line1\nline2"),
             handleComposerDraftChange("", "line1\nline2", enterToSend = true),
         )

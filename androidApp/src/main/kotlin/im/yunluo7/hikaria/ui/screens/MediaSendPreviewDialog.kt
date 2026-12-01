@@ -86,6 +86,7 @@ data class PendingMediaPreviewItem(
     val displayName: String = "",
     val sizeBytes: Long = 0L,
     val mimeType: String = "",
+    val durationMs: Long = 0L,
     val cleanupFile: File? = null,
     val sourceUri: Uri = uri,
     val sourceCleanupFile: File? = cleanupFile,
@@ -137,11 +138,14 @@ internal fun buildPendingMediaPreviewItem(
 @Composable
 fun MediaSendPreviewDialog(
     items: List<PendingMediaPreviewItem>,
-    isVideoMode: Boolean,
     initialCaption: String,
-    sendOriginal: Boolean,
+    initialPage: Int = 0,
+    sendOriginalImages: Boolean,
+    sendOriginalVideos: Boolean,
     initialEditorTab: PhotoEditorTab? = null,
-    onToggleSendOriginal: (Boolean) -> Unit,
+    onCaptionChange: ((String) -> Unit)? = null,
+    onToggleSendOriginalImages: (Boolean) -> Unit,
+    onToggleSendOriginalVideos: (Boolean) -> Unit,
     onUpdateItemAt: ((Int, PendingMediaPreviewItem) -> Unit)? = null,
     onRemoveAt: (Int) -> Unit,
     onAddMoreImages: () -> Unit,
@@ -156,11 +160,13 @@ fun MediaSendPreviewDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var captionText by remember { mutableStateOf(initialCaption) }
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { items.size })
+    val clampedInitialPage = initialPage.coerceIn(0, items.lastIndex)
+    val pagerState = rememberPagerState(initialPage = clampedInitialPage, pageCount = { items.size })
     val videoMetaMap = remember { mutableStateMapOf<Uri, VideoLocalMeta>() }
     var previewPlayingItem by remember { mutableStateOf<PendingMediaPreviewItem?>(null) }
+    val initialItemIsVideo = items[clampedInitialPage].isVideo
     var activeEditorTab by remember {
-        mutableStateOf(if (!isVideoMode) initialEditorTab else null)
+        mutableStateOf(if (!initialItemIsVideo) initialEditorTab else null)
     }
 
     LaunchedEffect(items.size) {
@@ -178,14 +184,20 @@ fun MediaSendPreviewDialog(
         }
     }
 
-    val totalBytes = remember(items) { items.sumOf { it.sizeBytes.coerceAtLeast(0L) } }
-    val activeVideoLimit = if (sendOriginal) {
+    val allVideos = remember(items) { items.all { it.isVideo } }
+    val totalImageBytes = remember(items) {
+        items.filter { !it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    }
+    val totalVideoBytes = remember(items) {
+        items.filter { it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    }
+    val activeVideoLimit = if (sendOriginalVideos) {
         OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES
     } else {
         OutgoingMediaPolicy.MAX_COMPRESS_INPUT_VIDEO_BYTES
     }
-    val hasOversizedVideo = remember(items, isVideoMode, activeVideoLimit) {
-        isVideoMode && items.any { it.sizeBytes > activeVideoLimit }
+    val hasOversizedVideo = remember(items, activeVideoLimit) {
+        items.any { it.isVideo && it.sizeBytes > activeVideoLimit }
     }
     val currentPage = pagerState.currentPage.coerceIn(0, items.lastIndex)
     val currentItem = items[currentPage]
@@ -224,8 +236,8 @@ fun MediaSendPreviewDialog(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = when {
-                            isVideoMode && items.size > 1 -> "发送视频 ${currentPage + 1} / ${items.size}"
-                            isVideoMode -> "发送视频"
+                            allVideos && items.size > 1 -> "发送视频 ${currentPage + 1} / ${items.size}"
+                            allVideos -> "发送视频"
                             else -> "${currentPage + 1} / ${items.size}"
                         },
                         fontSize = 16.sp,
@@ -329,7 +341,7 @@ fun MediaSendPreviewDialog(
                                     if (item.sizeBytes > 0L) {
                                         add(formatStorageSize(item.sizeBytes))
                                     }
-                                    add(if (sendOriginal) "原视频直传" else "720p 压缩发送")
+                                    add(if (sendOriginalVideos) "原视频直传" else "720p 压缩发送")
                                 }
                                 Text(
                                     text = parts.joinToString(" · ").ifBlank { "视频文件" },
@@ -339,7 +351,7 @@ fun MediaSendPreviewDialog(
                                 if (isOversized) {
                                     Spacer(modifier = Modifier.height(3.dp))
                                     Text(
-                                        text = if (sendOriginal) {
+                                        text = if (sendOriginalVideos) {
                                             "超过 100 MB 原视频上限，请取消勾选「原视频」压缩发送或移除"
                                         } else {
                                             "超过 500 MB 压缩处理上限，请移除后重试"
@@ -380,7 +392,7 @@ fun MediaSendPreviewDialog(
                                 }
                             }
                             if (item.sizeBytes > 0L) {
-                                val overOrig = sendOriginal && item.sizeBytes > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
+                                val overOrig = sendOriginalImages && item.sizeBytes > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
                                 val sizeHint = if (overOrig) {
                                     "${formatStorageSize(item.sizeBytes)} · 超28MB将压缩"
                                 } else {
@@ -407,7 +419,7 @@ fun MediaSendPreviewDialog(
             }
 
             // Thumbnail strip
-            if (!isVideoMode || items.size > 1) {
+            if (items.size > 1 || items.any { !it.isVideo } || items.size < OutgoingMediaPolicy.MAX_PREVIEW_IMAGES) {
                 val thumbRowState = rememberLazyListState()
                 LazyRow(
                     state = thumbRowState,
@@ -477,7 +489,7 @@ fun MediaSendPreviewDialog(
                             }
                         }
                     }
-                    if (!isVideoMode && items.size < OutgoingMediaPolicy.MAX_PREVIEW_IMAGES) {
+                    if (items.size < OutgoingMediaPolicy.MAX_PREVIEW_IMAGES) {
                         item(key = "add_more_images") {
                             Box(
                                 modifier = Modifier
@@ -490,7 +502,7 @@ fun MediaSendPreviewDialog(
                             ) {
                                 Icon(
                                     imageVector = MiuixIcons.Add,
-                                    contentDescription = "继续加图",
+                                    contentDescription = "继续添加",
                                     tint = Color.White,
                                     modifier = Modifier.size(22.dp),
                                 )
@@ -500,7 +512,7 @@ fun MediaSendPreviewDialog(
                 }
             }
 
-            if (!isVideoMode && onUpdateItemAt != null && !currentItem.isVideo) {
+            if (onUpdateItemAt != null && !currentItem.isVideo) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -560,7 +572,10 @@ fun MediaSendPreviewDialog(
             ) {
                 BasicTextField(
                     value = captionText,
-                    onValueChange = { captionText = it },
+                    onValueChange = {
+                        captionText = it
+                        onCaptionChange?.invoke(it)
+                    },
                     maxLines = 3,
                     textStyle = MiuixTheme.textStyles.body2.copy(color = Color.White, fontSize = 14.sp),
                     cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
@@ -579,6 +594,9 @@ fun MediaSendPreviewDialog(
             }
 
             // Bottom control bar: original toggle / total size + send button
+            val currentIsVideo = currentItem.isVideo
+            val currentOriginalChecked = if (currentIsVideo) sendOriginalVideos else sendOriginalImages
+            val currentTypeBytes = if (currentIsVideo) totalVideoBytes else totalImageBytes
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -590,10 +608,16 @@ fun MediaSendPreviewDialog(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(
-                            if (sendOriginal) MiuixTheme.colorScheme.primary.copy(alpha = 0.24f)
+                            if (currentOriginalChecked) MiuixTheme.colorScheme.primary.copy(alpha = 0.24f)
                             else Color.White.copy(alpha = 0.10f),
                         )
-                        .clickable { onToggleSendOriginal(!sendOriginal) }
+                        .clickable {
+                            if (currentIsVideo) {
+                                onToggleSendOriginalVideos(!sendOriginalVideos)
+                            } else {
+                                onToggleSendOriginalImages(!sendOriginalImages)
+                            }
+                        }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -603,15 +627,15 @@ fun MediaSendPreviewDialog(
                             .clip(CircleShape)
                             .border(
                                 width = 1.5.dp,
-                                color = if (sendOriginal) MiuixTheme.colorScheme.primary else Color.White.copy(alpha = 0.7f),
+                                color = if (currentOriginalChecked) MiuixTheme.colorScheme.primary else Color.White.copy(alpha = 0.7f),
                                 shape = CircleShape,
                             )
                             .background(
-                                if (sendOriginal) MiuixTheme.colorScheme.primary else Color.Transparent,
+                                if (currentOriginalChecked) MiuixTheme.colorScheme.primary else Color.Transparent,
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (sendOriginal) {
+                        if (currentOriginalChecked) {
                             Text(
                                 text = "✓",
                                 fontSize = 10.sp,
@@ -621,12 +645,16 @@ fun MediaSendPreviewDialog(
                         }
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    val sizeSuffix = if (sendOriginal && totalBytes > 0L) " · ${formatStorageSize(totalBytes)}" else ""
+                    val sizeSuffix = if (currentOriginalChecked && currentTypeBytes > 0L) {
+                        " · ${formatStorageSize(currentTypeBytes)}"
+                    } else {
+                        ""
+                    }
                     Text(
-                        text = "${if (isVideoMode) "原视频" else "原图"}$sizeSuffix",
+                        text = "${if (currentIsVideo) "原视频" else "原图"}$sizeSuffix",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (sendOriginal) MiuixTheme.colorScheme.primary else Color.White,
+                        color = if (currentOriginalChecked) MiuixTheme.colorScheme.primary else Color.White,
                     )
                 }
 
@@ -662,7 +690,7 @@ fun MediaSendPreviewDialog(
     }
 
     val editorTab = activeEditorTab
-    if (editorTab != null && !isVideoMode && !currentItem.isVideo && onUpdateItemAt != null) {
+    if (editorTab != null && !currentItem.isVideo && onUpdateItemAt != null) {
         val editingIndex = currentPage
         val targetItem = currentItem
         val isGif = targetItem.mimeType.equals("image/gif", ignoreCase = true) ||
@@ -670,7 +698,7 @@ fun MediaSendPreviewDialog(
         PhotoEditorDialog(
             sourceUri = targetItem.sourceUri,
             isGif = isGif,
-            sendOriginal = sendOriginal,
+            sendOriginal = sendOriginalImages,
             initialEditState = targetItem.editState ?: PhotoEditState(),
             initialTab = editorTab,
             onConfirm = { exportResult, updatedState ->

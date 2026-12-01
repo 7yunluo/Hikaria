@@ -12,11 +12,15 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class PickerMediaType {
+    ALL,
     IMAGES,
     VIDEOS,
 }
@@ -59,15 +63,33 @@ data class LocalImageAlbum(
     val name: String,
     val count: Int,
     val coverUriString: String?,
+    val coverIsVideo: Boolean = false,
 ) {
     val coverUri: Uri?
         get() = coverUriString?.let(Uri::parse)
 }
 
-fun requiredGalleryPermissions(mediaType: PickerMediaType = PickerMediaType.IMAGES): Array<String> {
+fun requiredGalleryPermissions(mediaType: PickerMediaType = PickerMediaType.ALL): Array<String> {
+    if (mediaType == PickerMediaType.ALL) {
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+            )
+            else -> arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+            )
+        }
+    }
     val mediaPermission = when (mediaType) {
         PickerMediaType.IMAGES -> Manifest.permission.READ_MEDIA_IMAGES
         PickerMediaType.VIDEOS -> Manifest.permission.READ_MEDIA_VIDEO
+        PickerMediaType.ALL -> Manifest.permission.READ_MEDIA_IMAGES
     }
     return when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
@@ -85,11 +107,40 @@ fun requiredGalleryPermissions(mediaType: PickerMediaType = PickerMediaType.IMAG
 
 fun checkGalleryAccessLevel(
     context: Context,
-    mediaType: PickerMediaType = PickerMediaType.IMAGES,
+    mediaType: PickerMediaType = PickerMediaType.ALL,
 ): GalleryAccessLevel {
+    if (mediaType == PickerMediaType.ALL) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val hasImages = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_IMAGES,
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasVideos = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_VIDEO,
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasSelected = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                ) == PackageManager.PERMISSION_GRANTED
+            when {
+                hasImages && hasVideos -> GalleryAccessLevel.FULL
+                hasImages || hasVideos || hasSelected -> GalleryAccessLevel.LIMITED
+                else -> GalleryAccessLevel.DENIED
+            }
+        } else {
+            val hasLegacy = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasLegacy) GalleryAccessLevel.FULL else GalleryAccessLevel.DENIED
+        }
+    }
     val mediaPermission = when (mediaType) {
         PickerMediaType.IMAGES -> Manifest.permission.READ_MEDIA_IMAGES
         PickerMediaType.VIDEOS -> Manifest.permission.READ_MEDIA_VIDEO
+        PickerMediaType.ALL -> Manifest.permission.READ_MEDIA_IMAGES
     }
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val hasFull = ContextCompat.checkSelfPermission(
@@ -118,11 +169,37 @@ fun checkGalleryAccessLevel(
     }
 }
 
+fun mergeGalleryMedia(
+    images: List<LocalGalleryImage>,
+    videos: List<LocalGalleryImage>,
+    limit: Int = 1000,
+): List<LocalGalleryImage> {
+    val safeLimit = limit.coerceAtLeast(0)
+    if (safeLimit == 0) return emptyList()
+    return (images + videos)
+        .sortedWith(
+            compareByDescending<LocalGalleryImage> { it.dateAddedSec }
+                .thenByDescending { it.id }
+                .thenBy { it.isVideo },
+        )
+        .take(safeLimit)
+}
+
+suspend fun loadLocalGalleryAllMedia(
+    context: Context,
+    limit: Int = 1000,
+): List<LocalGalleryImage> = coroutineScope {
+    val imagesDeferred = async { loadLocalGalleryImages(context, limit) }
+    val videosDeferred = async { loadLocalGalleryVideos(context, limit) }
+    mergeGalleryMedia(imagesDeferred.await(), videosDeferred.await(), limit)
+}
+
 suspend fun loadLocalGalleryMedia(
     context: Context,
     mediaType: PickerMediaType,
     limit: Int = 1000,
 ): List<LocalGalleryImage> = when (mediaType) {
+    PickerMediaType.ALL -> loadLocalGalleryAllMedia(context, limit)
     PickerMediaType.IMAGES -> loadLocalGalleryImages(context, limit)
     PickerMediaType.VIDEOS -> loadLocalGalleryVideos(context, limit)
 }
@@ -296,6 +373,7 @@ fun buildAlbumsFromImages(
         name = allAlbumName,
         count = images.size,
         coverUriString = images.first().uriString,
+        coverIsVideo = images.first().isVideo,
     )
 
     val bucketGroups = LinkedHashMap<Long, MutableList<LocalGalleryImage>>()
@@ -311,6 +389,7 @@ fun buildAlbumsFromImages(
                 name = newest.bucketName.ifBlank { "其他相册" },
                 count = bucketImages.size,
                 coverUriString = newest.uriString,
+                coverIsVideo = newest.isVideo,
             ) to newest.dateAddedSec
         }
         .sortedByDescending { it.second }
@@ -343,6 +422,56 @@ fun toggleImageSelection(
     }
     return selectedIds + targetId
 }
+
+fun toggleMediaSelection(
+    selectedKeys: List<String>,
+    targetKey: String,
+    maxItems: Int,
+): List<String> {
+    if (targetKey in selectedKeys) {
+        return selectedKeys.filterNot { it == targetKey }
+    }
+    if (selectedKeys.size >= maxItems.coerceAtLeast(0)) {
+        return selectedKeys
+    }
+    return selectedKeys + targetKey
+}
+
+object SwipeUpSendDefaults {
+    const val VERTICAL_BIAS_RATIO = 1.25f
+    const val TRIGGER_THRESHOLD_DP = 72f
+    const val MAX_LIFT_DP = 136f
+    const val QUICK_FLING_VELOCITY_PX_PER_SEC = -1100f
+}
+
+fun shouldLockSwipeUpSend(
+    totalDx: Float,
+    totalDy: Float,
+    touchSlopPx: Float,
+): Boolean = totalDy < -touchSlopPx &&
+    abs(totalDy) > abs(totalDx) * SwipeUpSendDefaults.VERTICAL_BIAS_RATIO
+
+fun shouldAbortSwipeUpSend(
+    totalDx: Float,
+    totalDy: Float,
+    touchSlopPx: Float,
+): Boolean = (abs(totalDx) > touchSlopPx && abs(totalDx) >= abs(totalDy)) ||
+    (totalDy > touchSlopPx && abs(totalDy) >= abs(totalDx))
+
+fun computeSwipeUpLiftOffsetPx(
+    rawDy: Float,
+    maxLiftPx: Float,
+): Float {
+    if (rawDy >= 0f || maxLiftPx <= 0f) return 0f
+    return rawDy.coerceIn(-maxLiftPx, 0f)
+}
+
+fun shouldTriggerSwipeUpSend(
+    liftOffsetPx: Float,
+    triggerThresholdPx: Float,
+    velocityYPxPerSec: Float = 0f,
+): Boolean = (-liftOffsetPx >= triggerThresholdPx) ||
+    (velocityYPxPerSec <= SwipeUpSendDefaults.QUICK_FLING_VELOCITY_PX_PER_SEC && -liftOffsetPx >= triggerThresholdPx * 0.45f)
 
 fun resolveSheetSnapTarget(
     currentHeightPx: Float,

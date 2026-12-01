@@ -7,11 +7,19 @@ import im.yunluo7.hikaria.ui.media.LocalGalleryImage
 import im.yunluo7.hikaria.ui.media.PickerSheetDetent
 import im.yunluo7.hikaria.ui.media.buildAlbumsFromImages
 import im.yunluo7.hikaria.ui.media.computePinchedColumnCount
+import im.yunluo7.hikaria.ui.media.computeSwipeUpLiftOffsetPx
 import im.yunluo7.hikaria.ui.media.filterImagesByAlbum
 import im.yunluo7.hikaria.ui.media.formatVideoDuration
+import im.yunluo7.hikaria.ui.media.mergeGalleryMedia
 import im.yunluo7.hikaria.ui.media.resolveSheetSnapTarget
+import im.yunluo7.hikaria.ui.media.shouldAbortSwipeUpSend
+import im.yunluo7.hikaria.ui.media.shouldLockSwipeUpSend
+import im.yunluo7.hikaria.ui.media.shouldTriggerSwipeUpSend
 import im.yunluo7.hikaria.ui.media.toggleImageSelection
+import im.yunluo7.hikaria.ui.media.toggleMediaSelection
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalImageGalleryTest {
@@ -188,5 +196,97 @@ class LocalImageGalleryTest {
         assertEquals("0:09", formatVideoDuration(9_500L))
         assertEquals("1:05", formatVideoDuration(65_000L))
         assertEquals("1:02:03", formatVideoDuration((3600L + 120L + 3L) * 1000L))
+    }
+
+    @Test
+    fun mergeGalleryMediaSortsMixedImagesAndVideosByNewestAndAppliesLimit() {
+        val images = listOf(
+            sampleImage(id = 10, bucketId = 1L, bucketName = "Camera", dateAddedSec = 200L),
+            sampleImage(id = 20, bucketId = 1L, bucketName = "Camera", dateAddedSec = 400L),
+        )
+        val videos = listOf(
+            sampleImage(id = 15, bucketId = 2L, bucketName = "Movies", dateAddedSec = 300L).copy(
+                uriString = "content://media/external/video/media/15",
+                mimeType = "video/mp4",
+                isVideo = true,
+            ),
+            sampleImage(id = 25, bucketId = 2L, bucketName = "Movies", dateAddedSec = 400L).copy(
+                uriString = "content://media/external/video/media/25",
+                mimeType = "video/mp4",
+                isVideo = true,
+            ),
+        )
+
+        val merged = mergeGalleryMedia(images, videos, limit = 3)
+        assertEquals(listOf(25L, 20L, 15L), merged.map { it.id })
+        assertEquals(listOf(true, false, true), merged.map { it.isVideo })
+        assertEquals(emptyList<LocalGalleryImage>(), mergeGalleryMedia(images, videos, limit = 0))
+    }
+
+    @Test
+    fun buildAlbumsFromMixedMediaSetsCoverIsVideoPerAlbum() {
+        val mixed = listOf(
+            sampleImage(id = 1, bucketId = 10L, bucketName = "Camera", dateAddedSec = 500L).copy(
+                uriString = "content://media/external/video/media/1",
+                mimeType = "video/mp4",
+                isVideo = true,
+            ),
+            sampleImage(id = 2, bucketId = 10L, bucketName = "Camera", dateAddedSec = 300L),
+            sampleImage(id = 3, bucketId = 20L, bucketName = "Screenshots", dateAddedSec = 400L),
+        )
+
+        val albums = buildAlbumsFromImages(mixed, allAlbumName = "全部媒体")
+        assertEquals(3, albums.size)
+        assertEquals("全部媒体", albums[0].name)
+        assertTrue(albums[0].coverIsVideo)
+        assertEquals(10L, albums[1].bucketId)
+        assertTrue(albums[1].coverIsVideo)
+        assertEquals(20L, albums[2].bucketId)
+        assertFalse(albums[2].coverIsVideo)
+    }
+
+    @Test
+    fun toggleMediaSelectionAvoidsIdCollisionsBetweenImageAndVideoUris() {
+        val imgUri = "content://media/external/images/media/42"
+        val vidUri = "content://media/external/video/media/42"
+
+        var selected = emptyList<String>()
+        selected = toggleMediaSelection(selected, imgUri, maxItems = 2)
+        selected = toggleMediaSelection(selected, vidUri, maxItems = 2)
+        assertEquals(listOf(imgUri, vidUri), selected)
+
+        // Third item rejected at maxItems = 2
+        selected = toggleMediaSelection(selected, "content://media/external/images/media/99", maxItems = 2)
+        assertEquals(listOf(imgUri, vidUri), selected)
+
+        // Removing image keeps video
+        selected = toggleMediaSelection(selected, imgUri, maxItems = 2)
+        assertEquals(listOf(vidUri), selected)
+    }
+
+    @Test
+    fun swipeUpSendGestureMathHandlesDirectionsThresholdsAndFlings() {
+        val slop = 16f
+        // Horizontal drag aborts swipe-up
+        assertTrue(shouldAbortSwipeUpSend(totalDx = 24f, totalDy = -8f, touchSlopPx = slop))
+        assertFalse(shouldLockSwipeUpSend(totalDx = 24f, totalDy = -8f, touchSlopPx = slop))
+
+        // Downward drag aborts swipe-up
+        assertTrue(shouldAbortSwipeUpSend(totalDx = 2f, totalDy = 24f, touchSlopPx = slop))
+        assertFalse(shouldLockSwipeUpSend(totalDx = 2f, totalDy = 24f, touchSlopPx = slop))
+
+        // Upward vertical-biased drag locks swipe-up
+        assertFalse(shouldAbortSwipeUpSend(totalDx = 6f, totalDy = -30f, touchSlopPx = slop))
+        assertTrue(shouldLockSwipeUpSend(totalDx = 6f, totalDy = -30f, touchSlopPx = slop))
+
+        // Lift offset clamps to [-maxLiftPx, 0f]
+        assertEquals(0f, computeSwipeUpLiftOffsetPx(rawDy = 12f, maxLiftPx = 200f), 0.01f)
+        assertEquals(-90f, computeSwipeUpLiftOffsetPx(rawDy = -90f, maxLiftPx = 200f), 0.01f)
+        assertEquals(-200f, computeSwipeUpLiftOffsetPx(rawDy = -350f, maxLiftPx = 200f), 0.01f)
+
+        // Threshold triggers on distance or quick upward fling
+        assertFalse(shouldTriggerSwipeUpSend(liftOffsetPx = -60f, triggerThresholdPx = 140f, velocityYPxPerSec = -200f))
+        assertTrue(shouldTriggerSwipeUpSend(liftOffsetPx = -140f, triggerThresholdPx = 140f, velocityYPxPerSec = 0f))
+        assertTrue(shouldTriggerSwipeUpSend(liftOffsetPx = -70f, triggerThresholdPx = 140f, velocityYPxPerSec = -1300f))
     }
 }

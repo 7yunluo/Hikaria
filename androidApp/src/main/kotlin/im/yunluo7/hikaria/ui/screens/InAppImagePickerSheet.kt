@@ -42,7 +42,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -50,16 +50,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -74,29 +73,36 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -118,15 +124,20 @@ import im.yunluo7.hikaria.ui.media.LocalVideoThumbnail
 import im.yunluo7.hikaria.ui.media.MIN_GALLERY_COLUMNS
 import im.yunluo7.hikaria.ui.media.PickerMediaType
 import im.yunluo7.hikaria.ui.media.PickerSheetDetent
+import im.yunluo7.hikaria.ui.media.SwipeUpSendDefaults
 import im.yunluo7.hikaria.ui.media.buildAlbumsFromImages
 import im.yunluo7.hikaria.ui.media.checkGalleryAccessLevel
 import im.yunluo7.hikaria.ui.media.computePinchedColumnCount
+import im.yunluo7.hikaria.ui.media.computeSwipeUpLiftOffsetPx
 import im.yunluo7.hikaria.ui.media.filterImagesByAlbum
 import im.yunluo7.hikaria.ui.media.formatVideoDuration
 import im.yunluo7.hikaria.ui.media.loadLocalGalleryMedia
 import im.yunluo7.hikaria.ui.media.requiredGalleryPermissions
 import im.yunluo7.hikaria.ui.media.resolveSheetSnapTarget
-import im.yunluo7.hikaria.ui.media.toggleImageSelection
+import im.yunluo7.hikaria.ui.media.shouldAbortSwipeUpSend
+import im.yunluo7.hikaria.ui.media.shouldLockSwipeUpSend
+import im.yunluo7.hikaria.ui.media.shouldTriggerSwipeUpSend
+import im.yunluo7.hikaria.ui.media.toggleMediaSelection
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -142,27 +153,51 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private data class ActiveSwipeSendDrag(
+    val image: LocalGalleryImage,
+    val originInContainer: Offset,
+    val tileSizePx: IntSize,
+    val offsetYPx: Float,
+    val isTriggered: Boolean,
+)
+
 @Composable
 fun InAppImagePickerSheet(
-    mediaType: PickerMediaType = PickerMediaType.IMAGES,
+    mediaType: PickerMediaType = PickerMediaType.ALL,
     maxItems: Int = OutgoingMediaPolicy.MAX_PREVIEW_IMAGES,
-    initialCaption: String = "",
-    initialSendOriginal: Boolean = false,
+    initialSelectedItems: List<PendingMediaPreviewItem> = emptyList(),
+    initialSendOriginalImages: Boolean = false,
+    initialSendOriginalVideos: Boolean = false,
     confirmButtonLabel: String = "发送",
-    showCaptionAndPreview: Boolean = true,
-    onSendSelected: (items: List<PendingMediaPreviewItem>, sendOriginal: Boolean, caption: String) -> Unit,
-    onPreviewSelected: ((items: List<PendingMediaPreviewItem>, sendOriginal: Boolean, caption: String) -> Unit)? = null,
-    onEditSelected: ((items: List<PendingMediaPreviewItem>, sendOriginal: Boolean, caption: String) -> Unit)? = null,
-    onTakePhoto: (() -> Unit)? = null,
+    showPreviewAndEdit: Boolean = true,
+    enableSwipeUpSend: Boolean = true,
+    onSendSelected: (items: List<PendingMediaPreviewItem>, sendOriginalImages: Boolean, sendOriginalVideos: Boolean) -> Unit,
+    onQuickSendItem: ((item: PendingMediaPreviewItem, sendOriginal: Boolean) -> Unit)? = null,
+    onMinimizeWithSelected: ((items: List<PendingMediaPreviewItem>, sendOriginalImages: Boolean, sendOriginalVideos: Boolean) -> Unit)? = null,
+    onPreviewSelected: ((items: List<PendingMediaPreviewItem>, sendOriginalImages: Boolean, sendOriginalVideos: Boolean) -> Unit)? = null,
+    onEditSelected: ((items: List<PendingMediaPreviewItem>, sendOriginalImages: Boolean, sendOriginalVideos: Boolean) -> Unit)? = null,
+    onTakePhoto: ((currentSelected: List<PendingMediaPreviewItem>, sendOriginalImages: Boolean, sendOriginalVideos: Boolean) -> Unit)? = null,
     onFallbackSystemPicker: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val touchSlopPx = LocalViewConfiguration.current.touchSlop
     val scope = rememberCoroutineScope()
     val isVideoMode = mediaType == PickerMediaType.VIDEOS
-    val allAlbumName = if (isVideoMode) "全部视频" else "全部照片"
+    val isAllMediaMode = mediaType == PickerMediaType.ALL
+    val allAlbumName = when (mediaType) {
+        PickerMediaType.ALL -> "全部媒体"
+        PickerMediaType.IMAGES -> "全部照片"
+        PickerMediaType.VIDEOS -> "全部视频"
+    }
+    val albumCountUnit = when (mediaType) {
+        PickerMediaType.ALL -> "项"
+        PickerMediaType.IMAGES -> "张"
+        PickerMediaType.VIDEOS -> "个"
+    }
 
     var accessLevel by remember(mediaType) { mutableStateOf(checkGalleryAccessLevel(context, mediaType)) }
     var hasRequestedPermission by remember(mediaType) { mutableStateOf(false) }
@@ -171,11 +206,18 @@ fun InAppImagePickerSheet(
     var allImages by remember { mutableStateOf<List<LocalGalleryImage>>(emptyList()) }
     var selectedBucketId by remember { mutableStateOf<Long?>(null) }
     var showAlbumSelector by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<List<Long>>(emptyList()) }
-    var sendOriginal by remember(initialSendOriginal) {
-        mutableStateOf(initialSendOriginal)
+    val initialBySourceKey = remember(initialSelectedItems) {
+        initialSelectedItems.associateBy { it.sourceUri.toString() }
     }
-    var captionText by remember(initialCaption) { mutableStateOf(initialCaption) }
+    var selectedKeys by remember(initialSelectedItems) {
+        mutableStateOf(initialSelectedItems.map { it.sourceUri.toString() }.distinct())
+    }
+    var sendOriginalImages by remember(initialSendOriginalImages) {
+        mutableStateOf(initialSendOriginalImages)
+    }
+    var sendOriginalVideos by remember(initialSendOriginalVideos) {
+        mutableStateOf(initialSendOriginalVideos)
+    }
     var isDismissing by remember { mutableStateOf(false) }
 
     val albums = remember(allImages, allAlbumName) {
@@ -187,13 +229,19 @@ fun InAppImagePickerSheet(
     val visibleImages = remember(allImages, selectedBucketId) {
         filterImagesByAlbum(allImages, selectedBucketId)
     }
-    val imagesById = remember(allImages) { allImages.associateBy { it.id } }
-    val selectedImages = remember(selectedIds, imagesById) {
-        selectedIds.mapNotNull { imagesById[it] }
+    val imagesByKey = remember(allImages) { allImages.associateBy { it.uriString } }
+    val selectedItems = remember(selectedKeys, imagesByKey, initialBySourceKey) {
+        selectedKeys.mapNotNull { key ->
+            initialBySourceKey[key] ?: imagesByKey[key]?.toPendingPreviewItem()
+        }
     }
-    val totalSelectedBytes = remember(selectedImages) {
-        selectedImages.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    val totalSelectedImageBytes = remember(selectedItems) {
+        selectedItems.filter { !it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
     }
+    val totalSelectedVideoBytes = remember(selectedItems) {
+        selectedItems.filter { it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    }
+    val totalSelectedBytes = totalSelectedImageBytes + totalSelectedVideoBytes
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -233,11 +281,20 @@ fun InAppImagePickerSheet(
             isLoading = true
             val loaded = loadLocalGalleryMedia(context, mediaType)
             allImages = loaded
-            val validIds = loaded.map { it.id }.toHashSet()
-            selectedIds = selectedIds.filter { it in validIds }
+            val validKeys = loaded.map { it.uriString }.toHashSet()
+            selectedKeys = selectedKeys.filter { it in validKeys || it in initialBySourceKey }
             isLoading = false
         } else {
             allImages = emptyList()
+        }
+    }
+
+    fun finishDismiss() {
+        val minimizeHandler = onMinimizeWithSelected
+        if (minimizeHandler != null) {
+            minimizeHandler(selectedItems, sendOriginalImages, sendOriginalVideos)
+        } else {
+            onDismiss()
         }
     }
 
@@ -246,7 +303,7 @@ fun InAppImagePickerSheet(
             if (showAlbumSelector) {
                 showAlbumSelector = false
             } else {
-                onDismiss()
+                finishDismiss()
             }
         },
         properties = DialogProperties(
@@ -254,15 +311,28 @@ fun InAppImagePickerSheet(
             decorFitsSystemWindows = false,
         ),
     ) {
+        var rootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+        var activeSwipeSendDrag by remember { mutableStateOf<ActiveSwipeSendDrag?>(null) }
+        var isSwipeFlyOutActive by remember { mutableStateOf(false) }
+
         BoxWithConstraints(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    rootOriginInRoot = coords.positionInRoot()
+                },
             contentAlignment = Alignment.BottomCenter,
         ) {
             val fullHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-            val minHalfPx = with(density) { 320.dp.toPx() }
-            val halfHeightPx = (fullHeightPx * 0.56f).coerceIn(
-                minHalfPx.coerceAtMost(fullHeightPx * 0.72f),
-                fullHeightPx * 0.72f,
+            val navBarBottomPx = with(density) {
+                WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx()
+            }
+            val minHalfPx = with(density) { 296.dp.toPx() } + navBarBottomPx
+            val maxHalfPx = (with(density) { 392.dp.toPx() } + navBarBottomPx)
+                .coerceAtMost(fullHeightPx * 0.56f)
+            val halfHeightPx = (fullHeightPx * 0.42f + navBarBottomPx * 0.5f).coerceIn(
+                minHalfPx.coerceAtMost(maxHalfPx),
+                maxHalfPx,
             )
             val sheetHeightPx = remember { Animatable(0f) }
             var hasCompletedInitialOpen by remember { mutableStateOf(false) }
@@ -284,7 +354,7 @@ fun InAppImagePickerSheet(
                 isDismissing = true
                 scope.launch {
                     sheetHeightPx.animateTo(0f, tween(durationMillis = 190))
-                    onDismiss()
+                    finishDismiss()
                 }
             }
 
@@ -326,7 +396,7 @@ fun InAppImagePickerSheet(
                 targetValue = if (isExpanded) statusBarTop else 0.dp,
                 label = "picker_status_bar_top",
             )
-            val horizontalGridState = rememberLazyGridState()
+            val horizontalListState = rememberLazyListState()
             val verticalGridState = rememberLazyGridState()
             var verticalColumnCount by remember { mutableIntStateOf(MIN_GALLERY_COLUMNS) }
             var isPinching by remember { mutableStateOf(false) }
@@ -479,13 +549,31 @@ fun InAppImagePickerSheet(
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = { dismissSheet() }) {
-                            Icon(
-                                imageVector = MiuixIcons.Close,
-                                contentDescription = "关闭",
-                                tint = MiuixTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(20.dp),
-                            )
+                        if (onMinimizeWithSelected != null && selectedItems.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MiuixTheme.colorScheme.surfaceContainer)
+                                    .clickable { dismissSheet() }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "⌄ 收起",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                )
+                            }
+                        } else {
+                            IconButton(onClick = { dismissSheet() }) {
+                                Icon(
+                                    imageVector = MiuixIcons.Close,
+                                    contentDescription = "关闭",
+                                    tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
 
                         Box(
@@ -551,7 +639,11 @@ fun InAppImagePickerSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "当前仅可访问已选${if (isVideoMode) "视频" else "照片"}",
+                            text = when (mediaType) {
+                                PickerMediaType.ALL -> "当前仅可访问已选照片或视频"
+                                PickerMediaType.IMAGES -> "当前仅可访问已选照片"
+                                PickerMediaType.VIDEOS -> "当前仅可访问已选视频"
+                            },
                             fontSize = 12.5.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             modifier = Modifier.weight(1f),
@@ -569,13 +661,24 @@ fun InAppImagePickerSheet(
                     }
                 }
 
-                // Content body: permission empty state, album overlay, half-screen horizontal grid, or full-screen pinch-zoom vertical grid
+                // Content body: permission empty state, album overlay, half-screen single-row list, or full-screen pinch-zoom vertical grid
                 val minVisibleContentPx = with(density) { 120.dp.toPx() }
                 val visibleContentHeightPx = (sheetHeightPx.value - contentTopInSheetPx - bottomBarHeightPx)
                     .coerceAtLeast(minVisibleContentPx)
                 val visibleContentHeightDp = with(density) { visibleContentHeightPx.toDp() }
-                val takePhotoHandler = if (!isVideoMode && selectedBucketId == null) onTakePhoto else null
+                val takePhotoHandler = if (mediaType != PickerMediaType.VIDEOS && selectedBucketId == null) {
+                    onTakePhoto?.let { handler ->
+                        { handler(selectedItems, sendOriginalImages, sendOriginalVideos) }
+                    }
+                } else {
+                    null
+                }
                 val currentColumnsState = rememberUpdatedState(verticalColumnCount)
+                val maxLimitToastText = when (mediaType) {
+                    PickerMediaType.ALL -> "最多选择 $maxItems 项媒体"
+                    PickerMediaType.IMAGES -> "最多选择 $maxItems 张图片"
+                    PickerMediaType.VIDEOS -> "最多选择 $maxItems 个视频"
+                }
 
                 Box(
                     modifier = Modifier
@@ -606,7 +709,11 @@ fun InAppImagePickerSheet(
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = "需要${if (isVideoMode) "视频" else "相册"}访问权限以在应用内快速选${if (isVideoMode) "视频" else "图"}",
+                                    text = when (mediaType) {
+                                        PickerMediaType.ALL -> "需要相册与视频访问权限以在应用内快速选图或视频"
+                                        PickerMediaType.IMAGES -> "需要相册访问权限以在应用内快速选图"
+                                        PickerMediaType.VIDEOS -> "需要视频访问权限以在应用内快速选视频"
+                                    },
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = MiuixTheme.colorScheme.onSurface,
@@ -643,7 +750,7 @@ fun InAppImagePickerSheet(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "正在加载${if (isVideoMode) "视频" else "相册"}…",
+                                    text = "正在加载${if (isVideoMode) "视频" else "媒体"}…",
                                     fontSize = 13.5.sp,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 )
@@ -656,7 +763,11 @@ fun InAppImagePickerSheet(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "当前相册暂无${if (isVideoMode) "视频" else "图片"}",
+                                    text = when (mediaType) {
+                                        PickerMediaType.ALL -> "当前相册暂无照片或视频"
+                                        PickerMediaType.IMAGES -> "当前相册暂无图片"
+                                        PickerMediaType.VIDEOS -> "当前相册暂无视频"
+                                    },
                                     fontSize = 13.5.sp,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 )
@@ -664,22 +775,29 @@ fun InAppImagePickerSheet(
                         }
 
                         !isExpanded -> {
-                            val horizontalRows = if (visibleContentHeightDp >= 260.dp) 2 else 1
+                            val stripHeightDp = visibleContentHeightDp.coerceAtMost(240.dp)
+                            val swipeTriggerPx = with(density) { SwipeUpSendDefaults.TRIGGER_THRESHOLD_DP.dp.toPx() }
+                            val swipeMaxLiftPx = with(density) { SwipeUpSendDefaults.MAX_LIFT_DP.dp.toPx() }
+                            val swipeFlyOutPx = with(density) { 120.dp.toPx() }
+                            val latestOnQuickSend by rememberUpdatedState(onQuickSendItem)
+                            val latestSendOrigImg by rememberUpdatedState(sendOriginalImages)
+                            val latestSendOrigVid by rememberUpdatedState(sendOriginalVideos)
+                            val latestRootOrigin by rememberUpdatedState(rootOriginInRoot)
+                            val latestSelectedKeys by rememberUpdatedState(selectedKeys)
+
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(visibleContentHeightDp)
+                                    .height(stripHeightDp)
                                     .align(Alignment.TopStart),
                             ) {
-                                LazyHorizontalGrid(
-                                    rows = GridCells.Fixed(horizontalRows),
-                                    state = horizontalGridState,
-                                    contentPadding = PaddingValues(2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                LazyRow(
+                                    state = horizontalListState,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .horizontalScrollbar(horizontalGridState, compact = true),
+                                        .horizontalScrollbar(horizontalListState, compact = true),
                                 ) {
                                     if (takePhotoHandler != null) {
                                         item(key = "camera_tile", contentType = "camera_tile") {
@@ -688,38 +806,167 @@ fun InAppImagePickerSheet(
                                                 columnCount = MIN_GALLERY_COLUMNS,
                                                 modifier = Modifier
                                                     .fillMaxHeight()
-                                                    .aspectRatio(1f),
+                                                    .aspectRatio(0.9f)
+                                                    .clip(RoundedCornerShape(10.dp)),
                                             )
                                         }
                                     }
 
                                     items(
                                         items = visibleImages,
-                                        key = { it.id },
+                                        key = { it.uriString },
                                         contentType = { "gallery_image" },
                                     ) { image ->
-                                        val selectionIndex = selectedIds.indexOf(image.id)
+                                        val selectionIndex = selectedKeys.indexOf(image.uriString)
+                                        val isBeingDraggedOut = activeSwipeSendDrag?.image?.uriString == image.uriString
+                                        var tileOriginInRoot by remember(image.uriString) { mutableStateOf(Offset.Zero) }
+                                        var tileSizePx by remember(image.uriString) { mutableStateOf(IntSize.Zero) }
+                                        val swipeModifier = if (enableSwipeUpSend && onQuickSendItem != null) {
+                                            Modifier.pointerInput(image.uriString, enableSwipeUpSend) {
+                                                awaitEachGesture {
+                                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                                    if (isSwipeFlyOutActive) return@awaitEachGesture
+                                                    var locked = false
+                                                    var totalDx = 0f
+                                                    var totalDy = 0f
+                                                    var currentOffsetY = 0f
+                                                    var lastTriggered = false
+                                                    val velocityTracker = VelocityTracker()
+                                                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                                                    var prevPos = down.position
+
+                                                    try {
+                                                        while (true) {
+                                                            val event = awaitPointerEvent(PointerEventPass.Main)
+                                                            val pressedCount = event.changes.count { it.pressed }
+                                                            if (pressedCount > 1) {
+                                                                break
+                                                            }
+                                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                                                ?: event.changes.firstOrNull()
+                                                                ?: break
+                                                            if (!change.pressed) {
+                                                                if (locked) {
+                                                                    change.consume()
+                                                                    val velocityY = velocityTracker.calculateVelocity().y
+                                                                    val finalTriggered = shouldTriggerSwipeUpSend(
+                                                                        liftOffsetPx = currentOffsetY,
+                                                                        triggerThresholdPx = swipeTriggerPx,
+                                                                        velocityYPxPerSec = velocityY,
+                                                                    )
+                                                                    val quickSend = latestOnQuickSend
+                                                                    if (finalTriggered && quickSend != null) {
+                                                                        val flyStart = ActiveSwipeSendDrag(
+                                                                            image = image,
+                                                                            originInContainer = tileOriginInRoot - latestRootOrigin,
+                                                                            tileSizePx = tileSizePx,
+                                                                            offsetYPx = currentOffsetY,
+                                                                            isTriggered = true,
+                                                                        )
+                                                                        selectedKeys = latestSelectedKeys.filterNot { it == image.uriString }
+                                                                        isSwipeFlyOutActive = true
+                                                                        activeSwipeSendDrag = flyStart
+                                                                        val sendOrig = if (image.isVideo) {
+                                                                            latestSendOrigVid
+                                                                        } else {
+                                                                            latestSendOrigImg
+                                                                        }
+                                                                        scope.launch {
+                                                                            try {
+                                                                                val flyAnim = Animatable(flyStart.offsetYPx)
+                                                                                flyAnim.animateTo(
+                                                                                    targetValue = flyStart.offsetYPx - swipeFlyOutPx,
+                                                                                    animationSpec = tween(durationMillis = 150),
+                                                                                ) {
+                                                                                    activeSwipeSendDrag = flyStart.copy(offsetYPx = value)
+                                                                                }
+                                                                                quickSend(image.toPendingPreviewItem(), sendOrig)
+                                                                            } finally {
+                                                                                activeSwipeSendDrag = null
+                                                                                isSwipeFlyOutActive = false
+                                                                            }
+                                                                        }
+                                                                    } else {
+                                                                        activeSwipeSendDrag = null
+                                                                    }
+                                                                }
+                                                                break
+                                                            }
+
+                                                            val delta = change.position - prevPos
+                                                            prevPos = change.position
+                                                            totalDx += delta.x
+                                                            totalDy += delta.y
+                                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                                                            if (!locked) {
+                                                                if (shouldAbortSwipeUpSend(totalDx, totalDy, touchSlopPx)) {
+                                                                    break
+                                                                }
+                                                                if (shouldLockSwipeUpSend(totalDx, totalDy, touchSlopPx)) {
+                                                                    locked = true
+                                                                }
+                                                            }
+                                                            if (locked) {
+                                                                change.consume()
+                                                                currentOffsetY = computeSwipeUpLiftOffsetPx(totalDy, swipeMaxLiftPx)
+                                                                val triggered = shouldTriggerSwipeUpSend(
+                                                                    liftOffsetPx = currentOffsetY,
+                                                                    triggerThresholdPx = swipeTriggerPx,
+                                                                )
+                                                                if (triggered && !lastTriggered) {
+                                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                }
+                                                                lastTriggered = triggered
+                                                                activeSwipeSendDrag = ActiveSwipeSendDrag(
+                                                                    image = image,
+                                                                    originInContainer = tileOriginInRoot - latestRootOrigin,
+                                                                    tileSizePx = tileSizePx,
+                                                                    offsetYPx = currentOffsetY,
+                                                                    isTriggered = triggered,
+                                                                )
+                                                            }
+                                                        }
+                                                    } finally {
+                                                        if (locked && !isSwipeFlyOutActive) {
+                                                            activeSwipeSendDrag = null
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+
                                         GalleryImageTile(
                                             image = image,
                                             selectionNumber = if (selectionIndex >= 0) selectionIndex + 1 else null,
                                             columnCount = MIN_GALLERY_COLUMNS,
+                                            cornerShape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
                                                 .fillMaxHeight()
-                                                .aspectRatio(1f),
+                                                .aspectRatio(0.9f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .alpha(if (isBeingDraggedOut) 0.22f else 1f)
+                                                .onGloballyPositioned { coords ->
+                                                    tileOriginInRoot = coords.positionInRoot()
+                                                    tileSizePx = coords.size
+                                                },
+                                            innerGestureModifier = swipeModifier,
                                             onClick = {
-                                                val updated = toggleImageSelection(
-                                                    selectedIds = selectedIds,
-                                                    targetId = image.id,
+                                                val updated = toggleMediaSelection(
+                                                    selectedKeys = selectedKeys,
+                                                    targetKey = image.uriString,
                                                     maxItems = maxItems,
                                                 )
-                                                if (updated.size == selectedIds.size && image.id !in selectedIds) {
+                                                if (updated.size == selectedKeys.size && image.uriString !in selectedKeys) {
                                                     Toast.makeText(
                                                         context,
-                                                        "最多选择 $maxItems ${if (isVideoMode) "个视频" else "张图片"}",
+                                                        maxLimitToastText,
                                                         Toast.LENGTH_SHORT,
                                                     ).show()
                                                 } else {
-                                                    selectedIds = updated
+                                                    selectedKeys = updated
                                                 }
                                             },
                                         )
@@ -802,29 +1049,29 @@ fun InAppImagePickerSheet(
 
                                     items(
                                         items = visibleImages,
-                                        key = { it.id },
+                                        key = { it.uriString },
                                         contentType = { "gallery_image" },
                                     ) { image ->
-                                        val selectionIndex = selectedIds.indexOf(image.id)
+                                        val selectionIndex = selectedKeys.indexOf(image.uriString)
                                         GalleryImageTile(
                                             image = image,
                                             selectionNumber = if (selectionIndex >= 0) selectionIndex + 1 else null,
                                             columnCount = verticalColumnCount,
                                             modifier = Modifier.aspectRatio(1f),
                                             onClick = {
-                                                val updated = toggleImageSelection(
-                                                    selectedIds = selectedIds,
-                                                    targetId = image.id,
+                                                val updated = toggleMediaSelection(
+                                                    selectedKeys = selectedKeys,
+                                                    targetKey = image.uriString,
                                                     maxItems = maxItems,
                                                 )
-                                                if (updated.size == selectedIds.size && image.id !in selectedIds) {
+                                                if (updated.size == selectedKeys.size && image.uriString !in selectedKeys) {
                                                     Toast.makeText(
                                                         context,
-                                                        "最多选择 $maxItems ${if (isVideoMode) "个视频" else "张图片"}",
+                                                        maxLimitToastText,
                                                         Toast.LENGTH_SHORT,
                                                     ).show()
                                                 } else {
-                                                    selectedIds = updated
+                                                    selectedKeys = updated
                                                 }
                                             },
                                         )
@@ -883,7 +1130,7 @@ fun InAppImagePickerSheet(
                                             selectedBucketId = album.bucketId
                                             showAlbumSelector = false
                                             scope.launch {
-                                                horizontalGridState.scrollToItem(0)
+                                                horizontalListState.scrollToItem(0)
                                                 verticalGridState.scrollToItem(0)
                                             }
                                         }
@@ -899,8 +1146,8 @@ fun InAppImagePickerSheet(
                                     ) {
                                         val cover = album.coverUri
                                         if (cover != null) {
-                                            val coverRequest = remember(context, cover, isVideoMode) {
-                                                val coverData: Any = if (isVideoMode) {
+                                            val coverRequest = remember(context, cover, album.coverIsVideo) {
+                                                val coverData: Any = if (album.coverIsVideo) {
                                                     LocalVideoThumbnail(cover)
                                                 } else {
                                                     cover
@@ -937,7 +1184,7 @@ fun InAppImagePickerSheet(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = "${album.count} ${if (isVideoMode) "个" else "张"}",
+                                            text = "${album.count} $albumCountUnit",
                                             fontSize = 12.sp,
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                         )
@@ -961,6 +1208,33 @@ fun InAppImagePickerSheet(
             }
 
             // Bottom action bar
+            val hasImagesSelected = selectedItems.any { !it.isVideo }
+            val hasVideosSelected = selectedItems.any { it.isVideo }
+            val originalLabel: String
+            val originalChecked: Boolean
+            val originalBytes: Long
+            val onToggleOriginal: () -> Unit
+            if (isAllMediaMode && hasImagesSelected && hasVideosSelected) {
+                originalLabel = "原图/视频"
+                originalChecked = sendOriginalImages && sendOriginalVideos
+                originalBytes = totalSelectedBytes
+                onToggleOriginal = {
+                    val next = !(sendOriginalImages && sendOriginalVideos)
+                    sendOriginalImages = next
+                    sendOriginalVideos = next
+                }
+            } else if (isVideoMode || (hasVideosSelected && !hasImagesSelected)) {
+                originalLabel = "原视频"
+                originalChecked = sendOriginalVideos
+                originalBytes = totalSelectedVideoBytes
+                onToggleOriginal = { sendOriginalVideos = !sendOriginalVideos }
+            } else {
+                originalLabel = "原图"
+                originalChecked = sendOriginalImages
+                originalBytes = totalSelectedImageBytes
+                onToggleOriginal = { sendOriginalImages = !sendOriginalImages }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -979,199 +1253,244 @@ fun InAppImagePickerSheet(
                         indication = null,
                         onClick = {},
                     )
-                    .navigationBarsPadding()
-                    .imePadding(),
+                    .navigationBarsPadding(),
             ) {
-                    HorizontalDivider()
-                    AnimatedVisibility(visible = showCaptionAndPreview && selectedImages.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MiuixTheme.colorScheme.surfaceContainer)
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
-                        ) {
-                            BasicTextField(
-                                value = captionText,
-                                onValueChange = { captionText = it },
-                                maxLines = 3,
-                                textStyle = MiuixTheme.textStyles.body2.copy(
-                                    color = MiuixTheme.colorScheme.onSurface,
-                                    fontSize = 14.sp,
-                                ),
-                                cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
-                                modifier = Modifier.fillMaxWidth(),
-                                decorationBox = { inner ->
-                                    if (captionText.isEmpty()) {
-                                        Text(
-                                            text = "添加附带消息（可选）…",
-                                            fontSize = 14.sp,
-                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                        )
-                                    }
-                                    inner()
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (originalChecked) {
+                                    MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                } else {
+                                    MiuixTheme.colorScheme.surfaceContainer
                                 },
                             )
+                            .clickable(onClick = onToggleOriginal)
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    width = 1.5.dp,
+                                    color = if (originalChecked) {
+                                        MiuixTheme.colorScheme.primary
+                                    } else {
+                                        MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    },
+                                    shape = CircleShape,
+                                )
+                                .background(
+                                    if (originalChecked) MiuixTheme.colorScheme.primary else Color.Transparent,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (originalChecked) {
+                                Text(
+                                    text = "✓",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MiuixTheme.colorScheme.onPrimary,
+                                )
+                            }
                         }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val sizeSuffix = if (originalChecked && originalBytes > 0L) {
+                            " · ${formatStorageSize(originalBytes)}"
+                        } else {
+                            ""
+                        }
+                        Text(
+                            text = "$originalLabel$sizeSuffix",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (originalChecked) {
+                                MiuixTheme.colorScheme.primary
+                            } else {
+                                MiuixTheme.colorScheme.onSurface
+                            },
+                        )
                     }
 
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
+                        if (showPreviewAndEdit && onEditSelected != null && hasImagesSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MiuixTheme.colorScheme.surfaceContainer)
+                                    .clickable {
+                                        onEditSelected(
+                                            selectedItems,
+                                            sendOriginalImages,
+                                            sendOriginalVideos,
+                                        )
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "编辑",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+
+                        if (showPreviewAndEdit && onPreviewSelected != null && selectedItems.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MiuixTheme.colorScheme.surfaceContainer)
+                                    .clickable {
+                                        onPreviewSelected(
+                                            selectedItems,
+                                            sendOriginalImages,
+                                            sendOriginalVideos,
+                                        )
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "预览",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+
+                        val sendEnabled = selectedItems.isNotEmpty()
+                        Box(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(
-                                    if (sendOriginal) {
-                                        MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    if (sendEnabled) {
+                                        MiuixTheme.colorScheme.primary
                                     } else {
                                         MiuixTheme.colorScheme.surfaceContainer
                                     },
                                 )
-                                .clickable { sendOriginal = !sendOriginal }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .border(
-                                        width = 1.5.dp,
-                                        color = if (sendOriginal) {
-                                            MiuixTheme.colorScheme.primary
-                                        } else {
-                                            MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                        },
-                                        shape = CircleShape,
-                                    )
-                                    .background(
-                                        if (sendOriginal) MiuixTheme.colorScheme.primary else Color.Transparent,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (sendOriginal) {
-                                    Text(
-                                        text = "✓",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MiuixTheme.colorScheme.onPrimary,
+                                .clickable(enabled = sendEnabled) {
+                                    onSendSelected(
+                                        selectedItems,
+                                        sendOriginalImages,
+                                        sendOriginalVideos,
                                     )
                                 }
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            val sizeSuffix = if (sendOriginal && totalSelectedBytes > 0L) {
-                                " · ${formatStorageSize(totalSelectedBytes)}"
-                            } else {
-                                ""
-                            }
+                                .padding(horizontal = 18.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Text(
-                                text = "${if (isVideoMode) "原视频" else "原图"}$sizeSuffix",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (sendOriginal) {
-                                    MiuixTheme.colorScheme.primary
+                                text = if (selectedItems.isNotEmpty()) {
+                                    "$confirmButtonLabel (${selectedItems.size})"
                                 } else {
-                                    MiuixTheme.colorScheme.onSurface
+                                    confirmButtonLabel
+                                },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (sendEnabled) {
+                                    MiuixTheme.colorScheme.onPrimary
+                                } else {
+                                    MiuixTheme.colorScheme.onSurfaceVariantSummary
                                 },
                             )
                         }
+                    }
+                }
+            }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (!isVideoMode && showCaptionAndPreview && onEditSelected != null && selectedImages.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(MiuixTheme.colorScheme.surfaceContainer)
-                                        .clickable {
-                                            onEditSelected(
-                                                selectedImages.toPendingPreviewItems(),
-                                                sendOriginal,
-                                                captionText,
-                                            )
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "编辑",
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MiuixTheme.colorScheme.onSurface,
-                                    )
-                                }
-                            }
-
-                            if (showCaptionAndPreview && onPreviewSelected != null && selectedImages.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(MiuixTheme.colorScheme.surfaceContainer)
-                                        .clickable {
-                                            onPreviewSelected(
-                                                selectedImages.toPendingPreviewItems(),
-                                                sendOriginal,
-                                                captionText,
-                                            )
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "预览",
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MiuixTheme.colorScheme.onSurface,
-                                    )
-                                }
-                            }
-
-                            val sendEnabled = selectedImages.isNotEmpty()
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (sendEnabled) {
-                                            MiuixTheme.colorScheme.primary
-                                        } else {
-                                            MiuixTheme.colorScheme.surfaceContainer
-                                        },
-                                    )
-                                    .clickable(enabled = sendEnabled) {
-                                        onSendSelected(
-                                            selectedImages.toPendingPreviewItems(),
-                                            sendOriginal,
-                                            captionText,
-                                        )
-                                    }
-                                    .padding(horizontal = 18.dp, vertical = 9.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (selectedImages.isNotEmpty()) {
-                                        "$confirmButtonLabel (${selectedImages.size})"
-                                    } else {
-                                        confirmButtonLabel
-                                    },
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (sendEnabled) {
-                                        MiuixTheme.colorScheme.onPrimary
-                                    } else {
-                                        MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                    },
+            // Floating unclipped swipe-up-to-send card overlay
+            activeSwipeSendDrag?.let { drag ->
+                if (drag.tileSizePx.width > 0 && drag.tileSizePx.height > 0) {
+                    val cardWidthDp = with(density) { drag.tileSizePx.width.toDp() }
+                    val cardHeightDp = with(density) { drag.tileSizePx.height.toDp() }
+                    val cardShape = RoundedCornerShape(12.dp)
+                    val dragRequest = remember(context, drag.image.uriString, drag.image.isVideo) {
+                        val modelData: Any = if (drag.image.isVideo) {
+                            LocalVideoThumbnail(drag.image.uri)
+                        } else {
+                            drag.image.uri
+                        }
+                        ImageRequest.Builder(context)
+                            .data(modelData)
+                            .size(360)
+                            .crossfade(false)
+                            .build()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .offset {
+                                IntOffset(
+                                    x = drag.originInContainer.x.roundToInt(),
+                                    y = (drag.originInContainer.y + drag.offsetYPx).roundToInt(),
                                 )
                             }
+                            .size(width = cardWidthDp, height = cardHeightDp)
+                            .graphicsLayer {
+                                scaleX = 1.04f
+                                scaleY = 1.04f
+                            }
+                            .clip(cardShape)
+                            .border(
+                                width = 2.dp,
+                                color = if (drag.isTriggered) {
+                                    MiuixTheme.colorScheme.primary
+                                } else {
+                                    Color.White.copy(alpha = 0.78f)
+                                },
+                                shape = cardShape,
+                            )
+                            .background(MiuixTheme.colorScheme.surfaceContainer),
+                    ) {
+                        AsyncImage(
+                            model = dragRequest,
+                            contentDescription = drag.image.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (drag.isTriggered) {
+                                        MiuixTheme.colorScheme.primary
+                                    } else {
+                                        Color.Black.copy(alpha = 0.72f)
+                                    },
+                                )
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = if (drag.isTriggered) "↑ 松开发送" else "↑ 上滑发送",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (drag.isTriggered) {
+                                    MiuixTheme.colorScheme.onPrimary
+                                } else {
+                                    Color.White
+                                },
+                            )
                         }
                     }
+                }
             }
         }
     }
@@ -1236,7 +1555,9 @@ private fun GalleryImageTile(
     image: LocalGalleryImage,
     selectionNumber: Int?,
     columnCount: Int = MIN_GALLERY_COLUMNS,
+    cornerShape: RoundedCornerShape = RoundedCornerShape(0.dp),
     modifier: Modifier = Modifier,
+    innerGestureModifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1268,12 +1589,14 @@ private fun GalleryImageTile(
                     Modifier.border(
                         width = if (columnCount > 12) 1.5.dp else 2.dp,
                         color = primaryColor,
+                        shape = cornerShape,
                     )
                 } else {
                     Modifier
                 },
             )
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .then(innerGestureModifier),
     ) {
         AsyncImage(
             model = imageRequest,
@@ -1365,14 +1688,13 @@ private fun GalleryImageTile(
     }
 }
 
-private fun List<LocalGalleryImage>.toPendingPreviewItems(): List<PendingMediaPreviewItem> {
-    return map { item ->
-        PendingMediaPreviewItem(
-            uri = item.uri,
-            isVideo = item.isVideo,
-            displayName = item.displayName,
-            sizeBytes = item.sizeBytes,
-            mimeType = item.mimeType,
-        )
-    }
+private fun LocalGalleryImage.toPendingPreviewItem(): PendingMediaPreviewItem {
+    return PendingMediaPreviewItem(
+        uri = uri,
+        isVideo = isVideo,
+        displayName = displayName,
+        sizeBytes = sizeBytes,
+        mimeType = mimeType,
+        durationMs = durationMs,
+    )
 }

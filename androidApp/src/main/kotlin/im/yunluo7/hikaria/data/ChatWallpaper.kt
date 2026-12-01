@@ -324,6 +324,7 @@ fun handleComposerDraftChange(
     previous: String,
     next: String,
     enterToSend: Boolean,
+    hasPendingAttachments: Boolean = false,
 ): ComposerDraftResult {
     if (!enterToSend) return ComposerDraftResult.Update(next)
     if (next.length == previous.length + 1) {
@@ -334,7 +335,7 @@ fun handleComposerDraftChange(
         val inserted = next[prefix]
         val suffixMatches = previous.substring(prefix) == next.substring(prefix + 1)
         if (suffixMatches && inserted == '\n') {
-            return if (previous.isNotBlank()) ComposerDraftResult.Send else ComposerDraftResult.Ignore
+            return if (previous.isNotBlank() || hasPendingAttachments) ComposerDraftResult.Send else ComposerDraftResult.Ignore
         }
     }
     return ComposerDraftResult.Update(next)
