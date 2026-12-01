@@ -252,7 +252,7 @@ fun WindowScope.ChatPane(
     onOpenForward: (ForwardCardInfo) -> Unit,
     onOpenForwardTargets: (ForwardTargetRequest) -> Unit,
     onOpenUserProfile: (UserProfileTarget) -> Unit,
-    stickerPanelContent: @Composable (onInsertFace: (String) -> Unit, onBackspace: () -> Unit, onClose: () -> Unit, maxHeightDp: Float) -> Unit,
+    stickerPanelContent: @Composable (onInsertFace: (String) -> Unit, onBackspace: () -> Unit, onClose: () -> Unit, maxHeightDp: Float, maxWidthDp: Float) -> Unit,
     topSafeInsetDp: Dp = 0.dp,
     bottomSafeInsetDp: Dp = 0.dp,
     modifier: Modifier = Modifier,
@@ -262,6 +262,7 @@ fun WindowScope.ChatPane(
     val scope = rememberCoroutineScope()
     val savedRoomAnchors = remember { mutableStateMapOf<Long, RoomScrollAnchor>() }
     var messageViewportHeightDp by remember { mutableFloatStateOf(0f) }
+    var messageViewportWidthDp by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(Unit) {
         if (desktopQqFacesPrewarmed.compareAndSet(false, true)) {
@@ -941,6 +942,10 @@ fun WindowScope.ChatPane(
                         if (kotlin.math.abs(viewport - messageViewportHeightDp) >= 1f) {
                             messageViewportHeightDp = viewport
                         }
+                        val fullWidthDp = with(density) { size.width.toDp().value }
+                        if (fullWidthDp > 0f && kotlin.math.abs(fullWidthDp - messageViewportWidthDp) >= 0.5f) {
+                            messageViewportWidthDp = fullWidthDp
+                        }
                     },
             ) {
                 val suppressPlacementAnim = isProgrammaticScrolling ||
@@ -1313,11 +1318,12 @@ fun WindowScope.ChatPane(
 
                 // 贴纸表情面板浮层
                 val maxStickerPanelHeightDp = computeDesktopMaxEmojiPanelHeightDp(messageViewportHeightDp)
+                val maxStickerPanelWidthDp = computeDesktopMaxEmojiPanelWidthDp(messageViewportWidthDp)
                 WarmAnimatedDesktopStickerPanelHost(
                     visible = showStickerPanel,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(start = 10.dp, bottom = bottomOverlayHeightDp + 6.dp),
+                        .padding(start = 10.dp, end = 10.dp, bottom = bottomOverlayHeightDp + 6.dp),
                 ) {
                     stickerPanelContent(
                         { faceToken ->
@@ -1327,6 +1333,7 @@ fun WindowScope.ChatPane(
                         { backspaceSeq += 1 },
                         { onSetShowStickerPanel(false) },
                         maxStickerPanelHeightDp,
+                        maxStickerPanelWidthDp,
                     )
                 }
 

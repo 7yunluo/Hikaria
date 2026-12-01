@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -80,6 +82,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.DEFAULT_FALLBACK_EMOJI_PANEL_WIDTH_DP
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_LOCAL_EMPTY
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_PACK_PREFIX
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_QQ_FACE
@@ -89,9 +92,12 @@ import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_SEARCH
 import im.yunluo7.hikaria.data.LocalStickerEntry
 import im.yunluo7.hikaria.data.LocalStickerPack
 import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_WIDTH_DP
 import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_WIDTH_DP
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.RecentStickerEntry
+import im.yunluo7.hikaria.data.sanitizeEmojiPanelWidthDp
 import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
@@ -153,6 +159,53 @@ internal fun computeDesktopMaxEmojiPanelHeightDp(
     val safeMax = absoluteMaxHeightDp.coerceAtLeast(minHeightDp)
     if (!viewportHeightDp.isFinite() || viewportHeightDp <= 0f) return safeMax
     return minOf(safeMax, viewportHeightDp - 48f).coerceAtLeast(minHeightDp)
+}
+
+internal fun computeDesktopMaxEmojiPanelWidthDp(
+    viewportWidthDp: Float,
+    horizontalInsetDp: Float = 20f,
+): Float {
+    if (!viewportWidthDp.isFinite() || viewportWidthDp <= 0f) return 0f
+    return (viewportWidthDp - horizontalInsetDp).coerceAtLeast(0f)
+}
+
+internal fun resolveDesktopEmojiPanelWidthDp(
+    preferredWidthDp: Float?,
+    maxWidthDp: Float,
+    minWidthDp: Float = MIN_EMOJI_PANEL_WIDTH_DP,
+): Float? {
+    if (maxWidthDp.isFinite() && maxWidthDp > 0f) {
+        val effectiveMin = minOf(minWidthDp, maxWidthDp)
+        return (preferredWidthDp ?: maxWidthDp).coerceIn(effectiveMin, maxWidthDp)
+    }
+    return sanitizeEmojiPanelWidthDp(preferredWidthDp)
+}
+
+internal fun applyDesktopEmojiPanelWidthDrag(
+    currentPreferredWidthDp: Float?,
+    deltaDp: Float,
+    maxWidthDp: Float,
+    minWidthDp: Float = MIN_EMOJI_PANEL_WIDTH_DP,
+): Float {
+    if (maxWidthDp.isFinite() && maxWidthDp > 0f) {
+        val effectiveMin = minOf(minWidthDp, maxWidthDp)
+        val base = (currentPreferredWidthDp ?: maxWidthDp).coerceIn(effectiveMin, maxWidthDp)
+        return (base + deltaDp).coerceIn(effectiveMin, maxWidthDp)
+    }
+    val base = sanitizeEmojiPanelWidthDp(currentPreferredWidthDp) ?: DEFAULT_FALLBACK_EMOJI_PANEL_WIDTH_DP
+    return (base + deltaDp).coerceIn(minWidthDp, MAX_EMOJI_PANEL_WIDTH_DP)
+}
+
+internal fun finalizeDesktopEmojiPanelWidthForPersistence(
+    draggedWidthDp: Float?,
+    maxWidthDp: Float,
+    snapToFullWidthThresholdDp: Float = 4f,
+): Float? {
+    if (draggedWidthDp == null || !draggedWidthDp.isFinite()) return null
+    if (maxWidthDp.isFinite() && maxWidthDp > 0f && draggedWidthDp >= maxWidthDp - snapToFullWidthThresholdDp) {
+        return null
+    }
+    return sanitizeEmojiPanelWidthDp(draggedWidthDp)
 }
 
 internal fun resolveEmojiPanelPage(
@@ -239,6 +292,7 @@ fun StickerPanel(
     onPanelPress: () -> Unit = {},
     isVisible: Boolean = true,
     maxHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
+    maxWidthDp: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -549,26 +603,41 @@ fun StickerPanel(
     }
     val effectiveMaxHeightDp = maxHeightDp.coerceAtLeast(MIN_EMOJI_PANEL_HEIGHT_DP)
     val clampedHeightDp = panelHeightDp.coerceIn(MIN_EMOJI_PANEL_HEIGHT_DP, effectiveMaxHeightDp)
+    var panelWidthDp by remember { mutableStateOf(store.prefsState.emojiPanelWidthDp) }
+    LaunchedEffect(store.prefsState.emojiPanelWidthDp) {
+        panelWidthDp = store.prefsState.emojiPanelWidthDp
+    }
+    val effectiveMaxWidthDp = if (maxWidthDp.isFinite() && maxWidthDp > 0f) maxWidthDp else 0f
+    val resolvedWidthDp = resolveDesktopEmojiPanelWidthDp(
+        preferredWidthDp = panelWidthDp,
+        maxWidthDp = effectiveMaxWidthDp,
+    )
+    val widthModifier = if (panelWidthDp == null) {
+        Modifier.fillMaxWidth()
+    } else {
+        Modifier.width((resolvedWidthDp ?: DEFAULT_FALLBACK_EMOJI_PANEL_WIDTH_DP).dp)
+    }
 
     GlassPanel(
         elevated = true,
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
-            .width(420.dp)
+            .then(widthModifier)
             .height(clampedHeightDp.dp)
             .onPointerEvent(PointerEventType.Press, PointerEventPass.Main) { onPanelPress() },
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            DesktopEmojiPanelResizeHandle(
-                onDragDeltaDp = { deltaDp ->
-                    val base = panelHeightDp.coerceIn(MIN_EMOJI_PANEL_HEIGHT_DP, effectiveMaxHeightDp)
-                    panelHeightDp = (base + deltaDp).coerceIn(MIN_EMOJI_PANEL_HEIGHT_DP, effectiveMaxHeightDp)
-                },
-                onDragFinished = {
-                    store.setEmojiPanelHeightDp(panelHeightDp)
-                },
-            )
-            HorizontalPager(
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                DesktopEmojiPanelResizeHandle(
+                    onDragDeltaDp = { deltaDp ->
+                        val base = panelHeightDp.coerceIn(MIN_EMOJI_PANEL_HEIGHT_DP, effectiveMaxHeightDp)
+                        panelHeightDp = (base + deltaDp).coerceIn(MIN_EMOJI_PANEL_HEIGHT_DP, effectiveMaxHeightDp)
+                    },
+                    onDragFinished = {
+                        store.setEmojiPanelHeightDp(panelHeightDp)
+                    },
+                )
+                HorizontalPager(
                 state = pagerState,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1053,6 +1122,20 @@ fun StickerPanel(
                     }
                 }
             }
+            }
+            DesktopEmojiPanelWidthResizeHandle(
+                onDragDeltaDp = { deltaDp ->
+                    panelWidthDp = applyDesktopEmojiPanelWidthDrag(panelWidthDp, deltaDp, effectiveMaxWidthDp)
+                },
+                onDragFinished = {
+                    val persisted = finalizeDesktopEmojiPanelWidthForPersistence(panelWidthDp, effectiveMaxWidthDp)
+                    panelWidthDp = persisted
+                    store.setEmojiPanelWidthDp(persisted)
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(top = 18.dp),
+            )
         }
     }
 
@@ -1553,7 +1636,7 @@ private fun RecentStickersPage(
                 }
             }
         }
-            DesktopVerticalScrollbarOverlay(gridState = recentGridState, compact = true)
+            DesktopVerticalScrollbarOverlay(gridState = recentGridState, compact = true, endPadding = 6.dp)
         }
     }
 }
@@ -1726,7 +1809,7 @@ private fun QqFacePage(
                 }
             }
             }
-            DesktopVerticalScrollbarOverlay(gridState = faceGridState, compact = true)
+            DesktopVerticalScrollbarOverlay(gridState = faceGridState, compact = true, endPadding = 6.dp)
         }
     }
 }
@@ -1949,7 +2032,7 @@ private fun RemoteStickerGridPage(
                 }
             }
         }
-            DesktopVerticalScrollbarOverlay(gridState = remoteGridState, compact = true)
+            DesktopVerticalScrollbarOverlay(gridState = remoteGridState, compact = true, endPadding = 6.dp)
         }
     }
 }
@@ -1984,7 +2067,9 @@ private fun LocalLibraryEmptyOnboarding(
         )
         Spacer(modifier = Modifier.height(14.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             OnboardingImportButton(
@@ -2203,7 +2288,7 @@ private fun LocalStickerPackPage(
                     }
                 }
                 }
-                DesktopVerticalScrollbarOverlay(gridState = localPackGridState, compact = true)
+                DesktopVerticalScrollbarOverlay(gridState = localPackGridState, compact = true, endPadding = 6.dp)
             }
         }
     }
@@ -2609,4 +2694,45 @@ private fun DesktopEmojiPanelResizeHandle(
                 .background(pillColor),
         )
     }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopEmojiPanelWidthResizeHandle(
+    onDragDeltaDp: (Float) -> Unit,
+    onDragFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val currentOnDrag by rememberUpdatedState(onDragDeltaDp)
+    val currentOnFinished by rememberUpdatedState(onDragFinished)
+
+    Box(
+        modifier = modifier
+            .width(6.dp)
+            .fillMaxHeight()
+            .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)))
+            .pointerInput(Unit) {
+                var didDrag = false
+                detectHorizontalDragGestures(
+                    onDragStart = { didDrag = false },
+                    onDragEnd = {
+                        if (didDrag) currentOnFinished()
+                        didDrag = false
+                    },
+                    onDragCancel = {
+                        if (didDrag) currentOnFinished()
+                        didDrag = false
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        val deltaDp = with(density) { dragAmount.toDp().value }
+                        if (deltaDp != 0f) {
+                            didDrag = true
+                            currentOnDrag(deltaDp)
+                        }
+                    },
+                )
+            },
+    )
 }

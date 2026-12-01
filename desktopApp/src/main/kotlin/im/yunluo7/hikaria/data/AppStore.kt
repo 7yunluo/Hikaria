@@ -6186,6 +6186,14 @@ class AppStore(
         updatePrefs { it.copy(emojiPanelHeightDp = sanitized) }
     }
 
+    fun setEmojiPanelWidthDp(widthDp: Float?) {
+        val sanitized = sanitizeEmojiPanelWidthDp(widthDp)
+        val current = prefsState.emojiPanelWidthDp
+        if (current == null && sanitized == null) return
+        if (current != null && sanitized != null && kotlin.math.abs(current - sanitized) < 0.5f) return
+        updatePrefs { it.copy(emojiPanelWidthDp = sanitized) }
+    }
+
     fun setEmojiPanelPinned(pinned: Boolean) {
         if (prefsState.emojiPanelPinned == pinned) return
         updatePrefs { it.copy(emojiPanelPinned = pinned) }

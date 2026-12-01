@@ -38,12 +38,22 @@ const val MAX_RIGHT_PANEL_WIDTH_DP = 360f
 const val DEFAULT_EMOJI_PANEL_HEIGHT_DP = 368f
 const val MIN_EMOJI_PANEL_HEIGHT_DP = 260f
 const val MAX_EMOJI_PANEL_HEIGHT_DP = 620f
+const val MIN_EMOJI_PANEL_WIDTH_DP = 320f
+const val MAX_EMOJI_PANEL_WIDTH_DP = 3840f
+const val DEFAULT_FALLBACK_EMOJI_PANEL_WIDTH_DP = 420f
 const val DEFAULT_COMPOSER_PLACEHOLDER = "输入消息…"
 const val MAX_COMPOSER_PLACEHOLDER_LENGTH = 60
 
 fun sanitizeEmojiPanelHeightDp(heightDp: Float): Float =
     if (heightDp.isFinite()) heightDp.coerceIn(MIN_EMOJI_PANEL_HEIGHT_DP, MAX_EMOJI_PANEL_HEIGHT_DP)
     else DEFAULT_EMOJI_PANEL_HEIGHT_DP
+
+fun sanitizeEmojiPanelWidthDp(widthDp: Float?): Float? =
+    if (widthDp == null || !widthDp.isFinite() || widthDp <= 0f) {
+        null
+    } else {
+        widthDp.coerceIn(MIN_EMOJI_PANEL_WIDTH_DP, MAX_EMOJI_PANEL_WIDTH_DP)
+    }
 
 enum class VideoPlaybackMode(val id: String, val label: String) {
     INTERNAL("internal", "内置视频查看器"),
@@ -96,6 +106,7 @@ data class AppPreferencesState(
     val rightSidePanelWidthDp: Float = DEFAULT_RIGHT_PANEL_WIDTH_DP,
     val rightSidePanelExpanded: Boolean = true,
     val emojiPanelHeightDp: Float = DEFAULT_EMOJI_PANEL_HEIGHT_DP,
+    val emojiPanelWidthDp: Float? = null,
     val emojiPanelPinned: Boolean = false,
     val closeToTray: Boolean = true,
     val markdownEnabled: Boolean = true,
@@ -216,6 +227,11 @@ class DesktopPreferences(
                 emojiPanelHeightDp = sanitizeEmojiPanelHeightDp(
                     obj.optDouble(KEY_EMOJI_PANEL_HEIGHT_DP, DEFAULT_EMOJI_PANEL_HEIGHT_DP.toDouble()).toFloat(),
                 ),
+                emojiPanelWidthDp = if (obj.has(KEY_EMOJI_PANEL_WIDTH_DP) && !obj.isNull(KEY_EMOJI_PANEL_WIDTH_DP)) {
+                    sanitizeEmojiPanelWidthDp(obj.optDouble(KEY_EMOJI_PANEL_WIDTH_DP, Double.NaN).toFloat())
+                } else {
+                    null
+                },
                 emojiPanelPinned = obj.optBoolean(KEY_EMOJI_PANEL_PINNED, false),
                 closeToTray = obj.optBoolean(KEY_CLOSE_TO_TRAY, true),
                 markdownEnabled = obj.optBoolean(KEY_MARKDOWN_ENABLED, true),
@@ -256,6 +272,9 @@ class DesktopPreferences(
         }
         if (!json.has(KEY_NOTIFICATION_MODE)) {
             accountOut.remove(KEY_NOTIFICATION_MODE)
+        }
+        if (!json.has(KEY_EMOJI_PANEL_WIDTH_DP)) {
+            globalOut.remove(KEY_EMOJI_PANEL_WIDTH_DP)
         }
         writeAtomically(globalPrefsFile, globalOut.toString(2))
         writeAtomically(prefsFile, accountOut.toString(2))
@@ -331,6 +350,9 @@ class DesktopPreferences(
         put(KEY_RIGHT_PANEL_WIDTH_DP, state.rightSidePanelWidthDp.coerceIn(MIN_RIGHT_PANEL_WIDTH_DP, MAX_RIGHT_PANEL_WIDTH_DP).toDouble())
         put(KEY_RIGHT_PANEL_EXPANDED, state.rightSidePanelExpanded)
         put(KEY_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(state.emojiPanelHeightDp).toDouble())
+        sanitizeEmojiPanelWidthDp(state.emojiPanelWidthDp)?.let {
+            put(KEY_EMOJI_PANEL_WIDTH_DP, it.toDouble())
+        }
         put(KEY_EMOJI_PANEL_PINNED, state.emojiPanelPinned)
         put(KEY_CLOSE_TO_TRAY, state.closeToTray)
         put(KEY_MARKDOWN_ENABLED, state.markdownEnabled)
@@ -486,6 +508,7 @@ class DesktopPreferences(
         private const val KEY_RIGHT_PANEL_WIDTH_DP = "right_panel_width_dp"
         private const val KEY_RIGHT_PANEL_EXPANDED = "right_panel_expanded"
         private const val KEY_EMOJI_PANEL_HEIGHT_DP = "emoji_panel_height_dp"
+        private const val KEY_EMOJI_PANEL_WIDTH_DP = "emoji_panel_width_dp"
         private const val KEY_EMOJI_PANEL_PINNED = "emoji_panel_pinned"
         private const val KEY_CLOSE_TO_TRAY = "close_to_tray"
         private const val KEY_MARKDOWN_ENABLED = "markdown_enabled"

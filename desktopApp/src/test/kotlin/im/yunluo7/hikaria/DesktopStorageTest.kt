@@ -8,19 +8,26 @@ import im.yunluo7.hikaria.data.DEFAULT_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.DesktopPreferences
 import im.yunluo7.hikaria.data.LocalCacheStore
 import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_WIDTH_DP
 import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_WIDTH_DP
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheEntry
 import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.data.VideoPlaybackMode
 import im.yunluo7.hikaria.data.sanitizeEmojiPanelHeightDp
+import im.yunluo7.hikaria.data.sanitizeEmojiPanelWidthDp
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.platform.DesktopPaths
+import im.yunluo7.hikaria.ui.chat.applyDesktopEmojiPanelWidthDrag
 import im.yunluo7.hikaria.ui.chat.computeDesktopMaxEmojiPanelHeightDp
+import im.yunluo7.hikaria.ui.chat.computeDesktopMaxEmojiPanelWidthDp
+import im.yunluo7.hikaria.ui.chat.finalizeDesktopEmojiPanelWidthForPersistence
+import im.yunluo7.hikaria.ui.chat.resolveDesktopEmojiPanelWidthDp
 import im.yunluo7.hikaria.ui.chat.shouldAutoCloseEmojiPanelAfterSend
 import im.yunluo7.hikaria.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
@@ -133,6 +140,7 @@ class DesktopStorageTest {
         assertTrue(recovered.followSystemUiScale)
         assertEquals(VideoPlaybackMode.INTERNAL, recovered.videoPlaybackMode)
         assertEquals(DEFAULT_EMOJI_PANEL_HEIGHT_DP, recovered.emojiPanelHeightDp, 0.001f)
+        assertNull(recovered.emojiPanelWidthDp)
         assertFalse(recovered.emojiPanelPinned)
     }
 
@@ -171,6 +179,61 @@ class DesktopStorageTest {
         assertEquals(MAX_EMOJI_PANEL_HEIGHT_DP, computeDesktopMaxEmojiPanelHeightDp(900f), 0.001f)
         assertEquals(452f, computeDesktopMaxEmojiPanelHeightDp(500f), 0.001f)
         assertEquals(MIN_EMOJI_PANEL_HEIGHT_DP, computeDesktopMaxEmojiPanelHeightDp(250f), 0.001f)
+    }
+
+    @Test
+    fun desktopEmojiPanelWidthDefaultsToFullChatWidthPersistsClampedAndSnapsBackToFullWidth() {
+        val prefsFile = File(tempFolder.root, "emoji-width-prefs.json")
+        val prefs = DesktopPreferences(prefsFile)
+        assertNull(prefs.load().emojiPanelWidthDp)
+
+        prefs.save(AppPreferencesState(emojiPanelWidthDp = 540f))
+        assertEquals(540f, prefs.load().emojiPanelWidthDp!!, 0.001f)
+
+        prefs.save(AppPreferencesState(emojiPanelWidthDp = 120f))
+        assertEquals(MIN_EMOJI_PANEL_WIDTH_DP, prefs.load().emojiPanelWidthDp!!, 0.001f)
+
+        prefs.save(AppPreferencesState(emojiPanelWidthDp = 9999f))
+        assertEquals(MAX_EMOJI_PANEL_WIDTH_DP, prefs.load().emojiPanelWidthDp!!, 0.001f)
+
+        prefs.save(AppPreferencesState(emojiPanelWidthDp = null))
+        assertNull(prefs.load().emojiPanelWidthDp)
+
+        // Split-mode account + global prefs also clears saved width when reset to null.
+        val globalFile = File(tempFolder.root, "global-emoji-width.json")
+        val accountFile = File(tempFolder.root, "account-emoji-width.json")
+        val splitPrefs = DesktopPreferences(accountFile, globalFile)
+        splitPrefs.save(AppPreferencesState(emojiPanelWidthDp = 580f))
+        assertEquals(580f, splitPrefs.load().emojiPanelWidthDp!!, 0.001f)
+        splitPrefs.save(AppPreferencesState(emojiPanelWidthDp = null))
+        assertNull(splitPrefs.load().emojiPanelWidthDp)
+
+        assertNull(sanitizeEmojiPanelWidthDp(null))
+        assertNull(sanitizeEmojiPanelWidthDp(Float.NaN))
+        assertNull(sanitizeEmojiPanelWidthDp(0f))
+
+        assertEquals(880f, computeDesktopMaxEmojiPanelWidthDp(900f), 0.001f)
+        assertEquals(0f, computeDesktopMaxEmojiPanelWidthDp(0f), 0.001f)
+
+        assertEquals(880f, resolveDesktopEmojiPanelWidthDp(preferredWidthDp = null, maxWidthDp = 880f)!!, 0.001f)
+        assertEquals(500f, resolveDesktopEmojiPanelWidthDp(preferredWidthDp = 500f, maxWidthDp = 880f)!!, 0.001f)
+        assertEquals(500f, resolveDesktopEmojiPanelWidthDp(preferredWidthDp = 700f, maxWidthDp = 500f)!!, 0.001f)
+        assertEquals(260f, resolveDesktopEmojiPanelWidthDp(preferredWidthDp = null, maxWidthDp = 260f)!!, 0.001f)
+
+        assertEquals(760f, applyDesktopEmojiPanelWidthDrag(currentPreferredWidthDp = null, deltaDp = -120f, maxWidthDp = 880f), 0.001f)
+        assertEquals(
+            MIN_EMOJI_PANEL_WIDTH_DP,
+            applyDesktopEmojiPanelWidthDrag(currentPreferredWidthDp = 350f, deltaDp = -100f, maxWidthDp = 880f),
+            0.001f,
+        )
+        assertEquals(
+            880f,
+            applyDesktopEmojiPanelWidthDrag(currentPreferredWidthDp = 840f, deltaDp = 120f, maxWidthDp = 880f),
+            0.001f,
+        )
+
+        assertNull(finalizeDesktopEmojiPanelWidthForPersistence(draggedWidthDp = 877f, maxWidthDp = 880f))
+        assertEquals(620f, finalizeDesktopEmojiPanelWidthForPersistence(draggedWidthDp = 620f, maxWidthDp = 880f)!!, 0.001f)
     }
 
     @Test
