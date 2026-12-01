@@ -21,6 +21,7 @@ import im.yunluo7.hikaria.ui.media.computeDownsampledSize
 import im.yunluo7.hikaria.ui.media.decodeAnimatedFramesIfNeeded
 import im.yunluo7.hikaria.ui.media.decodeStaticOrFirstFrame
 import im.yunluo7.hikaria.ui.media.detectImageExtension
+import im.yunluo7.hikaria.ui.media.resolveLocalMediaFile
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Surface
 import org.junit.Assert.assertEquals
@@ -30,6 +31,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import kotlin.io.path.createTempDirectory
 
 class DesktopImageViewerAndGifTest {
 
@@ -471,5 +474,24 @@ class DesktopImageViewerAndGifTest {
         assertNotEquals(base, diffSize)
         assertNotEquals(base, diffMtime)
         assertNotEquals(base, diffDim)
+    }
+
+    @Test
+    fun resolveLocalMediaFileSupportsRawAndEncodedFileUrisAndRejectsInvalidOnes() {
+        val tempDir = createTempDirectory("hikaria-local-media-test").toFile()
+        try {
+            val spacedFile = File(tempDir, "my photo 100%.png").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            val encodedFile = File(tempDir, "encoded name.png").apply { writeBytes(byteArrayOf(5, 6, 7, 8)) }
+            val emptyFile = File(tempDir, "empty.png").apply { writeBytes(byteArrayOf()) }
+            val missingFile = File(tempDir, "missing.png")
+
+            assertEquals(spacedFile.absolutePath, resolveLocalMediaFile("file://${spacedFile.absolutePath}")?.absolutePath)
+            assertEquals(encodedFile.absolutePath, resolveLocalMediaFile(encodedFile.toURI().toString())?.absolutePath)
+            assertNull(resolveLocalMediaFile("file://${emptyFile.absolutePath}"))
+            assertNull(resolveLocalMediaFile("file://${missingFile.absolutePath}"))
+            assertNull(resolveLocalMediaFile("https://example.com/a.png"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

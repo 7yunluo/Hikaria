@@ -7,18 +7,24 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.ui.chat.PendingAttachmentItem
 import im.yunluo7.hikaria.ui.chat.ReplySelectionResult
+import im.yunluo7.hikaria.ui.chat.buildPendingImageViewerTarget
 import im.yunluo7.hikaria.ui.chat.canDoubleClickReplyMessage
 import im.yunluo7.hikaria.ui.chat.findLastEditableOwnMessage
+import im.yunluo7.hikaria.ui.chat.removeLastPendingAttachment
 import im.yunluo7.hikaria.ui.chat.resolveReplySelectionTarget
 import im.yunluo7.hikaria.ui.chat.resolveReplyTargetMessage
 import im.yunluo7.hikaria.ui.chat.resolveEffectiveWindowFocused
 import im.yunluo7.hikaria.ui.chat.shouldAutoFocusComposer
+import im.yunluo7.hikaria.ui.chat.shouldRemoveLastPendingAttachmentOnBackspace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import kotlin.io.path.createTempDirectory
 
 class DesktopComposerShortcutsTest {
 
@@ -227,5 +233,132 @@ class DesktopComposerShortcutsTest {
         assertTrue(resolveEffectiveWindowFocused(platformWindowFocused = true, awtWindowFocused = false))
         assertTrue(resolveEffectiveWindowFocused(platformWindowFocused = false, awtWindowFocused = true))
         assertTrue(resolveEffectiveWindowFocused(platformWindowFocused = true, awtWindowFocused = true))
+    }
+
+    @Test
+    fun shouldRemoveLastPendingAttachmentOnBackspaceOnlyWhenEmptyUncomposedAtZero() {
+        assertTrue(
+            shouldRemoveLastPendingAttachmentOnBackspace(
+                text = "",
+                selectionStart = 0,
+                selectionEnd = 0,
+                hasComposition = false,
+                hasPendingAttachments = true,
+            ),
+        )
+        assertFalse(
+            shouldRemoveLastPendingAttachmentOnBackspace(
+                text = "",
+                selectionStart = 0,
+                selectionEnd = 0,
+                hasComposition = false,
+                hasPendingAttachments = false,
+            ),
+        )
+        assertFalse(
+            shouldRemoveLastPendingAttachmentOnBackspace(
+                text = "abc",
+                selectionStart = 3,
+                selectionEnd = 3,
+                hasComposition = false,
+                hasPendingAttachments = true,
+            ),
+        )
+        assertFalse(
+            shouldRemoveLastPendingAttachmentOnBackspace(
+                text = "abc",
+                selectionStart = 0,
+                selectionEnd = 0,
+                hasComposition = false,
+                hasPendingAttachments = true,
+            ),
+        )
+        assertFalse(
+            shouldRemoveLastPendingAttachmentOnBackspace(
+                text = "",
+                selectionStart = 0,
+                selectionEnd = 0,
+                hasComposition = true,
+                hasPendingAttachments = true,
+            ),
+        )
+        assertFalse(
+            shouldRemoveLastPendingAttachmentOnBackspace(
+                text = "a",
+                selectionStart = 0,
+                selectionEnd = 1,
+                hasComposition = false,
+                hasPendingAttachments = true,
+            ),
+        )
+    }
+
+    @Test
+    fun removeLastPendingAttachmentRemovesLifoAndOnlyDeletesCleanupTempFile() {
+        val tempDir = createTempDirectory("hikaria-composer-test").toFile()
+        try {
+            val regularFile = File(tempDir, "keep.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val pastedTempFile = File(tempDir, "paste.png").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            val first = PendingAttachmentItem(
+                id = "first",
+                file = regularFile,
+                mimeType = "image/png",
+                isImage = true,
+                isVideo = false,
+                cleanupTempFile = null,
+            )
+            val second = PendingAttachmentItem(
+                id = "second",
+                file = pastedTempFile,
+                mimeType = "image/png",
+                isImage = true,
+                isVideo = false,
+                cleanupTempFile = pastedTempFile,
+            )
+            val attachments = mutableListOf(first, second)
+
+            val removedSecond = removeLastPendingAttachment(attachments)
+            assertEquals(second, removedSecond)
+            assertFalse(pastedTempFile.exists())
+            assertEquals(listOf(first), attachments)
+
+            val removedFirst = removeLastPendingAttachment(attachments)
+            assertEquals(first, removedFirst)
+            assertTrue(regularFile.exists())
+            assertTrue(attachments.isEmpty())
+
+            assertNull(removeLastPendingAttachment(attachments))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun buildPendingImageViewerTargetFiltersImagesAndComputesClickedIndex() {
+        val img1 = File("/tmp/one.png")
+        val vid = File("/tmp/clip.mp4")
+        val img2 = File("/tmp/two with space.jpg")
+        val doc = File("/tmp/readme.pdf")
+        val mixed = listOf(
+            PendingAttachmentItem(id = "i1", file = img1, mimeType = "image/png", isImage = true, isVideo = false),
+            PendingAttachmentItem(id = "v1", file = vid, mimeType = "video/mp4", isImage = false, isVideo = true),
+            PendingAttachmentItem(id = "i2", file = img2, mimeType = "image/jpeg", isImage = true, isVideo = false),
+            PendingAttachmentItem(id = "f1", file = doc, mimeType = "application/pdf", isImage = false, isVideo = false),
+        )
+
+        val target = buildPendingImageViewerTarget(mixed, clickedItemId = "i2")
+        assertEquals(
+            listOf("file://${img1.absolutePath}", "file://${img2.absolutePath}") to 1,
+            target,
+        )
+
+        val fallbackIndexTarget = buildPendingImageViewerTarget(mixed, clickedItemId = "missing")
+        assertEquals(
+            listOf("file://${img1.absolutePath}", "file://${img2.absolutePath}") to 0,
+            fallbackIndexTarget,
+        )
+
+        val nonImagesOnly = mixed.filter { !it.isImage }
+        assertNull(buildPendingImageViewerTarget(nonImagesOnly, clickedItemId = "v1"))
     }
 }

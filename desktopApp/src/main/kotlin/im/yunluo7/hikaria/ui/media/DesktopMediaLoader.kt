@@ -48,6 +48,7 @@ import im.yunluo7.hikaria.data.ImageContainerKind
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
+import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
@@ -731,6 +732,17 @@ private fun DefaultMediaErrorBox(
     }
 }
 
+internal fun resolveLocalMediaFile(url: String): File? {
+    if (!url.startsWith("file:/", ignoreCase = true)) return null
+    if (url.startsWith("file://", ignoreCase = true)) {
+        val rawPath = url.substring("file://".length)
+        File(rawPath).takeIf { it.exists() && it.isFile && it.length() > 0L }?.let { return it }
+    }
+    return DesktopPlatform.fileUriToPath(url)
+        ?.let(::File)
+        ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+}
+
 @Composable
 fun CachedMediaImage(
     cacheKey: String,
@@ -777,9 +789,7 @@ fun CachedMediaImage(
     var localFile by remember(cacheKey, url, effectiveUseThumb, refreshToken, localRetryNonce) {
         mutableStateOf(
             when {
-                url.startsWith("file://") -> File(url.removePrefix("file://")).takeIf {
-                    it.exists() && it.length() > 0L
-                }
+                url.startsWith("file:/", ignoreCase = true) -> resolveLocalMediaFile(url)
                 mediaCache != null -> mediaCache.getCachedOriginalFile(cacheKey, url, touchAccess = false)
                     ?: if (effectiveUseThumb) mediaCache.getCachedThumbnailFile(cacheKey, url, touchAccess = false) else null
                 else -> null
@@ -793,9 +803,9 @@ fun CachedMediaImage(
             loadFailed = true
             return@LaunchedEffect
         }
-        if (url.startsWith("file://")) {
+        if (url.startsWith("file:/", ignoreCase = true)) {
             val resolved = withContext(Dispatchers.IO) {
-                File(url.removePrefix("file://")).takeIf { it.exists() && it.length() > 0L }
+                resolveLocalMediaFile(url)
             }
             if (resolved != null) {
                 localFile = resolved

@@ -87,6 +87,7 @@ import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.detectImageExtension
+import im.yunluo7.hikaria.ui.media.resolveLocalMediaFile
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -362,9 +363,8 @@ fun ImageViewerDialog(
     val currentUrl = urls[pagerState.currentPage]
 
     suspend fun resolveCurrentBytes(): ByteArray? = withContext(Dispatchers.IO) {
-        if (currentUrl.startsWith("file://")) {
-            val f = java.io.File(currentUrl.removePrefix("file://"))
-            if (f.exists()) return@withContext f.readBytes()
+        if (currentUrl.startsWith("file:/", ignoreCase = true)) {
+            resolveLocalMediaFile(currentUrl)?.let { return@withContext it.readBytes() }
         }
         val viewerKey = MediaCacheKey.forUrl(currentUrl)
         val cached = mediaCache?.getCachedOriginalFile(viewerKey, currentUrl, touchAccess = true)
@@ -630,7 +630,8 @@ fun ImageViewerDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = currentUrl.substringAfterLast('/').substringBefore('?').ifBlank { "图片查看" },
+                                text = resolveLocalMediaFile(currentUrl)?.name
+                                    ?: currentUrl.substringAfterLast('/').substringAfterLast('\\').substringBefore('?').ifBlank { "图片查看" },
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = Color.White,
@@ -791,12 +792,14 @@ fun ImageViewerDialog(
                             label = "存到表情库",
                             icon = MiuixIcons.Favorites,
                             onClick = {
+                                val localFile = resolveLocalMediaFile(currentUrl)
                                 val viewerKey = MediaCacheKey.forUrl(currentUrl)
                                 val cached = mediaCache?.getCachedOriginalFile(viewerKey, currentUrl, touchAccess = false)
                                     ?: mediaCache?.getCachedThumbnailFile(viewerKey, currentUrl, touchAccess = false)
                                 store.saveRemoteImageToLocalStickers(
                                     url = currentUrl,
-                                    cachedFile = cached,
+                                    fileNameHint = localFile?.name,
+                                    cachedFile = localFile ?: cached,
                                 )
                             },
                         )

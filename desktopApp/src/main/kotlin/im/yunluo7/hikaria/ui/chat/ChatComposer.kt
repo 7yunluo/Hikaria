@@ -82,6 +82,8 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
@@ -296,6 +298,39 @@ internal fun applyComposerBackspace(
     return (before + text.substring(start)) to before.length
 }
 
+internal fun buildPendingImageViewerTarget(
+    pendingAttachments: List<PendingAttachmentItem>,
+    clickedItemId: String,
+): Pair<List<String>, Int>? {
+    val images = pendingAttachments.filter { it.isImage }
+    if (images.isEmpty()) return null
+    val initialIndex = images.indexOfFirst { it.id == clickedItemId }.let { idx ->
+        if (idx >= 0) idx else 0
+    }
+    return images.map { "file://${it.file.absolutePath}" } to initialIndex
+}
+
+internal fun shouldRemoveLastPendingAttachmentOnBackspace(
+    text: String,
+    selectionStart: Int,
+    selectionEnd: Int,
+    hasComposition: Boolean,
+    hasPendingAttachments: Boolean,
+): Boolean = hasPendingAttachments &&
+    !hasComposition &&
+    text.isEmpty() &&
+    selectionStart == 0 &&
+    selectionEnd == 0
+
+internal fun removeLastPendingAttachment(
+    pendingAttachments: MutableList<PendingAttachmentItem>,
+): PendingAttachmentItem? {
+    if (pendingAttachments.isEmpty()) return null
+    val removed = pendingAttachments.removeAt(pendingAttachments.lastIndex)
+    removed.cleanupTempFile?.delete()
+    return removed
+}
+
 @Composable
 fun ChatComposer(
     store: AppStore,
@@ -314,6 +349,7 @@ fun ChatComposer(
     canAutoFocus: Boolean = true,
     onJumpToReply: (String) -> Unit = {},
     onHighlightReplyTarget: (String) -> Unit = onJumpToReply,
+    onPreviewImages: (urls: List<String>, initialIndex: Int) -> Unit = { _, _ -> },
     onPreviewVideo: (DesktopVideoViewerTarget) -> Unit = {},
     transitionController: MessageEnterTransitionController? = null,
     modifier: Modifier = Modifier,
@@ -474,6 +510,7 @@ fun ChatComposer(
                 ),
             )
         }
+        if (picked.isNotEmpty()) requestComposerFocus()
     }
 
     fun pickVideos() {
@@ -495,6 +532,7 @@ fun ChatComposer(
                 ),
             )
         }
+        if (picked.isNotEmpty()) requestComposerFocus()
     }
 
     fun pasteClipboardMedia() {
@@ -631,6 +669,7 @@ fun ChatComposer(
                 ),
             )
         }
+        if (picked.isNotEmpty()) requestComposerFocus()
     }
 
     fun enterVoiceStandby() {
@@ -715,13 +754,24 @@ fun ChatComposer(
     LaunchedEffect(externalBackspaceRequest, room.roomId) {
         if (externalBackspaceRequest != handledBackspaceSeq) {
             handledBackspaceSeq = externalBackspaceRequest
-            val (nextText, nextCursor) = applyComposerBackspace(
-                text = fieldValue.text,
-                selectionStart = fieldValue.selection.start,
-                selectionEnd = fieldValue.selection.end,
-            )
-            fieldValue = TextFieldValue(nextText, TextRange(nextCursor))
-            store.updateDraft(room.roomId, nextText)
+            if (shouldRemoveLastPendingAttachmentOnBackspace(
+                    text = fieldValue.text,
+                    selectionStart = fieldValue.selection.start,
+                    selectionEnd = fieldValue.selection.end,
+                    hasComposition = fieldValue.composition != null,
+                    hasPendingAttachments = pendingAttachments.isNotEmpty(),
+                )
+            ) {
+                removeLastPendingAttachment(pendingAttachments)
+            } else {
+                val (nextText, nextCursor) = applyComposerBackspace(
+                    text = fieldValue.text,
+                    selectionStart = fieldValue.selection.start,
+                    selectionEnd = fieldValue.selection.end,
+                )
+                fieldValue = TextFieldValue(nextText, TextRange(nextCursor))
+                store.updateDraft(room.roomId, nextText)
+            }
         }
     }
 
@@ -1099,24 +1149,50 @@ fun ChatComposer(
                                         key(item.id) {
                                             PendingAttachmentChip(
                                                 item = item,
-                                                onPreviewVideo = {
-                                                    onPreviewVideo(
-                                                        DesktopVideoViewerTarget(
-                                                            roomId = room.roomId,
-                                                            messageId = "",
-                                                            file = MessageFile(
-                                                                type = item.mimeType,
-                                                                url = item.file.toURI().toString(),
-                                                                size = item.file.length(),
-                                                                name = item.file.name,
-                                                            ),
-                                                            localFileOverride = item.file,
-                                                        ),
-                                                    )
+                                                onPreview = {
+                                                    when {
+                                                        item.isImage -> {
+                                                            if (!item.file.exists()) {
+                                                                store.emitLocalToast("文件不存在或已被移除")
+                                                            } else {
+                                                                buildPendingImageViewerTarget(
+                                                                    pendingAttachments = pendingAttachments,
+                                                                    clickedItemId = item.id,
+                                                                )?.let { (urls, initialIdx) ->
+                                                                    onPreviewImages(urls, initialIdx)
+                                                                }
+                                                            }
+                                                        }
+                                                        item.isVideo -> {
+                                                            if (!item.file.exists()) {
+                                                                store.emitLocalToast("文件不存在或已被移除")
+                                                            } else {
+                                                                onPreviewVideo(
+                                                                    DesktopVideoViewerTarget(
+                                                                        roomId = room.roomId,
+                                                                        messageId = "",
+                                                                        file = MessageFile(
+                                                                            type = item.mimeType,
+                                                                            url = item.file.toURI().toString(),
+                                                                            size = item.file.length(),
+                                                                            name = item.file.name,
+                                                                        ),
+                                                                        localFileOverride = item.file,
+                                                                    ),
+                                                                )
+                                                            }
+                                                        }
+                                                        else -> {
+                                                            if (!DesktopPlatform.openFileWithSystem(item.file)) {
+                                                                store.emitLocalToast("无法打开文件")
+                                                            }
+                                                        }
+                                                    }
                                                 },
                                                 onRemove = {
                                                     pendingAttachments.remove(item)
                                                     item.cleanupTempFile?.delete()
+                                                    requestComposerFocus()
                                                 },
                                             )
                                         }
@@ -1706,6 +1782,23 @@ fun ChatComposer(
                                                 return@onPreviewKeyEvent true
                                             }
 
+                                            // 输入框为空且无待定组合文本时，按 Backspace 删除最后一个待发送附件
+                                            if (event.key == Key.Backspace &&
+                                                !event.isCtrlPressed &&
+                                                !event.isMetaPressed &&
+                                                !event.isAltPressed &&
+                                                shouldRemoveLastPendingAttachmentOnBackspace(
+                                                    text = fieldValue.text,
+                                                    selectionStart = fieldValue.selection.start,
+                                                    selectionEnd = fieldValue.selection.end,
+                                                    hasComposition = fieldValue.composition != null,
+                                                    hasPendingAttachments = pendingAttachments.isNotEmpty(),
+                                                )
+                                            ) {
+                                                removeLastPendingAttachment(pendingAttachments)
+                                                return@onPreviewKeyEvent true
+                                            }
+
                                             if (event.key == Key.DirectionUp && !event.isAltPressed) {
                                                 if ((event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed) {
                                                     // Ctrl + ↑ 选择上一条消息进行回复
@@ -1887,7 +1980,7 @@ fun ChatComposer(
 @Composable
 private fun PendingAttachmentChip(
     item: PendingAttachmentItem,
-    onPreviewVideo: () -> Unit,
+    onPreview: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -1935,7 +2028,8 @@ private fun PendingAttachmentChip(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .background(liuli.onGlass.copy(alpha = 0.08f))
-            .then(if (item.isVideo) Modifier.clickable(onClick = onPreviewVideo) else Modifier)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onPreview)
             .padding(6.dp),
     ) {
         if (thumb != null) {
@@ -2027,6 +2121,7 @@ private fun PendingAttachmentChip(
                 .size(16.dp)
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.65f))
+                .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(onClick = onRemove),
             contentAlignment = Alignment.Center,
         ) {

@@ -1534,6 +1534,7 @@ fun WindowScope.ChatPane(
                                 pendingSaveStickerTarget == null,
                             onJumpToReply = { jumpToMessage(it) },
                             onHighlightReplyTarget = { highlightReplyTarget(it) },
+                            onPreviewImages = onOpenImageViewer,
                             onPreviewVideo = onOpenVideoViewer,
                             transitionController = transitionController,
                             modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp, top = 4.dp),
