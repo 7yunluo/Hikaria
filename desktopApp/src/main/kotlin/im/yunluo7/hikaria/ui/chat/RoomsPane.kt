@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -58,6 +59,8 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -428,6 +431,7 @@ fun WindowScope.RoomsPane(
                                         store = store,
                                         selected = store.selectedRoomId == room.roomId,
                                         highlighted = highlightedEntryKey == entry.key,
+                                        acceptDrop = !showGroupAssistant,
                                         onSelect = { store.openRoom(room.roomId) },
                                         onEditRemark = { remarkTargetRoom = room },
                                         onOpenGroupManager = onOpenGroupManager,
@@ -724,6 +728,7 @@ private fun RoomContextMenuRow(
     selected: Boolean,
     indented: Boolean = false,
     highlighted: Boolean = false,
+    acceptDrop: Boolean = true,
     onSelect: () -> Unit,
     onEditRemark: () -> Unit,
     onOpenGroupManager: () -> Unit,
@@ -838,6 +843,7 @@ private fun RoomContextMenuRow(
             isMuted = isRoomMuted,
             indented = indented,
             highlighted = highlighted,
+            acceptDrop = acceptDrop,
             onClick = onSelect,
         )
     }
@@ -851,10 +857,13 @@ private fun RoomItemRow(
     isMuted: Boolean,
     indented: Boolean = false,
     highlighted: Boolean = false,
+    acceptDrop: Boolean = true,
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
+    val dragController = LocalDesktopDragController.current
+    val isDragTargetHovered = acceptDrop && dragController?.hoveredRoomDropTarget?.roomId == room.roomId
     var hovered by remember { mutableStateOf(false) }
     val highlightAlpha by animateFloatAsState(
         targetValue = if (highlighted) 1f else 0f,
@@ -862,7 +871,19 @@ private fun RoomItemRow(
         label = "room_row_highlight",
     )
 
+    DisposableEffect(dragController, room.roomId, acceptDrop) {
+        if (!acceptDrop) {
+            dragController?.unregisterRoomDropTarget(room.roomId)
+            onDispose {}
+        } else {
+            onDispose {
+                dragController?.unregisterRoomDropTarget(room.roomId)
+            }
+        }
+    }
+
     val rowBg = when {
+        isDragTargetHovered -> liuli.brand.copy(alpha = 0.16f)
         selected -> liuli.selectedContainer
         hovered -> liuli.brand.copy(alpha = 0.08f)
         else -> Color.Transparent
@@ -874,8 +895,23 @@ private fun RoomItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = if (indented) 14.dp else 0.dp)
+            .onGloballyPositioned { coords ->
+                if (acceptDrop && coords.isAttached) {
+                    val label = room.roomName.ifBlank { room.roomId.toString() }
+                    dragController?.registerRoomDropTarget(room.roomId, label, coords.boundsInRoot())
+                } else {
+                    dragController?.unregisterRoomDropTarget(room.roomId)
+                }
+            }
             .clip(RoundedCornerShape(12.dp))
             .background(rowBg)
+            .then(
+                if (isDragTargetHovered) {
+                    Modifier.border(2.dp, liuli.brand, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier
+                },
+            )
             .roomRowHighlight(highlightAlpha, liuli.brand, selected)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
@@ -1097,6 +1133,7 @@ private fun GroupAssistantPaneContent(
                             room = room,
                             store = store,
                             selected = store.selectedRoomId == room.roomId,
+                            acceptDrop = true,
                             onSelect = { store.openRoom(room.roomId) },
                             onEditRemark = { onEditRemark(room) },
                             onOpenGroupManager = onOpenGroupManager,

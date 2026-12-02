@@ -233,6 +233,8 @@ fun WindowScope.ChatPane(
     externalMentionRequest: Pair<Long, GroupMember>? = null,
     onMentionMember: (GroupMember) -> Unit = {},
     onConsumeExternalMention: (Long) -> Unit = {},
+    externalDropTextRequest: ComposerTextInsertRequest? = null,
+    onConsumeExternalDropText: (Long) -> Unit = {},
     focusComposerRequest: Long = 0L,
     canAutoFocusComposer: Boolean = true,
     isRightPanelExpanded: Boolean,
@@ -1535,6 +1537,12 @@ fun WindowScope.ChatPane(
                 }
 
                 // 底部多选操作栏 / 悬浮输入胶囊
+                val dragController = LocalDesktopDragController.current
+                LaunchedEffect(selectionMode, dragController) {
+                    if (selectionMode) {
+                        dragController?.updateComposerDropTarget(null, acceptsDrop = false)
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1625,6 +1633,8 @@ fun WindowScope.ChatPane(
                             externalMentionRequest = externalMentionRequest,
                             onConsumeExternalMention = onConsumeExternalMention,
                             externalReEditRequest = reEditRequest,
+                            externalDropTextRequest = externalDropTextRequest,
+                            onConsumeExternalDropText = onConsumeExternalDropText,
                             externalFocusRequest = focusComposerRequest,
                             canAutoFocus = canAutoFocusComposer &&
                                 !selectionMode &&

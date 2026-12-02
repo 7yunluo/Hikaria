@@ -1550,6 +1550,17 @@ private fun RecentStickersPage(
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(liuli.hoverOverlay)
+                                    .desktopInAppDraggable(
+                                        enabled = true,
+                                        key = "recent_remote_$displayUrl",
+                                    ) {
+                                        DesktopDragPayload.RemoteImage(
+                                            url = entry.url.ifBlank { entry.thumbnailUrl },
+                                            thumbnailUrl = displayUrl,
+                                            isSticker = true,
+                                            cacheKey = "recent_remote_${displayUrl.hashCode()}",
+                                        )
+                                    }
                                     .clickable { onClickRemote(entry) }
                                     .padding(4.dp),
                                 contentAlignment = Alignment.Center,
@@ -1601,6 +1612,19 @@ private fun RecentStickersPage(
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(liuli.hoverOverlay)
+                                    .desktopInAppDraggable(
+                                        enabled = file != null,
+                                        key = "recent_local_${entry.packId}_${entry.stickerId}",
+                                    ) {
+                                        file?.let {
+                                            DesktopDragPayload.LocalFile(
+                                                file = it,
+                                                mimeType = entry.mimeType,
+                                                displayName = entry.fileName,
+                                                isSticker = true,
+                                            )
+                                        }
+                                    }
                                     .clickable { onClickLocal(entry) }
                                     .padding(4.dp),
                                 contentAlignment = Alignment.Center,
@@ -1917,6 +1941,16 @@ private fun QqFaceCell(
             .background(if (hovered) liuli.hoverOverlay else Color.Transparent)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .desktopInAppDraggable(
+                enabled = true,
+                key = "qq_face_$faceId",
+            ) {
+                DesktopDragPayload.FaceToken(
+                    token = "[Face: $faceId]",
+                    faceIds = listOf(faceId),
+                    displayLabel = name,
+                )
+            }
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -2011,6 +2045,17 @@ private fun RemoteStickerGridPage(
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(10.dp))
                             .background(liuli.hoverOverlay)
+                            .desktopInAppDraggable(
+                                enabled = true,
+                                key = "remote_${cachePrefix}_$displayUrl",
+                            ) {
+                                DesktopDragPayload.RemoteImage(
+                                    url = sticker.url.ifBlank { sticker.thumbnailUrl },
+                                    thumbnailUrl = displayUrl,
+                                    isSticker = true,
+                                    cacheKey = "${cachePrefix}_${displayUrl.hashCode()}",
+                                )
+                            }
                             .clickable { onClickSticker(sticker) }
                             .padding(4.dp),
                         contentAlignment = Alignment.Center,
@@ -2255,6 +2300,19 @@ private fun LocalStickerPackPage(
                                 .aspectRatio(1f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(liuli.hoverOverlay)
+                                .desktopInAppDraggable(
+                                    enabled = file != null,
+                                    key = "local_${pack.id}_${entry.id}",
+                                ) {
+                                    file?.let {
+                                        DesktopDragPayload.LocalFile(
+                                            file = it,
+                                            mimeType = entry.mimeType,
+                                            displayName = entry.fileName,
+                                            isSticker = true,
+                                        )
+                                    }
+                                }
                                 .clickable { onClickSticker(entry) }
                                 .padding(4.dp),
                             contentAlignment = Alignment.Center,

@@ -48,6 +48,7 @@ import im.yunluo7.hikaria.data.ImageContainerKind
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
+import im.yunluo7.hikaria.data.readBoundedBytesOrThrow
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -217,6 +218,36 @@ object DesktopImageLoaderHolder {
             runCatching { loader.diskCache?.clear() }
         }
     }
+
+    internal fun downloadRemoteImageBytes(
+        url: String,
+        maxBytes: Long = 28L * 1024L * 1024L,
+    ): Pair<ByteArray, String>? = runCatching {
+        val req = okhttp3.Request.Builder()
+            .url(url)
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) return@runCatching null
+            val body = response.body ?: return@runCatching null
+            val bytes = body.byteStream().use { stream ->
+                readBoundedBytesOrThrow(stream, maxBytes, "图片体积超过限制")
+            }
+            if (bytes.isEmpty()) return@runCatching null
+            if (ImageContainerInspector.inspectBytes(bytes) == ImageContainerKind.UNKNOWN) {
+                return@runCatching null
+            }
+            val contentType = response.header("Content-Type")
+                ?.substringBefore(';')
+                ?.trim()
+                ?.lowercase(Locale.US)
+                .orEmpty()
+            val resolvedMime = ImageContainerInspector.sniffMimeType(bytes)
+                ?: contentType.takeIf { it.startsWith("image/") }
+                ?: "image/png"
+            bytes to resolvedMime
+        }
+    }.getOrNull()
 }
 
 private val bundledFaceCache = ConcurrentHashMap<Int, ImageBitmap>()

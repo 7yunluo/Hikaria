@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,12 +32,18 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.awtTransferable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -100,7 +107,9 @@ import im.yunluo7.hikaria.platform.macos.MacOsWindowIntegration
 import im.yunluo7.hikaria.platform.snapUiScale
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.platform.DesktopPaths
+import im.yunluo7.hikaria.platform.DesktopExternalDropCodec
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.platform.ExternalDropHintKind
 import im.yunluo7.hikaria.platform.DesktopAppRestarter
 import im.yunluo7.hikaria.platform.DesktopTrayMenuBuilder
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
@@ -113,12 +122,20 @@ import im.yunluo7.hikaria.platform.TrayMenuNode
 import im.yunluo7.hikaria.platform.WindowsNativeTray
 import im.yunluo7.hikaria.platform.WindowsWindowIntegration
 import im.yunluo7.hikaria.ui.chat.ChatPane
+import im.yunluo7.hikaria.ui.chat.ComposerTextInsertRequest
+import im.yunluo7.hikaria.ui.chat.DesktopDragAndDropController
+import im.yunluo7.hikaria.ui.chat.DesktopDragOverlay
 import im.yunluo7.hikaria.ui.chat.DesktopVideoViewerTarget
+import im.yunluo7.hikaria.ui.chat.ExternalDragVisualState
 import im.yunluo7.hikaria.ui.chat.ImageViewerDialog
+import im.yunluo7.hikaria.ui.chat.LocalDesktopDragController
 import im.yunluo7.hikaria.ui.chat.PendingAttachmentItem
 import im.yunluo7.hikaria.ui.chat.RoomsPane
 import im.yunluo7.hikaria.ui.chat.StickerPanel
 import im.yunluo7.hikaria.ui.chat.VideoViewerDialog
+import im.yunluo7.hikaria.ui.chat.applyExternalDropPayloadToComposer
+import im.yunluo7.hikaria.ui.chat.applyInAppDragPayloadToComposer
+import im.yunluo7.hikaria.ui.chat.externalDropBannerText
 import im.yunluo7.hikaria.ui.chat.resolveEffectiveWindowFocused
 import im.yunluo7.hikaria.ui.chat.shouldAutoFocusComposer
 import im.yunluo7.hikaria.ui.chat.tryPasteClipboardMediaToAttachments
@@ -168,6 +185,7 @@ import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
 import top.yukonga.miuix.kmp.basic.Text
@@ -175,12 +193,9 @@ import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import java.awt.Dimension
 import java.awt.Frame
 import java.awt.SystemTray
-import java.awt.dnd.DnDConstants
-import java.awt.dnd.DropTarget
+import java.awt.datatransfer.DataFlavor
 import java.awt.dnd.DropTargetDragEvent
 import java.awt.dnd.DropTargetDropEvent
-import java.awt.dnd.DropTargetEvent
-import java.awt.dnd.DropTargetListener
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.WindowAdapter
@@ -203,12 +218,13 @@ private fun loadBundledAppIconPainter(): BitmapPainter? = runCatching {
 
 private fun buildPendingAttachmentFromFile(file: File): PendingAttachmentItem {
     val mime = DesktopPlatform.guessMimeType(file)
+    val (isImage, isVideo) = DesktopExternalDropCodec.classifyPendingAttachmentKind(file, mime)
     return PendingAttachmentItem(
         id = UUID.randomUUID().toString(),
         file = file,
         mimeType = mime,
-        isImage = mime.startsWith("image/"),
-        isVideo = mime.startsWith("video/"),
+        isImage = isImage,
+        isVideo = isVideo,
     )
 }
 
@@ -387,7 +403,11 @@ fun main() {
     var videoViewerTarget by remember { mutableStateOf<DesktopVideoViewerTarget?>(null) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
-    var isDraggingFilesOver by remember { mutableStateOf(false) }
+    val dragController = remember { DesktopDragAndDropController() }
+    var dropTextRequest by remember { mutableStateOf<ComposerTextInsertRequest?>(null) }
+    var dropTextSeq by remember { mutableLongStateOf(0L) }
+    var skipNextRoomClearForRoomId by remember { mutableStateOf<Long?>(null) }
+    val appScope = rememberCoroutineScope()
 
     fun hasAnyModalOpen(): Boolean = showSettingsTab != null ||
         showAddAccountDialog ||
@@ -529,7 +549,7 @@ fun main() {
         groupProfileRoomId = null
         viewerState = null
         videoViewerTarget = null
-        isDraggingFilesOver = false
+        dragController.clearAll()
         toastMessage = null
     }
 
@@ -592,8 +612,15 @@ fun main() {
     }
 
     LaunchedEffect(store.selectedRoomId) {
-        pendingAttachments.forEach { it.cleanupTempFile?.delete() }
-        pendingAttachments.clear()
+        val currentRoomId = store.selectedRoomId
+        if (currentRoomId != null && skipNextRoomClearForRoomId == currentRoomId) {
+            skipNextRoomClearForRoomId = null
+        } else {
+            skipNextRoomClearForRoomId = null
+            pendingAttachments.forEach { it.cleanupTempFile?.delete() }
+            pendingAttachments.clear()
+        }
+        dragController.clearAll()
         showSessionSearch = false
         showStickerPanel = false
     }
@@ -998,6 +1025,52 @@ fun main() {
                 windowBaseDensity = currentBaseDensity
             }
 
+            val currentStore by rememberUpdatedState(store)
+            val currentHasModalOpen by rememberUpdatedState(hasAnyModalOpen())
+            val currentBaseDensityState by rememberUpdatedState(currentBaseDensity)
+            val currentAppScope by rememberUpdatedState(appScope)
+
+            val modalBlocked = hasAnyModalOpen()
+            LaunchedEffect(modalBlocked) {
+                dragController.updateModalBlocking(modalBlocked)
+            }
+
+            fun prepareRoomForDrop(activeStore: AppStore, targetRoomId: Long) {
+                if (activeStore.selectedRoomId != targetRoomId) {
+                    pendingAttachments.forEach { it.cleanupTempFile?.delete() }
+                    pendingAttachments.clear()
+                    skipNextRoomClearForRoomId = targetRoomId
+                    activeStore.openRoom(targetRoomId)
+                }
+            }
+
+            SideEffect {
+                dragController.onDropPayload = { payload, explicitRoomId ->
+                    val targetRoomId = explicitRoomId ?: store.selectedRoomId
+                    if (targetRoomId != null) {
+                        prepareRoomForDrop(store, targetRoomId)
+                        applyInAppDragPayloadToComposer(
+                            payload = payload,
+                            store = store,
+                            targetRoomId = targetRoomId,
+                            pendingAttachments = pendingAttachments,
+                            scope = appScope,
+                            onInsertText = { text, mentions ->
+                                dropTextSeq += 1L
+                                dropTextRequest = ComposerTextInsertRequest(
+                                    seq = dropTextSeq,
+                                    text = text,
+                                    mentions = mentions,
+                                    requestFocus = true,
+                                    targetRoomId = targetRoomId,
+                                )
+                            },
+                            onFocusComposer = { focusComposerSeq += 1L },
+                        )
+                    }
+                }
+            }
+
             DisposableEffect(window) {
                 awtWindowRef = window
                 LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
@@ -1096,57 +1169,11 @@ fun main() {
                     store.setAppInForeground(true)
                 }
 
-                val dropListener = object : DropTargetListener {
-                    override fun dragEnter(dtde: DropTargetDragEvent?) {
-                        if (dtde != null && DesktopPlatform.isFileTransferableSupported(dtde.currentDataFlavors)) {
-                            dtde.acceptDrag(DnDConstants.ACTION_COPY)
-                            isDraggingFilesOver = true
-                        } else {
-                            dtde?.rejectDrag()
-                        }
-                    }
-
-                    override fun dragOver(dtde: DropTargetDragEvent?) {
-                        if (dtde != null && DesktopPlatform.isFileTransferableSupported(dtde.currentDataFlavors)) {
-                            dtde.acceptDrag(DnDConstants.ACTION_COPY)
-                        }
-                    }
-
-                    override fun dropActionChanged(dtde: DropTargetDragEvent?) = Unit
-
-                    override fun dragExit(dte: DropTargetEvent?) {
-                        isDraggingFilesOver = false
-                    }
-
-                    override fun drop(dtde: DropTargetDropEvent?) {
-                        isDraggingFilesOver = false
-                        val event = dtde ?: return
-                        if (!DesktopPlatform.isFileTransferableSupported(event.currentDataFlavors)) {
-                            event.rejectDrop()
-                            return
-                        }
-                        event.acceptDrop(DnDConstants.ACTION_COPY)
-                        val files = DesktopPlatform.extractFilesFromTransferable(event.transferable)
-                        event.dropComplete(files.isNotEmpty())
-                        if (files.isNotEmpty()) {
-                            if (store.selectedRoomId == null) {
-                                store.emitLocalToast("请先选择一个会话后再拖入文件")
-                            } else {
-                                files.forEach { pendingAttachments.add(buildPendingAttachmentFromFile(it)) }
-                                focusComposerSeq += 1L
-                            }
-                        }
-                    }
-                }
-                val oldDropTarget = window.contentPane.dropTarget
-                window.contentPane.dropTarget = DropTarget(window.contentPane, dropListener)
-
                 onDispose {
                     window.removePropertyChangeListener("graphicsConfiguration", gcListener)
                     window.removeComponentListener(componentListener)
                     window.removeWindowFocusListener(focusListener)
                     window.removeWindowListener(windowListener)
-                    window.contentPane.dropTarget = oldDropTarget
                 }
             }
 
@@ -1223,6 +1250,7 @@ fun main() {
                     LocalMediaCache provides store.mediaCache,
                     LocalDesktopImageLoader provides imageLoader,
                     LocalLoadOriginalImagesByDefault provides prefsState.loadOriginalImagesByDefault,
+                    LocalDesktopDragController provides dragController,
                 ) {
                     key(activeAccountId) {
                     val windowShape = if (applyWindowRounding) RoundedCornerShape(14.dp) else RectangleShape
@@ -1231,6 +1259,90 @@ fun main() {
                     } else {
                         Color.Black.copy(alpha = 0.10f)
                     }
+                    fun extractEventFlavors(event: DragAndDropEvent): Array<DataFlavor>? =
+                        when (val native = event.nativeEvent) {
+                            is DropTargetDragEvent -> native.currentDataFlavors
+                            is DropTargetDropEvent -> native.currentDataFlavors
+                            else -> runCatching { event.awtTransferable.transferDataFlavors }.getOrNull()
+                        }
+                    fun extractEventPointerInRoot(event: DragAndDropEvent): Offset? {
+                        val point = when (val native = event.nativeEvent) {
+                            is DropTargetDragEvent -> native.location
+                            is DropTargetDropEvent -> native.location
+                            else -> null
+                        } ?: return null
+                        val scale = currentBaseDensityState
+                        return Offset(point.x * scale, point.y * scale)
+                    }
+                    val externalDropTarget = remember(dragController) {
+                        object : DragAndDropTarget {
+                            private fun updateDragHint(event: DragAndDropEvent) {
+                                if (currentHasModalOpen) {
+                                    dragController.externalDragState = null
+                                    return
+                                }
+                                val flavors = extractEventFlavors(event)
+                                val hintKind = flavors?.let {
+                                    DesktopExternalDropCodec.classifyExternalDragFlavors(it)
+                                } ?: ExternalDropHintKind.MIXED_OR_GENERIC
+                                dragController.externalDragState = ExternalDragVisualState(
+                                    hintKind = hintKind,
+                                    pointerInRoot = extractEventPointerInRoot(event),
+                                )
+                            }
+
+                            override fun onStarted(event: DragAndDropEvent) = updateDragHint(event)
+
+                            override fun onEntered(event: DragAndDropEvent) = updateDragHint(event)
+
+                            override fun onMoved(event: DragAndDropEvent) = updateDragHint(event)
+
+                            override fun onExited(event: DragAndDropEvent) {
+                                dragController.externalDragState = null
+                            }
+
+                            override fun onEnded(event: DragAndDropEvent) {
+                                dragController.externalDragState = null
+                            }
+
+                            override fun onDrop(event: DragAndDropEvent): Boolean {
+                                dragController.externalDragState = null
+                                if (currentHasModalOpen) return false
+                                val activeStore = currentStore
+                                val hoveredRoom = extractEventPointerInRoot(event)
+                                    ?.let { dragController.resolveRoomDropTargetAt(it) }
+                                val targetRoomId = hoveredRoom?.roomId ?: activeStore.selectedRoomId
+                                if (targetRoomId == null) {
+                                    activeStore.emitLocalToast("请先选择一个会话后再拖入内容")
+                                    return false
+                                }
+                                val transferable = (event.nativeEvent as? DropTargetDropEvent)?.transferable
+                                    ?: runCatching { event.awtTransferable }.getOrNull()
+                                    ?: return false
+                                val payload = DesktopExternalDropCodec.extractExternalDropPayload(transferable)
+                                    ?: return false
+                                prepareRoomForDrop(activeStore, targetRoomId)
+                                applyExternalDropPayloadToComposer(
+                                    payload = payload,
+                                    store = activeStore,
+                                    targetRoomId = targetRoomId,
+                                    pendingAttachments = pendingAttachments,
+                                    scope = currentAppScope,
+                                    onInsertText = { text ->
+                                        dropTextSeq += 1L
+                                        dropTextRequest = ComposerTextInsertRequest(
+                                            seq = dropTextSeq,
+                                            text = text,
+                                            requestFocus = true,
+                                            targetRoomId = targetRoomId,
+                                        )
+                                    },
+                                    onFocusComposer = { focusComposerSeq += 1L },
+                                )
+                                return true
+                            }
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1238,6 +1350,20 @@ fun main() {
                             .let { base ->
                                 if (applyWindowRounding) base.border(1.dp, windowOutlineColor, windowShape) else base
                             }
+                            .dragAndDropTarget(
+                                shouldStartDragAndDrop = { event ->
+                                    if (currentHasModalOpen) {
+                                        false
+                                    } else if (currentStore.selectedRoomId == null && !dragController.hasAnyRoomDropTarget) {
+                                        false
+                                    } else {
+                                        val flavors = extractEventFlavors(event)
+                                        flavors != null &&
+                                            DesktopExternalDropCodec.classifyExternalDragFlavors(flavors) != null
+                                    }
+                                },
+                                target = externalDropTarget,
+                            )
                             // 表情面板展开时，点击面板以外的区域收起面板
                             .pointerInput(Unit) {
                                 awaitPointerEventScope {
@@ -1351,6 +1477,12 @@ fun main() {
                                 onConsumeExternalMention = { seq ->
                                     if (externalMentionRequest?.first == seq) {
                                         externalMentionRequest = null
+                                    }
+                                },
+                                externalDropTextRequest = dropTextRequest,
+                                onConsumeExternalDropText = { seq ->
+                                    if (dropTextRequest?.seq == seq) {
+                                        dropTextRequest = null
                                     }
                                 },
                                 focusComposerRequest = focusComposerSeq,
@@ -1489,16 +1621,23 @@ fun main() {
                             )
                         }
 
-                        // 拖拽文件悬浮提示
+                        // 拖拽外部内容悬浮提示
+                        val externalDragState = dragController.externalDragState
                         AnimatedVisibility(
-                            visible = isDraggingFilesOver,
+                            visible = externalDragState != null,
                             enter = fadeIn(),
                             exit = fadeOut(),
                             modifier = Modifier.align(Alignment.Center),
                         ) {
+                            val hintKind = externalDragState?.hintKind ?: ExternalDropHintKind.MIXED_OR_GENERIC
+                            val hoveredRoom = dragController.hoveredRoomDropTarget
                             GlassPanel(elevated = true, shape = RoundedCornerShape(16.dp)) {
                                 Text(
-                                    text = "松开鼠标以添加附件到当前会话",
+                                    text = if (hoveredRoom != null) {
+                                        "松开添加到「${hoveredRoom.roomName}」"
+                                    } else {
+                                        externalDropBannerText(hintKind)
+                                    },
                                     fontSize = 15.sp,
                                     color = liuli.brand,
                                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
@@ -1524,6 +1663,12 @@ fun main() {
                                 )
                             }
                         }
+
+                        // 应用内拖拽实时悬浮预览
+                        DesktopDragOverlay(
+                            controller = dragController,
+                            modifier = Modifier.fillMaxSize(),
+                        )
 
                         // 全部桌面弹窗宿主
                         val setupState = store.sessionState as? BridgeSessionState.NeedSetup

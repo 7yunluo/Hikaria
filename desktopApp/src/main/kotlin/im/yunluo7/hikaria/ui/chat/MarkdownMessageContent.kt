@@ -106,12 +106,17 @@ internal fun MarkdownMessageContent(
     }
 
     if (selectable && !previewMode) {
-        val selectionModifier = modifier.then(
+        val baseModifier = modifier.then(
             if (onSelectionContainerPositioned != null) {
                 Modifier.onGloballyPositioned(onSelectionContainerPositioned)
             } else {
                 Modifier
             },
+        )
+        val selectionModifier = baseModifier.desktopSelectedTextDraggable(
+            enabled = selectable && !previewMode && selectionState != null,
+            key = content,
+            selectionState = selectionState,
         )
         if (selectionState != null) {
             SelectionContainer(
@@ -439,6 +444,15 @@ private fun MarkdownImageBlock(
         )
         .clip(MarkdownImageShape)
         .background(placeholderBg)
+        .desktopInAppDraggable(
+            enabled = !previewMode,
+            key = image.url,
+        ) {
+            DesktopDragPayload.RemoteImage(
+                url = image.url,
+                suggestedName = image.alt.takeIf { it.isNotBlank() },
+            )
+        }
         .combinedClickable(
             interactionSource = remember { MutableInteractionSource() },
             indication = null,

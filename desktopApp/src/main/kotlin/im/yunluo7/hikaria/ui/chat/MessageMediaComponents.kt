@@ -1665,31 +1665,63 @@ private fun DesktopMessageVisualContent(
                 ) {
                     when (standaloneFace) {
                         is StandaloneFaceContent.SuperEmoji -> {
+                            val canDragSuper = !selectionMode && !message.deleted
                             DesktopSuperEmojiView(
                                 faceId = standaloneFace.faceId,
                                 resultId = standaloneFace.resultId,
                                 label = standaloneFace.label,
                                 replayEnabled = !selectionMode,
-                                modifier = Modifier.size(132.dp),
+                                modifier = Modifier
+                                    .size(132.dp)
+                                    .desktopInAppDraggable(
+                                        enabled = canDragSuper,
+                                        key = "${message.id}_super_${standaloneFace.faceId}",
+                                    ) {
+                                        val token = QqFaceCatalog.buildSuperEmojiMessage(standaloneFace.faceId)
+                                            ?: displayBody.trim()
+                                        DesktopDragPayload.FaceToken(
+                                            token = token,
+                                            faceIds = listOf(standaloneFace.faceId),
+                                            displayLabel = standaloneFace.label,
+                                        )
+                                    },
                             )
                         }
 
                         is StandaloneFaceContent.Faces -> {
                             val faceSize = if (standaloneFace.faces.size == 1) 88.dp else 48.dp
+                            val canDragFaces = !selectionMode && !message.deleted
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                standaloneFace.faces.forEach { face ->
+                                standaloneFace.faces.forEachIndexed { fIdx, face ->
+                                    val singleFaceDrag = Modifier.desktopInAppDraggable(
+                                        enabled = canDragFaces,
+                                        key = "${message.id}_face_${fIdx}_${face.id}",
+                                    ) {
+                                        DesktopDragPayload.FaceToken(
+                                            token = "[Face: ${face.id}]",
+                                            faceIds = listOf(face.id),
+                                            displayLabel = face.label,
+                                        )
+                                    }
                                     if (face.id in QqFaceCatalog.availableAssetIds && loadBundledQqFaceBitmap(face.id) != null) {
                                         BundledQqFace(
                                             faceId = face.id,
                                             contentDescription = face.label,
                                             animated = true,
-                                            modifier = Modifier.size(faceSize),
+                                            modifier = Modifier
+                                                .size(faceSize)
+                                                .then(singleFaceDrag),
                                         )
                                     } else {
-                                        Text(text = "[${face.label}]", fontSize = 18.sp, color = liuli.onGlass)
+                                        Text(
+                                            text = "[${face.label}]",
+                                            fontSize = 18.sp,
+                                            color = liuli.onGlass,
+                                            modifier = singleFaceDrag,
+                                        )
                                     }
                                 }
                             }
@@ -1697,6 +1729,7 @@ private fun DesktopMessageVisualContent(
 
                         is StandaloneFaceContent.UnicodeEmojis -> {
                             val items = standaloneFace.items
+                            val canDragEmoji = !selectionMode && !message.deleted
                             val isSingleAnimated = items.size == 1 && items[0].codepoint != null
                             val sizeDp = AnimatedEmojiLayoutPolicy.standaloneEmojiSizeDp(
                                 count = items.size,
@@ -1705,16 +1738,28 @@ private fun DesktopMessageVisualContent(
                             if (items.size == 1) {
                                 val item = items[0]
                                 val cp = item.codepoint
+                                val singleEmojiDrag = Modifier.desktopInAppDraggable(
+                                    enabled = canDragEmoji,
+                                    key = "${message.id}_uemoji_0_${item.emoji}",
+                                ) {
+                                    DesktopDragPayload.Text(
+                                        text = item.emoji,
+                                        labelOverride = item.emoji,
+                                    )
+                                }
                                 if (cp != null) {
                                     DesktopInteractiveAnimatedEmoji(
                                         codepoint = cp,
                                         fallbackEmoji = item.emoji,
                                         sizeDp = sizeDp,
                                         interactive = !selectionMode,
+                                        modifier = singleEmojiDrag,
                                     )
                                 } else {
                                     Box(
-                                        modifier = Modifier.size(sizeDp),
+                                        modifier = Modifier
+                                            .size(sizeDp)
+                                            .then(singleEmojiDrag),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(text = item.emoji, fontSize = 52.sp, color = liuli.onGlass)
@@ -1726,18 +1771,30 @@ private fun DesktopMessageVisualContent(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    items.forEach { item ->
+                                    items.forEachIndexed { uIdx, item ->
                                         val cp = item.codepoint
+                                        val itemEmojiDrag = Modifier.desktopInAppDraggable(
+                                            enabled = canDragEmoji,
+                                            key = "${message.id}_uemoji_${uIdx}_${item.emoji}",
+                                        ) {
+                                            DesktopDragPayload.Text(
+                                                text = item.emoji,
+                                                labelOverride = item.emoji,
+                                            )
+                                        }
                                         if (cp != null) {
                                             DesktopInteractiveAnimatedEmoji(
                                                 codepoint = cp,
                                                 fallbackEmoji = item.emoji,
                                                 sizeDp = sizeDp,
                                                 interactive = !selectionMode,
+                                                modifier = itemEmojiDrag,
                                             )
                                         } else {
                                             Box(
-                                                modifier = Modifier.size(sizeDp),
+                                                modifier = Modifier
+                                                    .size(sizeDp)
+                                                    .then(itemEmojiDrag),
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Text(
@@ -1754,6 +1811,7 @@ private fun DesktopMessageVisualContent(
 
                         null -> {
                             val maxStickerDim = if (message.files.size == 1) 148f else 112f
+                            val canDragMedia = !selectionMode && !message.deleted
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1766,6 +1824,7 @@ private fun DesktopMessageVisualContent(
                                         file = file,
                                         ratio = effectiveRatio(idx, file),
                                         maxDimDp = maxStickerDim,
+                                        dragEnabled = canDragMedia,
                                         onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                         onClick = { onOpenImageAtIndex(idx) },
                                         onErrorRetry = onAutoRenewImage,
@@ -1838,6 +1897,7 @@ private fun DesktopMessageVisualContent(
                             },
                         ),
                 ) {
+                    val canDragMedia = !selectionMode && !message.deleted
                     if (message.files.size == 1) {
                         val file = message.files[0]
                         val ratio = effectiveRatio(0, file)
@@ -1849,6 +1909,7 @@ private fun DesktopMessageVisualContent(
                             file = file,
                             isLongImage = displaySize.isLongImage,
                             isAnimated = effectiveAnimated(0, file),
+                            dragEnabled = canDragMedia,
                             onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
                             onClick = { onOpenImageAtIndex(0) },
                             onErrorRetry = onAutoRenewImage,
@@ -1861,6 +1922,7 @@ private fun DesktopMessageVisualContent(
                             files = message.files,
                             cacheRevision = cacheRevision,
                             animatedFlags = detectedAnimatedFlags,
+                            dragEnabled = canDragMedia,
                             onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
                             onClickFile = { idx, _ -> onOpenImageAtIndex(idx) },
                             onErrorRetry = onAutoRenewImage,
@@ -1956,6 +2018,7 @@ private fun DesktopMessageVisualContent(
         }
 
         MessageVisualMode.MEDIA_WITH_CAPTION -> {
+            val canDragMedia = !selectionMode && !message.deleted
             Box(
                 modifier = Modifier
                     .then(
@@ -2023,6 +2086,7 @@ private fun DesktopMessageVisualContent(
                                                 file = file,
                                                 ratio = ratio,
                                                 maxDimDp = 136f,
+                                                dragEnabled = canDragMedia,
                                                 onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                                 onClick = { onOpenImageAtIndex(idx) },
                                                 onErrorRetry = onAutoRenewImage,
@@ -2042,6 +2106,7 @@ private fun DesktopMessageVisualContent(
                                                 file = file,
                                                 isLongImage = displaySize.isLongImage,
                                                 isAnimated = effectiveAnimated(idx, file),
+                                                dragEnabled = canDragMedia,
                                                 onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                                 onClick = { onOpenImageAtIndex(idx) },
                                                 onErrorRetry = onAutoRenewImage,
@@ -2063,6 +2128,7 @@ private fun DesktopMessageVisualContent(
                                     file = file,
                                     isLongImage = displaySize.isLongImage,
                                     isAnimated = effectiveAnimated(0, file),
+                                    dragEnabled = canDragMedia,
                                     onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
                                     onClick = { onOpenImageAtIndex(0) },
                                     onErrorRetry = onAutoRenewImage,
@@ -2075,6 +2141,7 @@ private fun DesktopMessageVisualContent(
                                     files = message.files,
                                     cacheRevision = cacheRevision,
                                     animatedFlags = detectedAnimatedFlags,
+                                    dragEnabled = canDragMedia,
                                     onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
                                     onClickFile = { idx, _ -> onOpenImageAtIndex(idx) },
                                     onErrorRetry = onAutoRenewImage,
@@ -2231,6 +2298,7 @@ private fun DesktopMessageVisualContent(
 
                 indexedVisibleFiles.forEachIndexed { visiblePos, (idx, file) ->
                     val bottomGap = if (showTextBody || richCard != null || visiblePos < indexedVisibleFiles.lastIndex) 6.dp else 0.dp
+                    val canDragMedia = !selectionMode && !message.deleted
                     when {
                         file.isImage -> {
                             val isSticker = isEffectiveSticker(idx, file)
@@ -2243,6 +2311,7 @@ private fun DesktopMessageVisualContent(
                                     file = file,
                                     ratio = ratio,
                                     maxDimDp = 136f,
+                                    dragEnabled = canDragMedia,
                                     onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                     onClick = { onOpenImageAtIndex(idx) },
                                     onErrorRetry = onAutoRenewImage,
@@ -2263,6 +2332,7 @@ private fun DesktopMessageVisualContent(
                                     file = file,
                                     isLongImage = displaySize.isLongImage,
                                     isAnimated = effectiveAnimated(idx, file),
+                                    dragEnabled = canDragMedia,
                                     onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                     onClick = { onOpenImageAtIndex(idx) },
                                     onErrorRetry = onAutoRenewImage,
@@ -2503,6 +2573,7 @@ private fun DesktopChatStickerItem(
     file: MessageFile,
     ratio: Float?,
     maxDimDp: Float,
+    dragEnabled: Boolean = true,
     onDecoded: (width: Int, height: Int, isAnimated: Boolean) -> Unit,
     onClick: () -> Unit,
     onErrorRetry: () -> Unit,
@@ -2518,6 +2589,18 @@ private fun DesktopChatStickerItem(
         modifier = modifier
             .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
             .clip(StickerClipShape)
+            .desktopInAppDraggable(
+                enabled = dragEnabled && file.url.isNotBlank(),
+                key = "${roomId}_${messageId}_${file.fid}_${file.order}_${file.url}",
+            ) {
+                DesktopDragPayload.MessageImage(
+                    roomId = roomId,
+                    messageId = messageId,
+                    file = file,
+                    isSticker = true,
+                    isAnimated = file.type.equals("image/gif", ignoreCase = true),
+                )
+            }
             .clickable(enabled = file.url.isNotBlank(), onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -2576,6 +2659,7 @@ private fun DesktopChatPhotoTile(
     isAnimated: Boolean,
     contentScale: ContentScale = ContentScale.Fit,
     spinnerSize: Dp = 42.dp,
+    dragEnabled: Boolean = true,
     onDecoded: (width: Int, height: Int, isAnimated: Boolean) -> Unit,
     onClick: () -> Unit,
     onErrorRetry: () -> Unit,
@@ -2587,6 +2671,18 @@ private fun DesktopChatPhotoTile(
     Box(
         modifier = modifier
             .background(LocalLiuliPalette.current.acrylicBase.copy(alpha = 0.55f))
+            .desktopInAppDraggable(
+                enabled = dragEnabled && file.url.isNotBlank(),
+                key = "${roomId}_${messageId}_${file.fid}_${file.order}_${file.url}",
+            ) {
+                DesktopDragPayload.MessageImage(
+                    roomId = roomId,
+                    messageId = messageId,
+                    file = file,
+                    isSticker = false,
+                    isAnimated = isAnimated || file.type.equals("image/gif", ignoreCase = true),
+                )
+            }
             .clickable(enabled = file.url.isNotBlank(), onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -2656,6 +2752,7 @@ private fun PhotoAlbumGrid(
     files: List<MessageFile>,
     cacheRevision: Int,
     animatedFlags: Map<Int, Boolean>,
+    dragEnabled: Boolean = true,
     onDecoded: (index: Int, file: MessageFile, width: Int, height: Int, isAnimated: Boolean) -> Unit,
     onClickFile: (index: Int, file: MessageFile) -> Unit,
     onErrorRetry: () -> Unit,
@@ -2681,6 +2778,7 @@ private fun PhotoAlbumGrid(
                         isAnimated = animatedFlags[idx] == true,
                         contentScale = ContentScale.Crop,
                         spinnerSize = 32.dp,
+                        dragEnabled = dragEnabled,
                         onDecoded = { w, h, anim -> onDecoded(idx, file, w, h, anim) },
                         onClick = { onClickFile(idx, file) },
                         onErrorRetry = onErrorRetry,
@@ -2704,6 +2802,7 @@ private fun PhotoAlbumGrid(
                     isAnimated = animatedFlags[0] == true,
                     contentScale = ContentScale.Crop,
                     spinnerSize = 36.dp,
+                    dragEnabled = dragEnabled,
                     onDecoded = { w, h, anim -> onDecoded(0, topFile, w, h, anim) },
                     onClick = { onClickFile(0, topFile) },
                     onErrorRetry = onErrorRetry,
@@ -2733,6 +2832,7 @@ private fun PhotoAlbumGrid(
                         isAnimated = animatedFlags[leftIdx] == true,
                         contentScale = ContentScale.Crop,
                         spinnerSize = 32.dp,
+                        dragEnabled = dragEnabled,
                         onDecoded = { w, h, anim -> onDecoded(leftIdx, leftFile, w, h, anim) },
                         onClick = { onClickFile(leftIdx, leftFile) },
                         onErrorRetry = onErrorRetry,
@@ -2751,6 +2851,7 @@ private fun PhotoAlbumGrid(
                             isAnimated = animatedFlags[rightIdx] == true,
                             contentScale = ContentScale.Crop,
                             spinnerSize = 32.dp,
+                            dragEnabled = dragEnabled,
                             onDecoded = { w, h, anim -> onDecoded(rightIdx, rightFile, w, h, anim) },
                             onClick = { onClickFile(rightIdx, rightFile) },
                             onErrorRetry = onErrorRetry,
@@ -2871,12 +2972,20 @@ internal fun DesktopRichMessageText(
             onTextLayout = onTextLayout,
         )
     } else {
+        var lastTextLayout by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
         CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
-            val containerModifier = if (onSelectionContainerPositioned != null) {
+            val baseModifier = if (onSelectionContainerPositioned != null) {
                 Modifier.onGloballyPositioned(onSelectionContainerPositioned)
             } else {
                 Modifier
             }
+            val containerModifier = baseModifier.desktopSelectedTextDraggable(
+                enabled = !selectionMode && selectionState != null,
+                key = annotated.text,
+                selectionState = selectionState,
+                textLayoutProvider = { lastTextLayout },
+                fullTextProvider = { annotated.text },
+            )
             if (selectionState != null) {
                 SelectionContainer(
                     state = selectionState,
@@ -2886,7 +2995,10 @@ internal fun DesktopRichMessageText(
                         text = annotated,
                         inlineContent = inlineContent,
                         style = textStyle,
-                        onTextLayout = onTextLayout,
+                        onTextLayout = {
+                            lastTextLayout = it
+                            onTextLayout(it)
+                        },
                     )
                 }
             } else {
@@ -2895,7 +3007,10 @@ internal fun DesktopRichMessageText(
                         text = annotated,
                         inlineContent = inlineContent,
                         style = textStyle,
-                        onTextLayout = onTextLayout,
+                        onTextLayout = {
+                            lastTextLayout = it
+                            onTextLayout(it)
+                        },
                     )
                 }
             }
@@ -3811,6 +3926,16 @@ private fun DesktopChatVideoTile(
                     colors = listOf(Color(0xFF1A2230), Color(0xFF10151F)),
                 ),
             )
+            .desktopInAppDraggable(
+                enabled = !selectionMode && !message.deleted,
+                key = "${message.id}_${file.fid}_${file.url}",
+            ) {
+                DesktopDragPayload.MessageVideo(
+                    roomId = message.roomId,
+                    messageId = message.id,
+                    file = file,
+                )
+            }
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(enabled = selectionMode || pendingProg == null) {
                 if (selectionMode) {
@@ -3935,6 +4060,16 @@ private fun FileAttachmentCard(
             .fillMaxWidth()
             .clip(AttachmentCardShape)
             .background(bubbleFg.copy(alpha = 0.08f))
+            .desktopInAppDraggable(
+                enabled = !selectionMode && !message.deleted,
+                key = "${message.id}_${file.fid}_${file.url}",
+            ) {
+                DesktopDragPayload.MessageAttachmentFile(
+                    roomId = message.roomId,
+                    messageId = message.id,
+                    file = file,
+                )
+            }
             .clickable {
                 if (selectionMode) {
                     onToggleSelect()
