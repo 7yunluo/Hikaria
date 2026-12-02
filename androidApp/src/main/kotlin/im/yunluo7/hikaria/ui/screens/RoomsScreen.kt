@@ -76,11 +76,14 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ConnectionState
+import im.yunluo7.hikaria.model.HistorySyncProgress
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.SearchTimeRange
+import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.components.BackButton
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
@@ -388,6 +391,18 @@ fun RoomsScreen(
                         )
                     }
                 }
+            }
+        }
+
+        val activeSyncProgress = store.historySyncProgress?.takeIf { it.active && it.syncedMessages > 0 }
+        if (activeSyncProgress != null) {
+            item(key = "history_sync_banner") {
+                HistorySyncProgressBanner(
+                    progress = activeSyncProgress,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
             }
         }
 
@@ -711,6 +726,11 @@ fun RoomsScreen(
             onToggleGroup = { groupName ->
                 store.toggleRoomInChatGroup(groupName, room.roomId)
             },
+            isFetchingCloudHistory = room.roomId in store.fetchingCloudHistoryRoomIds,
+            onFetchCloudHistory = {
+                store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST)
+                actionRoomId = null
+            },
             onIgnoreRoom = {
                 store.ignoreRoom(room.roomId)
                 actionRoomId = null
@@ -1009,6 +1029,11 @@ fun GroupAssistantScreen(
             },
             onToggleGroup = { groupName ->
                 store.toggleRoomInChatGroup(groupName, room.roomId)
+            },
+            isFetchingCloudHistory = room.roomId in store.fetchingCloudHistoryRoomIds,
+            onFetchCloudHistory = {
+                store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST)
+                actionRoomId = null
             },
             onIgnoreRoom = {
                 store.ignoreRoom(room.roomId)
@@ -1496,18 +1521,107 @@ internal fun RoomPrioritySection(
     }
 }
 
+@Composable
+private fun HistorySyncProgressBanner(
+    progress: HistorySyncProgress,
+    modifier: Modifier = Modifier,
+) {
+    val fraction = if (progress.totalRooms > 0) {
+        (progress.completedRooms.toFloat() / progress.totalRooms.toFloat()).coerceIn(0.04f, 1f)
+    } else {
+        null
+    }
+    val titleText = if (progress.reason == "reconnect") {
+        "断线重连，正在同步历史消息"
+    } else {
+        "正在同步近期会话历史"
+    }
+    val detailText = when {
+        progress.phase == "scanning" || progress.totalRooms <= 0 -> "正在扫描会话更新…"
+        progress.currentRoomName.isNotBlank() ->
+            "已完成 ${progress.completedRooms}/${progress.totalRooms} · 新增 ${progress.syncedMessages} 条 (${progress.currentRoomName})"
+        else -> "已完成 ${progress.completedRooms}/${progress.totalRooms} · 新增 ${progress.syncedMessages} 条"
+    }
+    GlassCard(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MediaLoadingSpinner(
+                    progress = fraction,
+                    size = 18.dp,
+                    strokeWidth = 2.dp,
+                    showBackdrop = false,
+                    ringColor = MiuixTheme.colorScheme.primary,
+                    trackColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.2f),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = titleText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = detailText,
+                        fontSize = 11.sp,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (fraction != null) {
+                val animatedFraction by animateFloatAsState(
+                    targetValue = fraction,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "android_sync_progress",
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(animatedFraction)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(MiuixTheme.colorScheme.primary),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RoomActionDialog(
     room: Room,
     chatGroups: List<ChatGroup>,
     notificationMode: NotificationMode,
+    isFetchingCloudHistory: Boolean = false,
     onDismiss: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleRead: () -> Unit,
     onSetNotifyMode: (RoomNotifyMode) -> Unit,
     onSetPriority: (Int) -> Unit,
     onToggleGroup: (String) -> Unit,
+    onFetchCloudHistory: () -> Unit = {},
     onIgnoreRoom: () -> Unit,
 ) {
     CenteredDialog(
@@ -1585,6 +1699,12 @@ private fun RoomActionDialog(
                     }
                 }
             }
+            GroupDivider()
+            BasicComponent(
+                title = if (isFetchingCloudHistory) "正在拉取云端历史…" else "拉取云端历史消息",
+                summary = "从 QQ 服务器同步本会话漏收的历史消息",
+                onClick = onFetchCloudHistory,
+            )
             GroupDivider()
             BasicComponent(
                 title = "忽略该会话",

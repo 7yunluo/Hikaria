@@ -11,6 +11,8 @@ import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.GfsEntry
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.GroupProfile
+import im.yunluo7.hikaria.model.HistorySyncAck
+import im.yunluo7.hikaria.model.HistorySyncProgress
 import im.yunluo7.hikaria.model.IgnoredChat
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.MentionType
@@ -21,6 +23,8 @@ import im.yunluo7.hikaria.model.MessageReaction
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.RoomHistoryFetchAck
+import im.yunluo7.hikaria.model.RoomHistoryFetchProgress
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.model.SystemRequest
@@ -1150,6 +1154,48 @@ object BridgeJsonMapper {
             }
         }
     }
+
+    fun parseHistorySyncProgress(obj: JSONObject): HistorySyncProgress = HistorySyncProgress(
+        active = obj.optTruthyBoolean("active", false),
+        phase = obj.optCleanString("phase", "idle").ifBlank { "idle" },
+        reason = obj.optCleanString("reason", "manual").ifBlank { "manual" },
+        completedRooms = obj.optInt("completedRooms", 0).coerceAtLeast(0),
+        totalRooms = obj.optInt("totalRooms", 0).coerceAtLeast(0),
+        syncedMessages = obj.optInt("syncedMessages", 0).coerceAtLeast(0),
+        updatedRooms = obj.optInt("updatedRooms", 0).coerceAtLeast(0),
+        currentRoomId = obj.optLong("currentRoomId", 0L),
+        currentRoomName = obj.optCleanString("currentRoomName"),
+        error = obj.optNullableString("error"),
+    )
+
+    fun parseRoomHistoryFetchProgress(obj: JSONObject): RoomHistoryFetchProgress = RoomHistoryFetchProgress(
+        roomId = obj.optLong("roomId", 0L),
+        roomName = obj.optCleanString("roomName"),
+        active = obj.optTruthyBoolean("active", false),
+        phase = obj.optCleanString("phase", "fetching").ifBlank { "fetching" },
+        fetchedCount = obj.optInt("fetchedCount", 0).coerceAtLeast(0),
+        scannedCount = obj.optInt("scannedCount", 0).coerceAtLeast(0),
+        pages = obj.optInt("pages", 0).coerceAtLeast(0),
+        error = obj.optNullableString("error"),
+    )
+
+    fun parseHistorySyncAck(obj: JSONObject): HistorySyncAck = HistorySyncAck(
+        ok = obj.optTruthyBoolean("ok", true),
+        totalRooms = obj.optInt("totalRooms", 0).coerceAtLeast(0),
+        updatedRooms = obj.optInt("updatedRooms", 0).coerceAtLeast(0),
+        syncedMessages = obj.optInt("syncedMessages", 0).coerceAtLeast(0),
+        joinedExisting = obj.optTruthyBoolean("joinedExisting", false),
+        error = obj.optNullableString("error"),
+    )
+
+    fun parseRoomHistoryFetchAck(obj: JSONObject): RoomHistoryFetchAck = RoomHistoryFetchAck(
+        ok = obj.optTruthyBoolean("ok", true),
+        roomId = obj.optLong("roomId", 0L),
+        fetchedCount = obj.optInt("fetchedCount", 0).coerceAtLeast(0),
+        scannedCount = obj.optInt("scannedCount", 0).coerceAtLeast(0),
+        stopped = obj.optTruthyBoolean("stopped", false),
+        error = obj.optNullableString("error"),
+    )
 
     private fun JSONObject.optTruthyBoolean(key: String, default: Boolean = false): Boolean {
         if (!has(key) || isNull(key)) return default

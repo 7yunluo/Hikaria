@@ -253,6 +253,7 @@ import im.yunluo7.hikaria.ui.components.CompactChatTopBar
 import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.LocalChatWallpaperStyle
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
 import im.yunluo7.hikaria.ui.components.CHAT_BUBBLE_TAIL_WIDTH_DP
 import im.yunluo7.hikaria.ui.components.computeMessageGrouping
@@ -1013,6 +1014,9 @@ fun ChatScreen(
     val hasMoreHistory = windowState.hasMoreOlder
     val isFetchingCloudHistory by remember(store, room.roomId) {
         derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
+    }
+    val activeCloudHistoryProgress by remember(store, room.roomId) {
+        derivedStateOf { store.roomHistoryProgressByRoom[room.roomId] }
     }
 
     LaunchedEffect(room.roomId, store.isBridgeConnected, windowState.isInitialLoading) {
@@ -2909,6 +2913,69 @@ fun ChatScreen(
                     },
                     onClose = { voicePlayer.stop() },
                 )
+            }
+
+            val progress = activeCloudHistoryProgress
+            val showCloudHistoryPill = if (store.supportsBridgeHistorySyncProgress) {
+                progress?.active == true && progress.fetchedCount > 0
+            } else {
+                isFetchingCloudHistory
+            }
+            AnimatedVisibility(
+                visible = showCloudHistoryPill,
+                enter = fadeIn() + slideInVertically { -it / 2 },
+                exit = fadeOut() + slideOutVertically { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(
+                        top = (if (showTopBar) topBarInsetPadding + 64.dp else externalTopPadding + 4.dp) +
+                            if (showVoicePlayerBar) 48.dp else 0.dp,
+                    ),
+            ) {
+                val progressText = if (progress != null && progress.pages > 0) {
+                    "正在拉取历史 · 新增 ${progress.fetchedCount} 条 (第 ${progress.pages} 页)"
+                } else {
+                    "正在拉取云端历史…"
+                }
+                Row(
+                    modifier = Modifier
+                        .glassPillSurface(
+                            shape = CircleShape,
+                            backdrop = backdrop,
+                        )
+                        .clip(CircleShape)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MediaLoadingSpinner(
+                        size = 16.dp,
+                        strokeWidth = 2.dp,
+                        showBackdrop = false,
+                        ringColor = MiuixTheme.colorScheme.primary,
+                        trackColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.2f),
+                    )
+                    Text(
+                        text = progressText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (store.supportsBridgeHistorySyncProgress) {
+                        Text(
+                            text = "停止",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { store.stopRoomCloudHistory(room.roomId) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
             }
 
         Box(

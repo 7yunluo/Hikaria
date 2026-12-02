@@ -128,6 +128,7 @@ import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
 import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeBlurOverlay
 import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeFadeMask
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.liquid.liquidChatMessageEdgeBlurOverlay
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.detectImageExtension
@@ -1183,6 +1184,38 @@ fun WindowScope.ChatPane(
                             )
                         }
                     }
+                } else if (!windowState.isInitialLoading) {
+                    val isFetchingCloud = room.roomId in store.fetchingCloudHistoryRoomIds
+                    item(key = "cloud_backfill_btn") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = when {
+                                    isFetchingCloud -> "正在从云端补拉历史…"
+                                    messages.isNotEmpty() -> "从 QQ 云端补拉更早历史"
+                                    else -> "补拉 QQ 云端历史"
+                                },
+                                fontSize = 11.sp,
+                                color = if (isFetchingCloud) liuli.onGlassSecondary else liuli.brand,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(liuli.acrylicBase.copy(alpha = 0.65f))
+                                    .clickable(enabled = !isFetchingCloud) {
+                                        store.fetchRoomCloudHistory(
+                                            roomId = room.roomId,
+                                            mode = if (messages.isNotEmpty()) {
+                                                CloudHistoryFetchMode.OLDER_FROM_EARLIEST
+                                            } else {
+                                                CloudHistoryFetchMode.LATEST
+                                            },
+                                        )
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1438,6 +1471,66 @@ fun WindowScope.ChatPane(
                             },
                             onClose = { DesktopVoicePlaybackController.stop() },
                         )
+                    }
+
+                    val activeRoomProgress = store.roomHistoryProgressByRoom[room.roomId]
+                    val isFetchingRoomCloud = if (store.supportsBridgeHistorySyncProgress) {
+                        activeRoomProgress?.active == true && activeRoomProgress.fetchedCount > 0
+                    } else {
+                        room.roomId in store.fetchingCloudHistoryRoomIds
+                    }
+                    AnimatedVisibility(visible = isFetchingRoomCloud) {
+                        val progressText = if (activeRoomProgress != null && activeRoomProgress.pages > 0) {
+                            "正在拉取云端历史 · 新增 ${activeRoomProgress.fetchedCount} 条 (第 ${activeRoomProgress.pages} 页)"
+                        } else {
+                            "正在拉取云端历史…"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            GlassPanel(
+                                role = GlassPanelRole.CAPSULE,
+                                elevated = true,
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    MediaLoadingSpinner(
+                                        size = 15.dp,
+                                        strokeWidth = 2.dp,
+                                        showBackdrop = false,
+                                        ringColor = liuli.brand,
+                                        trackColor = liuli.brand.copy(alpha = 0.2f),
+                                    )
+                                    Text(
+                                        text = progressText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = liuli.onGlass,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (store.supportsBridgeHistorySyncProgress) {
+                                        Text(
+                                            text = "停止",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = liuli.brand,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { store.stopRoomCloudHistory(room.roomId) }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

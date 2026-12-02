@@ -5,7 +5,12 @@ package im.yunluo7.hikaria.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -68,13 +73,16 @@ import im.yunluo7.hikaria.data.RoomListEntry
 import im.yunluo7.hikaria.data.buildRoomListEntries
 import im.yunluo7.hikaria.data.filterAssistantRoomsForList
 import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.model.HistorySyncProgress
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
+import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
@@ -279,9 +287,12 @@ fun WindowScope.RoomsPane(
                         )
                     }
                 }
+                val isSyncingRooms = store.isRefreshingRooms ||
+                    (store.historySyncProgress?.let { it.active && it.syncedMessages > 0 } == true)
                 HeaderToolIcon(
                     icon = MiuixIcons.Refresh,
-                    contentDescription = "同步消息",
+                    contentDescription = if (isSyncingRooms) "正在同步消息…" else "同步消息",
+                    spinning = isSyncingRooms,
                     onClick = { store.syncRoomsAndHistory() },
                 )
                 }
@@ -297,6 +308,20 @@ fun WindowScope.RoomsPane(
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp),
             )
+
+            val activeSyncProgress = store.historySyncProgress?.takeIf { it.active && it.syncedMessages > 0 }
+            AnimatedVisibility(
+                visible = activeSyncProgress != null,
+                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+            ) {
+                if (activeSyncProgress != null) {
+                    Column {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        DesktopHistorySyncBanner(progress = activeSyncProgress)
+                    }
+                }
+            }
 
             if (store.selectedFilter != "全部") {
                 Spacer(modifier = Modifier.height(6.dp))
@@ -560,20 +585,122 @@ private fun WindowScope.ConnectionBadgeButton(
     }
 }
 
+@Composable
+private fun DesktopHistorySyncBanner(
+    progress: HistorySyncProgress,
+) {
+    val liuli = LocalLiuliPalette.current
+    val fraction = if (progress.totalRooms > 0) {
+        (progress.completedRooms.toFloat() / progress.totalRooms.toFloat()).coerceIn(0.04f, 1f)
+    } else {
+        null
+    }
+    val title = if (progress.reason == "reconnect") {
+        "断线重连，同步历史中…"
+    } else {
+        "正在同步近期会话历史…"
+    }
+    val detail = when {
+        progress.phase == "scanning" || progress.totalRooms <= 0 -> "正在扫描会话更新"
+        progress.currentRoomName.isNotBlank() ->
+            "${progress.completedRooms}/${progress.totalRooms} · 新增 ${progress.syncedMessages} 条 (${progress.currentRoomName})"
+        else -> "${progress.completedRooms}/${progress.totalRooms} · 新增 ${progress.syncedMessages} 条"
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(liuli.brand.copy(alpha = 0.10f))
+            .border(1.dp, liuli.brand.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MediaLoadingSpinner(
+                progress = fraction,
+                size = 15.dp,
+                strokeWidth = 2.dp,
+                showBackdrop = false,
+                ringColor = liuli.brand,
+                trackColor = liuli.brand.copy(alpha = 0.2f),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = liuli.onGlass,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = detail,
+                    fontSize = 10.sp,
+                    color = liuli.onGlassSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (fraction != null) {
+            val animatedFraction by animateFloatAsState(
+                targetValue = fraction,
+                animationSpec = tween(durationMillis = 180),
+                label = "desktop_sync_progress",
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .clip(CircleShape)
+                    .background(liuli.brand.copy(alpha = 0.16f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(animatedFraction)
+                        .height(2.5.dp)
+                        .clip(CircleShape)
+                        .background(liuli.brand),
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun HeaderToolIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
+    spinning: Boolean = false,
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
     var hovered by remember { mutableStateOf(false) }
+    val spinAngle = if (spinning) {
+        val transition = rememberInfiniteTransition(label = "header_tool_spin")
+        val angle by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "header_tool_spin_angle",
+        )
+        angle
+    } else {
+        0f
+    }
     Box(
         modifier = Modifier
             .size(28.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (hovered) liuli.brand.copy(alpha = 0.12f) else Color.Transparent)
+            .background(if (hovered || spinning) liuli.brand.copy(alpha = 0.12f) else Color.Transparent)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
             .clickable(onClick = onClick),
@@ -582,8 +709,10 @@ private fun HeaderToolIcon(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (hovered) liuli.brand else liuli.onGlassSecondary,
-            modifier = Modifier.size(16.dp),
+            tint = if (hovered || spinning) liuli.brand else liuli.onGlassSecondary,
+            modifier = Modifier
+                .size(16.dp)
+                .graphicsLayer { rotationZ = spinAngle },
         )
     }
 }
@@ -612,6 +741,12 @@ private fun RoomContextMenuRow(
             add(LiuliContextMenuItem(label = "标为未读", icon = MiuixIcons.Messages) { store.markRoomUnread(room.roomId) })
         }
         add(LiuliContextMenuItem(label = "修改备注名", icon = MiuixIcons.Edit) { onEditRemark() })
+        add(
+            LiuliContextMenuItem(
+                label = if (room.roomId in store.fetchingCloudHistoryRoomIds) "正在拉取历史…" else "拉取云端历史消息",
+                icon = MiuixIcons.Refresh,
+            ) { store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST) },
+        )
         if (store.effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
             RoomNotifyMode.optionsFor(room.isGroup).forEachIndexed { idx, mode ->
                 val modeIcon = when (mode) {

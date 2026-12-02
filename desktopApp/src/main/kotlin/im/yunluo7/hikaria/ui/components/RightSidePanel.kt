@@ -59,6 +59,7 @@ import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
+import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.model.SenderBadgeKind
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.model.buildQqAvatarUrl
@@ -315,6 +316,10 @@ fun WindowScope.RightSidePanel(
                 onSendPoke = { store.sendPoke(room.roomId, room.roomId) },
                 onOpenSessionSearch = onOpenSessionSearch,
                 onOpenMediaGallery = { onOpenMediaGallery(room.roomId) },
+                isFetchingCloudHistory = room.roomId in store.fetchingCloudHistoryRoomIds,
+                onFetchCloudHistory = {
+                    store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST)
+                },
                 onTogglePin = { store.togglePinRoom(room.roomId) },
                 onToggleNotify = onToggleNotify,
                 onOpenRemarkDialog = {
@@ -632,6 +637,8 @@ internal fun buildRightPanelActions(
     onSendPoke: () -> Unit = {},
     onOpenSessionSearch: () -> Unit = {},
     onOpenMediaGallery: () -> Unit = {},
+    isFetchingCloudHistory: Boolean = false,
+    onFetchCloudHistory: () -> Unit = {},
     onTogglePin: () -> Unit = {},
     onToggleNotify: () -> Unit = {},
     onOpenRemarkDialog: () -> Unit = {},
@@ -661,6 +668,7 @@ internal fun buildRightPanelActions(
         }
         add(PanelActionSpec("搜消息", onOpenSessionSearch))
         add(PanelActionSpec("图片墙", onOpenMediaGallery))
+        add(PanelActionSpec(if (isFetchingCloudHistory) "拉取中…" else "拉取历史", onFetchCloudHistory))
         add(PanelActionSpec(if (isPinned) "取消置顶" else "置顶", onTogglePin))
         add(PanelActionSpec(notifyLabel, onToggleNotify))
         add(PanelActionSpec("改备注", onOpenRemarkDialog))

@@ -12,6 +12,7 @@ import im.yunluo7.hikaria.data.shouldShowServerNotice
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.GroupMember
+import im.yunluo7.hikaria.model.HistorySyncProgress
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
@@ -19,6 +20,7 @@ import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.MessageReaction
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.RoomHistoryFetchProgress
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.SelfProfile
 import im.yunluo7.hikaria.model.SendStatus
@@ -1789,5 +1791,140 @@ class AppStoreTest {
             mainExecutor.shutdownNow()
             tempFile.delete()
         }
+    }
+
+    @Test
+    fun applySetMessagesReconcilesStaleRoomPreviewAndMergesLargerWindow() {
+        val store = AppStore()
+        val roomId = 20001L
+        val staleRoom = Room(
+            roomId = roomId,
+            roomName = "好友",
+            utime = 1_700_000_000_000L,
+            lastMessage = LastMessage(content = "断线前的旧消息", timestamp = "08:00", username = "好友", userId = roomId),
+        )
+        val existingHistory = (1..25).map { idx ->
+            Message(
+                id = "hist-$idx",
+                roomId = roomId,
+                senderId = roomId,
+                username = "好友",
+                content = "old-$idx",
+                timestamp = "08:00",
+                time = 1_699_999_000_000L + idx * 1_000L,
+            )
+        }
+        store.seedStateForTest(
+            rooms = listOf(staleRoom),
+            messagesByRoom = mapOf(roomId to existingHistory),
+        )
+
+        val newerTail = listOf(
+            Message(
+                id = "new-1",
+                roomId = roomId,
+                senderId = roomId,
+                username = "好友",
+                content = "重连后同步的新消息",
+                timestamp = "10:25:00",
+                time = 1_700_008_700_000L,
+            ),
+        )
+        store.applySetMessages(roomId, newerTail)
+
+        val merged = store.messagesFor(roomId)
+        assertEquals(26, merged.size)
+        assertEquals("new-1", merged.last().id)
+
+        val reconciledRoom = store.rooms.first { it.roomId == roomId }
+        assertEquals(1_700_008_700_000L, reconciledRoom.utime)
+        assertEquals("重连后同步的新消息", reconciledRoom.lastMessage.content)
+        assertEquals("10:25", reconciledRoom.lastMessage.timestamp)
+    }
+
+    @Test
+    fun historySyncAndRoomProgressStatesUpdateAndClearCleanly() {
+        val store = AppStore()
+        val roomId = -123456L
+
+        store.applyHistorySyncProgress(
+            HistorySyncProgress(
+                active = true,
+                phase = "scanning",
+                reason = "reconnect",
+                completedRooms = 0,
+                totalRooms = 5,
+                syncedMessages = 0,
+            ),
+        )
+        assertNull(store.historySyncProgress)
+
+        store.applyHistorySyncProgress(
+            HistorySyncProgress(
+                active = true,
+                phase = "syncing",
+                reason = "reconnect",
+                completedRooms = 2,
+                totalRooms = 5,
+                syncedMessages = 14,
+            ),
+        )
+        assertTrue(store.historySyncProgress?.active == true)
+        assertEquals(2, store.historySyncProgress?.completedRooms)
+
+        store.applyHistorySyncProgress(
+            HistorySyncProgress(
+                active = false,
+                phase = "done",
+                reason = "reconnect",
+                completedRooms = 5,
+                totalRooms = 5,
+                syncedMessages = 20,
+                updatedRooms = 3,
+            ),
+        )
+        assertNull(store.historySyncProgress)
+
+        store.applyRoomHistoryProgress(
+            RoomHistoryFetchProgress(
+                roomId = roomId,
+                roomName = "群聊",
+                active = true,
+                phase = "fetching",
+                fetchedCount = 0,
+                scannedCount = 0,
+                pages = 0,
+            ),
+        )
+        assertFalse(roomId in store.fetchingCloudHistoryRoomIds)
+        assertFalse(store.roomHistoryProgressByRoom.containsKey(roomId))
+
+        store.applyRoomHistoryProgress(
+            RoomHistoryFetchProgress(
+                roomId = roomId,
+                roomName = "群聊",
+                active = true,
+                phase = "fetching",
+                fetchedCount = 12,
+                scannedCount = 20,
+                pages = 1,
+            ),
+        )
+        assertTrue(roomId in store.fetchingCloudHistoryRoomIds)
+        assertEquals(12, store.roomHistoryProgressByRoom[roomId]?.fetchedCount)
+
+        store.applyRoomHistoryProgress(
+            RoomHistoryFetchProgress(
+                roomId = roomId,
+                roomName = "群聊",
+                active = false,
+                phase = "done",
+                fetchedCount = 12,
+                scannedCount = 20,
+                pages = 1,
+            ),
+        )
+        assertFalse(roomId in store.fetchingCloudHistoryRoomIds)
+        assertFalse(store.roomHistoryProgressByRoom.containsKey(roomId))
     }
 }

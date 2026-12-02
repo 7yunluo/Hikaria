@@ -773,6 +773,52 @@ sealed interface ConnectionState {
     data class Unreachable(val error: String) : ConnectionState
 }
 
+@Immutable
+data class HistorySyncProgress(
+    val active: Boolean = false,
+    val phase: String = "idle",
+    val reason: String = "manual",
+    val completedRooms: Int = 0,
+    val totalRooms: Int = 0,
+    val syncedMessages: Int = 0,
+    val updatedRooms: Int = 0,
+    val currentRoomId: Long = 0L,
+    val currentRoomName: String = "",
+    val error: String? = null,
+)
+
+@Immutable
+data class RoomHistoryFetchProgress(
+    val roomId: Long,
+    val roomName: String = "",
+    val active: Boolean = false,
+    val phase: String = "fetching",
+    val fetchedCount: Int = 0,
+    val scannedCount: Int = 0,
+    val pages: Int = 0,
+    val error: String? = null,
+)
+
+@Immutable
+data class HistorySyncAck(
+    val ok: Boolean,
+    val totalRooms: Int = 0,
+    val updatedRooms: Int = 0,
+    val syncedMessages: Int = 0,
+    val joinedExisting: Boolean = false,
+    val error: String? = null,
+)
+
+@Immutable
+data class RoomHistoryFetchAck(
+    val ok: Boolean,
+    val roomId: Long = 0L,
+    val fetchedCount: Int = 0,
+    val scannedCount: Int = 0,
+    val stopped: Boolean = false,
+    val error: String? = null,
+)
+
 fun buildQqAvatarUrl(roomOrUserId: Long, original: Boolean = false): String {
     if (roomOrUserId == 0L) return ""
     val size = if (original) "0" else "140"

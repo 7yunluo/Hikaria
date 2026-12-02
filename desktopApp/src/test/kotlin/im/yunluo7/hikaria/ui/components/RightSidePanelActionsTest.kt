@@ -30,6 +30,7 @@ class RightSidePanelActionsTest {
                 "幸运字符",
                 "搜消息",
                 "图片墙",
+                "拉取历史",
                 "取消置顶",
                 "正常提醒",
                 "改备注",
@@ -51,7 +52,7 @@ class RightSidePanelActionsTest {
             partitioned.primary.map { it.label },
         )
         assertEquals(
-            listOf("搜消息", "图片墙", "置顶", "优先级 3", "改备注"),
+            listOf("搜消息", "图片墙", "拉取历史", "置顶", "优先级 3", "改备注"),
             partitioned.secondary.map { it.label },
         )
     }

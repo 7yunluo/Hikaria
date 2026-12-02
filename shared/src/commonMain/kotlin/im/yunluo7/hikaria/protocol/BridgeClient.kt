@@ -16,11 +16,15 @@ import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.GroupProfile
+import im.yunluo7.hikaria.model.HistorySyncAck
+import im.yunluo7.hikaria.model.HistorySyncProgress
 import im.yunluo7.hikaria.model.IgnoredChat
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageSearchCursor
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.RoomHistoryFetchAck
+import im.yunluo7.hikaria.model.RoomHistoryFetchProgress
 import im.yunluo7.hikaria.model.SelfProfile
 import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.model.SystemRequest
@@ -90,6 +94,9 @@ interface BridgeCallbacks {
     fun onNotifyMessage(title: String, message: String) = Unit
     fun onNotificationCapabilitiesChanged(supportsNotifyMode: Boolean, supportsNotificationSync: Boolean) = Unit
     fun onReconnecting(attempt: Int) = Unit
+    fun onHistorySyncCapabilityChanged(supported: Boolean) = Unit
+    fun onHistorySyncProgress(progress: HistorySyncProgress) = Unit
+    fun onRoomHistoryProgress(progress: RoomHistoryFetchProgress) = Unit
     fun onStickerSyncCapabilityChanged(supported: Boolean) = Unit
     fun onStickerSyncUpdated(revision: Long) = Unit
     fun onAuthFailed(reason: String)
@@ -169,11 +176,15 @@ class BridgeClient(
     @Volatile
     private var supportsNotificationSync: Boolean = false
 
+    @Volatile
+    private var supportsHistorySyncProgress: Boolean = false
+
     val currentBaseUrl: String get() = baseUrl
     val currentSelfUin: Long get() = selfUin
     val isConnected: Boolean get() = socket?.connected() == true
     val hasActiveSocket: Boolean get() = socket != null
     val supportsStickerSync: Boolean get() = stickerSync && isConnected
+    val supportsHistorySyncProgressCapability: Boolean get() = supportsHistorySyncProgress && isConnected
 
     fun reconnectIfDisconnected() {
         val current = socket ?: return
@@ -237,6 +248,7 @@ class BridgeClient(
         stickerSync = false
         supportsNotifyMode = false
         supportsNotificationSync = false
+        supportsHistorySyncProgress = false
         if (current != null && listener != null) {
             current.io()?.off(Manager.EVENT_RECONNECT_ATTEMPT, listener)
         }
@@ -298,6 +310,8 @@ class BridgeClient(
             supportsNotifyMode = cap?.optBoolean("notifyMode", false) == true
             supportsNotificationSync = cap?.optBoolean("syncNotificationSettings", false) == true
             callbacks.onNotificationCapabilitiesChanged(supportsNotifyMode, supportsNotificationSync)
+            supportsHistorySyncProgress = cap?.optBoolean("historySyncProgress", false) == true
+            callbacks.onHistorySyncCapabilityChanged(supportsHistorySyncProgress)
         }
 
         s.on("authFailed") {
@@ -541,6 +555,21 @@ class BridgeClient(
             val obj = args.firstOrNull() as? JSONObject
             val rev = obj?.optLong("revision", 0L) ?: 0L
             callbacks.onStickerSyncUpdated(rev)
+        }
+
+        s.on("historySyncProgress") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            callbacks.onHistorySyncProgress(BridgeJsonMapper.parseHistorySyncProgress(obj))
+        }
+
+        s.on("roomHistoryProgress") { args ->
+            if (socket !== s) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val progress = BridgeJsonMapper.parseRoomHistoryFetchProgress(obj)
+            if (progress.roomId != 0L) {
+                callbacks.onRoomHistoryProgress(progress)
+            }
         }
     }
 
@@ -1518,10 +1547,70 @@ class BridgeClient(
         socket?.takeIf { it.connected() }?.emit("fetch7DaysHistory")
     }
 
+    suspend fun fetch7DaysHistoryWithAck(
+        priorityRoomId: Long? = null,
+        reason: String = "manual",
+        timeoutMs: Long = 120_000L,
+    ): Result<HistorySyncAck> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val opts = JSONObject().apply {
+            if (priorityRoomId != null && priorityRoomId != 0L) put("priorityRoomId", priorityRoomId)
+            if (reason.isNotBlank()) put("reason", reason)
+        }
+        val obj = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "fetch7DaysHistory",
+                    opts,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("同步近期历史消息超时"))
+        return Result.success(BridgeJsonMapper.parseHistorySyncAck(obj))
+    }
+
     fun fetchHistory(messageId: String, roomId: Long, currentLoadedMessagesCount: Int): Boolean {
         val s = socket?.takeIf { it.connected() } ?: return false
         if (roomId == 0L || messageId.isBlank()) return false
         s.emit("fetchHistory", messageId, roomId, currentLoadedMessagesCount.coerceAtLeast(0))
+        return true
+    }
+
+    suspend fun fetchHistoryWithAck(
+        messageId: String,
+        roomId: Long,
+        currentLoadedMessagesCount: Int,
+        timeoutMs: Long = 120_000L,
+    ): Result<RoomHistoryFetchAck> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        if (roomId == 0L || messageId.isBlank()) {
+            return Result.failure(IllegalArgumentException("无效的历史消息锚点"))
+        }
+        val obj = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "fetchHistory",
+                    messageId,
+                    roomId,
+                    currentLoadedMessagesCount.coerceAtLeast(0),
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("拉取云端历史消息超时"))
+        return Result.success(BridgeJsonMapper.parseRoomHistoryFetchAck(obj))
+    }
+
+    fun stopFetchingHistory(roomId: Long? = null): Boolean {
+        val s = socket?.takeIf { it.connected() } ?: return false
+        if (roomId != null && roomId != 0L) {
+            s.emit("stopFetchingHistory", roomId)
+        } else {
+            s.emit("stopFetchingHistory")
+        }
         return true
     }
 

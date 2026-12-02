@@ -33,6 +33,7 @@ import im.yunluo7.hikaria.model.GroupHonorBoard
 import im.yunluo7.hikaria.model.GroupHonorCategory
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.GroupProfile
+import im.yunluo7.hikaria.model.HistorySyncProgress
 import im.yunluo7.hikaria.model.IgnoredChat
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.MentionType
@@ -45,6 +46,7 @@ import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.QqOnlineStatus
 import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.RoomHistoryFetchProgress
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.SelfProfile
 import im.yunluo7.hikaria.model.SendStatus
@@ -88,6 +90,7 @@ import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.OutgoingVideoAction
+import im.yunluo7.hikaria.protocol.RoomPreviewReconciler
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.protocol.QqReactionCatalog
 import im.yunluo7.hikaria.protocol.ReactionChoice
@@ -219,6 +222,18 @@ class AppStore(
         private set
 
     var fetchingCloudHistoryRoomIds by mutableStateOf<Set<Long>>(emptySet())
+        private set
+
+    var isRefreshingRooms by mutableStateOf(false)
+        private set
+
+    var historySyncProgress by mutableStateOf<HistorySyncProgress?>(null)
+        private set
+
+    var roomHistoryProgressByRoom by mutableStateOf<Map<Long, RoomHistoryFetchProgress>>(emptyMap())
+        private set
+
+    var supportsBridgeHistorySyncProgress by mutableStateOf(false)
         private set
 
     var hasMoreHistoryByRoom by mutableStateOf<Map<Long, Boolean>>(emptyMap())
@@ -491,6 +506,8 @@ class AppStore(
     )
 
     private val pendingCloudHistoryByRoom = mutableMapOf<Long, PendingCloudHistoryFetch>()
+    private val activeRoomCloudFetchJobs = mutableMapOf<Long, Job>()
+    private var activeHistorySyncJob: Job? = null
     private val pendingNotifyByRoom = mutableMapOf<Long, ArrayDeque<PendingNotifyRecord>>()
     private val reactionStateLock = Any()
     private val inFlightReactionKeys = mutableSetOf<String>()
@@ -797,11 +814,13 @@ class AppStore(
                         scheduleAvatarRefresh(listOf(account.uin))
                     }
                     supportsBridgeStickerSync = bridgeClient.supportsStickerSync
+                    supportsBridgeHistorySyncProgress = bridgeClient.supportsHistorySyncProgressCapability
                     if (prefsState.bridgeStickerSync && supportsBridgeStickerSync) {
                         scheduleStickerSync(300L)
                     }
                     refreshContactsFromBridge()
                     refreshSystemRequests()
+                    reloadSelectedRoomIfTailAttached()
                 }
 
                 override fun onSetAllRooms(rooms: List<Room>) = onMain {
@@ -823,6 +842,16 @@ class AppStore(
                         addAll(enriched.sortedByDescending { it.utime }.take(25).map { it.roomId })
                     }
                     scheduleAvatarRefresh(topIds)
+                    selectedRoomId?.let { rid ->
+                        val freshRoom = enriched.firstOrNull { it.roomId == rid }
+                        val latestLocalTime = messagesByRoom[rid].orEmpty()
+                            .lastOrNull { !it.id.startsWith("pending-") }
+                            ?.time ?: 0L
+                        val win = windowStateFor(rid)
+                        if (freshRoom != null && freshRoom.utime > latestLocalTime && !win.hasMoreNewer && !win.isInitialLoading) {
+                            loadInitialMessages(rid)
+                        }
+                    }
                 }
 
                 override fun onUpdateRoom(room: Room, markRead: Boolean) = onMain {
@@ -1034,6 +1063,10 @@ class AppStore(
                         qqOfflineReason = null
                         if (wasOffline) {
                             emitToast("QQ 已重新上线")
+                            reloadSelectedRoomIfTailAttached()
+                            if (!supportsBridgeHistorySyncProgress && bridgeClient.isConnected) {
+                                bridgeClient.fetch7DaysHistory()
+                            }
                         }
                     } else {
                         val cleanReason = offlineReason?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
@@ -1046,6 +1079,18 @@ class AppStore(
                 }
 
                 override fun onServerNotice(text: String, isError: Boolean) = onMain {
+                    val trimmed = text.trim()
+                    val isLegacyFetchNotice = trimmed == "开始拉取消息" ||
+                        trimmed == "历史消息获取完成" ||
+                        trimmed.startsWith("历史消息同步完成") ||
+                        FETCH_MESSAGE_NOTICE_REGEX.containsMatchIn(trimmed)
+                    if (!isError &&
+                        supportsBridgeHistorySyncProgress &&
+                        isLegacyFetchNotice &&
+                        (activeHistorySyncJob?.isActive == true || activeRoomCloudFetchJobs.isNotEmpty() || isRefreshingRooms)
+                    ) {
+                        return@onMain
+                    }
                     if (shouldShowServerNotice(text, isError, prefsState.showFetchMessageToast)) {
                         emitToast(text)
                     }
@@ -1102,6 +1147,18 @@ class AppStore(
                     supportsBridgeStickerSync = supported
                 }
 
+                override fun onHistorySyncCapabilityChanged(supported: Boolean) = onMain {
+                    supportsBridgeHistorySyncProgress = supported
+                }
+
+                override fun onHistorySyncProgress(progress: HistorySyncProgress) = onMain {
+                    applyHistorySyncProgress(progress)
+                }
+
+                override fun onRoomHistoryProgress(progress: RoomHistoryFetchProgress) = onMain {
+                    applyRoomHistoryProgress(progress)
+                }
+
                 override fun onStickerSyncUpdated(revision: Long) = onMain {
                     if (prefsState.bridgeStickerSync && supportsBridgeStickerSync) {
                         scheduleStickerSync(200L)
@@ -1122,6 +1179,7 @@ class AppStore(
                     qqOfflineReason = null
                     isReLoggingInQq = false
                     supportsBridgeStickerSync = false
+                    supportsBridgeHistorySyncProgress = false
                     stickerSyncDebounceJob?.cancel()
                     stickerSyncDebounceJob = null
                     bridgeNotificationCapabilitiesKnown = false
@@ -1153,6 +1211,7 @@ class AppStore(
     }
 
     fun syncRoomsAndHistory() {
+        if (isRefreshingRooms) return
         val cfg = prefsState.bridgeConfig
         if (cfg.privateKey.isBlank()) {
             emitToast("请先配置 Bridge 连接信息")
@@ -1163,37 +1222,98 @@ class AppStore(
             emitToast("正在重连 Bridge 并同步会话…")
             return
         }
-        bridgeClient.fetch7DaysHistory()
+        isRefreshingRooms = true
         refreshContactsFromBridge()
-        selectedRoomId?.let { loadInitialMessages(it) }
+        val activeRoomId = selectedRoomId
+        activeRoomId?.let { loadInitialMessages(it) }
         val roomIdsToRefresh = (
-            listOfNotNull(selectedRoomId) +
+            listOfNotNull(activeRoomId) +
                 rooms.sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
                     .take(15)
                     .map { it.roomId }
             ).distinct()
-        if (roomIdsToRefresh.isNotEmpty()) {
-            ioScope.launch {
-                val refreshed = mutableMapOf<Long, Room>()
-                for (rid in roomIdsToRefresh) {
-                    val fresh = bridgeClient.fetchRoom(rid)
-                    if (fresh != null && fresh.roomId != 0L) {
-                        refreshed[fresh.roomId] = fresh
-                    }
-                }
-                if (refreshed.isNotEmpty()) {
+        val useProgressSync = supportsBridgeHistorySyncProgress
+        if (useProgressSync) {
+            activeHistorySyncJob?.cancel()
+            activeHistorySyncJob = ioScope.launch {
+                val startedAt = System.currentTimeMillis()
+                try {
+                    val syncRes = bridgeClient.fetch7DaysHistoryWithAck(
+                        priorityRoomId = activeRoomId,
+                        reason = "manual",
+                    )
+                    val remaining = 350L - (System.currentTimeMillis() - startedAt)
+                    if (remaining > 0L) delay(remaining)
                     onMain {
-                        val updatedRooms = rooms.map { existing ->
-                            val fresh = refreshed[existing.roomId] ?: return@map existing
-                            enrichRoomMemberCount(fresh, existing)
+                        isRefreshingRooms = false
+                        historySyncProgress = null
+                        syncRes.onSuccess { ack ->
+                            if (!ack.ok) {
+                                val errText = ack.error?.takeIf { it.isNotBlank() }
+                                emitToast(errText ?: "同步历史消息失败")
+                            } else {
+                                if (ack.syncedMessages > 0) {
+                                    reloadSelectedRoomIfTailAttached()
+                                    emitToast("同步完成：更新 ${ack.updatedRooms} 个会话，新增 ${ack.syncedMessages} 条消息")
+                                } else if (ack.updatedRooms > 0) {
+                                    reloadSelectedRoomIfTailAttached()
+                                    emitToast("刷新完成，已同步会话未读状态")
+                                } else {
+                                    emitToast("刷新完成，近期会话已是最新")
+                                }
+                            }
+                        }.onFailure { err ->
+                            emitToast(err.message ?: "同步近期历史消息失败")
                         }
-                        rooms = updatedRooms
-                        persistRooms(updatedRooms)
+                    }
+                } finally {
+                    onMain {
+                        if (isRefreshingRooms) isRefreshingRooms = false
+                        if (historySyncProgress?.active == true) historySyncProgress = null
                     }
                 }
             }
+            return
         }
-        emitToast("正在同步近期会话与历史消息…")
+
+        bridgeClient.fetch7DaysHistory()
+        ioScope.launch {
+            val startedAt = System.currentTimeMillis()
+            try {
+                if (roomIdsToRefresh.isNotEmpty()) {
+                    val sem = Semaphore(4)
+                    val refreshedList = coroutineScope {
+                        roomIdsToRefresh.map { rid ->
+                            async {
+                                sem.withPermit {
+                                    bridgeClient.fetchRoom(rid)
+                                }
+                            }
+                        }.mapNotNull { it.await() }
+                    }
+                    val refreshed = refreshedList
+                        .filter { it.roomId != 0L }
+                        .associateBy { it.roomId }
+                    if (refreshed.isNotEmpty()) {
+                        onMain {
+                            val updatedRooms = rooms.map { existing ->
+                                val fresh = refreshed[existing.roomId] ?: return@map existing
+                                enrichRoomMemberCount(fresh, existing)
+                            }
+                            rooms = updatedRooms
+                            persistRooms(updatedRooms)
+                        }
+                    }
+                }
+                val remaining = 500L - (System.currentTimeMillis() - startedAt)
+                if (remaining > 0L) delay(remaining)
+                onMain {
+                    emitToast("已请求同步近期会话与历史消息")
+                }
+            } finally {
+                onMain { isRefreshingRooms = false }
+            }
+        }
     }
 
     fun connectBridge() {
@@ -1219,6 +1339,7 @@ class AppStore(
         stopQrPolling()
         clearAllPendingNotifies()
         clearAllCloudHistoryFetches()
+        supportsBridgeHistorySyncProgress = false
         bridgeClient.disconnect()
         sessionState = BridgeSessionState.Disconnected
         lastKnownAccount = null
@@ -2014,6 +2135,7 @@ class AppStore(
                     deferredIncomingByRoom.remove(roomId)
                     liveTailCacheByRoom.remove(roomId)
                     messagesByRoom = messagesByRoom + (roomId to merged)
+                    reconcileRoomPreviewFromMessages(roomId, merged)
                     persistRoomMessages(roomId, fetched)
                     val prevHasMoreOlder = latestWin.hasMoreOlder
                     updateWindow(roomId) {
@@ -2171,6 +2293,7 @@ class AppStore(
                         viewportOldestChronoIndex = viewportOldestChronoIndex,
                     )
                     messagesByRoom = messagesByRoom + (roomId to mergeRes.messages)
+                    reconcileRoomPreviewFromMessages(roomId, mergeRes.messages)
                     if (online && newer.isNotEmpty()) {
                         persistRoomMessages(roomId, newer)
                     }
@@ -2201,8 +2324,71 @@ class AppStore(
         }
     }
 
+    private fun reloadSelectedRoomIfTailAttached() {
+        val rid = selectedRoomId ?: return
+        val win = windowStateFor(rid)
+        if (win.hasMoreNewer || win.isInitialLoading) return
+        loadInitialMessages(rid)
+    }
+
+    internal fun reconcileRoomPreviewFromMessages(roomId: Long, messages: List<Message>) {
+        if (messages.isEmpty()) return
+        val idx = rooms.indexOfFirst { it.roomId == roomId }
+        if (idx < 0) return
+        val existing = rooms[idx]
+        val reconciled = RoomPreviewReconciler.reconcileRoomWithMessages(existing, messages)
+        if (reconciled != existing) {
+            val updated = rooms.toMutableList().apply { set(idx, reconciled) }
+            rooms = updated
+            persistRooms(updated)
+        }
+    }
+
+    internal fun applyHistorySyncProgress(progress: HistorySyncProgress) {
+        if (progress.active) {
+            if (progress.syncedMessages > 0) {
+                historySyncProgress = progress
+            }
+        } else {
+            historySyncProgress = null
+            if (isRefreshingRooms) isRefreshingRooms = false
+            if (progress.phase == "done") {
+                val rid = selectedRoomId
+                if (rid != null) {
+                    val roomUtime = rooms.firstOrNull { it.roomId == rid }?.utime ?: 0L
+                    val latestLoaded = messagesByRoom[rid].orEmpty()
+                        .lastOrNull { !it.id.startsWith("pending-") }
+                        ?.time ?: 0L
+                    if (roomUtime > latestLoaded) {
+                        reloadSelectedRoomIfTailAttached()
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun applyRoomHistoryProgress(progress: RoomHistoryFetchProgress) {
+        val rid = progress.roomId
+        if (rid == 0L) return
+        if (progress.active) {
+            if (progress.fetchedCount > 0) {
+                roomHistoryProgressByRoom = roomHistoryProgressByRoom + (rid to progress)
+                if (rid !in fetchingCloudHistoryRoomIds) {
+                    fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds + rid
+                }
+            }
+        } else {
+            roomHistoryProgressByRoom = roomHistoryProgressByRoom - rid
+            if (!pendingCloudHistoryByRoom.containsKey(rid) && !activeRoomCloudFetchJobs.containsKey(rid)) {
+                fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds - rid
+            }
+        }
+    }
+
     private fun clearCloudHistoryFetch(roomId: Long) {
         pendingCloudHistoryByRoom.remove(roomId)?.timeoutJob?.cancel()
+        activeRoomCloudFetchJobs.remove(roomId)?.cancel()
+        roomHistoryProgressByRoom = roomHistoryProgressByRoom - roomId
         if (roomId in fetchingCloudHistoryRoomIds) {
             fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds - roomId
         }
@@ -2211,6 +2397,13 @@ class AppStore(
     private fun clearAllCloudHistoryFetches() {
         pendingCloudHistoryByRoom.values.forEach { it.timeoutJob.cancel() }
         pendingCloudHistoryByRoom.clear()
+        activeRoomCloudFetchJobs.values.forEach { it.cancel() }
+        activeRoomCloudFetchJobs.clear()
+        activeHistorySyncJob?.cancel()
+        activeHistorySyncJob = null
+        historySyncProgress = null
+        isRefreshingRooms = false
+        roomHistoryProgressByRoom = emptyMap()
         if (fetchingCloudHistoryRoomIds.isNotEmpty()) {
             fetchingCloudHistoryRoomIds = emptySet()
         }
@@ -2341,8 +2534,9 @@ class AppStore(
         hasReceivedLiveSnapshot = true
         val pendingFetch = pendingCloudHistoryByRoom.remove(roomId)
         pendingFetch?.timeoutJob?.cancel()
-        if (roomId in fetchingCloudHistoryRoomIds) {
+        if (roomId in fetchingCloudHistoryRoomIds && !activeRoomCloudFetchJobs.containsKey(roomId)) {
             fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds - roomId
+            roomHistoryProgressByRoom = roomHistoryProgressByRoom - roomId
         }
         val normalized = MessageWindowReducer.sortAndDedupe(messages)
         persistRoomMessages(roomId, normalized)
@@ -2364,14 +2558,15 @@ class AppStore(
                 }
             deferredIncomingByRoom.remove(roomId)
             liveTailCacheByRoom.remove(roomId)
+            val existingReal = messagesByRoom[roomId].orEmpty().filterNot { it.id.startsWith("pending-") }
+            val merged = if (existingReal.size > normalized.size) {
+                MessageWindowReducer.sortAndDedupe(existingReal + normalized)
+            } else {
+                normalized
+            }
+            messagesByRoom = messagesByRoom + (roomId to merged)
+            reconcileRoomPreviewFromMessages(roomId, merged)
             if (pendingFetch != null) {
-                val existingReal = messagesByRoom[roomId].orEmpty().filterNot { it.id.startsWith("pending-") }
-                val merged = if (existingReal.size > normalized.size) {
-                    MessageWindowReducer.sortAndDedupe(existingReal + normalized)
-                } else {
-                    normalized
-                }
-                messagesByRoom = messagesByRoom + (roomId to merged)
                 val hasMore = CloudHistoryPolicy.resolveBackfillHasMoreOlder(
                     receivedCount = normalized.size,
                     requestedLimit = pendingFetch.requestedLimit,
@@ -2383,18 +2578,34 @@ class AppStore(
                         generation = it.generation + 1L,
                     )
                 }
+                if (!supportsBridgeHistorySyncProgress) {
+                    val existingIds = existingReal.mapTo(HashSet()) { it.id }
+                    val addedCount = merged.count { it.id !in existingIds }
+                    emitToast(
+                        if (addedCount > 0) "已补拉 $addedCount 条消息"
+                        else if (pendingFetch.mode == CloudHistoryFetchMode.LATEST) "当前已是最新，无漏收消息"
+                        else "未找到更多云端历史消息",
+                    )
+                }
             } else {
                 bumpReactionRoomEpoch(roomId)
-                messagesByRoom = messagesByRoom + (roomId to normalized)
+                val hasMore = merged.size >= MessageWindowReducer.BRIDGE_PAGE_SIZE ||
+                    (existingReal.size > normalized.size && curWin.hasMoreOlder)
                 updateWindow(roomId) {
                     RoomMessageWindow(
-                        hasMoreOlder = normalized.size >= MessageWindowReducer.BRIDGE_PAGE_SIZE,
+                        hasMoreOlder = hasMore,
                         hasMoreNewer = false,
                         generation = it.generation + 1L,
                     )
                 }
             }
         }
+    }
+
+    fun stopRoomCloudHistory(roomId: Long) {
+        if (roomId == 0L) return
+        bridgeClient.stopFetchingHistory(roomId)
+        emitToast("正在停止拉取…")
     }
 
     fun fetchRoomCloudHistory(
@@ -2431,6 +2642,38 @@ class AppStore(
         }
         val loadedCount = CloudHistoryPolicy.computeBridgeLoadedCount(currentMessages)
         val requestedLimit = loadedCount + CloudHistoryPolicy.BRIDGE_FETCH_EXTRA_COUNT
+
+        if (supportsBridgeHistorySyncProgress) {
+            fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds + roomId
+            val job = ioScope.launch {
+                val res = bridgeClient.fetchHistoryWithAck(resolvedAnchor, roomId, loadedCount)
+                onMain {
+                    activeRoomCloudFetchJobs.remove(roomId)
+                    roomHistoryProgressByRoom = roomHistoryProgressByRoom - roomId
+                    fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds - roomId
+                    res.onSuccess { ack ->
+                        if (!ack.ok) {
+                            val errText = ack.error?.takeIf { it.isNotBlank() }
+                            emitToast(errText ?: "拉取云端历史消息失败")
+                        } else if (ack.stopped) {
+                            emitToast("已停止拉取，已保存 ${ack.fetchedCount} 条新消息")
+                        } else if (ack.fetchedCount > 0) {
+                            emitToast("已补拉 ${ack.fetchedCount} 条新消息")
+                        } else {
+                            emitToast(
+                                if (mode == CloudHistoryFetchMode.LATEST) "当前已是最新，无漏收消息"
+                                else "未找到更早的云端历史消息",
+                            )
+                        }
+                    }.onFailure { err ->
+                        emitToast(err.message ?: "拉取云端历史消息失败")
+                    }
+                }
+            }
+            activeRoomCloudFetchJobs[roomId] = job
+            return true
+        }
+
         if (!bridgeClient.fetchHistory(resolvedAnchor, roomId, loadedCount)) {
             emitToast("请先连接 Bridge")
             return false
@@ -3893,6 +4136,7 @@ class AppStore(
     fun sendFiles(
         roomId: Long,
         files: List<Pair<File, String>>,
+        displayNames: List<String?> = emptyList(),
     ) {
         if (files.isEmpty()) return
         if (!bridgeClient.isConnected) {
@@ -3904,15 +4148,18 @@ class AppStore(
             return
         }
         reattachToLiveTailForOutgoing(roomId)
-        fileUploadProgress = FileUploadProgress(roomId = roomId, fileName = files.first().first.name, progress = 0f)
+        val firstDisplayName = displayNames.getOrNull(0)?.takeIf { it.isNotBlank() } ?: files.first().first.name
+        fileUploadProgress = FileUploadProgress(roomId = roomId, fileName = firstDisplayName, progress = 0f)
         ioScope.launch {
             var submittedCount = 0
+            var firstSubmittedName: String? = null
             try {
-                for ((file, mimeType) in files) {
-                    val fileName = file.name.ifBlank { "file_${System.currentTimeMillis()}" }
+                files.forEachIndexed { idx, (file, mimeType) ->
+                    val fileName = displayNames.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                        ?: file.name.ifBlank { "file_${System.currentTimeMillis()}" }
                     if (!file.exists() || !file.isFile || file.length() <= 0L) {
                         onMain { emitToast("无法读取文件：$fileName") }
-                        continue
+                        return@forEachIndexed
                     }
                     onMain {
                         fileUploadProgress = FileUploadProgress(roomId = roomId, fileName = fileName, progress = 0f)
@@ -3932,6 +4179,7 @@ class AppStore(
                         }
                     }
                     result.onSuccess {
+                        if (firstSubmittedName == null) firstSubmittedName = fileName
                         submittedCount += 1
                     }.onFailure { err ->
                         onMain { emitToast(err.message ?: "文件上传失败：$fileName") }
@@ -3945,7 +4193,7 @@ class AppStore(
             if (submittedCount > 0) {
                 onMain {
                     val toast = if (submittedCount == 1) {
-                        "已提交文件上传：${files.first().first.name}"
+                        "已提交文件上传：${firstSubmittedName ?: firstDisplayName}"
                     } else {
                         "已提交 $submittedCount 个文件上传"
                     }
@@ -3961,6 +4209,7 @@ class AppStore(
         caption: String = "",
         mentions: List<AtMention> = emptyList(),
         sendOriginal: Boolean = false,
+        displayNames: List<String?> = emptyList(),
     ) {
         if (files.isEmpty()) return
         if (!isBridgeReadyForOutgoing()) {
@@ -3977,20 +4226,21 @@ class AppStore(
         }
         val maxLimitLabel = if (effectiveSendOriginal) "100 MB" else "500 MB"
 
-        val validFiles = mutableListOf<File>()
-        for (file in files) {
-            val displayName = file.name.ifBlank { "video_${System.currentTimeMillis()}" }
+        val validItems = mutableListOf<Pair<File, String?>>()
+        files.forEachIndexed { idx, file ->
+            val preferredName = displayNames.getOrNull(idx)?.takeIf { it.isNotBlank() }
+            val displayName = preferredName ?: file.name.ifBlank { "video_${System.currentTimeMillis()}" }
             if (!file.exists() || !file.isFile || file.length() <= 0L) {
                 emitToast("无法读取视频：$displayName")
-                continue
+                return@forEachIndexed
             }
             if (file.length() > maxInputBytes) {
                 emitToast("$displayName 超过 $maxLimitLabel 限制，已跳过")
-                continue
+                return@forEachIndexed
             }
-            validFiles.add(file)
+            validItems.add(file to preferredName)
         }
-        if (validFiles.isEmpty()) return
+        if (validItems.isEmpty()) return
 
         val trimmedCaption = caption.trim()
         val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
@@ -4008,8 +4258,8 @@ class AppStore(
             val preparedTasks = mutableListOf<Pair<String, PendingOutgoingPayload.Video>>()
             val optimisticMessages = mutableListOf<Message>()
 
-            validFiles.forEachIndexed { idx, file ->
-                val rawName = file.name.ifBlank { "video_${System.currentTimeMillis()}" }
+            validItems.forEachIndexed { idx, (file, preferredName) ->
+                val rawName = preferredName ?: file.name.ifBlank { "video_${System.currentTimeMillis()}" }
                 val rawMime = DesktopPlatform.guessMimeType(file)
                 val mimeType = OutgoingMediaPolicy.normalizeVideoMimeType(rawMime, rawName)
                 val effectiveName = OutgoingMediaPolicy.ensureVideoFileName(rawName, mimeType)
