@@ -57,6 +57,7 @@ import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
@@ -279,7 +280,15 @@ fun DesktopRoomMediaGalleryDialog(
                             url = file.url,
                             suggestedName = file.name,
                             mimeType = file.type,
-                            preferThumbnail = !isSticker && !LocalLoadOriginalImagesByDefault.current,
+                            preferThumbnail = !isSticker && QqImageUrlPolicy.shouldUseThumbnail(
+                                url = file.url,
+                                category = MediaCacheKey.categoryForFile(file),
+                                mimeType = file.type,
+                                fileName = file.name,
+                                loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current,
+                                width = file.width,
+                                height = file.height,
+                            ),
                             contentDescription = file.name ?: if (isSticker) "表情" else "图片",
                             contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
                             animated = false,

@@ -82,7 +82,9 @@ import coil3.DrawableImage
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.request.transitionFactory
 import coil3.size.Scale
+import coil3.transition.Transition
 import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.ForwardCardInfo
@@ -121,6 +123,7 @@ import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.InteractiveAnimatedEmoji
 import im.yunluo7.hikaria.ui.media.QqSuperEmojiLottie
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.StaticOnlyCrossfadeTransitionFactory
 import im.yunluo7.hikaria.ui.media.VideoPosterManager
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
@@ -2105,8 +2108,28 @@ internal fun ReplyThumbnailBox(
                     var isLoading by remember(cacheKey, file.url, cacheRevision) { mutableStateOf(false) }
                     val isLocalUri = file.url.startsWith("content://") || file.url.startsWith("file://")
                     val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+                    val useThumbnail = remember(
+                        file.url,
+                        file.type,
+                        file.name,
+                        file.width,
+                        file.height,
+                        file.isFace,
+                        displayInfo.isStickerThumbnail,
+                        loadOriginalByDefault,
+                    ) {
+                        !displayInfo.isStickerThumbnail && QqImageUrlPolicy.shouldUseThumbnail(
+                            url = file.url,
+                            category = MediaCacheKey.categoryForFile(file),
+                            mimeType = file.type,
+                            fileName = file.name,
+                            loadOriginalByDefault = loadOriginalByDefault,
+                            width = file.width,
+                            height = file.height,
+                        )
+                    }
                     if (!loadFailed && file.url.isNotBlank()) {
-                        val requestData: Any = remember(cacheKey, roomId, replyMessageId, file, isLocalUri, loadOriginalByDefault) {
+                        val requestData: Any = remember(cacheKey, roomId, replyMessageId, file, isLocalUri, useThumbnail) {
                             if (isLocalUri) {
                                 file.url
                             } else {
@@ -2118,7 +2141,7 @@ internal fun ReplyThumbnailBox(
                                     url = file.url,
                                     fileName = file.name,
                                     mimeType = file.type,
-                                    preferThumbnail = !loadOriginalByDefault,
+                                    preferThumbnail = useThumbnail,
                                 )
                             }
                         }
@@ -2623,24 +2646,9 @@ private fun ChatStickerItem(
     }
     val context = LocalContext.current
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
-    val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
-    val useThumbnail = remember(file.url, file.type, file.name, file.isFace, loadOriginalByDefault) {
-        QqImageUrlPolicy.shouldUseThumbnail(
-            url = file.url,
-            category = MediaCacheKey.categoryForFile(file),
-            mimeType = file.type,
-            fileName = file.name,
-            loadOriginalByDefault = loadOriginalByDefault,
-        )
-    }
     val downloadProgress by if (isLoading && !loadFailed && mediaCache != null) {
-        remember(mediaCache, cacheKey, useThumbnail, retryGen) {
-            val progressKey = if (useThumbnail && !mediaCache.hasCachedOriginal(cacheKey, file.url)) {
-                MediaCacheKey.thumbnailKeyFor(cacheKey)
-            } else {
-                cacheKey
-            }
-            mediaCache.observeDownloadProgress(progressKey)
+        remember(mediaCache, cacheKey, retryGen) {
+            mediaCache.observeDownloadProgress(cacheKey)
         }.collectAsState(initial = null)
     } else {
         remember { mutableStateOf<Float?>(null) }
@@ -2680,7 +2688,7 @@ private fun ChatStickerItem(
                 ((file.width ?: 0) > 0 && (file.height ?: 0) > 0) ||
                     MediaVisualMetaCache.get(cacheKey, file.url) != null
             }
-            val requestData: Any = remember(cacheKey, roomId, messageId, file.url, file.name, file.type, isLocalUri, useThumbnail) {
+            val requestData: Any = remember(cacheKey, roomId, messageId, file.url, file.name, file.type, isLocalUri) {
                 if (isLocalUri) {
                     file.url
                 } else {
@@ -2692,7 +2700,7 @@ private fun ChatStickerItem(
                         url = file.url,
                         fileName = file.name,
                         mimeType = file.type,
-                        preferThumbnail = useThumbnail,
+                        preferThumbnail = false,
                     )
                 }
             }
@@ -2701,7 +2709,13 @@ private fun ChatStickerItem(
                     .data(requestData)
                     .size(maxDimPx, maxDimPx)
                     .scale(Scale.FIT)
-                    .crossfade(!isLocalUri && !hasKnownMeta && !hasDecoded)
+                    .transitionFactory(
+                        if (!isLocalUri && !hasKnownMeta && !hasDecoded) {
+                            StaticOnlyCrossfadeTransitionFactory
+                        } else {
+                            Transition.Factory.NONE
+                        },
+                    )
                     .apply {
                         if (retryGen > 0) {
                             memoryCacheKeyExtra("retry", retryGen.toString())
@@ -2776,14 +2790,48 @@ private fun ChatPhotoItem(
     val context = LocalContext.current
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
-    val useThumbnail = remember(file.url, file.type, file.name, file.isFace, loadOriginalByDefault) {
-        QqImageUrlPolicy.shouldUseThumbnail(
-            url = file.url,
-            category = MediaCacheKey.categoryForFile(file),
-            mimeType = file.type,
-            fileName = file.name,
-            loadOriginalByDefault = loadOriginalByDefault,
-        )
+    var originalUpgradeNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
+    LaunchedEffect(mediaCache, cacheKey, file.url) {
+        val mgr = mediaCache ?: return@LaunchedEffect
+        if (mgr.hasCachedOriginal(cacheKey, file.url)) return@LaunchedEffect
+        mgr.observeOriginalCached(cacheKey, file.url).collect {
+            originalUpgradeNonce += 1
+        }
+    }
+    val hasCachedOriginal = remember(mediaCache, cacheKey, file.url, originalUpgradeNonce, cacheRevision) {
+        mediaCache?.hasCachedOriginal(cacheKey, file.url) == true
+    }
+    val cachedEntry = remember(mediaCache, cacheKey, file.url, originalUpgradeNonce, cacheRevision) {
+        mediaCache?.getCachedEntry(cacheKey) ?: mediaCache?.getCachedEntryByUrl(file.url)
+    }
+    val effectiveMime = cachedEntry?.mimeType?.takeIf {
+        it.isNotBlank() && it != "application/octet-stream"
+    } ?: file.type
+    val effectiveFileName = file.name?.takeIf { it.isNotBlank() } ?: cachedEntry?.fileName
+    val useThumbnail = remember(
+        file.url,
+        effectiveMime,
+        effectiveFileName,
+        file.width,
+        file.height,
+        file.isFace,
+        isAnimated,
+        hasCachedOriginal,
+        loadOriginalByDefault,
+    ) {
+        if (hasCachedOriginal || isAnimated) {
+            false
+        } else {
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = file.url,
+                category = MediaCacheKey.categoryForFile(file),
+                mimeType = effectiveMime,
+                fileName = effectiveFileName,
+                loadOriginalByDefault = loadOriginalByDefault,
+                width = file.width,
+                height = file.height,
+            )
+        }
     }
     val downloadProgress by if (isLoading && !loadFailed && mediaCache != null) {
         remember(mediaCache, cacheKey, useThumbnail, retryGen) {
@@ -2843,12 +2891,28 @@ private fun ChatPhotoItem(
                     )
                 }
             }
-            val imageRequest = remember(context, requestData, widthPx, heightPx, isLocalUri, hasKnownMeta, contentScale, retryGen) {
+            val imageRequest = remember(
+                context,
+                requestData,
+                widthPx,
+                heightPx,
+                isLocalUri,
+                hasKnownMeta,
+                isAnimated,
+                contentScale,
+                retryGen,
+            ) {
                 ImageRequest.Builder(context)
                     .data(requestData)
                     .size(widthPx, heightPx)
                     .scale(if (contentScale == ContentScale.Fit) Scale.FIT else Scale.FILL)
-                    .crossfade(!isLocalUri && !hasKnownMeta && !hasDecoded)
+                    .transitionFactory(
+                        if (!isLocalUri && !hasKnownMeta && !hasDecoded && !isAnimated) {
+                            StaticOnlyCrossfadeTransitionFactory
+                        } else {
+                            Transition.Factory.NONE
+                        },
+                    )
                     .apply {
                         if (retryGen > 0) {
                             memoryCacheKeyExtra("retry", retryGen.toString())

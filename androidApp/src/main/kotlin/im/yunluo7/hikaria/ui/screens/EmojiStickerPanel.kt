@@ -1649,10 +1649,13 @@ private fun RecentStickersPage(
                                 onSuccess = { state ->
                                     val img = state.result.image
                                     if (img.width > 0 && img.height > 0) {
+                                        val existingMeta = MediaVisualMetaCache.get(null, entry.url)
+                                            ?: MediaVisualMetaCache.get(null, entry.thumbnailUrl)
                                         val meta = DecodedMediaMeta(
                                             width = img.width,
                                             height = img.height,
-                                            isAnimated = (img as? DrawableImage)?.drawable is android.graphics.drawable.Animatable,
+                                            isAnimated = existingMeta?.isAnimated == true ||
+                                                (img as? DrawableImage)?.drawable is android.graphics.drawable.Animatable,
                                             isSticker = true,
                                         )
                                         MediaVisualMetaCache.put(null, entry.url, meta)
@@ -1766,10 +1769,13 @@ private fun RemoteStickerGridPage(
                         onSuccess = { state ->
                             val img = state.result.image
                             if (img.width > 0 && img.height > 0) {
+                                val existingMeta = MediaVisualMetaCache.get(null, sticker.url)
+                                    ?: MediaVisualMetaCache.get(null, sticker.thumbnailUrl)
                                 val meta = DecodedMediaMeta(
                                     width = img.width,
                                     height = img.height,
-                                    isAnimated = (img as? DrawableImage)?.drawable is android.graphics.drawable.Animatable,
+                                    isAnimated = existingMeta?.isAnimated == true ||
+                                        (img as? DrawableImage)?.drawable is android.graphics.drawable.Animatable,
                                     isSticker = true,
                                 )
                                 MediaVisualMetaCache.put(null, sticker.url, meta)

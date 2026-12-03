@@ -10,6 +10,7 @@ import java.util.Locale
 object QqImageUrlPolicy {
     const val THUMBNAIL_SPEC = "720"
     const val ORIGINAL_SPEC = "0"
+    const val THUMBNAIL_MAX_SIDE_PX = 720
 
     private val LEGACY_QPIC_SPEC_REGEX = Regex("""/(0|720|198)$""")
 
@@ -35,10 +36,15 @@ object QqImageUrlPolicy {
         mimeType: String = "",
         fileName: String? = null,
         loadOriginalByDefault: Boolean,
+        width: Int? = null,
+        height: Int? = null,
     ): Boolean {
         if (loadOriginalByDefault) return false
         if (category != MediaCacheCategory.PHOTOS) return false
         if (isLikelyAnimatedHint(url = url, mimeType = mimeType, fileName = fileName)) return false
+        if (width != null && height != null && width > 0 && height > 0 && maxOf(width, height) <= THUMBNAIL_MAX_SIDE_PX) {
+            return false
+        }
         return supportsThumbnailVariant(url)
     }
 

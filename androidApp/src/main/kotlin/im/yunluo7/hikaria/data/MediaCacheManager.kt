@@ -118,6 +118,10 @@ class MediaCacheManager(
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
+    private val originalCachedBus = MutableSharedFlow<Pair<String, String>>(
+        extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
 
     @Volatile
     var ntPicUrlRefresher: (suspend (fileId: String, appid: String) -> String?)? = null
@@ -164,6 +168,9 @@ class MediaCacheManager(
         memoryIndex[tracked.cacheKey] = tracked
         if (cleanUrl.isNotBlank()) {
             urlToCacheKey[cleanUrl] = tracked.cacheKey
+        }
+        if (!tracked.cacheKey.endsWith(":thumb720") && !tracked.cacheKey.endsWith(":vposter")) {
+            originalCachedBus.tryEmit(tracked.cacheKey to tracked.sourceUrl)
         }
     }
 
@@ -380,6 +387,18 @@ class MediaCacheManager(
         emit(activeProgress[cacheKey])
         progressBus.collect { (key, value) ->
             if (key == cacheKey) emit(value)
+        }
+    }
+
+    fun observeOriginalCached(cacheKey: String, url: String): Flow<Unit> = flow {
+        val cleanUrl = sanitizeSourceUrl(url)
+        val origUrl = QqImageUrlPolicy.toOriginalUrl(cleanUrl)
+        originalCachedBus.collect { (cachedKey, cachedUrl) ->
+            if (cachedKey == cacheKey ||
+                (cachedUrl.isNotBlank() && (cachedUrl == cleanUrl || cachedUrl == origUrl))
+            ) {
+                emit(Unit)
+            }
         }
     }
 

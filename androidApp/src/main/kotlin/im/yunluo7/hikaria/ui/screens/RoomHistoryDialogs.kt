@@ -50,6 +50,7 @@ import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
@@ -248,6 +249,15 @@ fun RoomMediaGalleryDialog(
                     ) {
                         var thumbLoading by remember(msg.id, file.url) { mutableStateOf(false) }
                         val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+                        val preferThumb = !isSticker && QqImageUrlPolicy.shouldUseThumbnail(
+                            url = file.url,
+                            category = MediaCacheKey.categoryForFile(file),
+                            mimeType = file.type,
+                            fileName = file.name,
+                            loadOriginalByDefault = loadOriginalByDefault,
+                            width = file.width,
+                            height = file.height,
+                        )
                         AsyncImage(
                             model = CachedMediaImage(
                                 cacheKey = MediaCacheKey.forMessageFile(roomId, msg.id, file),
@@ -257,7 +267,7 @@ fun RoomMediaGalleryDialog(
                                 url = file.url,
                                 fileName = file.name,
                                 mimeType = file.type,
-                                preferThumbnail = !isSticker && !loadOriginalByDefault,
+                                preferThumbnail = preferThumb,
                             ),
                             contentDescription = file.name ?: if (isSticker) "表情" else "图片",
                             contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,

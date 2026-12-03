@@ -82,6 +82,7 @@ import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
@@ -284,12 +285,16 @@ fun ImageViewerDialog(
 
     fun isOriginalReadyFor(url: String): Boolean {
         val (mime, fileName) = resolveViewerUrlMediaMeta(url, mediaCache)
+        val knownSize = imageSizeByUrl[url]
+        val cachedMeta = MediaVisualMetaCache.get(null, url)
         val canUseThumbnail = QqImageUrlPolicy.shouldUseThumbnail(
             url = url,
             category = MediaCacheCategory.PHOTOS,
             mimeType = mime,
             fileName = fileName,
             loadOriginalByDefault = false,
+            width = knownSize?.width ?: cachedMeta?.width,
+            height = knownSize?.height ?: cachedMeta?.height,
         )
         if (!canUseThumbnail) return true
         if (loadOriginalByDefault || url in loadedOriginalUrls) return true

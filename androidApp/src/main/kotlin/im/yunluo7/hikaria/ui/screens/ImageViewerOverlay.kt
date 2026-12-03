@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.ui.screens
 
+import android.graphics.drawable.Animatable as PlatformAnimatable
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -81,7 +82,10 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import coil3.DrawableImage
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.size.Scale
 import im.yunluo7.hikaria.HikariaApplication
@@ -90,8 +94,11 @@ import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.protocol.DecodedMediaMeta
+import im.yunluo7.hikaria.protocol.ImageVisualKind
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
@@ -446,6 +453,8 @@ private fun BaseMediaViewer(
             mimeType = resolvedMime,
             fileName = resolvedName,
             loadOriginalByDefault = false,
+            width = item.file.width,
+            height = item.file.height,
         )
         if (!canUseThumbnail) return true
         if (loadOriginalByDefault || key in loadedOriginalKeys) return true
@@ -763,6 +772,9 @@ private fun BaseMediaViewer(
                                                 },
                                             )
                                             if (res.isSuccess) {
+                                                SingletonImageLoader.get(context).memoryCache?.remove(
+                                                    MemoryCache.Key(MediaCacheKey.thumbnailKeyFor(currentKey)),
+                                                )
                                                 loadedOriginalKeys = loadedOriginalKeys + currentKey
                                             } else {
                                                 Toast.makeText(context, "加载原图失败", Toast.LENGTH_SHORT).show()
@@ -1180,8 +1192,36 @@ private fun ZoomableGalleryImage(
                 onSuccess = { state ->
                     isLoading = false
                     val img = state.result.image
+                    val isAnim = (img as? DrawableImage)?.drawable is PlatformAnimatable
                     if (img.width > 0 && img.height > 0) {
                         imageSize = IntSize(img.width, img.height)
+                        val existingMeta = MediaVisualMetaCache.get(cacheKey, file.url)
+                        val mergedAnim = existingMeta?.isAnimated == true || isAnim
+                        val mergedSticker = existingMeta?.isSticker == true ||
+                            MessageVisualClassifier.classifyMessageFile(
+                                file = file,
+                                decodedWidth = img.width,
+                                decodedHeight = img.height,
+                                isAnimated = mergedAnim,
+                            ) == ImageVisualKind.STICKER
+                        if (existingMeta == null ||
+                            existingMeta.width != img.width ||
+                            existingMeta.height != img.height ||
+                            existingMeta.isAnimated != mergedAnim ||
+                            existingMeta.isSticker != mergedSticker
+                        ) {
+                            MediaVisualMetaCache.put(
+                                cacheKey = cacheKey,
+                                url = file.url,
+                                meta = DecodedMediaMeta(
+                                    width = img.width,
+                                    height = img.height,
+                                    isAnimated = mergedAnim,
+                                    isSticker = mergedSticker,
+                                    durationMs = existingMeta?.durationMs ?: 0L,
+                                ),
+                            )
+                        }
                     } else {
                         val intrinsic = state.painter.intrinsicSize
                         if (intrinsic.width > 0f && intrinsic.height > 0f) {

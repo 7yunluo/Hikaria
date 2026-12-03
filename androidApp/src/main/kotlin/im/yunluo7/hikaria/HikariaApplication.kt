@@ -14,7 +14,7 @@ import coil3.disk.DiskCache
 import coil3.gif.AnimatedImageDecoder
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
-import coil3.request.crossfade
+import coil3.request.transitionFactory
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryCodec
 import im.yunluo7.hikaria.data.AccountRegistryState
@@ -36,6 +36,7 @@ import im.yunluo7.hikaria.ui.media.CachedMediaImageKeyer
 import im.yunluo7.hikaria.ui.media.LocalVideoThumbnailFetcher
 import im.yunluo7.hikaria.ui.media.LocalVideoThumbnailKeyer
 import im.yunluo7.hikaria.ui.media.ResilientGifDecoder
+import im.yunluo7.hikaria.ui.media.StaticOnlyCrossfadeTransitionFactory
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.io.File
@@ -290,7 +291,7 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
                 add(LocalVideoThumbnailKeyer())
                 add(LocalVideoThumbnailFetcher.Factory(this@HikariaApplication))
             }
-            .crossfade(true)
+            .transitionFactory(StaticOnlyCrossfadeTransitionFactory)
             .build()
     }
 }

@@ -14,11 +14,13 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.drawable.Animatable
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import coil3.DrawableImage
 import coil3.ImageLoader
 import coil3.asImage
 import coil3.decode.DecodeResult
@@ -28,10 +30,16 @@ import coil3.decode.ImageSource
 import coil3.fetch.SourceFetchResult
 import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
+import coil3.request.ImageResult
 import coil3.request.Options
+import coil3.request.SuccessResult
 import coil3.request.maxBitmapSize
 import coil3.size.Dimension
 import coil3.size.Scale
+import coil3.size.ScaleDrawable
+import coil3.transition.CrossfadeTransition
+import coil3.transition.Transition
+import coil3.transition.TransitionTarget
 import im.yunluo7.hikaria.data.ApngBlendOp
 import im.yunluo7.hikaria.data.ApngCodec
 import im.yunluo7.hikaria.data.ApngDisposeOp
@@ -50,6 +58,17 @@ private const val MAX_ANIMATED_SOURCE_BYTES = 28 * 1024 * 1024L
 private const val MAX_APNG_FRAMES = 90
 private const val MAX_APNG_DIMENSION_PX = 720
 private const val MAX_APNG_TOTAL_BYTES = 16L * 1024L * 1024L
+
+internal object StaticOnlyCrossfadeTransitionFactory : Transition.Factory {
+    private val delegate = CrossfadeTransition.Factory()
+
+    override fun create(target: TransitionTarget, result: ImageResult): Transition {
+        if (result is SuccessResult && (result.image as? DrawableImage)?.drawable is Animatable) {
+            return Transition.Factory.NONE.create(target, result)
+        }
+        return delegate.create(target, result)
+    }
+}
 
 internal class ApngDecoder(
     private val source: ImageSource,
@@ -374,8 +393,11 @@ internal class ResilientGifDecoder(
                         }
                     }
                     if (drawable is Animatable) {
-                        drawable.start()
-                        DecodeResult(drawable.asImage(shareable = false), isSampled = sampled)
+                        if (drawable is AnimatedImageDrawable) {
+                            drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                        }
+                        val scaled = ScaleDrawable(drawable, options.scale)
+                        DecodeResult(scaled.asImage(shareable = false), isSampled = sampled)
                     } else {
                         null
                     }

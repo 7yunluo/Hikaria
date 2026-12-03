@@ -117,6 +117,46 @@ class AnimatedMediaSupportTest {
                 loadOriginalByDefault = false,
             ),
         )
+        assertFalse(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntDownload,
+                category = MediaCacheCategory.PHOTOS,
+                mimeType = "image/jpeg",
+                loadOriginalByDefault = false,
+                width = 480,
+                height = 360,
+            ),
+        )
+        assertFalse(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntDownload,
+                category = MediaCacheCategory.PHOTOS,
+                mimeType = "image/jpeg",
+                loadOriginalByDefault = false,
+                width = 720,
+                height = 720,
+            ),
+        )
+        assertTrue(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntDownload,
+                category = MediaCacheCategory.PHOTOS,
+                mimeType = "image/jpeg",
+                loadOriginalByDefault = false,
+                width = 1920,
+                height = 1080,
+            ),
+        )
+        assertTrue(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntDownload,
+                category = MediaCacheCategory.PHOTOS,
+                mimeType = "image/jpeg",
+                loadOriginalByDefault = false,
+                width = null,
+                height = null,
+            ),
+        )
         assertEquals("image/gif", QqImageUrlPolicy.inferImageMimeFromUrl("https://gchat.qpic.cn/download?fmt=gif"))
         assertEquals("image/webp", QqImageUrlPolicy.inferImageMimeFromUrl("https://cdn.example.com/a.webp?t=1"))
 
