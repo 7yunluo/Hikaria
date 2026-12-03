@@ -203,6 +203,7 @@ data class GroupAnnouncementPage(
     val role: Int = 1,
 )
 
+@Immutable
 data class GroupAnnouncementDraft(
     val fid: String? = null,
     val text: String,
@@ -215,7 +216,39 @@ data class GroupAnnouncementDraft(
     val newImageName: String? = null,
     val newImageWidth: Int = 0,
     val newImageHeight: Int = 0,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is GroupAnnouncementDraft) return false
+        return fid == other.fid &&
+            text == other.text &&
+            pinned == other.pinned &&
+            isNewMemberNotice == other.isNewMemberNotice &&
+            settings == other.settings &&
+            existingImage == other.existingImage &&
+            removedExistingImage == other.removedExistingImage &&
+            ((newImageBytes == null && other.newImageBytes == null) ||
+                (newImageBytes != null && other.newImageBytes != null && newImageBytes.contentEquals(other.newImageBytes))) &&
+            newImageName == other.newImageName &&
+            newImageWidth == other.newImageWidth &&
+            newImageHeight == other.newImageHeight
+    }
+
+    override fun hashCode(): Int {
+        var result = fid?.hashCode() ?: 0
+        result = 31 * result + text.hashCode()
+        result = 31 * result + pinned.hashCode()
+        result = 31 * result + isNewMemberNotice.hashCode()
+        result = 31 * result + settings.hashCode()
+        result = 31 * result + (existingImage?.hashCode() ?: 0)
+        result = 31 * result + removedExistingImage.hashCode()
+        result = 31 * result + (newImageBytes?.contentHashCode() ?: 0)
+        result = 31 * result + (newImageName?.hashCode() ?: 0)
+        result = 31 * result + newImageWidth
+        result = 31 * result + newImageHeight
+        return result
+    }
+}
 
 enum class GroupEssenceSegmentKind {
     TEXT,
@@ -465,6 +498,7 @@ data class BridgeNotifyEvent(
     val imageUrl: String? = null,
 )
 
+@Immutable
 data class StickerItem(
     val url: String,
     val thumbnailUrl: String = url,
@@ -481,6 +515,7 @@ data class ForwardCardInfo(
     val footer: String = "聊天记录",
 )
 
+@Immutable
 data class ContactItem(
     val id: Long, // > 0 好友 QQ， < 0 群号取负
     val name: String,
@@ -750,6 +785,7 @@ enum class QqOnlineStatus(val code: Int, val label: String) {
     }
 }
 
+@Immutable
 sealed interface BridgeSessionState {
     data object Disconnected : BridgeSessionState
     data object Connecting : BridgeSessionState

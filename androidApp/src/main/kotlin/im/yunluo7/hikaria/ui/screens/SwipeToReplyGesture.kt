@@ -165,6 +165,7 @@ internal fun SwipeToReplyRow(
     messageId: String,
     enabled: Boolean,
     isListScrolling: () -> Boolean,
+    isMenuOpen: () -> Boolean = { false },
     onReply: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
@@ -176,6 +177,7 @@ internal fun SwipeToReplyRow(
 
     val currentOnReply by rememberUpdatedState(onReply)
     val currentIsListScrolling by rememberUpdatedState(isListScrolling)
+    val currentIsMenuOpen by rememberUpdatedState(isMenuOpen)
 
     val appearPx = with(density) { SwipeToReplyDefaults.AppearThresholdDp.toPx() }
     val triggerPx = with(density) { SwipeToReplyDefaults.TriggerThresholdDp.toPx() }
@@ -192,7 +194,6 @@ internal fun SwipeToReplyRow(
     val beyondMaxRef = remember(messageId) { BooleanArray(1) }
     var snapBackJob by remember(messageId) { mutableStateOf<Job?>(null) }
     var anims by remember(messageId) { mutableStateOf<SwipeAnimHolder?>(null) }
-    val arrowCache = remember { ReplyArrowRenderCache() }
 
     val isIndicatorVisible by remember(messageId, appearPx) {
         derivedStateOf { swipeActive && (-currentOffsetPx) >= appearPx }
@@ -269,7 +270,7 @@ internal fun SwipeToReplyRow(
         Modifier.pointerInput(messageId, appearPx, triggerPx, maxSwipePx, lockSlopPx, touchSlopPx) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                if (currentIsListScrolling()) return@awaitEachGesture
+                if (currentIsListScrolling() || currentIsMenuOpen()) return@awaitEachGesture
 
                 val pointerId = down.id
                 val startPos = down.position
@@ -371,6 +372,7 @@ internal fun SwipeToReplyRow(
         val accentColor = MiuixTheme.colorScheme.primary
         val onAccentColor = MiuixTheme.colorScheme.onPrimary
         val baseTint = MiuixTheme.colorScheme.surfaceContainerHighest
+        val arrowCache = remember { ReplyArrowRenderCache() }
         Modifier.drawWithContent {
             drawContent()
             val offset = currentOffsetPx
@@ -470,8 +472,12 @@ internal fun SwipeToReplyRow(
             .then(drawModifier),
     ) {
         Box(
-            modifier = Modifier.graphicsLayer {
-                translationX = currentOffsetPx
+            modifier = if (swipeActive) {
+                Modifier.graphicsLayer {
+                    translationX = currentOffsetPx
+                }
+            } else {
+                Modifier
             },
         ) {
             content()

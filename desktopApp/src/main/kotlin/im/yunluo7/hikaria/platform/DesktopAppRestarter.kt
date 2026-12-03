@@ -70,7 +70,7 @@ object DesktopAppRestarter {
     private const val POSIX_WAIT_AND_EXEC_SCRIPT =
         """pid="${'$'}1"; log="${'$'}2"; shift 2; i=0; while [ "${'$'}i" -lt 50 ] && kill -0 "${'$'}pid" 2>/dev/null; do sleep 0.1; i=${'$'}((i + 1)); done; if [ -n "${'$'}log" ]; then printf '[%s] old pid=%s exited (polls=%s), exec:' "${'$'}(date -Iseconds 2>/dev/null || echo now)" "${'$'}pid" "${'$'}i" >> "${'$'}log" 2>/dev/null; printf ' %s' "${'$'}@" >> "${'$'}log" 2>/dev/null; printf '\n' >> "${'$'}log" 2>/dev/null; fi; exec "${'$'}@" </dev/null >/dev/null 2>&1"""
     private const val POSIX_DOUBLE_FORK_SHELL =
-        """nohup /bin/sh -c '$POSIX_WAIT_AND_EXEC_SCRIPT' _ "${'$'}@" </dev/null >/dev/null 2>&1 &"""
+        """script="${'$'}1"; shift; nohup /bin/sh -c "${'$'}script" _ "${'$'}@" </dev/null >/dev/null 2>&1 &"""
 
     /**
      * 在启动时提前加载关键类并探测启动路径，避免升级覆盖磁盘 JAR 后首次点击重启触发类加载失败。
@@ -352,6 +352,7 @@ object DesktopAppRestarter {
             "-c",
             POSIX_DOUBLE_FORK_SHELL,
             "_",
+            POSIX_WAIT_AND_EXEC_SCRIPT,
             waitPid.toString(),
             logPath,
         ) + command

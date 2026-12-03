@@ -101,7 +101,7 @@ class AndroidAccountRegistryStore(
     }
 
     fun save(state: AccountRegistryState) = synchronized(lock) {
-        prefs.edit().putString(KEY_REGISTRY_JSON, AccountRegistryCodec.encode(state)).commit()
+        prefs.edit().putString(KEY_REGISTRY_JSON, AccountRegistryCodec.encode(state)).apply()
     }
 
     private companion object {

@@ -3,10 +3,12 @@
 
 package im.yunluo7.hikaria.data
 
+import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import kotlin.math.abs
 
+@Immutable
 data class RoomMessageWindow(
     val hasMoreOlder: Boolean = true,
     val hasMoreNewer: Boolean = false,
@@ -47,7 +49,7 @@ object MessageWindowReducer {
     const val MIN_TRIM_SAFE_MARGIN = 60
     const val PREFETCH_OLDER_THRESHOLD = 10
     const val PREFETCH_NEWER_THRESHOLD = 8
-    const val ANIMATED_SCROLL_MAX_DISTANCE = 50
+    const val ANIMATED_SCROLL_MAX_DISTANCE = 20
 
     val MESSAGE_ORDER: Comparator<Message> = compareBy<Message>({ it.time }, { it.id })
 

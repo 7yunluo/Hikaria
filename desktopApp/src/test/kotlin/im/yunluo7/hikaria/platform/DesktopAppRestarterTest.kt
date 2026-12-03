@@ -337,9 +337,10 @@ class DesktopAppRestarterTest {
         assertEquals("-c", linuxNoSetsid[1])
         assertTrue(linuxNoSetsid[2].contains("nohup /bin/sh -c"))
         assertEquals("_", linuxNoSetsid[3])
-        assertEquals("99", linuxNoSetsid[4])
-        assertEquals("/tmp/restart2.log", linuxNoSetsid[5])
-        assertEquals("/usr/bin/hikaria", linuxNoSetsid[6])
+        assertTrue(linuxNoSetsid[4].contains("kill -0"))
+        assertEquals("99", linuxNoSetsid[5])
+        assertEquals("/tmp/restart2.log", linuxNoSetsid[6])
+        assertEquals("/usr/bin/hikaria", linuxNoSetsid[7])
 
         val macCmd = DesktopAppRestarter.buildDetachedLauncherCommand(
             osName = "Mac OS X",
@@ -349,9 +350,17 @@ class DesktopAppRestarterTest {
             logPath = "/tmp/mac.log",
         )
         assertEquals("/bin/sh", macCmd[0])
-        assertEquals("77", macCmd[4])
-        assertEquals("/tmp/mac.log", macCmd[5])
-        assertEquals("open", macCmd[6])
+        assertTrue(macCmd[4].contains("kill -0"))
+        assertEquals("77", macCmd[5])
+        assertEquals("/tmp/mac.log", macCmd[6])
+        assertEquals("open", macCmd[7])
+
+        if (!System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT).contains("win")) {
+            val outerSyntax = ProcessBuilder("/bin/sh", "-n", "-c", macCmd[2]).start().waitFor()
+            val innerSyntax = ProcessBuilder("/bin/sh", "-n", "-c", macCmd[4]).start().waitFor()
+            assertEquals(0, outerSyntax)
+            assertEquals(0, innerSyntax)
+        }
 
         val winCmd = DesktopAppRestarter.buildDetachedLauncherCommand(
             osName = "Windows 11",

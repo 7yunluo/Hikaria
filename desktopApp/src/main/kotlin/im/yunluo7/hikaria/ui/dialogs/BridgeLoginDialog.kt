@@ -110,6 +110,12 @@ fun BridgeLoginDialog(
         }
     }
 
+    LaunchedEffect(state.qrCodeBase64) {
+        if (!state.qrCodeBase64.isNullOrBlank()) {
+            loginTabIndex = 0
+        }
+    }
+
     val selectedCategory = remember(selectedCategoryId) {
         BridgeProtocolCatalog.categories.firstOrNull { it.id == selectedCategoryId }
             ?: BridgeProtocolCatalog.CUSTOM_CATEGORY
@@ -567,6 +573,10 @@ fun BridgeLoginDialog(
                                             localError = jsonErr
                                             return@TextButton
                                         }
+                                    }
+                                    if (loginTabIndex == 1 && password.isBlank()) {
+                                        localError = "请输入 QQ 密码"
+                                        return@TextButton
                                     }
                                     localError = null
                                     val nextPassword = if (loginTabIndex == 0) "" else password

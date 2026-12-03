@@ -734,7 +734,8 @@ object MessageFormatter {
                     segments.addAll(tokenizeUrls(normalized.substring(cursor, match.range.first)))
                 }
                 if (match.groupValues[1].isNotEmpty()) {
-                    val qq = match.groupValues[1].toLongOrNull() ?: 0L
+                    val rawQq = match.groupValues[1]
+                    val qq = if (isAllMentionToken(rawQq)) 0L else (rawQq.toLongOrNull() ?: 0L)
                     val name = normalizeAtDisplay(decodeXmlEntities(match.groupValues[2]))
                     segments.add(FormattedSegment.Mention(qq = qq, display = name))
                 } else {
@@ -819,7 +820,7 @@ object MessageFormatter {
         val editableText = ICA_AT_REGEX.replace(normalized) { match ->
             val rawQq = match.groupValues[1]
             val display = normalizeAtDisplay(decodeXmlEntities(match.groupValues[2]))
-            val isAll = rawQq.equals("all", ignoreCase = true) || rawQq == "0"
+            val isAll = isAllMentionToken(rawQq)
             val userId = if (isAll) null else rawQq.toLongOrNull()
             val key = "${if (isAll) "all" else userId?.toString() ?: ""}:$display"
             if ((isAll || userId != null) && seenKeys.add(key)) {
@@ -829,6 +830,9 @@ object MessageFormatter {
         }
         return editableText to mentions
     }
+
+    private fun isAllMentionToken(rawQq: String): Boolean =
+        rawQq.equals("all", ignoreCase = true) || rawQq == "0" || rawQq == "1"
 
     fun matchesPendingOutgoing(
         pendingContent: String,
@@ -853,7 +857,7 @@ object MessageFormatter {
     }
 
     private fun canonicalMentionId(rawId: String): String =
-        if (rawId.equals("all", ignoreCase = true) || rawId == "0") "all" else rawId
+        if (isAllMentionToken(rawId)) "all" else rawId
 
     private fun canonicalizeWithMentionTokens(raw: String, mentions: List<AtMention>): String {
         var working = LEGACY_AT_REGEX.replace(raw) { match ->

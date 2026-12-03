@@ -18,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -32,7 +31,7 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.PI
@@ -321,7 +320,7 @@ expect fun DrawScope.drawDissolveParticleBatch(batch: DissolveParticleBatch)
 
 internal class DissolveItemHost(
     var coords: LayoutCoordinates?,
-    val graphicsLayer: GraphicsLayer,
+    var graphicsLayer: GraphicsLayer? = null,
 )
 
 /**
@@ -354,12 +353,29 @@ class MessageDissolveController {
         listTopY = topLeft.y + extraTopPx
     }
 
-    internal fun registerItemHost(stableKey: String, coords: LayoutCoordinates, graphicsLayer: GraphicsLayer) {
+    internal fun registerItemCoords(stableKey: String, coords: LayoutCoordinates) {
         val existing = itemHosts[stableKey]
-        if (existing != null && existing.graphicsLayer === graphicsLayer) {
+        if (existing != null) {
             existing.coords = coords
         } else {
+            itemHosts[stableKey] = DissolveItemHost(coords, null)
+        }
+    }
+
+    internal fun registerItemHost(stableKey: String, coords: LayoutCoordinates, graphicsLayer: GraphicsLayer) {
+        val existing = itemHosts[stableKey]
+        if (existing != null) {
+            existing.coords = coords
+            existing.graphicsLayer = graphicsLayer
+        } else {
             itemHosts[stableKey] = DissolveItemHost(coords, graphicsLayer)
+        }
+    }
+
+    internal fun registerCaptureLayer(stableKey: String, graphicsLayer: GraphicsLayer?) {
+        val existing = itemHosts[stableKey]
+        if (existing != null) {
+            existing.graphicsLayer = graphicsLayer
         }
     }
 
@@ -409,7 +425,8 @@ class MessageDissolveController {
 
         visibleHosts.forEach { (key, _, _) -> capturingKeys[key] = true }
         try {
-            // 等待两帧以确保目标行完成带 GraphicsLayer 的重绘录制
+            // 等待三帧以确保惰性挂载的 GraphicsLayer 完成组合与重绘录制
+            withFrameNanos { }
             withFrameNanos { }
             withFrameNanos { }
 
@@ -418,7 +435,8 @@ class MessageDissolveController {
 
             val newBatches = mutableListOf<DissolveParticleBatch>()
             for ((_, host, bounds) in visibleHosts) {
-                val bitmap: ImageBitmap = runCatching { host.graphicsLayer.toImageBitmap() }.getOrNull() ?: continue
+                val layer = host.graphicsLayer ?: continue
+                val bitmap: ImageBitmap = runCatching { layer.toImageBitmap() }.getOrNull() ?: continue
                 val w = bitmap.width
                 val h = bitmap.height
                 if (w <= 0 || h <= 0) continue
@@ -468,37 +486,40 @@ private class DissolveTopInsetClipShape(private val top: Float) : Shape {
 }
 
 /**
- * 挂载在消息行外层容器上，仅在该行被请求删除截帧时临时录制一帧，平常零性能开销。
+ * 挂载在消息行外层容器上，仅在该行被请求删除截帧时惰性挂载 GraphicsLayer 录制一帧，平常零图层与滚动定位开销。
  */
+@Composable
 fun Modifier.messageDissolveCapture(
     stableKey: String,
     controller: MessageDissolveController?,
 ): Modifier {
     if (controller == null || stableKey.isBlank()) return this
-    return composed {
-        val graphicsLayer = rememberGraphicsLayer()
-        val isCapturing = controller.capturingKeys.containsKey(stableKey)
+    val isCapturing = controller.capturingKeys.containsKey(stableKey)
 
-        DisposableEffect(stableKey, controller) {
-            onDispose {
-                controller.unregisterItemHost(stableKey)
-            }
+    DisposableEffect(stableKey, controller) {
+        onDispose {
+            controller.unregisterItemHost(stableKey)
         }
+    }
 
-        this
-            .onGloballyPositioned { coords ->
-                controller.registerItemHost(stableKey, coords, graphicsLayer)
-            }
-            .drawWithContent {
-                if (isCapturing) {
-                    graphicsLayer.record {
-                        this@drawWithContent.drawContent()
-                    }
-                    drawLayer(graphicsLayer)
-                } else {
-                    drawContent()
-                }
-            }
+    val base = this.onPlaced { coords ->
+        controller.registerItemCoords(stableKey, coords)
+    }
+    if (!isCapturing) {
+        return base
+    }
+    val graphicsLayer = rememberGraphicsLayer()
+    DisposableEffect(stableKey, controller, graphicsLayer) {
+        controller.registerCaptureLayer(stableKey, graphicsLayer)
+        onDispose {
+            controller.registerCaptureLayer(stableKey, null)
+        }
+    }
+    return base.drawWithContent {
+        graphicsLayer.record {
+            this@drawWithContent.drawContent()
+        }
+        drawLayer(graphicsLayer)
     }
 }
 

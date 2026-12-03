@@ -35,12 +35,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -126,6 +128,8 @@ import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.StaticOnlyCrossfadeTransitionFactory
 import im.yunluo7.hikaria.ui.media.VideoPosterManager
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
+import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
+import im.yunluo7.hikaria.ui.theme.LocalCacheRevisionProvider
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -1697,7 +1701,13 @@ internal fun MessageVisualContent(
                                 val uploadProgress = if (isSending && idx == 0) fileUploadProgress else null
                                 val isFileFailed = message.isSelf && message.sendStatus == SendStatus.FAILED
                                 val fileSizeText = file.size?.takeIf { it > 0L }?.let(::formatMediaBytes)
-                                val cached = remember(fileKey, cacheRevision) { isFileCached(file) }
+                                val cacheRevProvider = LocalCacheRevisionProvider.current
+                                val cached by remember(fileKey, cacheRevision, cacheRevProvider) {
+                                    derivedStateOf {
+                                        cacheRevProvider()
+                                        isFileCached(file)
+                                    }
+                                }
                                 val subText = when {
                                     isSending && uploadProgress != null && uploadProgress < 0.999f ->
                                         listOfNotNull(fileSizeText, "上传中 ${(uploadProgress * 100).toInt().coerceIn(0, 100)}%").joinToString(" · ")
@@ -2148,6 +2158,8 @@ internal fun ReplyThumbnailBox(
     val sizePx = with(density) { size.roundToPx().coerceAtLeast(1) }
     val primaryColor = MiuixTheme.colorScheme.primary
 
+    val cacheRevProvider = LocalCacheRevisionProvider.current
+
     Box(
         modifier = Modifier
             .size(size)
@@ -2166,6 +2178,17 @@ internal fun ReplyThumbnailBox(
                     }
                     var loadFailed by remember(cacheKey, file.url, cacheRevision) { mutableStateOf(false) }
                     var isLoading by remember(cacheKey, file.url, cacheRevision) { mutableStateOf(false) }
+                    LaunchedEffect(loadFailed, cacheRevProvider) {
+                        if (!loadFailed) return@LaunchedEffect
+                        var skipInitial = true
+                        snapshotFlow { cacheRevProvider() }.collect {
+                            if (skipInitial) {
+                                skipInitial = false
+                            } else {
+                                loadFailed = false
+                            }
+                        }
+                    }
                     val isLocalUri = file.url.startsWith("content://") || file.url.startsWith("file://")
                     val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
                     val useThumbnail = remember(
@@ -2349,8 +2372,9 @@ internal fun ReplyThumbnailBox(
                         },
                     )
                 }
-                LaunchedEffect(roomId, replyMessageId, videoFile?.fid, videoFile?.url, cacheRevision) {
-                    if (videoFile != null && posterFile == null) {
+                LaunchedEffect(roomId, replyMessageId, videoFile?.fid, videoFile?.url, cacheRevision, posterFile == null, cacheRevProvider) {
+                    if (videoFile == null || posterFile != null) return@LaunchedEffect
+                    suspend fun probeOnce() {
                         posterFile = VideoPosterManager.ensurePoster(
                             context = context,
                             roomId = roomId,
@@ -2358,6 +2382,17 @@ internal fun ReplyThumbnailBox(
                             file = videoFile,
                             mediaCache = mediaCache,
                         )?.posterFile
+                    }
+                    probeOnce()
+                    if (posterFile == null) {
+                        var skipInitial = true
+                        snapshotFlow { cacheRevProvider() }.collect {
+                            if (skipInitial) {
+                                skipInitial = false
+                            } else if (posterFile == null) {
+                                probeOnce()
+                            }
+                        }
                     }
                 }
                 val activePoster = posterFile
@@ -2680,6 +2715,19 @@ internal fun RichMessageText(
     )
 }
 
+@Composable
+private fun SyncAnimatedDrawablePlayback(drawable: Animatable?) {
+    if (drawable == null) return
+    val animationsActive = LocalAnimationsActive.current
+    LaunchedEffect(drawable, animationsActive) {
+        if (animationsActive) {
+            if (!drawable.isRunning) drawable.start()
+        } else {
+            if (drawable.isRunning) drawable.stop()
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatStickerItem(
@@ -2702,9 +2750,24 @@ private fun ChatStickerItem(
     var loadFailed by remember(cacheKey, file.url) { mutableStateOf(false) }
     var hasDecoded by remember(cacheKey, file.url) { mutableStateOf(false) }
     var isLoading by remember(cacheKey, file.url) { mutableStateOf(false) }
+    var animatedDrawable by remember(cacheKey, file.url) { mutableStateOf<Animatable?>(null) }
+    SyncAnimatedDrawablePlayback(animatedDrawable)
     var manualRetryNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
+    val cacheRevProvider = LocalCacheRevisionProvider.current
+    LaunchedEffect(loadFailed, cacheRevProvider) {
+        if (!loadFailed) return@LaunchedEffect
+        var skipInitial = true
+        snapshotFlow { cacheRevProvider() }.collect {
+            if (skipInitial) {
+                skipInitial = false
+            } else {
+                loadFailed = false
+                manualRetryNonce += 1
+            }
+        }
+    }
     LaunchedEffect(cacheRevision) {
-        if (loadFailed) {
+        if (loadFailed && cacheRevision > 0) {
             loadFailed = false
             manualRetryNonce += 1
         }
@@ -2796,16 +2859,23 @@ private fun ChatStickerItem(
                 model = imageRequest,
                 contentDescription = file.name ?: "表情",
                 contentScale = ContentScale.Fit,
-                onLoading = { isLoading = true },
+                onLoading = {
+                    isLoading = true
+                    animatedDrawable = null
+                },
                 onSuccess = { state ->
                     isLoading = false
                     hasDecoded = true
                     val img = state.result.image
-                    onDecoded(img.width, img.height, (img as? DrawableImage)?.drawable is Animatable)
+                    val drawable = (img as? DrawableImage)?.drawable
+                    val anim = drawable as? Animatable
+                    animatedDrawable = anim
+                    onDecoded(img.width, img.height, anim != null)
                 },
                 onError = {
                     isLoading = false
                     loadFailed = true
+                    animatedDrawable = null
                     onErrorRetry()
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -2860,9 +2930,24 @@ private fun ChatPhotoItem(
     var loadFailed by remember(cacheKey, file.url) { mutableStateOf(false) }
     var hasDecoded by remember(cacheKey, file.url) { mutableStateOf(false) }
     var isLoading by remember(cacheKey, file.url) { mutableStateOf(false) }
+    var animatedDrawable by remember(cacheKey, file.url) { mutableStateOf<Animatable?>(null) }
+    SyncAnimatedDrawablePlayback(animatedDrawable)
     var manualRetryNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
+    val cacheRevProvider = LocalCacheRevisionProvider.current
+    LaunchedEffect(loadFailed, cacheRevProvider) {
+        if (!loadFailed) return@LaunchedEffect
+        var skipInitial = true
+        snapshotFlow { cacheRevProvider() }.collect {
+            if (skipInitial) {
+                skipInitial = false
+            } else {
+                loadFailed = false
+                manualRetryNonce += 1
+            }
+        }
+    }
     LaunchedEffect(cacheRevision) {
-        if (loadFailed) {
+        if (loadFailed && cacheRevision > 0) {
             loadFailed = false
             manualRetryNonce += 1
         }
@@ -2874,16 +2959,27 @@ private fun ChatPhotoItem(
     var originalUpgradeNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
     LaunchedEffect(mediaCache, cacheKey, file.url) {
         val mgr = mediaCache ?: return@LaunchedEffect
-        if (mgr.hasCachedOriginal(cacheKey, file.url)) return@LaunchedEffect
+        val alreadyOriginal = mgr.peekHasCachedOriginal(cacheKey, file.url)
+        val hasEntry = mgr.peekCachedEntry(cacheKey) != null || mgr.peekCachedEntryByUrl(file.url) != null
+        if (!alreadyOriginal || !hasEntry) {
+            val discoveredOnDisk = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                (!alreadyOriginal && mgr.hasCachedOriginal(cacheKey, file.url)) ||
+                    (!hasEntry && (mgr.getCachedEntry(cacheKey) != null || mgr.getCachedEntryByUrl(file.url) != null))
+            }
+            if (discoveredOnDisk) {
+                originalUpgradeNonce += 1
+            }
+        }
+        if (mgr.peekHasCachedOriginal(cacheKey, file.url)) return@LaunchedEffect
         mgr.observeOriginalCached(cacheKey, file.url).collect {
             originalUpgradeNonce += 1
         }
     }
-    val hasCachedOriginal = remember(mediaCache, cacheKey, file.url, originalUpgradeNonce, cacheRevision) {
-        mediaCache?.hasCachedOriginal(cacheKey, file.url) == true
+    val hasCachedOriginal = remember(mediaCache, cacheKey, file.url, originalUpgradeNonce) {
+        mediaCache?.peekHasCachedOriginal(cacheKey, file.url) == true
     }
-    val cachedEntry = remember(mediaCache, cacheKey, file.url, originalUpgradeNonce, cacheRevision) {
-        mediaCache?.getCachedEntry(cacheKey) ?: mediaCache?.getCachedEntryByUrl(file.url)
+    val cachedEntry = remember(mediaCache, cacheKey, file.url, originalUpgradeNonce) {
+        mediaCache?.peekCachedEntry(cacheKey) ?: mediaCache?.peekCachedEntryByUrl(file.url)
     }
     val effectiveMime = cachedEntry?.mimeType?.takeIf {
         it.isNotBlank() && it != "application/octet-stream"
@@ -3005,16 +3101,22 @@ private fun ChatPhotoItem(
                 model = imageRequest,
                 contentDescription = file.name ?: "图片",
                 contentScale = contentScale,
-                onLoading = { isLoading = true },
+                onLoading = {
+                    isLoading = true
+                    animatedDrawable = null
+                },
                 onSuccess = { state ->
                     isLoading = false
                     hasDecoded = true
                     val img = state.result.image
-                    onDecoded(img.width, img.height, (img as? DrawableImage)?.drawable is Animatable)
+                    val anim = (img as? DrawableImage)?.drawable as? Animatable
+                    animatedDrawable = anim
+                    onDecoded(img.width, img.height, anim != null)
                 },
                 onError = {
                     isLoading = false
                     loadFailed = true
+                    animatedDrawable = null
                     onErrorRetry()
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -3109,8 +3211,10 @@ private fun ChatVideoItem(
         )
     }
 
-    LaunchedEffect(cacheKey, file.url, cacheRevision) {
-        if (posterFile == null || probedWidth <= 0 || probedHeight <= 0) {
+    val cacheRevProvider = LocalCacheRevisionProvider.current
+    LaunchedEffect(cacheKey, file.url, cacheRevision, posterFile == null || probedWidth <= 0 || probedHeight <= 0, cacheRevProvider) {
+        if (posterFile != null && probedWidth > 0 && probedHeight > 0) return@LaunchedEffect
+        suspend fun ensureOnce() {
             val meta = VideoPosterManager.ensurePoster(
                 context = context,
                 roomId = roomId,
@@ -3140,6 +3244,17 @@ private fun ChatVideoItem(
                 }
                 if (meta.width > 0 && meta.height > 0) {
                     onDecodedMeta(meta.width, meta.height, meta.durationMs)
+                }
+            }
+        }
+        ensureOnce()
+        if (posterFile == null) {
+            var skipInitial = true
+            snapshotFlow { cacheRevProvider() }.collect {
+                if (skipInitial) {
+                    skipInitial = false
+                } else if (posterFile == null) {
+                    ensureOnce()
                 }
             }
         }

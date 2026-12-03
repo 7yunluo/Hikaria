@@ -502,6 +502,9 @@ class LocalCacheStore(
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         runCatching { db.enableWriteAheadLogging() }
+        runCatching { db.rawQuery("PRAGMA synchronous=NORMAL", null).use { it.moveToFirst() } }
+        runCatching { db.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToFirst() } }
+        runCatching { db.rawQuery("PRAGMA temp_store=MEMORY", null).use { it.moveToFirst() } }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -523,7 +526,7 @@ class LocalCacheStore(
                     }
                 }
                 if (toMigrate.isNotEmpty()) {
-                    db.beginTransaction()
+                    db.beginTransactionNonExclusive()
                     try {
                         for ((roomId, list) in toMigrate) {
                             insertMessagesIntoDb(db, roomId, list)
@@ -541,6 +544,12 @@ class LocalCacheStore(
         }
         if (oldVersion < 4) {
             runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source_url ON media_cache_index(source_url)") }
+        }
+        if (oldVersion < 5) {
+            runCatching {
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_time_id ON messages(room_id, time DESC, message_id DESC)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source_url_lru ON media_cache_index(source_url, last_accessed_at DESC)")
+            }
         }
     }
 
@@ -579,6 +588,7 @@ class LocalCacheStore(
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, time DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_time_id ON messages(room_id, time DESC, message_id DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_sender ON messages(room_id, sender_id, time DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_image ON messages(room_id, has_image, time DESC)")
         db.execSQL(
@@ -602,6 +612,7 @@ class LocalCacheStore(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_category ON media_cache_index(category)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_lru ON media_cache_index(last_accessed_at ASC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source_url ON media_cache_index(source_url)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source_url_lru ON media_cache_index(source_url, last_accessed_at DESC)")
     }
 
     fun loadSnapshot(): CachedSnapshot = runCatching {
@@ -681,14 +692,50 @@ class LocalCacheStore(
         upsertRoomMessages(roomId, messages)
     }
 
+    private class PreparedDbMessage(
+        val roomId: Long,
+        val messageId: String,
+        val senderId: Long,
+        val time: Long,
+        val deleted: Int,
+        val hasImage: Int,
+        val content: String,
+        val payloadJson: String,
+    )
+
+    private fun prepareDbMessages(roomId: Long, messages: List<Message>): List<PreparedDbMessage> {
+        if (messages.isEmpty()) return emptyList()
+        val prepared = ArrayList<PreparedDbMessage>(messages.size)
+        for (rawMsg in messages) {
+            if (rawMsg.id.isBlank() || rawMsg.id.startsWith("pending-")) continue
+            val msg = sanitizeMessageForDb(rawMsg)
+            val encodedPayload = LocalCacheCodec.encodeMessage(msg)
+            if (encodedPayload.length > MAX_MESSAGE_PAYLOAD_LENGTH) continue
+            val effectiveRoomId = if (msg.roomId != 0L) msg.roomId else roomId
+            prepared.add(
+                PreparedDbMessage(
+                    roomId = effectiveRoomId,
+                    messageId = msg.id,
+                    senderId = msg.senderId,
+                    time = msg.time,
+                    deleted = if (msg.deleted) 1 else 0,
+                    hasImage = if (msg.files.any { it.isImage }) 1 else 0,
+                    content = msg.content,
+                    payloadJson = encodedPayload,
+                ),
+            )
+        }
+        return prepared
+    }
+
     fun upsertRoomMessages(roomId: Long, messages: List<Message>) {
-        val persistable = messages.filter { it.id.isNotBlank() && !it.id.startsWith("pending-") }
-        if (persistable.isEmpty()) return
+        val prepared = prepareDbMessages(roomId, messages)
+        if (prepared.isEmpty()) return
         runCatching {
             val db = writableDatabase
-            db.beginTransaction()
+            db.beginTransactionNonExclusive()
             try {
-                insertMessagesIntoDb(db, roomId, persistable)
+                insertPreparedMessagesIntoDb(db, prepared)
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
@@ -701,7 +748,7 @@ class LocalCacheStore(
         if (targetIds.isEmpty()) return
         runCatching {
             val db = writableDatabase
-            db.beginTransaction()
+            db.beginTransactionNonExclusive()
             try {
                 val exactRemoved = HashSet<String>()
                 for (id in targetIds) {
@@ -770,23 +817,30 @@ class LocalCacheStore(
     }
 
     private fun insertMessagesIntoDb(db: SQLiteDatabase, roomId: Long, messages: List<Message>) {
-        for (rawMsg in messages) {
-            if (rawMsg.id.isBlank() || rawMsg.id.startsWith("pending-")) continue
-            val msg = sanitizeMessageForDb(rawMsg)
-            val encodedPayload = LocalCacheCodec.encodeMessage(msg)
-            if (encodedPayload.length > MAX_MESSAGE_PAYLOAD_LENGTH) continue
-            val effectiveRoomId = if (msg.roomId != 0L) msg.roomId else roomId
-            val values = ContentValues().apply {
-                put("room_id", effectiveRoomId)
-                put("message_id", msg.id)
-                put("sender_id", msg.senderId)
-                put("time", msg.time)
-                put("deleted", if (msg.deleted) 1 else 0)
-                put("has_image", if (msg.files.any { it.isImage }) 1 else 0)
-                put("content", msg.content)
-                put("payload_json", encodedPayload)
+        val prepared = prepareDbMessages(roomId, messages)
+        if (prepared.isEmpty()) return
+        insertPreparedMessagesIntoDb(db, prepared)
+    }
+
+    private fun insertPreparedMessagesIntoDb(db: SQLiteDatabase, prepared: List<PreparedDbMessage>) {
+        val stmt = db.compileStatement(
+            "INSERT OR REPLACE INTO messages(room_id, message_id, sender_id, time, deleted, has_image, content, payload_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        try {
+            for (row in prepared) {
+                stmt.clearBindings()
+                stmt.bindLong(1, row.roomId)
+                stmt.bindString(2, row.messageId)
+                stmt.bindLong(3, row.senderId)
+                stmt.bindLong(4, row.time)
+                stmt.bindLong(5, row.deleted.toLong())
+                stmt.bindLong(6, row.hasImage.toLong())
+                stmt.bindString(7, row.content)
+                stmt.bindString(8, row.payloadJson)
+                stmt.executeInsert()
             }
-            db.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        } finally {
+            stmt.close()
         }
     }
 
@@ -816,8 +870,8 @@ class LocalCacheStore(
         val fetchLimit = limit + excludeIds.size.coerceAtMost(50)
         val list = ArrayList<Message>(limit)
         val (sql, args) = if (!beforeId.isNullOrBlank()) {
-            "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND (time < ? OR (time = ? AND message_id < ?)) ORDER BY time DESC, message_id DESC LIMIT ?" to
-                arrayOf(roomId.toString(), beforeTime.toString(), beforeTime.toString(), beforeId, fetchLimit.toString())
+            "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND (time, message_id) < (?, ?) ORDER BY time DESC, message_id DESC LIMIT ?" to
+                arrayOf(roomId.toString(), beforeTime.toString(), beforeId, fetchLimit.toString())
         } else {
             "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND time <= ? ORDER BY time DESC, message_id DESC LIMIT ?" to
                 arrayOf(roomId.toString(), beforeTime.toString(), fetchLimit.toString())
@@ -844,8 +898,8 @@ class LocalCacheStore(
         val fetchLimit = limit + excludeIds.size.coerceAtMost(50)
         val list = ArrayList<Message>(limit)
         db.rawQuery(
-            "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND (time > ? OR (time = ? AND message_id > ?)) ORDER BY time ASC, message_id ASC LIMIT ?",
-            arrayOf(roomId.toString(), afterTime.toString(), afterTime.toString(), afterId, fetchLimit.toString()),
+            "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND (time, message_id) > (?, ?) ORDER BY time ASC, message_id ASC LIMIT ?",
+            arrayOf(roomId.toString(), afterTime.toString(), afterId, fetchLimit.toString()),
         ).use { cursor ->
             while (cursor.moveToNext() && list.size < limit) {
                 val msgId = cursor.getString(0)
@@ -1100,7 +1154,7 @@ class LocalCacheStore(
         if (cacheKeys.isEmpty()) return
         runCatching {
             val db = writableDatabase
-            db.beginTransaction()
+            db.beginTransactionNonExclusive()
             try {
                 for (key in cacheKeys) {
                     db.delete("media_cache_index", "cache_key = ?", arrayOf(key))
@@ -1197,7 +1251,7 @@ class LocalCacheStore(
 
     companion object {
         const val DB_NAME = "hikaria_cache.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
         private const val MAX_MESSAGE_PAYLOAD_LENGTH = 524_288
         private const val KEY_ROOMS = "rooms"
         private const val KEY_CHAT_GROUPS = "chat_groups"

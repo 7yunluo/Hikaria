@@ -120,7 +120,6 @@ class BridgeClient(
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     private fun buildUploadHttpClient(noProxy: Boolean): OkHttpClient = baseHttpClient.newBuilder()
@@ -194,6 +193,11 @@ class BridgeClient(
         if (!current.connected()) {
             current.connect()
         }
+    }
+
+    fun setBackgroundMode(background: Boolean) {
+        val current = socket ?: return
+        current.io()?.reconnectionDelayMax(if (background) 30_000L else 10_000L)
     }
 
     fun connect(rawServerUrl: String, privateKeyHex: String) {
@@ -623,7 +627,11 @@ class BridgeClient(
         val response = ackArgs.firstOrNull() as? JSONArray
             ?: return Result.failure(IllegalStateException("拉取消息失败：Bridge 返回数据无效"))
 
-        return Result.success(sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(response, roomId, selfUin, baseUrl)))
+        return Result.success(
+            withContext(Dispatchers.IO) {
+                sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(response, roomId, selfUin, baseUrl))
+            },
+        )
     }
 
     suspend fun fetchFriends(): List<ContactItem> {
@@ -638,9 +646,11 @@ class BridgeClient(
                 )
             }
         } ?: return emptyList()
-        return buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.let { add(BridgeJsonMapper.parseFriend(it)) }
+        return withContext(Dispatchers.Default) {
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(BridgeJsonMapper.parseFriend(it)) }
+                }
             }
         }
     }
@@ -657,9 +667,11 @@ class BridgeClient(
                 )
             }
         } ?: return emptyList()
-        return buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.let { add(BridgeJsonMapper.parseGroup(it)) }
+        return withContext(Dispatchers.Default) {
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(BridgeJsonMapper.parseGroup(it)) }
+                }
             }
         }
     }
@@ -861,9 +873,11 @@ class BridgeClient(
         if (!allSuccess) {
             val retryBackoffsMs = longArrayOf(600L, 1500L, 3000L, 5000L)
             var offset = 0L
+            var rewindCount = 0
             while (offset < totalSize) {
                 val end = minOf(offset + chunkSize.toLong(), totalSize)
                 val len = (end - offset).toInt()
+                var rewound = false
                 if (offset !in uploadedOffsets) {
                     val (chunk, chunkHash) = withContext(Dispatchers.IO) {
                         val buf = ByteArray(len)
@@ -882,7 +896,14 @@ class BridgeClient(
                             val refreshed = requestUploadInit(activeSocket, fileName, fileHash, totalSize)
                             if (refreshed != null) {
                                 allSuccess = refreshed.first
+                                uploadedOffsets.clear()
                                 uploadedOffsets.addAll(refreshed.second)
+                                val missingEarlierChunk = !allSuccess &&
+                                    (0L until offset step chunkSize.toLong()).any { it !in uploadedOffsets }
+                                if (missingEarlierChunk) {
+                                    rewound = true
+                                    break
+                                }
                                 if (allSuccess || offset in uploadedOffsets) {
                                     uploaded = true
                                     break
@@ -913,6 +934,14 @@ class BridgeClient(
                         if (attempt < retryBackoffsMs.size) {
                             delay(retryBackoffsMs[attempt])
                         }
+                    }
+                    if (rewound) {
+                        rewindCount++
+                        if (rewindCount >= 3) {
+                            return Result.failure(IllegalStateException("上传状态多次重置，请重试"))
+                        }
+                        offset = 0L
+                        continue
                     }
                     if (allSuccess) {
                         onProgress(1f)
@@ -1317,7 +1346,11 @@ class BridgeClient(
                 )
             }
         } ?: return Result.failure(IllegalStateException("拉取合并转发消息超时"))
-        return Result.success(sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, 0L, selfUin, baseUrl)))
+        return Result.success(
+            withContext(Dispatchers.IO) {
+                sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, 0L, selfUin, baseUrl))
+            },
+        )
     }
 
     suspend fun fetchRoamingStamps(noCache: Boolean = false): Result<List<StickerItem>> {
@@ -1666,7 +1699,11 @@ class BridgeClient(
                 )
             }
         } ?: return Result.failure(IllegalStateException("定位云端上下文超时"))
-        return Result.success(sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl)))
+        return Result.success(
+            withContext(Dispatchers.IO) {
+                sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl))
+            },
+        )
     }
 
     suspend fun fetchRoom(roomId: Long): Room? {
@@ -1833,7 +1870,11 @@ class BridgeClient(
                 )
             }
         } ?: return Result.failure(IllegalStateException("加载会话图片超时"))
-        return Result.success(sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl)))
+        return Result.success(
+            withContext(Dispatchers.IO) {
+                sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl))
+            },
+        )
     }
 
     suspend fun fetchMessagesBySender(
@@ -1856,7 +1897,11 @@ class BridgeClient(
                 )
             }
         } ?: return Result.failure(IllegalStateException("按发送者查询超时"))
-        return Result.success(sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl)))
+        return Result.success(
+            withContext(Dispatchers.IO) {
+                sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl))
+            },
+        )
     }
 
     fun setFriendRemark(uin: Long, remark: String) {

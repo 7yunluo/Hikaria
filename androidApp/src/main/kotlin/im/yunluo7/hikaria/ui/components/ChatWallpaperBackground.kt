@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -351,28 +352,37 @@ fun ChatWallpaperBackground(
             val start = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else fallbackColor
             val end = if (wallpaper.secondaryColor != 0) Color(wallpaper.secondaryColor) else start
             Box(
-                modifier = modifier.background(
-                    Brush.verticalGradient(colors = listOf(start, end)),
-                ),
+                modifier = modifier
+                    .graphicsLayer()
+                    .background(
+                        Brush.verticalGradient(colors = listOf(start, end)),
+                    ),
             )
         }
 
         ChatWallpaperType.IMAGE -> {
             val path = wallpaper.imagePath
             val context = LocalContext.current
-            val request = remember(path, context) {
+            val isBlurred = wallpaper.blurDp > 0.5f
+            val metrics = context.resources.displayMetrics
+            val maxW = metrics.widthPixels.coerceIn(720, 1440)
+            val maxH = metrics.heightPixels.coerceIn(720, 2400)
+            val targetW = if (isBlurred) (maxW / 4).coerceAtLeast(180) else maxW
+            val targetH = if (isBlurred) (maxH / 4).coerceAtLeast(180) else maxH
+            val request = remember(path, context, targetW, targetH) {
                 val file = path?.takeIf { it.isNotBlank() }?.let(::File)
                 if (file != null && file.exists()) {
                     ImageRequest.Builder(context)
                         .data(file)
-                        .memoryCacheKey("${file.absolutePath}:${file.lastModified()}")
+                        .size(targetW, targetH)
+                        .memoryCacheKey("${file.absolutePath}:${file.lastModified()}:${targetW}x$targetH")
                         .crossfade(false)
                         .build()
                 } else {
                     null
                 }
             }
-            Box(modifier = modifier.background(fallbackColor)) {
+            Box(modifier = modifier.graphicsLayer().background(fallbackColor)) {
                 if (request != null) {
                     AsyncImage(
                         model = request,

@@ -10,10 +10,14 @@ import android.graphics.drawable.ColorDrawable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -22,6 +26,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import im.yunluo7.hikaria.data.DEFAULT_CHAT_FONT_SIZE_SP
 import im.yunluo7.hikaria.data.DEFAULT_UI_SCALE
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
@@ -51,6 +58,12 @@ val LocalAnimatedEmojiEnabled = compositionLocalOf { true }
 
 /** 列表与看图是否默认加载原图（Android 默认关闭，按需点击加载原图）。 */
 val LocalLoadOriginalImagesByDefault = compositionLocalOf { false }
+
+/** 当前宿主界面是否处于活跃可见态（前后台暂停时冻结非必要动画）。 */
+val LocalAnimationsActive = compositionLocalOf { true }
+
+/** 媒体/文件缓存版本读取器（按需在副作用或派生状态中读取，避免全列表重组）。 */
+val LocalCacheRevisionProvider = compositionLocalOf<() -> Int> { { 0 } }
 
 @Immutable
 data class ChatColors(
@@ -209,11 +222,23 @@ fun HikariaTheme(
             SystemBarAppearance(dark = dark, backgroundColor = miuixColors.background)
             val shaderSupported = remember { isRuntimeShaderSupported() }
             val liquidGlass = liquidGlassEnabled && shaderSupported
-            val deviceTilt = if (liquidGlass) rememberDeviceTilt() else null
+            val lifecycleOwner = LocalLifecycleOwner.current
+            var isResumed by remember(lifecycleOwner) {
+                mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            }
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, _ ->
+                    isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            val deviceTilt = if (liquidGlass && isResumed) rememberDeviceTilt() else null
             CompositionLocalProvider(
                 LocalLiquidGlass provides liquidGlass,
                 LocalBackdropBlurSupported provides shaderSupported,
                 LocalDeviceTilt provides deviceTilt,
+                LocalAnimationsActive provides isResumed,
                 LocalChatColors provides chatColors,
                 LocalChatFontSizeSp provides chatFontSizeSp,
                 LocalShowMessageSeconds provides showMessageSeconds,

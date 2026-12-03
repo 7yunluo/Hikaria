@@ -845,6 +845,16 @@ class AppStore(
                     searchCursor: Boolean,
                     historyCursor: Boolean,
                 ) = onMain {
+                    if (sessionState is BridgeSessionState.NeedSetup && !account.online) {
+                        return@onMain
+                    }
+                    val editingManualLogin = manualLoginDialogState?.let {
+                        !it.isSubmitting &&
+                            it.qrCodeBase64 == null &&
+                            it.sliderChallenge == null &&
+                            it.deviceVerifyChallenge == null &&
+                            it.smsChallenge == null
+                    } == true
                     cachedCookiesByDomain.clear()
                     groupMembersRefreshedAtMs.clear()
                     groupMembersLoadingRooms.clear()
@@ -852,15 +862,17 @@ class AppStore(
                     groupEssenceIndexByRoom = emptyMap()
                     groupEssenceLoadingRooms.clear()
                     groupEssenceMutationEpoch.clear()
-                    stopQrPolling()
                     isReLoggingInQq = false
                     if (account.online) {
                         qqOfflineReason = null
                     }
                     hasReceivedLiveSnapshot = true
                     isInitialCacheLoading = false
-                    showLoginDialog = false
-                    manualLoginDialogState = null
+                    if (!editingManualLogin && (account.online || manualLoginDialogState == null)) {
+                        stopQrPolling()
+                        showLoginDialog = false
+                        manualLoginDialogState = null
+                    }
                     sessionState = BridgeSessionState.Connected(
                         account = account,
                         bridgeVersion = bridgeVersion,
@@ -1253,6 +1265,7 @@ class AppStore(
                     bridgeNotificationCapabilitiesKnown = false
                     supportsBridgeNotifyMode = false
                     supportsBridgeNotificationSync = false
+                    manualLoginDialogState = null
                     if (sessionState !is BridgeSessionState.AuthFailed) {
                         sessionState = BridgeSessionState.Disconnected
                     }
@@ -1411,6 +1424,8 @@ class AppStore(
         bridgeClient.disconnect()
         sessionState = BridgeSessionState.Disconnected
         lastKnownAccount = null
+        lastKnownSetupForm = null
+        manualLoginDialogState = null
         selfProfile = null
         qqOfflineReason = null
         isReLoggingInQq = false
@@ -3521,6 +3536,13 @@ class AppStore(
                     }
                 }
                 if (changed) {
+                    removePendingUploadHashesFor(pendingId)
+                    if (pendingVideoProgress.containsKey(pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress - pendingId
+                    }
+                    if (pendingFileProgress.containsKey(pendingId)) {
+                        pendingFileProgress = pendingFileProgress - pendingId
+                    }
                     messagesByRoom = messagesByRoom + (roomId to updated)
                 }
             }
@@ -5733,7 +5755,7 @@ class AppStore(
                 if (removedIdsInRoom.isNotEmpty()) {
                     anyMapChanged = true
                     nextMap[rid] = kept
-                    if (prevLast != null && prevLast.id in removedIdsInRoom) {
+                    if (prevLast != null && prevLast.id in removedIdsInRoom && !windowStateFor(rid).hasMoreNewer) {
                         val roomIdx = updatedRoomsList.indexOfFirst { it.roomId == rid }
                         if (roomIdx >= 0) {
                             val currentRoom = updatedRoomsList[roomIdx]

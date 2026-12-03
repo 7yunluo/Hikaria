@@ -17,8 +17,9 @@ import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.data.AppPreferences
 import im.yunluo7.hikaria.protocol.Ed25519Auth
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 
 class BridgeKeepAliveWorker(
@@ -27,11 +28,18 @@ class BridgeKeepAliveWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        val app = applicationContext as? HikariaApplication ?: return Result.success()
+        val existingStore = app.activeAccountContext?.store
+        if (BridgeForegroundService.isRunning &&
+            existingStore?.isBridgeConnected == true &&
+            existingStore.shouldMaintainBackgroundConnection()
+        ) {
+            return Result.success()
+        }
         val prefs = AppPreferences.forActiveAccount(applicationContext).load()
         if (!prefs.backgroundKeepAlive || !Ed25519Auth.isValidPrivateKeyHex(prefs.bridgeConfig.privateKey)) {
             return Result.success()
         }
-        val app = applicationContext as? HikariaApplication ?: return Result.success()
         val store = app.store
         var shouldWaitForConnect = false
         withContext(Dispatchers.Main) {
@@ -42,10 +50,8 @@ class BridgeKeepAliveWorker(
             }
         }
         if (shouldWaitForConnect) {
-            var waitedMs = 0L
-            while (!store.isBridgeConnected && waitedMs < 8_000L) {
-                delay(250L)
-                waitedMs += 250L
+            withTimeoutOrNull(8_000L) {
+                store.bridgeConnectedFlow.first { it }
             }
         }
         return Result.success()

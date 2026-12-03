@@ -366,9 +366,13 @@ object BridgeJsonMapper {
         if (arr == null) return emptyList()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
-                val url = arr.optJSONObject(i)?.optCleanString("url")?.trim().orEmpty()
-                if (url.isNotEmpty()) {
-                    add(StickerItem(url = url, thumbnailUrl = url))
+                val objUrl = arr.optJSONObject(i)?.optCleanString("url")?.trim().orEmpty()
+                val rawUrl = objUrl.ifEmpty {
+                    val raw = arr.opt(i)
+                    if (raw is String) raw.trim() else ""
+                }
+                if (rawUrl.isNotEmpty()) {
+                    add(StickerItem(url = rawUrl, thumbnailUrl = rawUrl))
                 }
             }
         }
@@ -418,7 +422,9 @@ object BridgeJsonMapper {
         existing: Message,
         partialObj: JSONObject,
         serverBaseUrl: String,
+        selfUin: Long = 0L,
     ): Message {
+        val nextId = partialObj.optCleanAnyString("_id").ifBlank { existing.id }
         val nextDeleted = if (partialObj.has("deleted")) {
             partialObj.optTruthyBoolean("deleted", existing.deleted)
         } else {
@@ -456,12 +462,37 @@ object BridgeJsonMapper {
         } else {
             existing.reactions
         }
+        val nextIsMarkdown = if (partialObj.has("markdown")) {
+            partialObj.optTruthyBoolean("markdown", existing.isMarkdown)
+        } else {
+            existing.isMarkdown
+        }
+        val nextButtonRows = if (partialObj.has("button_rows")) {
+            parseButtonRows(partialObj.optJSONArray("button_rows"))
+        } else {
+            existing.buttonRows
+        }
+        val nextCode = if (partialObj.has("code")) {
+            partialObj.optNullableString("code")
+        } else {
+            existing.code
+        }
+        val nextReplyTo = if (partialObj.has("replyMessage")) {
+            partialObj.optJSONObject("replyMessage")?.let { parseReplyPreview(it, selfUin, serverBaseUrl) }
+        } else {
+            existing.replyTo
+        }
         return existing.copy(
+            id = nextId,
             deleted = nextDeleted,
             content = nextContent,
             recallInfo = nextRecall,
             files = nextFiles,
             reactions = nextReactions,
+            isMarkdown = nextIsMarkdown,
+            buttonRows = nextButtonRows,
+            code = nextCode,
+            replyTo = nextReplyTo,
         )
     }
 

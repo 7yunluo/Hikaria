@@ -106,6 +106,7 @@ import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.ThemeMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -115,7 +116,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -131,6 +135,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class AppTab(val label: String, val title: String) {
     ROOMS("消息", "消息"),
@@ -152,6 +157,9 @@ class AppStore(
     private val onAccountIdentityChanged: ((accountId: String, uin: Long, nick: String, serverUrl: String) -> Unit)? = null,
 ) {
     var prefsState by mutableStateOf(initialPrefsState ?: prefs?.load() ?: AppPreferencesState())
+        private set
+
+    var playedVoiceIds by mutableStateOf(prefsState.playedVoiceIds)
         private set
 
     var rooms by mutableStateOf<List<Room>>(emptyList())
@@ -217,8 +225,16 @@ class AppStore(
     var connectionState by mutableStateOf<ConnectionState>(ConnectionState.Idle)
         private set
 
-    var sessionState by mutableStateOf<BridgeSessionState>(BridgeSessionState.Disconnected)
-        private set
+    private val _bridgeConnectedFlow = MutableStateFlow(false)
+    val bridgeConnectedFlow: StateFlow<Boolean> = _bridgeConnectedFlow.asStateFlow()
+
+    private val _sessionState = mutableStateOf<BridgeSessionState>(BridgeSessionState.Disconnected)
+    var sessionState: BridgeSessionState
+        get() = _sessionState.value
+        private set(value) {
+            _sessionState.value = value
+            _bridgeConnectedFlow.value = value is BridgeSessionState.Connected
+        }
 
     var lastKnownAccount by mutableStateOf<OnlineAccountInfo?>(null)
         private set
@@ -244,9 +260,6 @@ class AppStore(
     val activeLoginDialogState: BridgeSessionState.NeedSetup?
         get() = (sessionState as? BridgeSessionState.NeedSetup) ?: manualLoginDialogState
 
-    var loadingHistoryRoomId by mutableStateOf<Long?>(null)
-        private set
-
     var fetchingCloudHistoryRoomIds by mutableStateOf<Set<Long>>(emptySet())
         private set
 
@@ -257,9 +270,6 @@ class AppStore(
         private set
 
     var supportsBridgeHistorySyncProgress by mutableStateOf(false)
-        private set
-
-    var hasMoreHistoryByRoom by mutableStateOf<Map<Long, Boolean>>(emptyMap())
         private set
 
     var messageWindowsByRoom by mutableStateOf<Map<Long, RoomMessageWindow>>(emptyMap())
@@ -509,6 +519,12 @@ class AppStore(
         val sendOriginal: Boolean = false,
     )
 
+    @Volatile
+    private var lastForegroundStickerRefreshMs: Long = 0L
+
+    private var openRoomPostJob: Job? = null
+    private var lastTrimmedAtMs: Long = 0L
+
     private val roomLoadedAtMs = HashMap<Long, Long>()
     private val avatarRefreshedAtMs = ConcurrentHashMap<Long, Long>()
     private val groupMembersRefreshedAtMs = ConcurrentHashMap<Long, Long>()
@@ -517,8 +533,9 @@ class AppStore(
     private val groupEssenceLoadingRooms = ConcurrentHashMap.newKeySet<Long>()
     private val groupEssenceMutationEpoch = ConcurrentHashMap<Long, Long>()
     private val groupMemberCounts = mutableMapOf<Long, Int>()
-    private val pendingOutgoingMeta = mutableMapOf<String, PendingOutgoingPayload>()
+    private val pendingOutgoingMeta = ConcurrentHashMap<String, PendingOutgoingPayload>()
     private val pendingUploadHashes = PendingUploadHashTracker()
+    private val pendingTimeoutJobs = ConcurrentHashMap<String, Job>()
     private val fallbackRenewTimestamp = mutableMapOf<String, Long>()
     private val deferredIncomingByRoom = mutableMapOf<Long, MutableList<Message>>()
     private val liveTailCacheByRoom = mutableMapOf<Long, List<Message>>()
@@ -547,8 +564,19 @@ class AppStore(
     private var manuallyDisconnected = false
     private var remoteSearchSessionToken = 0L
     private var globalSearchSessionToken = 0L
-    private var nextMessageSeq = 1000
+    private val nextMessageSeq = AtomicInteger(1000)
     private val stableMessageKeyAliases = LinkedHashMap<String, String>()
+
+    private fun cleanupSettledPendingTracking(pendingId: String) {
+        pendingTimeoutJobs.remove(pendingId)?.cancel()
+        removePendingUploadHashesFor(pendingId)
+        if (pendingVideoProgress.containsKey(pendingId)) {
+            pendingVideoProgress = pendingVideoProgress - pendingId
+        }
+        if (pendingFileProgress.containsKey(pendingId)) {
+            pendingFileProgress = pendingFileProgress - pendingId
+        }
+    }
 
     /** 乐观消息被服务端回显替换后仍沿用原 pending key，避免 LazyColumn key 切换导致动画闪烁。 */
     fun stableMessageKey(message: Message): String =
@@ -594,8 +622,14 @@ class AppStore(
     private var latestRoomsSnapshot: List<Room> = emptyList()
     @Volatile
     private var latestDraftsSnapshot: Map<Long, String> = emptyMap()
+    @Volatile
+    private var latestPrefsSnapshot: AppPreferencesState = prefsState
     private var roomsPersistJob: Job? = null
     private var draftsPersistJob: Job? = null
+    private var prefsPersistJob: Job? = null
+    private val pendingMessagePersistLock = Any()
+    private val pendingMessagePersistByRoom = HashMap<Long, LinkedHashMap<String, Message>>()
+    private val messagePersistJobs = HashMap<Long, Job>()
     private val cacheStoreLazy = lazy {
         injectedCacheStore ?: resolvedPaths?.let { paths ->
             appContext?.let { ctx -> LocalCacheStore(ctx, paths.cacheDbName) }
@@ -795,6 +829,16 @@ class AppStore(
                     searchCursor: Boolean,
                     historyCursor: Boolean,
                 ) = onMain {
+                    if (sessionState is BridgeSessionState.NeedSetup && !account.online) {
+                        return@onMain
+                    }
+                    val editingManualLogin = manualLoginDialogState?.let {
+                        !it.isSubmitting &&
+                            it.qrCodeBase64 == null &&
+                            it.sliderChallenge == null &&
+                            it.deviceVerifyChallenge == null &&
+                            it.smsChallenge == null
+                    } == true
                     cachedCookiesByDomain.clear()
                     groupMembersRefreshedAtMs.clear()
                     groupMembersLoadingRooms.clear()
@@ -802,15 +846,17 @@ class AppStore(
                     groupEssenceIndexByRoom = emptyMap()
                     groupEssenceLoadingRooms.clear()
                     groupEssenceMutationEpoch.clear()
-                    stopQrPolling()
                     isReLoggingInQq = false
                     if (account.online) {
                         qqOfflineReason = null
                     }
                     hasReceivedLiveSnapshot = true
                     isInitialCacheLoading = false
-                    showLoginDialog = false
-                    manualLoginDialogState = null
+                    if (!editingManualLogin && (account.online || manualLoginDialogState == null)) {
+                        stopQrPolling()
+                        showLoginDialog = false
+                        manualLoginDialogState = null
+                    }
                     sessionState = BridgeSessionState.Connected(
                         account = account,
                         bridgeVersion = bridgeVersion,
@@ -895,9 +941,18 @@ class AppStore(
 
                     if (curWin.hasMoreNewer) {
                         if (isNewInDeferred && isNewInTail) {
-                            deferredIncomingByRoom.getOrPut(roomId) { mutableListOf() }.add(message)
+                            val buf = deferredIncomingByRoom.getOrPut(roomId) { mutableListOf() }
+                            buf.add(message)
+                            if (buf.size > MAX_DEFERRED_INCOMING_PER_ROOM) {
+                                buf.removeAt(0)
+                            }
                             if (liveTailCacheByRoom.containsKey(roomId)) {
-                                liveTailCacheByRoom[roomId] = reconcileIncomingMessage(roomId, cachedTail, message)
+                                liveTailCacheByRoom[roomId] = reconcileIncomingMessage(
+                                    roomId = roomId,
+                                    existing = cachedTail,
+                                    message = message,
+                                    knownNotInExisting = isNewInTail,
+                                )
                             }
                             if (!message.isSelf && !message.system && !message.deleted) {
                                 updateWindow(roomId) { it.copy(deferredIncomingCount = it.deferredIncomingCount + 1) }
@@ -905,7 +960,15 @@ class AppStore(
                         }
                         persistRoomMessages(roomId, listOf(message))
                     } else if (isNewInWindow) {
-                        val nextList = trimLiveRoomMessages(roomId, reconcileIncomingMessage(roomId, existing, message))
+                        val nextList = trimLiveRoomMessages(
+                            roomId = roomId,
+                            list = reconcileIncomingMessage(
+                                roomId = roomId,
+                                existing = existing,
+                                message = message,
+                                knownNotInExisting = true,
+                            ),
+                        )
                         messagesByRoom = messagesByRoom + (roomId to nextList)
                         val persisted = nextList.firstOrNull { it.id == message.id } ?: message
                         persistRoomMessages(roomId, listOf(persisted))
@@ -1216,6 +1279,7 @@ class AppStore(
                     bridgeNotificationCapabilitiesKnown = false
                     supportsBridgeNotifyMode = false
                     supportsBridgeNotificationSync = false
+                    manualLoginDialogState = null
                     if (sessionState !is BridgeSessionState.AuthFailed) {
                         sessionState = BridgeSessionState.Disconnected
                     }
@@ -1370,10 +1434,14 @@ class AppStore(
         stopQrPolling()
         clearAllPendingNotifies()
         clearAllCloudHistoryFetches()
+        pendingTimeoutJobs.values.forEach { it.cancel() }
+        pendingTimeoutJobs.clear()
         supportsBridgeHistorySyncProgress = false
         bridgeClient.disconnect()
         sessionState = BridgeSessionState.Disconnected
         lastKnownAccount = null
+        lastKnownSetupForm = null
+        manualLoginDialogState = null
         selfProfile = null
         qqOfflineReason = null
         isReLoggingInQq = false
@@ -1619,13 +1687,15 @@ class AppStore(
         }
         appContext?.let { BridgeNotificationManager.cancelRoomNotification(it, roomId, accountId) }
         markRoomRead(roomId)
+        val openGen = windowStateFor(roomId).generation
         val localStore = cacheStore
         if (localStore != null && messagesByRoom[roomId].isNullOrEmpty() && !hasJumpForThisRoom) {
             ioScope.launch {
                 val cached = localStore.loadRecentMessages(roomId, 60)
                 if (cached.isNotEmpty()) {
                     onMain {
-                        if (windowStateFor(roomId).hasMoreNewer || windowStateFor(roomId).isJumping) return@onMain
+                        val win = windowStateFor(roomId)
+                        if (win.generation != openGen || win.hasMoreNewer || win.isJumping) return@onMain
                         val existing = messagesByRoom[roomId].orEmpty()
                         if (existing.isEmpty()) {
                             messagesByRoom = messagesByRoom + (roomId to MessageWindowReducer.sortAndDedupe(cached))
@@ -1636,6 +1706,8 @@ class AppStore(
                 }
             }
         }
+        openRoomPostJob?.cancel()
+        openRoomPostJob = null
         if (sessionState is BridgeSessionState.Connected) {
             val loadedAt = roomLoadedAtMs[roomId]
             val hasCachedMessages = !messagesByRoom[roomId].isNullOrEmpty()
@@ -1654,14 +1726,14 @@ class AppStore(
             if (shouldFetchInitialNow) {
                 loadInitialMessages(roomId)
             }
-            ioScope.launch {
+            openRoomPostJob = ioScope.launch {
                 delay(300L)
                 onMain {
                     if (selectedRoomId != roomId) return@onMain
                     if (!canSkipInitialFetch && !hasJumpForThisRoom && !shouldFetchInitialNow) {
                         loadInitialMessages(roomId)
                     } else {
-                        loadGroupMetaAfterOpen(roomId)
+                        loadGroupMetaAfterOpen(roomId, loadMembers = false)
                     }
                     refreshRoomProfilesOnOpen(roomId)
                 }
@@ -1669,10 +1741,12 @@ class AppStore(
         }
     }
 
-    private fun loadGroupMetaAfterOpen(roomId: Long) {
+    private fun loadGroupMetaAfterOpen(roomId: Long, loadMembers: Boolean = true) {
         if (roomId >= 0L || selectedRoomId != roomId) return
         if (sessionState !is BridgeSessionState.Connected) return
-        loadGroupMembersIfNeeded(roomId)
+        if (loadMembers) {
+            loadGroupMembersIfNeeded(roomId)
+        }
         val existingMembers = groupMembersByRoom[roomId]
         if (!existingMembers.isNullOrEmpty() &&
             GroupManagementPolicy.resolveSelfRole(existingMembers, selfAccount?.uin ?: 0L).rank >= GroupRoleRank.ADMIN.rank
@@ -1713,6 +1787,7 @@ class AppStore(
 
     fun setAppInForeground(foreground: Boolean) {
         appForegroundState = foreground
+        bridgeClient.setBackgroundMode(!foreground)
         if (foreground) {
             selectedRoomId?.let { id ->
                 appContext?.let { BridgeNotificationManager.cancelRoomNotification(it, id, accountId) }
@@ -1725,9 +1800,65 @@ class AppStore(
             }
             connectIfConfigured()
             syncForegroundService()
-            refreshLocalStickers()
-            if (prefsState.bridgeStickerSync && isBridgeConnected && supportsBridgeStickerSync) {
-                scheduleStickerSync(300L)
+            val now = System.currentTimeMillis()
+            if (now - lastForegroundStickerRefreshMs >= STICKER_FOREGROUND_COOLDOWN_MS) {
+                lastForegroundStickerRefreshMs = now
+                refreshLocalStickers()
+                if (prefsState.bridgeStickerSync && isBridgeConnected && supportsBridgeStickerSync) {
+                    scheduleStickerSync(300L)
+                }
+            }
+        }
+    }
+
+    fun trimInMemoryCaches(aggressive: Boolean) {
+        onMain {
+            if (closed) return@onMain
+            val activeId = selectedRoomId
+            val maxRooms = if (aggressive) 6 else 16
+            if (messagesByRoom.size > maxRooms) {
+                val keepIds = LinkedHashSet<Long>(maxRooms)
+                activeId?.let { keepIds.add(it) }
+                rooms.sortedByDescending { it.utime }.take(maxRooms - keepIds.size).forEach { keepIds.add(it.roomId) }
+                val trimmedMap = LinkedHashMap<Long, List<Message>>(keepIds.size)
+                for ((rid, list) in messagesByRoom) {
+                    if (rid in keepIds) {
+                        trimmedMap[rid] = if (rid == activeId) list else list.takeLast(BACKGROUND_ROOM_KEEP_MESSAGES)
+                    } else if (!windowStateFor(rid).hasMoreNewer) {
+                        liveTailCacheByRoom.remove(rid)
+                        deferredIncomingByRoom.remove(rid)
+                        messageWindowsByRoom = messageWindowsByRoom - rid
+                    }
+                }
+                messagesByRoom = trimmedMap
+            } else if (aggressive) {
+                val trimmedMap = LinkedHashMap<Long, List<Message>>(messagesByRoom.size)
+                for ((rid, list) in messagesByRoom) {
+                    trimmedMap[rid] = if (rid == activeId) list else list.takeLast(BACKGROUND_ROOM_KEEP_MESSAGES)
+                }
+                messagesByRoom = trimmedMap
+            }
+            val maxGroupMemberRooms = if (aggressive) 2 else 6
+            if (groupMembersByRoom.size > maxGroupMemberRooms) {
+                val keepGroupIds = LinkedHashSet<Long>(maxGroupMemberRooms)
+                if (activeId != null && activeId < 0L) keepGroupIds.add(activeId)
+                val kept = LinkedHashMap<Long, List<GroupMember>>(maxGroupMemberRooms)
+                for (gid in keepGroupIds) {
+                    groupMembersByRoom[gid]?.let { kept[gid] = it }
+                }
+                for ((gid, members) in groupMembersByRoom) {
+                    if (kept.size >= maxGroupMemberRooms) break
+                    kept.putIfAbsent(gid, members)
+                }
+                groupMembersByRoom = kept
+            }
+            if (aggressive) {
+                if (reactionServerEpochByMessage.size > 512) {
+                    reactionServerEpochByMessage.clear()
+                }
+                if (avatarRefreshedAtMs.size > 256) {
+                    avatarRefreshedAtMs.clear()
+                }
             }
         }
     }
@@ -1751,7 +1882,7 @@ class AppStore(
             val created = Room(
                 roomId = roomId,
                 roomName = resolvedName,
-                utime = System.currentTimeMillis(),
+                utime = 0L,
             )
             rooms = rooms + created
         }
@@ -1848,13 +1979,8 @@ class AppStore(
     private fun updateWindow(roomId: Long, transform: (RoomMessageWindow) -> RoomMessageWindow) {
         val current = messageWindowsByRoom[roomId] ?: RoomMessageWindow(hasMoreOlder = true)
         val next = transform(current)
+        if (next == current) return
         messageWindowsByRoom = messageWindowsByRoom + (roomId to next)
-        hasMoreHistoryByRoom = hasMoreHistoryByRoom + (roomId to next.hasMoreOlder)
-        if (next.isLoadingOlder || next.isLoadingNewer || next.isInitialLoading) {
-            loadingHistoryRoomId = roomId
-        } else if (loadingHistoryRoomId == roomId) {
-            loadingHistoryRoomId = null
-        }
     }
 
     private fun applyDeletedToBufferedMessages(
@@ -1927,7 +2053,16 @@ class AppStore(
         val reqGenDeferred = CompletableDeferred<Long>()
         onMain {
             val nextGen = windowStateFor(roomId).generation + 1L
-            updateWindow(roomId) { it.copy(isJumping = true, generation = nextGen) }
+            updateWindow(roomId) {
+                it.copy(
+                    isJumping = true,
+                    isLoadingOlder = false,
+                    isLoadingNewer = false,
+                    olderLoadError = null,
+                    newerLoadError = null,
+                    generation = nextGen,
+                )
+            }
             reqGenDeferred.complete(nextGen)
         }
         val reqGen = reqGenDeferred.await()
@@ -1954,14 +2089,14 @@ class AppStore(
 
         var found = false
         aroundResult.onSuccess { around ->
-            val done = CompletableDeferred<Boolean>()
+            val snapshotDeferred = CompletableDeferred<Triple<List<Message>, RoomMessageWindow, Set<String>>?>()
             onMain {
                 val curWin = windowStateFor(roomId)
                 if (curWin.generation != reqGen) {
                     if (curWin.isJumping) {
                         updateWindow(roomId) { it.copy(isJumping = false) }
                     }
-                    done.complete(false)
+                    snapshotDeferred.complete(null)
                     return@onMain
                 }
                 val current = messagesByRoom[roomId].orEmpty()
@@ -1976,44 +2111,64 @@ class AppStore(
                         current.forEach { if (it.id.isNotBlank() && !it.id.startsWith("pending-")) add(it.id) }
                     }
                 }
-                val res = MessageWindowReducer.applyAroundWindow(
-                    current = current,
-                    currentWindow = curWin,
-                    aroundPage = around,
-                    targetMessageId = messageId,
-                    beforeRequested = MessageWindowReducer.JUMP_AROUND_BEFORE,
-                    afterRequested = MessageWindowReducer.JUMP_AROUND_AFTER,
-                    knownLiveTailIds = knownLiveTailIds,
-                    isAuthoritativeRemote = online,
-                )
-                if (res.targetFound) {
-                    messagesByRoom = messagesByRoom + (roomId to res.messages)
-                    if (online && around.isNotEmpty()) {
-                        persistRoomMessages(roomId, around)
-                    }
-                    if (!res.hasMoreNewer) {
-                        deferredIncomingByRoom.remove(roomId)
-                        liveTailCacheByRoom.remove(roomId)
-                    }
-                    updateWindow(roomId) {
-                        it.copy(
-                            isJumping = false,
-                            isLoadingOlder = false,
-                            isLoadingNewer = false,
-                            olderLoadError = null,
-                            newerLoadError = null,
-                            hasMoreOlder = res.hasMoreOlder,
-                            hasMoreNewer = res.hasMoreNewer,
-                            generation = it.generation + 1L,
-                            deferredIncomingCount = if (res.hasMoreNewer) it.deferredIncomingCount else 0,
-                        )
-                    }
-                } else {
-                    updateWindow(roomId) { it.copy(isJumping = false) }
-                }
-                done.complete(res.targetFound)
+                snapshotDeferred.complete(Triple(current, curWin, knownLiveTailIds))
             }
-            found = done.await()
+            val snapshot = snapshotDeferred.await()
+            if (snapshot == null) {
+                found = false
+            } else {
+                val (current, curWin, knownLiveTailIds) = snapshot
+                val res = withContext(Dispatchers.Default) {
+                    MessageWindowReducer.applyAroundWindow(
+                        current = current,
+                        currentWindow = curWin,
+                        aroundPage = around,
+                        targetMessageId = messageId,
+                        beforeRequested = MessageWindowReducer.JUMP_AROUND_BEFORE,
+                        afterRequested = MessageWindowReducer.JUMP_AROUND_AFTER,
+                        knownLiveTailIds = knownLiveTailIds,
+                        isAuthoritativeRemote = online,
+                    )
+                }
+                val done = CompletableDeferred<Boolean>()
+                onMain {
+                    val latestWin = windowStateFor(roomId)
+                    if (latestWin.generation != reqGen) {
+                        if (latestWin.isJumping) {
+                            updateWindow(roomId) { it.copy(isJumping = false) }
+                        }
+                        done.complete(false)
+                        return@onMain
+                    }
+                    if (res.targetFound) {
+                        messagesByRoom = messagesByRoom + (roomId to res.messages)
+                        if (online && around.isNotEmpty()) {
+                            persistRoomMessages(roomId, around)
+                        }
+                        if (!res.hasMoreNewer) {
+                            deferredIncomingByRoom.remove(roomId)
+                            liveTailCacheByRoom.remove(roomId)
+                        }
+                        updateWindow(roomId) {
+                            it.copy(
+                                isJumping = false,
+                                isLoadingOlder = false,
+                                isLoadingNewer = false,
+                                olderLoadError = null,
+                                newerLoadError = null,
+                                hasMoreOlder = res.hasMoreOlder,
+                                hasMoreNewer = res.hasMoreNewer,
+                                generation = it.generation + 1L,
+                                deferredIncomingCount = if (res.hasMoreNewer) it.deferredIncomingCount else 0,
+                            )
+                        }
+                    } else {
+                        updateWindow(roomId) { it.copy(isJumping = false) }
+                    }
+                    done.complete(res.targetFound)
+                }
+                found = done.await()
+            }
         }.onFailure { err ->
             onMain {
                 val curWin = windowStateFor(roomId)
@@ -2030,7 +2185,7 @@ class AppStore(
 
     suspend fun returnToLatest(roomId: Long): Boolean {
         if (!windowStateFor(roomId).hasMoreNewer) return true
-        val reqGenDeferred = CompletableDeferred<Long>()
+        val immediateDeferred = CompletableDeferred<Pair<Long, Boolean>>()
         onMain {
             val nextGen = windowStateFor(roomId).generation + 1L
             val cachedTail = liveTailCacheByRoom[roomId].orEmpty()
@@ -2038,20 +2193,65 @@ class AppStore(
             if (cachedTail.isNotEmpty() || deferred.isNotEmpty()) {
                 val instant = MessageWindowReducer.sortAndDedupe(cachedTail + deferred)
                 messagesByRoom = messagesByRoom + (roomId to instant)
+                liveTailCacheByRoom.remove(roomId)
+                deferredIncomingByRoom.remove(roomId)
+                updateWindow(roomId) {
+                    it.copy(
+                        isJumping = false,
+                        hasMoreNewer = false,
+                        hasMoreOlder = it.hasMoreOlder || instant.size >= MessageWindowReducer.BRIDGE_PAGE_SIZE,
+                        isLoadingOlder = false,
+                        isLoadingNewer = false,
+                        olderLoadError = null,
+                        newerLoadError = null,
+                        deferredIncomingCount = 0,
+                        generation = nextGen,
+                    )
+                }
+                immediateDeferred.complete(nextGen to true)
+            } else {
+                updateWindow(roomId) {
+                    it.copy(
+                        isJumping = true,
+                        isLoadingOlder = false,
+                        isLoadingNewer = false,
+                        olderLoadError = null,
+                        newerLoadError = null,
+                        generation = nextGen,
+                    )
+                }
+                immediateDeferred.complete(nextGen to false)
             }
-            updateWindow(roomId) {
-                it.copy(
-                    isJumping = true,
-                    isLoadingOlder = false,
-                    isLoadingNewer = false,
-                    olderLoadError = null,
-                    newerLoadError = null,
-                    generation = nextGen,
-                )
-            }
-            reqGenDeferred.complete(nextGen)
         }
-        val reqGen = reqGenDeferred.await()
+        val (reqGen, restoredImmediately) = immediateDeferred.await()
+
+        if (restoredImmediately) {
+            if (bridgeClient.isConnected) {
+                ioScope.launch {
+                    val res = bridgeClient.fetchMessages(roomId)
+                    res.onSuccess { fetched ->
+                        if (fetched.isEmpty()) return@onSuccess
+                        onMain {
+                            val curWin = windowStateFor(roomId)
+                            if (curWin.generation != reqGen || curWin.hasMoreNewer) return@onMain
+                            val current = messagesByRoom[roomId].orEmpty()
+                            val merged = mergeFetchedInitialMessages(roomId, current, fetched)
+                            messagesByRoom = messagesByRoom + (roomId to merged)
+                            persistRoomMessages(roomId, fetched)
+                            updateWindow(roomId) {
+                                it.copy(hasMoreOlder = fetched.size >= MessageWindowReducer.BRIDGE_PAGE_SIZE)
+                            }
+                            if (appForegroundState) {
+                                fetched.lastOrNull()?.let { last ->
+                                    if (last.id.isNotBlank()) bridgeClient.reportRead(last.id)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return true
+        }
 
         if (bridgeClient.isConnected) {
             val res = bridgeClient.fetchMessages(roomId)
@@ -2174,6 +2374,46 @@ class AppStore(
                 matchesFilter && matchesQuery
             }
             .sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
+    }
+
+    fun firstFilteredRoomId(): Long? {
+        val q = roomQuery.trim().lowercase()
+        val group = chatGroups.firstOrNull { it.name == selectedFilter }
+        val mode = effectiveNotificationMode
+        val lookup = resolveContactLookup()
+        val hideAssistantInFlatList = mode == NotificationMode.QQ_NATIVE &&
+            q.isEmpty() &&
+            (selectedFilter == "全部" || selectedFilter == "未读")
+        var bestRoom: Room? = null
+        for (room in rooms) {
+            if (hideAssistantInFlatList && room.isInGroupAssistantIn(mode) && !room.isPinned) {
+                continue
+            }
+            val matchesFilter = when {
+                selectedFilter == "全部" -> true
+                selectedFilter == "未读" -> room.unreadCount > 0 || room.mention != MentionType.NONE
+                selectedFilter == "群聊" -> room.isGroup
+                group != null -> (group.includeAllPersonal && !room.isGroup) || room.roomId in group.rooms
+                else -> true
+            }
+            if (!matchesFilter) continue
+            val matchesQuery = q.isEmpty() ||
+                UserSearchMatcher.matchesRoom(
+                    room = room,
+                    query = q,
+                    contact = lookup.contactsById[room.roomId],
+                    remarkByUserId = lookup.remarksByUserId,
+                )
+            if (!matchesQuery) continue
+            val cur = bestRoom
+            if (cur == null ||
+                (room.isPinned && !cur.isPinned) ||
+                (room.isPinned == cur.isPinned && room.utime > cur.utime)
+            ) {
+                bestRoom = room
+            }
+        }
+        return bestRoom?.roomId
     }
 
     fun groupAssistantRooms(): List<Room> {
@@ -2542,6 +2782,7 @@ class AppStore(
             bridgeClient.clearRoomUnread(nextRoom.roomId)
             nextRoom = nextRoom.copy(unreadCount = 0, mention = MentionType.NONE, atMessageId = null)
         }
+        if (idx >= 0 && nextRoom == rooms[idx]) return
         val updatedRooms = if (idx == -1) {
             listOf(nextRoom) + rooms
         } else {
@@ -2567,6 +2808,32 @@ class AppStore(
         this.lastKnownAccount = lastKnownAccount
         this.groupMembersByRoom = groupMembersByRoom
         this.selfProfile = selfProfile
+    }
+
+    internal fun setSessionStateForTest(next: BridgeSessionState) {
+        sessionState = next
+    }
+
+    internal fun seedDetachedWindowForTest(
+        roomId: Long,
+        windowMessages: List<Message>,
+        liveTail: List<Message>,
+        deferred: List<Message> = emptyList(),
+    ) {
+        messagesByRoom = messagesByRoom + (roomId to windowMessages)
+        liveTailCacheByRoom[roomId] = liveTail
+        if (deferred.isNotEmpty()) {
+            deferredIncomingByRoom[roomId] = deferred.toMutableList()
+        } else {
+            deferredIncomingByRoom.remove(roomId)
+        }
+        updateWindow(roomId) {
+            it.copy(
+                hasMoreOlder = true,
+                hasMoreNewer = true,
+                deferredIncomingCount = deferred.count { m -> !m.isSelf && !m.system && !m.deleted },
+            )
+        }
     }
 
     internal fun applyRenewMessage(roomId: Long, messageId: String, partialObj: JSONObject) {
@@ -2645,7 +2912,7 @@ class AppStore(
                 .filter { it.id.startsWith("pending-") }
                 .forEach {
                     pendingOutgoingMeta.remove(it.id)
-                    removePendingUploadHashesFor(it.id)
+                    cleanupSettledPendingTracking(it.id)
                 }
             deferredIncomingByRoom.remove(roomId)
             liveTailCacheByRoom.remove(roomId)
@@ -2803,7 +3070,7 @@ class AppStore(
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val reply = replyMsg?.let { ReplyPreview.fromMessage(it) }
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
-        val pendingId = "pending-${nextMessageSeq++}"
+        val pendingId = "pending-${nextMessageSeq.incrementAndGet()}"
         val isConnectedNow = bridgeClient.isConnected
         val sentOk = if (isConnectedNow) bridgeClient.sendTextMessage(roomId, text, replyMsg, activeMentions) else false
         val optimisticContent = MessageFormatter.formatOutgoingWithMentions(text, activeMentions)
@@ -2836,22 +3103,19 @@ class AppStore(
         roomId: Long,
         existing: List<Message>,
         message: Message,
+        knownNotInExisting: Boolean = false,
     ): List<Message> {
         var resolvedMessage = message
         val baseList = if (message.isSelf) {
             val idxToDrop = existing.indexOfFirst {
-                it.id.startsWith("pending-") && matchesPendingMessage(it, message)
+                it.id.startsWith("pending-") &&
+                    it.sendStatus == SendStatus.SENDING &&
+                    matchesPendingMessage(it, message)
             }
             if (idxToDrop >= 0) {
                 val dropped = existing[idxToDrop]
                 val removedMeta = pendingOutgoingMeta.remove(dropped.id)
-                removePendingUploadHashesFor(dropped.id)
-                if (pendingVideoProgress.containsKey(dropped.id)) {
-                    pendingVideoProgress = pendingVideoProgress - dropped.id
-                }
-                if (pendingFileProgress.containsKey(dropped.id)) {
-                    pendingFileProgress = pendingFileProgress - dropped.id
-                }
+                cleanupSettledPendingTracking(dropped.id)
                 resolvedMessage = enrichIncomingFromPending(roomId, dropped, removedMeta, message)
                 recordStableMessageKeyAlias(dropped.id, resolvedMessage.id)
                 aliasPendingImageCacheIfPresent(roomId, removedMeta, resolvedMessage)
@@ -2863,7 +3127,7 @@ class AppStore(
             existing
         }
         if (baseList.isEmpty() ||
-            (baseList.none { MessageIdMatcher.isDuplicateMessageId(it.id, resolvedMessage.id) } &&
+            ((knownNotInExisting || baseList.none { MessageIdMatcher.isDuplicateMessageId(it.id, resolvedMessage.id) }) &&
                 MessageWindowReducer.MESSAGE_ORDER.compare(resolvedMessage, baseList.last()) >= 0)
         ) {
             return baseList + resolvedMessage
@@ -2898,16 +3162,14 @@ class AppStore(
         fetched.forEach { byId[it.id] = it }
         val pendingToKeep = existing.filter { m ->
             if (!m.id.startsWith("pending-")) return@filter false
-            val matchedMsg = fetched.firstOrNull { f -> f.isSelf && matchesPendingMessage(m, f) }
+            val matchedMsg = if (m.sendStatus == SendStatus.SENDING) {
+                fetched.firstOrNull { f -> f.isSelf && matchesPendingMessage(m, f) }
+            } else {
+                null
+            }
             if (matchedMsg != null) {
                 val removedMeta = pendingOutgoingMeta.remove(m.id)
-                removePendingUploadHashesFor(m.id)
-                if (pendingVideoProgress.containsKey(m.id)) {
-                    pendingVideoProgress = pendingVideoProgress - m.id
-                }
-                if (pendingFileProgress.containsKey(m.id)) {
-                    pendingFileProgress = pendingFileProgress - m.id
-                }
+                cleanupSettledPendingTracking(m.id)
                 val enriched = enrichIncomingFromPending(roomId, m, removedMeta, matchedMsg)
                 recordStableMessageKeyAlias(m.id, enriched.id)
                 byId[enriched.id] = enriched
@@ -3208,6 +3470,7 @@ class AppStore(
             emitToast("Bridge 未连接，无法重试发送")
             return
         }
+        pendingTimeoutJobs.remove(pendingId)?.cancel()
         val replyMsg = pendingMsg.replyTo?.let { rp ->
             current.firstOrNull { it.id == rp.messageId }
                 ?: Message(
@@ -3519,13 +3782,7 @@ class AppStore(
 
     fun deletePendingMessage(roomId: Long, pendingId: String) {
         pendingOutgoingMeta.remove(pendingId)
-        removePendingUploadHashesFor(pendingId)
-        if (pendingVideoProgress.containsKey(pendingId)) {
-            pendingVideoProgress = pendingVideoProgress - pendingId
-        }
-        if (pendingFileProgress.containsKey(pendingId)) {
-            pendingFileProgress = pendingFileProgress - pendingId
-        }
+        cleanupSettledPendingTracking(pendingId)
         val current = messagesByRoom[roomId] ?: return
         messagesByRoom = messagesByRoom + (roomId to current.filterNot { it.id == pendingId })
     }
@@ -3546,13 +3803,7 @@ class AppStore(
                 msg.sendStatus == SendStatus.SENDING &&
                 msg.files.any { !it.isImage && !it.isAudio }
         }?.id ?: return
-        removePendingUploadHashesFor(targetPendingId)
-        if (pendingVideoProgress.containsKey(targetPendingId)) {
-            pendingVideoProgress = pendingVideoProgress - targetPendingId
-        }
-        if (pendingFileProgress.containsKey(targetPendingId)) {
-            pendingFileProgress = pendingFileProgress - targetPendingId
-        }
+        cleanupSettledPendingTracking(targetPendingId)
         markPendingFailed(roomId, targetPendingId)
     }
 
@@ -3577,9 +3828,10 @@ class AppStore(
     }
 
     private fun schedulePendingTimeout(roomId: Long, pendingId: String, timeoutMs: Long = 15_000L) {
-        ioScope.launch {
+        val job = ioScope.launch(start = CoroutineStart.LAZY) {
             delay(timeoutMs)
             onMain {
+                if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                 val list = messagesByRoom[roomId] ?: return@onMain
                 var changed = false
                 val updated = list.map { m ->
@@ -3591,10 +3843,27 @@ class AppStore(
                     }
                 }
                 if (changed) {
+                    removePendingUploadHashesFor(pendingId)
+                    if (pendingVideoProgress.containsKey(pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress - pendingId
+                    }
+                    if (pendingFileProgress.containsKey(pendingId)) {
+                        pendingFileProgress = pendingFileProgress - pendingId
+                    }
                     messagesByRoom = messagesByRoom + (roomId to updated)
                 }
             }
         }
+        pendingTimeoutJobs.put(pendingId, job)?.cancel()
+        if (!pendingOutgoingMeta.containsKey(pendingId)) {
+            pendingTimeoutJobs.remove(pendingId, job)
+            job.cancel()
+            return
+        }
+        job.invokeOnCompletion {
+            pendingTimeoutJobs.remove(pendingId, job)
+        }
+        job.start()
     }
 
     private fun sendSingleForwardCopy(
@@ -3924,7 +4193,7 @@ class AppStore(
             onMain {
                 val optimisticMessages = mutableListOf<Message>()
                 probedList.forEachIndexed { idx, (uri, initialMime, bounds) ->
-                    val pendingId = "pending-${nextMessageSeq++}"
+                    val pendingId = "pending-${nextMessageSeq.incrementAndGet()}"
                     val itemCaption = if (idx == 0) trimmedCaption else ""
                     val itemMentions = if (itemCaption.isNotEmpty()) activeMentions else emptyList()
                     val itemReply = if (idx == 0) replyMsg else null
@@ -4023,17 +4292,20 @@ class AppStore(
                             MediaVisualMetaCache.put(pendingCacheKey, cachedUrl, meta)
                             MediaVisualMetaCache.put(null, task.uri.toString(), meta)
                         }
+                        val nextPayload = PendingOutgoingPayload.Image(
+                            mimeType = prepared.mimeType,
+                            caption = task.caption,
+                            mentions = task.mentions,
+                            pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
+                            localFilePath = cachedFile?.absolutePath,
+                            bytes = if (cachedFile == null) prepared.bytes else null,
+                        )
+                        val stillPending = pendingOutgoingMeta.computeIfPresent(task.pendingId) { _, _ -> nextPayload } != null
+                        if (!stillPending) {
+                            continue
+                        }
                         onMain {
-                            val stillPending = pendingOutgoingMeta.containsKey(task.pendingId)
-                            if (stillPending) {
-                                pendingOutgoingMeta[task.pendingId] = PendingOutgoingPayload.Image(
-                                    mimeType = prepared.mimeType,
-                                    caption = task.caption,
-                                    mentions = task.mentions,
-                                    pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
-                                    localFilePath = cachedFile?.absolutePath,
-                                    bytes = if (cachedFile == null) prepared.bytes else null,
-                                )
+                            if (pendingOutgoingMeta.containsKey(task.pendingId)) {
                                 val roomMsgs = messagesByRoom[roomId]
                                 if (roomMsgs != null) {
                                     messagesByRoom = messagesByRoom + (
@@ -4066,6 +4338,7 @@ class AppStore(
                             atMentions = task.mentions,
                         )
                         onMain {
+                            if (!pendingOutgoingMeta.containsKey(task.pendingId)) return@onMain
                             result.onSuccess {
                                 schedulePendingTimeout(roomId, task.pendingId, 35_000L)
                             }.onFailure { err ->
@@ -4095,7 +4368,7 @@ class AppStore(
         val trimmedCaption = caption.trim()
         val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
-        val pendingId = "pending-${nextMessageSeq++}"
+        val pendingId = "pending-${nextMessageSeq.incrementAndGet()}"
         val now = System.currentTimeMillis()
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val optimisticBody = if (trimmedCaption.isNotEmpty()) {
@@ -4165,17 +4438,20 @@ class AppStore(
                 suggestedName = null,
                 mimeType = outMime,
             )
+            val nextPayload = PendingOutgoingPayload.Image(
+                mimeType = outMime,
+                caption = trimmedCaption,
+                mentions = activeMentions,
+                pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
+                localFilePath = cachedFile?.absolutePath,
+                bytes = if (cachedFile == null) outBytes else null,
+                asSticker = asSticker,
+            )
+            if (pendingOutgoingMeta.computeIfPresent(pendingId) { _, _ -> nextPayload } == null) {
+                return@launch
+            }
             onMain {
                 if (pendingOutgoingMeta.containsKey(pendingId)) {
-                    pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Image(
-                        mimeType = outMime,
-                        caption = trimmedCaption,
-                        mentions = activeMentions,
-                        pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
-                        localFilePath = cachedFile?.absolutePath,
-                        bytes = if (cachedFile == null) outBytes else null,
-                        asSticker = asSticker,
-                    )
                     val roomMsgs = messagesByRoom[roomId]
                     if (roomMsgs != null) {
                         messagesByRoom = messagesByRoom + (
@@ -4244,7 +4520,7 @@ class AppStore(
         if (audioBytes.isEmpty()) return null
         val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
-        val pendingId = "pending-${nextMessageSeq++}"
+        val pendingId = "pending-${nextMessageSeq.incrementAndGet()}"
         val now = System.currentTimeMillis()
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val durationSec = if (durationMs > 0L) ((durationMs + 500L) / 1000L).toInt().coerceAtLeast(1) else null
@@ -4299,33 +4575,34 @@ class AppStore(
                     result = VoiceAnalysisResult(durationMs, waveform),
                 )
             }
+            val nextPayload = PendingOutgoingPayload.Voice(
+                mimeType = mimeType,
+                durationMs = durationMs,
+                waveform = waveform,
+                pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
+                localFilePath = cachedFile?.absolutePath,
+                bytes = if (cachedFile == null) audioBytes else null,
+            )
+            if (pendingOutgoingMeta.computeIfPresent(pendingId) { _, _ -> nextPayload } == null) {
+                return@launch
+            }
             onMain {
-                if (pendingOutgoingMeta.containsKey(pendingId)) {
-                    pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Voice(
-                        mimeType = mimeType,
-                        durationMs = durationMs,
-                        waveform = waveform,
-                        pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
-                        localFilePath = cachedFile?.absolutePath,
-                        bytes = if (cachedFile == null) audioBytes else null,
-                    )
-                    if (localUrl.isNotEmpty()) {
-                        val roomMsgs = messagesByRoom[roomId]
-                        if (roomMsgs != null) {
-                            messagesByRoom = messagesByRoom + (
-                                roomId to roomMsgs.map { m ->
-                                    if (m.id == pendingId) {
-                                        m.copy(
-                                            files = m.files.map { f ->
-                                                f.copy(url = localUrl)
-                                            },
-                                        )
-                                    } else {
-                                        m
-                                    }
+                if (pendingOutgoingMeta.containsKey(pendingId) && localUrl.isNotEmpty()) {
+                    val roomMsgs = messagesByRoom[roomId]
+                    if (roomMsgs != null) {
+                        messagesByRoom = messagesByRoom + (
+                            roomId to roomMsgs.map { m ->
+                                if (m.id == pendingId) {
+                                    m.copy(
+                                        files = m.files.map { f ->
+                                            f.copy(url = localUrl)
+                                        },
+                                    )
+                                } else {
+                                    m
                                 }
-                                )
-                        }
+                            }
+                            )
                     }
                 }
             }
@@ -4356,7 +4633,7 @@ class AppStore(
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val now = System.currentTimeMillis()
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
-        val pendingId = "pending-${nextMessageSeq++}"
+        val pendingId = "pending-${nextMessageSeq.incrementAndGet()}"
         val fileSize = fileBytes.size.toLong().takeIf { it > 0L }
         val pendingMsg = Message(
             id = pendingId,
@@ -4459,7 +4736,7 @@ class AppStore(
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val now = System.currentTimeMillis()
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
-        val pendingId = "pending-${nextMessageSeq++}"
+        val pendingId = "pending-${nextMessageSeq.incrementAndGet()}"
         val pendingMsg = Message(
             id = pendingId,
             roomId = roomId,
@@ -4656,7 +4933,7 @@ class AppStore(
 
                 val meta = OutgoingImageOptimizer.probeVideoMeta(appCtx, uri)
                 meta.thumbnail?.recycle()
-                val pendingId = "pending-${nextMessageSeq++}"
+                val pendingId = "pending-${nextMessageSeq.incrementAndGet()}"
                 if (meta.width > 0 && meta.height > 0) {
                     MediaVisualMetaCache.put(
                         cacheKey = "pending_vid:$pendingId",
@@ -4738,6 +5015,10 @@ class AppStore(
             }
 
             for (task in tasks) {
+                if (!pendingOutgoingMeta.containsKey(task.pendingId)) {
+                    onMain { pendingVideoProgress = pendingVideoProgress - task.pendingId }
+                    continue
+                }
                 val preparedRes = OutgoingVideoOptimizer.prepareVideoForUpload(
                     context = appCtx,
                     uri = task.uri,
@@ -4746,15 +5027,19 @@ class AppStore(
                     sendOriginal = sendOriginal,
                     onStageProgress = { stage, ratio ->
                         onMain {
-                            pendingVideoProgress = pendingVideoProgress + (task.pendingId to (stage to ratio.coerceIn(0f, 1f)))
+                            if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                pendingVideoProgress = pendingVideoProgress + (task.pendingId to (stage to ratio.coerceIn(0f, 1f)))
+                            }
                         }
                     },
                 )
                 val prepared = preparedRes.getOrElse { err ->
                     onMain {
                         pendingVideoProgress = pendingVideoProgress - task.pendingId
-                        markPendingFailed(roomId, task.pendingId)
-                        emitToast(err.message ?: "视频准备失败")
+                        if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                            markPendingFailed(roomId, task.pendingId)
+                            emitToast(err.message ?: "视频准备失败")
+                        }
                     }
                     continue
                 }
@@ -4802,20 +5087,21 @@ class AppStore(
                     null
                 }
 
+                val nextPayload = PendingOutgoingPayload.Video(
+                    uri = task.uri,
+                    displayName = prepared.fileName,
+                    mimeType = prepared.mimeType,
+                    sendOriginal = sendOriginal,
+                    pendingCacheKey = pendingCacheKey.takeIf { cachedVideo != null },
+                    localFilePath = cachedVideo?.absolutePath,
+                    posterFilePath = cachedPoster?.absolutePath,
+                    durationMs = prepared.durationMs,
+                    width = prepared.width,
+                    height = prepared.height,
+                )
+                val stillPending = pendingOutgoingMeta.computeIfPresent(task.pendingId) { _, _ -> nextPayload } != null
                 onMain {
-                    if (pendingOutgoingMeta.containsKey(task.pendingId)) {
-                        pendingOutgoingMeta[task.pendingId] = PendingOutgoingPayload.Video(
-                            uri = task.uri,
-                            displayName = prepared.fileName,
-                            mimeType = prepared.mimeType,
-                            sendOriginal = sendOriginal,
-                            pendingCacheKey = pendingCacheKey.takeIf { cachedVideo != null },
-                            localFilePath = cachedVideo?.absolutePath,
-                            posterFilePath = cachedPoster?.absolutePath,
-                            durationMs = prepared.durationMs,
-                            width = prepared.width,
-                            height = prepared.height,
-                        )
+                    if (stillPending && pendingOutgoingMeta.containsKey(task.pendingId)) {
                         val roomMsgs = messagesByRoom[roomId]
                         if (roomMsgs != null) {
                             messagesByRoom = messagesByRoom + (
@@ -4841,8 +5127,14 @@ class AppStore(
                                 )
                         }
                         cacheRevision += 1
+                        pendingVideoProgress = pendingVideoProgress + (task.pendingId to ("上传中" to 0f))
+                    } else {
+                        pendingVideoProgress = pendingVideoProgress - task.pendingId
                     }
-                    pendingVideoProgress = pendingVideoProgress + (task.pendingId to ("上传中" to 0f))
+                }
+                if (!stillPending) {
+                    prepared.cleanupTempFiles.forEach { runCatching { it.delete() } }
+                    continue
                 }
 
                 val sendAsNativeVideo = !sendOriginal && prepared.mimeType.equals("video/mp4", ignoreCase = true)
@@ -4859,14 +5151,18 @@ class AppStore(
                         videoDurationSec = durationSec,
                         onCacheHit = {
                             onMain {
-                                pendingVideoProgress = pendingVideoProgress + (task.pendingId to ("秒传中" to 1f))
+                                if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                    pendingVideoProgress = pendingVideoProgress + (task.pendingId to ("秒传中" to 1f))
+                                }
                             }
                         },
                     ) { ratio ->
                         onMain {
-                            pendingVideoProgress = pendingVideoProgress + (
-                                task.pendingId to ("上传中" to ratio.coerceIn(0f, 1f))
-                                )
+                            if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                pendingVideoProgress = pendingVideoProgress + (
+                                    task.pendingId to ("上传中" to ratio.coerceIn(0f, 1f))
+                                    )
+                            }
                         }
                     }
                 } finally {
@@ -4881,6 +5177,7 @@ class AppStore(
 
                 onMain {
                     pendingVideoProgress = pendingVideoProgress - task.pendingId
+                    if (!pendingOutgoingMeta.containsKey(task.pendingId)) return@onMain
                     uploadRes.onSuccess {
                         schedulePendingTimeout(roomId, task.pendingId, 45_000L)
                     }.onFailure { err ->
@@ -4940,7 +5237,22 @@ class AppStore(
                             force = force,
                         )
                         groupMembersRefreshedAtMs[roomId] = System.currentTimeMillis()
-                        groupMembersByRoom = groupMembersByRoom + (roomId to merged)
+                        val updatedGroups = groupMembersByRoom + (roomId to merged)
+                        groupMembersByRoom = if (updatedGroups.size > MAX_CACHED_GROUP_MEMBER_ROOMS) {
+                            val activeId = selectedRoomId
+                            val trimmed = LinkedHashMap<Long, List<GroupMember>>(MAX_CACHED_GROUP_MEMBER_ROOMS)
+                            if (activeId != null && activeId < 0L) {
+                                updatedGroups[activeId]?.let { trimmed[activeId] = it }
+                            }
+                            updatedGroups[roomId]?.let { trimmed[roomId] = it }
+                            for ((gid, list) in updatedGroups.entries.reversed()) {
+                                if (trimmed.size >= MAX_CACHED_GROUP_MEMBER_ROOMS) break
+                                trimmed.putIfAbsent(gid, list)
+                            }
+                            trimmed
+                        } else {
+                            updatedGroups
+                        }
                         if (force || merged.size >= expectedCount) {
                             applyGroupMemberCounts(mapOf(roomId to merged.size))
                         }
@@ -5679,7 +5991,7 @@ class AppStore(
                 if (removedIdsInRoom.isNotEmpty()) {
                     anyMapChanged = true
                     nextMap[rid] = kept
-                    if (prevLast != null && prevLast.id in removedIdsInRoom) {
+                    if (prevLast != null && prevLast.id in removedIdsInRoom && !windowStateFor(rid).hasMoreNewer) {
                         val roomIdx = updatedRoomsList.indexOfFirst { it.roomId == rid }
                         if (roomIdx >= 0) {
                             val currentRoom = updatedRoomsList[roomIdx]
@@ -5788,7 +6100,7 @@ class AppStore(
         val now = System.currentTimeMillis()
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
-        val pendingId = "pending-${nextMessageSeq++}"
+        val pendingId = "pending-${nextMessageSeq.incrementAndGet()}"
         val pendingMsg = Message(
             id = pendingId,
             roomId = roomId,
@@ -6530,20 +6842,25 @@ class AppStore(
 
     fun isVoicePlayed(messageId: String): Boolean {
         if (messageId.isBlank()) return true
-        return messageId in prefsState.playedVoiceIds
+        return messageId in playedVoiceIds
     }
 
     fun markVoicePlayed(messageId: String) {
-        if (messageId.isBlank() || messageId in prefsState.playedVoiceIds) return
-        updatePrefs { current ->
-            val updated = LinkedHashSet(current.playedVoiceIds)
-            updated.add(messageId)
-            val trimmed = if (updated.size > 2000) {
-                updated.toList().takeLast(2000).toSet()
-            } else {
-                updated
-            }
-            current.copy(playedVoiceIds = trimmed)
+        if (messageId.isBlank() || messageId in playedVoiceIds) return
+        val updated = LinkedHashSet(playedVoiceIds)
+        updated.add(messageId)
+        val trimmed = if (updated.size > 2000) {
+            updated.toList().takeLast(2000).toSet()
+        } else {
+            updated
+        }
+        playedVoiceIds = trimmed
+        val toSave = latestPrefsSnapshot.copy(playedVoiceIds = trimmed)
+        latestPrefsSnapshot = toSave
+        prefsPersistJob?.cancel()
+        prefsPersistJob = ioScope.launch(kvWriteDispatcher) {
+            delay(250L)
+            prefs?.save(latestPrefsSnapshot)
         }
     }
 
@@ -6717,7 +7034,7 @@ class AppStore(
         val now = System.currentTimeMillis()
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val self = (sessionState as? BridgeSessionState.Connected)?.account
-        val pendingId = "pending-${nextMessageSeq++}"
+        val pendingId = "pending-${nextMessageSeq.incrementAndGet()}"
         val pendingMsg = Message(
             id = pendingId,
             roomId = roomId,
@@ -6783,7 +7100,7 @@ class AppStore(
         val now = System.currentTimeMillis()
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
-        val pendingId = "pending-${nextMessageSeq++}"
+        val pendingId = "pending-${nextMessageSeq.incrementAndGet()}"
         val replyPreview = replyMsg?.let { ReplyPreview.fromMessage(it) }
         val cachedMeta = MediaVisualMetaCache.get(null, stickerUrl)
         val pendingMsg = Message(
@@ -7548,9 +7865,13 @@ class AppStore(
             } else {
                 null
             }
+            val combined = if (friends.isNotEmpty() || groups.isNotEmpty()) {
+                ContactAlphabetIndex.sortContacts(friends) + ContactAlphabetIndex.sortContacts(groups)
+            } else {
+                null
+            }
             onMain {
-                if (friends.isNotEmpty() || groups.isNotEmpty()) {
-                    val combined = ContactAlphabetIndex.sortContacts(friends) + ContactAlphabetIndex.sortContacts(groups)
+                if (combined != null) {
                     contacts = combined
                     persistContacts(combined)
                     applyContactNamesToRooms(friends, groups)
@@ -8718,8 +9039,26 @@ class AppStore(
     }
 
     private fun persistRoomMessages(roomId: Long, snapshot: List<Message>) {
+        if (snapshot.isEmpty()) return
         val store = cacheStore ?: return
-        ioScope.launch(kvWriteDispatcher) { store.saveRoomMessages(roomId, snapshot) }
+        synchronized(pendingMessagePersistLock) {
+            val roomBuf = pendingMessagePersistByRoom.getOrPut(roomId) { LinkedHashMap() }
+            snapshot.forEach { msg ->
+                val key = msg.id.ifBlank { "${msg.time}:${msg.senderId}:${msg.content.hashCode()}" }
+                roomBuf[key] = msg
+            }
+            messagePersistJobs[roomId]?.cancel()
+            messagePersistJobs[roomId] = ioScope.launch(kvWriteDispatcher) {
+                delay(250L)
+                val batch = synchronized(pendingMessagePersistLock) {
+                    messagePersistJobs.remove(roomId)
+                    pendingMessagePersistByRoom.remove(roomId)?.values?.toList().orEmpty()
+                }
+                if (batch.isNotEmpty()) {
+                    store.saveRoomMessages(roomId, batch)
+                }
+            }
+        }
     }
 
     private fun persistDrafts(snapshot: Map<Long, String>) {
@@ -8750,9 +9089,17 @@ class AppStore(
     }
 
     private fun updatePrefs(transform: (AppPreferencesState) -> AppPreferencesState) {
-        val next = transform(prefsState)
+        val base = prefsState.copy(playedVoiceIds = playedVoiceIds)
+        val next = transform(base)
         prefsState = next
-        prefs?.save(next)
+        if (next.playedVoiceIds != playedVoiceIds) {
+            playedVoiceIds = next.playedVoiceIds
+        }
+        latestPrefsSnapshot = next
+        prefsPersistJob?.cancel()
+        prefsPersistJob = ioScope.launch(kvWriteDispatcher) {
+            prefs?.save(latestPrefsSnapshot)
+        }
     }
 
     private fun onMain(block: () -> Unit) {
@@ -8768,35 +9115,66 @@ class AppStore(
         }
     }
 
-    fun close() {
+    fun close(flushExecutor: java.util.concurrent.Executor? = null) {
         if (closed) return
         closed = true
         roomsPersistJob?.cancel()
         draftsPersistJob?.cancel()
+        prefsPersistJob?.cancel()
         stickerSyncDebounceJob?.cancel()
-        if (cacheStoreLazy.isInitialized()) {
-            cacheStoreLazy.value?.let { store ->
-                if (latestRoomsSnapshot.isNotEmpty()) {
-                    runCatching { store.saveRooms(latestRoomsSnapshot) }
-                }
-                if (latestDraftsSnapshot.isNotEmpty()) {
-                    runCatching { store.saveDrafts(latestDraftsSnapshot) }
-                }
-            }
+        val pendingMessages = synchronized(pendingMessagePersistLock) {
+            messagePersistJobs.values.forEach { it.cancel() }
+            messagePersistJobs.clear()
+            val drained = pendingMessagePersistByRoom.mapValues { (_, map) -> map.values.toList() }
+            pendingMessagePersistByRoom.clear()
+            drained
         }
+        val prefsToFlush = latestPrefsSnapshot
+        val roomsToFlush = latestRoomsSnapshot
+        val draftsToFlush = latestDraftsSnapshot
         stopQrPolling()
         clearAllPendingNotifies()
         clearAllCloudHistoryFetches()
+        pendingTimeoutJobs.values.forEach { it.cancel() }
+        pendingTimeoutJobs.clear()
         supportsBridgeHistorySyncProgress = false
+        _bridgeConnectedFlow.value = false
         bridgeClient.disconnect()
         if (ioScopeLazy.isInitialized()) {
             ioScopeLazy.value.cancel()
         }
-        if (mediaCacheLazy.isInitialized()) {
-            mediaCacheLazy.value?.close()
+        val flushAndCloseBlock = Runnable {
+            runCatching { prefs?.save(prefsToFlush) }
+            if (cacheStoreLazy.isInitialized()) {
+                cacheStoreLazy.value?.let { store ->
+                    if (roomsToFlush.isNotEmpty()) {
+                        runCatching { store.saveRooms(roomsToFlush) }
+                    }
+                    if (draftsToFlush.isNotEmpty()) {
+                        runCatching { store.saveDrafts(draftsToFlush) }
+                    }
+                    pendingMessages.forEach { (rid, batch) ->
+                        if (batch.isNotEmpty()) {
+                            runCatching { store.saveRoomMessages(rid, batch) }
+                        }
+                    }
+                }
+            }
+            if (mediaCacheLazy.isInitialized()) {
+                mediaCacheLazy.value?.close()
+            } else {
+                injectedMediaCache?.close()
+            }
+            if (cacheStoreLazy.isInitialized()) {
+                cacheStoreLazy.value?.close()
+            } else {
+                injectedCacheStore?.close()
+            }
         }
-        if (cacheStoreLazy.isInitialized()) {
-            cacheStoreLazy.value?.close()
+        if (flushExecutor != null) {
+            flushExecutor.execute(flushAndCloseBlock)
+        } else {
+            flushAndCloseBlock.run()
         }
     }
 
@@ -8815,6 +9193,9 @@ class AppStore(
         const val BACKGROUND_ROOM_TRIM_THRESHOLD = 100
         const val BACKGROUND_ROOM_KEEP_MESSAGES = 80
         const val ACTIVE_LIVE_TAIL_TRIM_THRESHOLD = 400
+        const val STICKER_FOREGROUND_COOLDOWN_MS = 3L * 60_000L
+        const val MAX_CACHED_GROUP_MEMBER_ROOMS = 8
+        const val MAX_DEFERRED_INCOMING_PER_ROOM = 200
     }
 }
 

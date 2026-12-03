@@ -578,6 +578,7 @@ fun ChatComposer(
 
     fun loadMessageIntoComposer(target: Message, asEditAndResend: Boolean) {
         showAttachPanel = false
+        val loadRoomId = room.roomId
         val loadSeq = ++editLoadSeq
         val sanitized = RecallInfoFormatter.sanitizePreservedBody(target)
         val (editableText, restoredMentions) = MessageFormatter.extractEditableTextAndMentions(sanitized)
@@ -632,7 +633,7 @@ fun ChatComposer(
                             }
                         }
                     }
-                    if (editLoadSeq == loadSeq) {
+                    if (store.selectedRoomId == loadRoomId && editLoadSeq == loadSeq) {
                         clearPendingAttachmentsWithCleanup()
                         pendingAttachments.addAll(loaded)
                         if (loaded.size < imageFiles.size) {
@@ -641,7 +642,7 @@ fun ChatComposer(
                         requestComposerFocus()
                     }
                 } finally {
-                    if (editLoadSeq == loadSeq) {
+                    if (store.selectedRoomId == loadRoomId && editLoadSeq == loadSeq) {
                         isLoadingEditAttachments = false
                     }
                 }
@@ -907,6 +908,10 @@ fun ChatComposer(
         val activeMentions = selectedMentions.filter { text.contains(it.text) }
         val attachments = pendingAttachments.toList()
         if (attachments.isEmpty() && text.isEmpty()) return
+        if (!store.isBridgeConnected) {
+            store.emitLocalToast("Bridge 未连接，无法发送消息")
+            return
+        }
 
         val resendTarget = editAndResendTarget
         if (resendTarget != null) {

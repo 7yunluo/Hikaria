@@ -495,10 +495,10 @@ fun rememberMessageBottomEnterModifier(
     val enter = remember(controller, stableKey) {
         controller?.claimBottomEnter(stableKey, eligibleByAge) == true
     }
-    val progress = remember(controller, stableKey) { Animatable(if (enter) 0f else 1f) }
-    var done by remember(controller, stableKey) { mutableStateOf(!enter) }
+    if (!enter) return Modifier
+    val progress = remember(controller, stableKey) { Animatable(0f) }
+    var done by remember(controller, stableKey) { mutableStateOf(false) }
     LaunchedEffect(controller, stableKey) {
-        if (!enter) return@LaunchedEffect
         try {
             progress.animateTo(
                 1f,

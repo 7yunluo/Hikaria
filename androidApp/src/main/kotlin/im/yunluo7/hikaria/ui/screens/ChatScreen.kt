@@ -150,6 +150,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -274,6 +275,7 @@ import im.yunluo7.hikaria.ui.media.formatVideoDuration
 import im.yunluo7.hikaria.ui.media.saveImageUrlToGallery
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
+import im.yunluo7.hikaria.ui.theme.LocalCacheRevisionProvider
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -584,6 +586,7 @@ fun ChatScreen(
     var pendingExternalButtonUrl by remember { mutableStateOf<String?>(null) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var pendingScrollMessageId by remember(room.roomId) { mutableStateOf<String?>(null) }
+    var pendingScrollAnimated by remember(room.roomId) { mutableStateOf(true) }
     var lastPokeSentAtMs by remember(room.roomId) { mutableLongStateOf(0L) }
     var savingImage by remember { mutableStateOf(false) }
     val autoRenewedMsgIds = remember(room.roomId) { mutableStateListOf<String>() }
@@ -1074,6 +1077,7 @@ fun ChatScreen(
         (hasMoreHistory || isLoadingHistory || windowState.olderLoadError != null)
     val showHistoryStartMarker = !isSearchActive && !hasLoadOlderRow && displayedMessages.isNotEmpty()
     val bottomOffset = if (isSearchActive) 0 else computeAndroidBottomOffset(hasLoadNewerRow)
+    var prevBottomOffset by remember(room.roomId) { mutableIntStateOf(bottomOffset) }
     val transitionController = remember(room.roomId) { MessageEnterTransitionController() }
     val dissolveController = remember(room.roomId) { MessageDissolveController() }
     DisposableEffect(room.roomId) {
@@ -1217,6 +1221,7 @@ fun ChatScreen(
         targetId: String,
         beforeSchedule: () -> Unit = {},
         onFailure: suspend () -> Unit = {},
+        animated: Boolean = false,
     ): Boolean {
         val reqSeq = ++jumpRequestSeq
         activeJumpLoads++
@@ -1225,6 +1230,7 @@ fun ChatScreen(
             if (loaded) {
                 if (jumpRequestSeq == reqSeq) {
                     beforeSchedule()
+                    pendingScrollAnimated = animated
                     pendingScrollMessageId = targetId
                 }
             } else {
@@ -1331,16 +1337,20 @@ fun ChatScreen(
             knownMessageIds = curAll.mapTo(HashSet()) { it.id }
             wasDetachedWindow = store.windowStateFor(room.roomId).hasMoreNewer
             previousTailMsgId = curAll.lastOrNull()?.id
+            prevBottomOffset = bottomOffset
+            pendingScrollAnimated = true
             pendingScrollMessageId = targetId
         } else {
             loadAroundAndScheduleScroll(
                 targetId = targetId,
                 beforeSchedule = {
                     scrolledRoomId = room.roomId
-                    wasDetachedWindow = store.windowStateFor(room.roomId).hasMoreNewer
+                    val win = store.windowStateFor(room.roomId)
+                    wasDetachedWindow = win.hasMoreNewer
                     val refreshed = store.messagesFor(room.roomId)
                     lastNewestMsgId = refreshed.lastOrNull()?.id
                     previousTailMsgId = refreshed.lastOrNull()?.id
+                    prevBottomOffset = computeAndroidBottomOffset(win.hasMoreNewer || win.isLoadingNewer || win.newerLoadError != null)
                     knownMessageIds = refreshed.mapTo(HashSet()) { it.id }
                 },
                 onFailure = {
@@ -1350,22 +1360,24 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(pendingScrollMessageId, displayedMessages, bottomOffset, isRemoteSearchMode) {
+    LaunchedEffect(pendingScrollMessageId, isRemoteSearchMode) {
         val targetId = pendingScrollMessageId ?: return@LaunchedEffect
         if (isRemoteSearchMode) return@LaunchedEffect
-        if (displayedMessages.any { MessageIdMatcher.isEquivalent(it.id, targetId) }) {
-            val token = ++activeScrollToken
-            activeScrollJob?.cancel()
-            isProgrammaticScrolling = true
-            var handedOffToScrollJob = false
-            try {
-                withFrameNanos { }
-                pendingScrollMessageId = null
-                handedOffToScrollJob = scrollToMessageById(targetId, animated = true)
-            } finally {
-                if (!handedOffToScrollJob && activeScrollToken == token) {
-                    isProgrammaticScrolling = false
-                }
+        snapshotFlow {
+            displayedMessagesState.value.any { MessageIdMatcher.isEquivalent(it.id, targetId) }
+        }.first { it }
+        val token = ++activeScrollToken
+        activeScrollJob?.cancel()
+        isProgrammaticScrolling = true
+        var handedOffToScrollJob = false
+        try {
+            val useAnimated = pendingScrollAnimated
+            withFrameNanos { }
+            pendingScrollMessageId = null
+            handedOffToScrollJob = scrollToMessageById(targetId, animated = useAnimated)
+        } finally {
+            if (!handedOffToScrollJob && activeScrollToken == token) {
+                isProgrammaticScrolling = false
             }
         }
     }
@@ -1407,29 +1419,36 @@ fun ChatScreen(
             knownMessageIds = currentIds
             wasDetachedWindow = windowState.hasMoreNewer
             previousTailMsgId = newest.id
+            prevBottomOffset = bottomOffset
         } else if (scrolledRoomId == room.roomId) {
             if (wasDetachedWindow &&
                 !isProgrammaticScrolling &&
                 !windowJumpPending &&
                 previousTailMsgId != null &&
-                newest.id != previousTailMsgId &&
-                listState.firstVisibleItemIndex <= 1
+                newest.id != previousTailMsgId
             ) {
                 val anchorChrono = displayedMessages.indexOfFirst { it.id == previousTailMsgId }
                 if (anchorChrono >= 0) {
-                    val token = ++activeScrollToken
-                    activeScrollJob?.cancel()
-                    isProgrammaticScrolling = true
-                    try {
-                        val anchorItemIdx = MessageWindowReducer.chronoToListIndex(
-                            chronoIdx = anchorChrono,
-                            messageCount = displayedMessages.size,
-                            bottomOffset = bottomOffset,
-                        ).coerceAtLeast(0)
-                        listState.scrollToItem(anchorItemIdx, 0)
-                    } finally {
-                        if (activeScrollToken == token) {
-                            isProgrammaticScrolling = false
+                    val anchorTailListIdx = MessageWindowReducer.chronoToListIndex(
+                        chronoIdx = anchorChrono,
+                        messageCount = displayedMessages.size,
+                        bottomOffset = bottomOffset,
+                    )
+                    val deltaIdx = anchorTailListIdx - prevBottomOffset
+                    if (deltaIdx > 0) {
+                        val token = ++activeScrollToken
+                        activeScrollJob?.cancel()
+                        isProgrammaticScrolling = true
+                        try {
+                            val curIdx = listState.firstVisibleItemIndex
+                            val curOffset = listState.firstVisibleItemScrollOffset
+                            val targetIdx = (curIdx + deltaIdx).coerceAtLeast(0)
+                            val targetOff = if (curIdx >= prevBottomOffset) curOffset else 0
+                            listState.scrollToItem(targetIdx, targetOff)
+                        } finally {
+                            if (activeScrollToken == token) {
+                                isProgrammaticScrolling = false
+                            }
                         }
                     }
                 }
@@ -1491,6 +1510,7 @@ fun ChatScreen(
             lastNewestMsgId = newest.id
             wasDetachedWindow = windowState.hasMoreNewer
             previousTailMsgId = newest.id
+            prevBottomOffset = bottomOffset
         }
     }
 
@@ -1665,6 +1685,7 @@ fun ChatScreen(
             isListScrolling = {
                 if (isRemoteSearchModeState.value) searchListState.isScrollInProgress else listState.isScrollInProgress
             },
+            isMenuOpen = { menuAnchor != null || avatarMenuAnchor != null },
             isFileCached = { msg, f ->
                 store.mediaCache?.isCached(MediaCacheKey.forMessageFile(room.roomId, msg.id, f)) == true
             },
@@ -1884,6 +1905,7 @@ fun ChatScreen(
                     jumpNavigator.pushOrigin(preOrigin)
                     jumpStateVersion++
                     exitSearchMode()
+                    pendingScrollAnimated = true
                     pendingScrollMessageId = matchedAll.id
                 } else {
                     val preOrigin = captureJumpOrigin(originMessageId = if (remoteActive) null else msg.id)
@@ -1920,6 +1942,7 @@ fun ChatScreen(
                     jumpRequestSeq++
                     applyLocateUiState()
                     if (wasRemoteSearch) {
+                        pendingScrollAnimated = true
                         pendingScrollMessageId = msg.id
                     } else {
                         scrollToMessageById(msg.id, animated = true)
@@ -2139,7 +2162,11 @@ fun ChatScreen(
                         .then(if (wallpaperBackdrop != null) Modifier.layerBackdrop(wallpaperBackdrop) else Modifier),
                 )
 
-                CompositionLocalProvider(LocalChatWallpaperStyle provides wallpaperStyle) {
+                val cacheRevisionProvider = remember(store) { { store.cacheRevision } }
+                CompositionLocalProvider(
+                    LocalChatWallpaperStyle provides wallpaperStyle,
+                    LocalCacheRevisionProvider provides cacheRevisionProvider,
+                ) {
                 NonInlineBoxSection {
                 if (isRemoteSearchMode) {
                     LazyColumn(
@@ -2162,18 +2189,23 @@ fun ChatScreen(
                         itemsIndexed(
                             items = displayedMessages,
                             key = { _, msg -> msg.id },
-                            contentType = { _, msg ->
-                                if (msg.system || (msg.deleted && !shouldRenderAsRecalledBubble(msg, antiRecallEnabled))) {
-                                    "system"
-                                } else {
-                                    "message"
-                                }
-                            },
+                            contentType = { _, msg -> classifyMessageRowContentType(msg, antiRecallEnabled) },
                         ) { _, msg ->
                             val showIncomingAvatarSlot = (room.isGroup || showSelfAvatarInChat) && !msg.isSelf
                             val isSelected by remember(msg.id) {
                                 derivedStateOf { selectedMessageIds.containsKey(msg.id) }
                             }
+                            val isHighlighted by remember(msg.id) {
+                                derivedStateOf { highlightedMessageId == msg.id }
+                            }
+                            val hasAudio = msg.files.any { it.isAudio }
+                            val isVoicePreparing = hasAudio && voicePlayer.preparingMessageId == msg.id
+                            val isThisVoiceActive = hasAudio && !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id
+                            val isVoicePlaying = isThisVoiceActive && voicePlayer.isPlaying
+                            val isVoicePaused = isThisVoiceActive && voicePlayer.isPaused
+                            val voiceProgress = if (isThisVoiceActive) voicePlayer.progress else 0f
+                            val voicePositionMs = if (isThisVoiceActive) voicePlayer.currentPositionMs else 0L
+                            val isVoicePlayed = if (hasAudio) store.isVoicePlayed(msg.id) else true
                             ChatMessageListRow(
                                 message = msg,
                                 originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { roomMessagesById[it] },
@@ -2195,22 +2227,22 @@ fun ChatScreen(
                                 antiRecallEnabled = antiRecallEnabled,
                                 selfUin = selfAccount?.uin ?: 0L,
                                 selfNick = selfAccount?.nick.orEmpty(),
-                                isHighlighted = highlightedMessageId == msg.id,
+                                isHighlighted = isHighlighted,
                                 isSearchActive = isSearchActive,
                                 multiSelectMode = multiSelectMode,
                                 isSelected = isSelected,
                                 canSwipeReply = canSwipeToReply(
                                     message = msg,
                                     multiSelectMode = multiSelectMode,
-                                    isMenuOpen = menuAnchor != null || avatarMenuAnchor != null,
+                                    isMenuOpen = false,
                                 ),
-                                isVoicePreparing = voicePlayer.preparingMessageId == msg.id,
-                                isVoicePlaying = !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id && voicePlayer.isPlaying,
-                                isVoicePaused = !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id && voicePlayer.isPaused,
-                                voiceProgress = if (!voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id) voicePlayer.progress else 0f,
-                                voicePositionMs = if (!voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id) voicePlayer.currentPositionMs else 0L,
-                                isVoicePlayed = store.isVoicePlayed(msg.id),
-                                cacheRevision = store.cacheRevision,
+                                isVoicePreparing = isVoicePreparing,
+                                isVoicePlaying = isVoicePlaying,
+                                isVoicePaused = isVoicePaused,
+                                voiceProgress = voiceProgress,
+                                voicePositionMs = voicePositionMs,
+                                isVoicePlayed = isVoicePlayed,
+                                cacheRevision = 0,
                                 callbacks = rowCallbacks,
                             )
                         }
@@ -2363,12 +2395,10 @@ fun ChatScreen(
                             count = displayedMessages.size,
                             key = { r -> store.stableMessageKey(displayedMessages[displayedMessages.lastIndex - r]) },
                             contentType = { r ->
-                                val m = displayedMessages[displayedMessages.lastIndex - r]
-                                if (m.system || (m.deleted && !shouldRenderAsRecalledBubble(m, antiRecallEnabled))) {
-                                    "system"
-                                } else {
-                                    "message"
-                                }
+                                classifyMessageRowContentType(
+                                    message = displayedMessages[displayedMessages.lastIndex - r],
+                                    antiRecallEnabled = antiRecallEnabled,
+                                )
                             },
                         ) { r ->
                             val chronoIdx = displayedMessages.lastIndex - r
@@ -2424,6 +2454,17 @@ fun ChatScreen(
                                 val isSelected by remember(msg.id) {
                                     derivedStateOf { selectedMessageIds.containsKey(msg.id) }
                                 }
+                                val isHighlighted by remember(msg.id) {
+                                    derivedStateOf { highlightedMessageId == msg.id }
+                                }
+                                val hasAudio = msg.files.any { it.isAudio }
+                                val isVoicePreparing = hasAudio && voicePlayer.preparingMessageId == msg.id
+                                val isThisVoiceActive = hasAudio && !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id
+                                val isVoicePlaying = isThisVoiceActive && voicePlayer.isPlaying
+                                val isVoicePaused = isThisVoiceActive && voicePlayer.isPaused
+                                val voiceProgress = if (isThisVoiceActive) voicePlayer.progress else 0f
+                                val voicePositionMs = if (isThisVoiceActive) voicePlayer.currentPositionMs else 0L
+                                val isVoicePlayed = if (hasAudio) store.isVoicePlayed(msg.id) else true
                                 ChatMessageListRow(
                                     message = msg,
                                     stableKey = stableKey,
@@ -2447,23 +2488,23 @@ fun ChatScreen(
                                     antiRecallEnabled = antiRecallEnabled,
                                     selfUin = selfAccount?.uin ?: 0L,
                                     selfNick = selfAccount?.nick.orEmpty(),
-                                    isHighlighted = highlightedMessageId == msg.id,
+                                    isHighlighted = isHighlighted,
                                     isSearchActive = isSearchActive,
                                     multiSelectMode = multiSelectMode,
                                     isSelected = isSelected,
                                     canSwipeReply = canSwipeToReply(
                                         message = msg,
                                         multiSelectMode = multiSelectMode,
-                                        isMenuOpen = menuAnchor != null || avatarMenuAnchor != null,
+                                        isMenuOpen = false,
                                     ),
-                                    isVoicePreparing = voicePlayer.preparingMessageId == msg.id,
-                                    isVoicePlaying = !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id && voicePlayer.isPlaying,
-                                    isVoicePaused = !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id && voicePlayer.isPaused,
-                                    voiceProgress = if (!voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id) voicePlayer.progress else 0f,
-                                    voicePositionMs = if (!voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id) voicePlayer.currentPositionMs else 0L,
-                                    isVoicePlayed = store.isVoicePlayed(msg.id),
+                                    isVoicePreparing = isVoicePreparing,
+                                    isVoicePlaying = isVoicePlaying,
+                                    isVoicePaused = isVoicePaused,
+                                    voiceProgress = voiceProgress,
+                                    voicePositionMs = voicePositionMs,
+                                    isVoicePlayed = isVoicePlayed,
                                     showPlusOne = !multiSelectMode && !isSearchActive && msg.id in plusOneMessageIds,
-                                    cacheRevision = store.cacheRevision,
+                                    cacheRevision = 0,
                                     callbacks = rowCallbacks,
                                 )
                             }
@@ -5297,6 +5338,7 @@ fun ChatScreen(
                         jumpNavigator.pushOrigin(preOrigin)
                         jumpStateVersion++
                         exitSearchMode()
+                        pendingScrollAnimated = true
                         pendingScrollMessageId = targetId
                     } else {
                         scope.launch {
@@ -5510,6 +5552,7 @@ fun ChatScreen(
 @Stable
 private class ChatRowCallbacks(
     val isListScrolling: () -> Boolean,
+    val isMenuOpen: () -> Boolean = { false },
     val isFileCached: (Message, MessageFile) -> Boolean,
     val fileDownloadProgressFor: (String) -> Float?,
     val videoStageProgressFor: (String) -> Pair<String, Float>? = { null },
@@ -5546,6 +5589,26 @@ private class LayoutCoordsHolder(var coords: LayoutCoordinates? = null)
 
 internal fun shouldRenderAsRecalledBubble(message: Message, antiRecallEnabled: Boolean): Boolean =
     message.deleted && !message.system && antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message)
+
+internal fun classifyMessageRowContentType(message: Message, antiRecallEnabled: Boolean): String {
+    if (message.system || (message.deleted && !shouldRenderAsRecalledBubble(message, antiRecallEnabled))) {
+        return "system"
+    }
+    if (message.isMarkdown) return "markdown"
+    if (message.files.isEmpty()) {
+        return if (message.replyTo != null) "reply_text" else "text"
+    }
+    if (message.files.all { it.isAudio }) return "voice"
+    if (message.files.all { it.isVideo }) return "video"
+    if (message.files.all { it.isImage }) {
+        return when {
+            message.files.any { MessageVisualClassifier.isDeclaredSticker(it) } -> "sticker"
+            message.files.size > 1 -> "album"
+            else -> "photo"
+        }
+    }
+    return "file"
+}
 
 @Composable
 private fun ChatMessageListRow(
@@ -5603,6 +5666,7 @@ private fun ChatMessageListRow(
         isSelected = isSelected,
         canSwipeReply = canSwipeReply,
         isListScrolling = callbacks.isListScrolling,
+        isMenuOpen = callbacks.isMenuOpen,
         onSwipeReply = { callbacks.onSwipeReply(message) },
         onToggleSelect = { callbacks.onToggleSelect(message) },
         isVoicePreparing = isVoicePreparing,
@@ -5704,6 +5768,7 @@ internal fun MessageRow(
     onLongClick: (Rect) -> Unit,
     canSwipeReply: Boolean = false,
     isListScrolling: () -> Boolean = { false },
+    isMenuOpen: () -> Boolean = { false },
     onSwipeReply: () -> Unit = {},
     stableKey: String = message.id,
     transitionController: MessageEnterTransitionController? = null,
@@ -5763,7 +5828,7 @@ internal fun MessageRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
-                    .onGloballyPositioned { pillCoords = it }
+                    .onPlaced { pillCoords = it }
                     .clip(CircleShape)
                     .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f))
                     .then(
@@ -5815,6 +5880,7 @@ internal fun MessageRow(
         messageId = message.id,
         enabled = canSwipeReply,
         isListScrolling = isListScrolling,
+        isMenuOpen = isMenuOpen,
         onReply = onSwipeReply,
     ) {
     Row(
@@ -5867,7 +5933,7 @@ internal fun MessageRow(
                     val incomingAvatarCoordsHolder = remember(message.id) { LayoutCoordsHolder() }
                     Box(
                         modifier = Modifier
-                            .onGloballyPositioned { incomingAvatarCoordsHolder.coords = it }
+                            .onPlaced { incomingAvatarCoordsHolder.coords = it }
                             .clip(CircleShape)
                             .combinedClickable(
                                 onClick = {
@@ -6023,23 +6089,22 @@ internal fun MessageRow(
                 },
                 modifier = Modifier
                     .then(bottomEnterModifier)
+                    .onPlaced { bubbleCoordsHolder.coords = it }
                     .then(
                         if (isTrackingGeometry) {
-                            Modifier.graphicsLayer {
-                                alpha = if (transitionController.isBubbleHidden(stableKey)) 0f else 1f
-                            }
+                            Modifier
+                                .graphicsLayer {
+                                    alpha = if (transitionController.isBubbleHidden(stableKey)) 0f else 1f
+                                }
+                                .onGloballyPositioned { coords ->
+                                    transitionController.relativeRectOf(coords)?.let {
+                                        transitionController.reportTargetBubble(stableKey, it, grouping)
+                                    }
+                                }
                         } else {
                             Modifier
                         },
-                    )
-                    .onGloballyPositioned { coords ->
-                        bubbleCoordsHolder.coords = coords
-                        if (isTrackingGeometry) {
-                            transitionController.relativeRectOf(coords)?.let {
-                                transitionController.reportTargetBubble(stableKey, it, grouping)
-                            }
-                        }
-                    },
+                    ),
                 grouping = grouping,
                 senderHeader = bubbleSenderHeader,
                 onTextPositioned = if (isTrackingGeometry) {
@@ -6205,6 +6270,7 @@ internal fun MessageRow(
                                         codepoint = animatedCodepoint,
                                         fallbackEmoji = reaction.emoji,
                                         fallbackFontSizeSp = 12f,
+                                        maxIterations = 1,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Text(text = reaction.count.toString(), fontSize = 12.sp, color = activeTextColor)
@@ -6237,7 +6303,7 @@ internal fun MessageRow(
                 val selfAvatarCoordsHolder = remember(message.id) { LayoutCoordsHolder() }
                 Box(
                     modifier = Modifier
-                        .onGloballyPositioned { selfAvatarCoordsHolder.coords = it }
+                        .onPlaced { selfAvatarCoordsHolder.coords = it }
                         .clip(CircleShape)
                         .combinedClickable(
                             onClick = {
@@ -7898,11 +7964,16 @@ private fun computeNewestVisibleChronoIndex(
     bottomOffset: Int,
 ): Int {
     if (messageCount <= 0) return -1
-    val msgRange = bottomOffset until (bottomOffset + messageCount)
-    val bottomItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index in msgRange }
-        ?: return -1
-    return MessageWindowReducer.listToChronoIndex(bottomItem.index, messageCount, bottomOffset)
-        .coerceIn(0, messageCount - 1)
+    val maxIdx = bottomOffset + messageCount
+    val items = listState.layoutInfo.visibleItemsInfo
+    for (i in items.indices) {
+        val idx = items[i].index
+        if (idx >= bottomOffset && idx < maxIdx) {
+            return MessageWindowReducer.listToChronoIndex(idx, messageCount, bottomOffset)
+                .coerceIn(0, messageCount - 1)
+        }
+    }
+    return -1
 }
 
 private fun computeOldestVisibleChronoIndex(
@@ -7912,13 +7983,27 @@ private fun computeOldestVisibleChronoIndex(
 ): Int {
     if (messageCount <= 0) return 0
     val layoutInfo = listState.layoutInfo
-    val msgRange = bottomOffset until (bottomOffset + messageCount)
-    val visibleMsgs = layoutInfo.visibleItemsInfo.filter { it.index in msgRange }
-    val topItem = visibleMsgs.lastOrNull {
-        it.offset + it.size / 2 <= layoutInfo.viewportEndOffset
-    } ?: visibleMsgs.lastOrNull()
-    return if (topItem != null) {
-        MessageWindowReducer.listToChronoIndex(topItem.index, messageCount, bottomOffset)
+    val maxIdx = bottomOffset + messageCount
+    val items = layoutInfo.visibleItemsInfo
+    val viewportEnd = layoutInfo.viewportEndOffset
+    var lastMsgItemIdx = -1
+    var topFullyContainedIdx = -1
+    for (i in items.lastIndex downTo 0) {
+        val item = items[i]
+        val idx = item.index
+        if (idx >= bottomOffset && idx < maxIdx) {
+            if (lastMsgItemIdx < 0) {
+                lastMsgItemIdx = idx
+            }
+            if (item.offset + item.size / 2 <= viewportEnd) {
+                topFullyContainedIdx = idx
+                break
+            }
+        }
+    }
+    val chosenIdx = if (topFullyContainedIdx >= 0) topFullyContainedIdx else lastMsgItemIdx
+    return if (chosenIdx >= 0) {
+        MessageWindowReducer.listToChronoIndex(chosenIdx, messageCount, bottomOffset)
             .coerceIn(0, messageCount - 1)
     } else {
         MessageWindowReducer.listToChronoIndex(listState.firstVisibleItemIndex, messageCount, bottomOffset)

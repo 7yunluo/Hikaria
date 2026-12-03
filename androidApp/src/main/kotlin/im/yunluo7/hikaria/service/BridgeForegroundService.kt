@@ -28,9 +28,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicReference
 
 class BridgeForegroundService : Service() {
@@ -220,19 +222,37 @@ class BridgeForegroundService : Service() {
 
     private fun startWatchdogLoop(scope: CoroutineScope) {
         scope.launch {
+            var retryStep = 0
             while (isActive) {
-                delay(WATCHDOG_INTERVAL_MS)
+                val preStore = appStore()
+                val sleepMs = when {
+                    preStore == null || !preStore.shouldMaintainBackgroundConnection() || !isNetworkAvailable -> {
+                        retryStep = 0
+                        CONNECTED_SANITY_INTERVAL_MS
+                    }
+                    preStore.isBridgeConnected -> {
+                        retryStep = 0
+                        CONNECTED_SANITY_INTERVAL_MS
+                    }
+                    else -> {
+                        val backoff = WATCHDOG_RETRY_BACKOFFS_MS[retryStep.coerceAtMost(WATCHDOG_RETRY_BACKOFFS_MS.lastIndex)]
+                        if (retryStep < WATCHDOG_RETRY_BACKOFFS_MS.lastIndex) retryStep++
+                        backoff
+                    }
+                }
+                delay(sleepMs)
                 val store = appStore() ?: continue
                 if (store.shouldMaintainBackgroundConnection() && isNetworkAvailable && !store.isBridgeConnected) {
-                    val wakeLock = acquireBriefWakeLock()
+                    val wakeLock = acquireBriefWakeLockIfScreenOff()
                     try {
                         withContext(Dispatchers.Main) {
                             store.ensureConnectedFromBackground()
                         }
-                        var waitedMs = 0L
-                        while (isActive && !store.isBridgeConnected && waitedMs < 8_000L) {
-                            delay(250L)
-                            waitedMs += 250L
+                        withTimeoutOrNull(8_000L) {
+                            store.bridgeConnectedFlow.first { it }
+                        }
+                        if (store.isBridgeConnected) {
+                            retryStep = 0
                         }
                     } finally {
                         if (wakeLock?.isHeld == true) {
@@ -244,8 +264,9 @@ class BridgeForegroundService : Service() {
         }
     }
 
-    private fun acquireBriefWakeLock(): PowerManager.WakeLock? = runCatching {
+    private fun acquireBriefWakeLockIfScreenOff(): PowerManager.WakeLock? = runCatching {
         val pm = getSystemService(PowerManager::class.java) ?: return null
+        if (pm.isInteractive) return null
         pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hikaria:watchdog").apply {
             setReferenceCounted(false)
             acquire(10_000L)
@@ -262,7 +283,8 @@ class BridgeForegroundService : Service() {
         private const val EXTRA_TITLE = "extra_title"
         private const val EXTRA_SUBTITLE = "extra_subtitle"
         private const val EXTRA_SHOW_RECONNECT = "extra_show_reconnect"
-        private const val WATCHDOG_INTERVAL_MS = 45_000L
+        private const val CONNECTED_SANITY_INTERVAL_MS = 300_000L
+        private val WATCHDOG_RETRY_BACKOFFS_MS = longArrayOf(30_000L, 60_000L, 120_000L, 300_000L)
 
         var isRunning by mutableStateOf(false)
             private set

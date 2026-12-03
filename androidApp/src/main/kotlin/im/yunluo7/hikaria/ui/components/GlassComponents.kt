@@ -8,6 +8,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -289,6 +290,7 @@ fun GlassSearchField(
     onQueryChange: (String) -> Unit,
     label: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     expanded: Boolean? = null,
     onExpandedChange: ((Boolean) -> Unit)? = null,
     onSearch: (() -> Unit)? = null,
@@ -296,11 +298,19 @@ fun GlassSearchField(
     var localExpanded by remember { mutableStateOf(false) }
     val isExpanded = expanded ?: localExpanded
     val changeExpanded: (Boolean) -> Unit = { next ->
-        localExpanded = next
-        onExpandedChange?.invoke(next)
+        if (enabled || !next) {
+            localExpanded = next
+            onExpandedChange?.invoke(next)
+        }
     }
 
     val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    LaunchedEffect(focused, enabled) {
+        if (!focused && expanded == null && localExpanded) {
+            localExpanded = false
+        }
+    }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale = remember { Animatable(1f) }
     LaunchedEffect(pressed) {
@@ -341,6 +351,7 @@ fun GlassSearchField(
                 expanded = isExpanded,
                 onExpandedChange = changeExpanded,
                 label = label,
+                enabled = enabled,
                 textStyle = textStyle,
                 color = color,
                 interactionSource = interactionSource,

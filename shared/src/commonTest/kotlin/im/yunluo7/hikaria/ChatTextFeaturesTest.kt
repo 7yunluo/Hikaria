@@ -200,4 +200,26 @@ class ChatTextFeaturesTest {
             ),
         )
     }
+
+    @Test
+    fun messageFormatterTreatsBridgeAllMentionSentinelOneAsAtAll() {
+        val segments = MessageFormatter.tokenizeRichText("<IcaAt qq=1>@全体成员</IcaAt> hello")
+        assertTrue(segments.firstOrNull() is FormattedSegment.Mention)
+        val mentionSeg = segments.first() as FormattedSegment.Mention
+        assertEquals(0L, mentionSeg.qq)
+        assertEquals("@全体成员", mentionSeg.display)
+
+        val (editable, mentions) = MessageFormatter.extractEditableTextAndMentions("<IcaAt qq=1>@全体成员</IcaAt> 请注意")
+        assertEquals("@全体成员 请注意", editable)
+        assertEquals(1, mentions.size)
+        assertTrue(mentions[0].isAll)
+        assertEquals(null, mentions[0].userId)
+
+        assertTrue(
+            MessageFormatter.matchesPendingOutgoing(
+                pendingContent = "<IcaAt qq=all>@所有人</IcaAt> 开会",
+                incomingContent = "<IcaAt qq=1>@全体成员</IcaAt> 开会",
+            ),
+        )
+    }
 }

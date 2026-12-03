@@ -336,6 +336,7 @@ class ChatMessageWindowTest {
 
     @Test
     fun shouldAnimateScrollJumpRespectsDistanceThresholdAndFlags() {
+        assertEquals(20, MessageWindowReducer.ANIMATED_SCROLL_MAX_DISTANCE)
         assertTrue(MessageWindowReducer.shouldAnimateScrollJump(targetListIndex = 20, firstVisibleListIndex = 0))
         assertTrue(
             MessageWindowReducer.shouldAnimateScrollJump(

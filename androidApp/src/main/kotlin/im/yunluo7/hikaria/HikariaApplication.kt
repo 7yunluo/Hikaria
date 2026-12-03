@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -30,6 +31,7 @@ import im.yunluo7.hikaria.protocol.Ed25519Auth
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.service.BridgeKeepAliveWorker
 import im.yunluo7.hikaria.service.BridgeNotificationManager
+import im.yunluo7.hikaria.ui.components.AvatarRefreshState
 import im.yunluo7.hikaria.ui.media.ApngDecoder
 import im.yunluo7.hikaria.ui.media.CachedMediaImageFetcher
 import im.yunluo7.hikaria.ui.media.CachedMediaImageKeyer
@@ -37,10 +39,14 @@ import im.yunluo7.hikaria.ui.media.LocalVideoThumbnailFetcher
 import im.yunluo7.hikaria.ui.media.LocalVideoThumbnailKeyer
 import im.yunluo7.hikaria.ui.media.ResilientGifDecoder
 import im.yunluo7.hikaria.ui.media.StaticOnlyCrossfadeTransitionFactory
+import im.yunluo7.hikaria.ui.media.clearAnimatedEmojiCache
+import im.yunluo7.hikaria.ui.media.clearQqLottieCache
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.io.File
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 
 class AccountContext(
@@ -51,10 +57,8 @@ class AccountContext(
     val mediaCache: MediaCacheManager,
     val store: AppStore,
 ) {
-    fun close() {
-        store.close()
-        mediaCache.close()
-        cacheStore.close()
+    fun close(flushExecutor: Executor? = null) {
+        store.close(flushExecutor)
     }
 }
 
@@ -62,6 +66,7 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
 
     private val contextLock = Any()
     private val cleanupExecutor = Executors.newSingleThreadExecutor()
+    private val pendingCloseFutures = java.util.concurrent.ConcurrentHashMap<String, Future<*>>()
 
     val registryStore: AndroidAccountRegistryStore by lazy {
         AndroidAccountRegistryStore(applicationContext)
@@ -101,6 +106,9 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
     }
 
     private fun buildAccountContext(accountId: String): AccountContext {
+        pendingCloseFutures.remove(accountId)?.let { future ->
+            runCatching { future.get(3, TimeUnit.SECONDS) }
+        }
         val paths = AndroidAccountPaths(applicationContext, accountId)
         val prefs = AppPreferences(applicationContext, accountId)
         val initialPrefs = prefs.load()
@@ -135,7 +143,22 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
                 return current.store
             }
             val wasForeground = current.store.appForegroundState
-            current.close()
+            AvatarRefreshState.clear()
+            current.close { task ->
+                val closingAccountId = current.accountId
+                val submittedRef = arrayOfNulls<Future<*>>(1)
+                val submitted = cleanupExecutor.submit {
+                    try {
+                        task.run()
+                    } finally {
+                        submittedRef[0]?.let { f ->
+                            pendingCloseFutures.remove(closingAccountId, f)
+                        }
+                    }
+                }
+                submittedRef[0] = submitted
+                pendingCloseFutures[closingAccountId] = submitted
+            }
             val nextRegistry = accountRegistry.withActive(accountId)
             accountRegistry = nextRegistry
             registryStore.save(nextRegistry)
@@ -248,6 +271,28 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            clearAnimatedEmojiCache()
+            clearQqLottieCache()
+            activeAccountContext?.store?.trimInMemoryCaches(
+                aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            )
+            runCatching {
+                val loader = coil3.SingletonImageLoader.get(this)
+                val memCache = loader.memoryCache
+                if (memCache != null) {
+                    if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                        memCache.clear()
+                    } else {
+                        memCache.trimToSize(memCache.maxSize / 2)
+                    }
+                }
+            }
+        }
+    }
+
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         val imageHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -272,7 +317,7 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
         return ImageLoader.Builder(context)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    .maxSizePercent(context, 0.20)
                     .build()
             }
             .diskCache {

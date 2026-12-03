@@ -40,32 +40,31 @@ fun MediaLoadingSpinner(
     trackColor: Color = Color.White.copy(alpha = 0.24f),
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "tg_media_spinner")
-    val rotation by transition.animateFloat(
+    val transition = rememberInfiniteTransition(label = "media_loading_spinner")
+    val rotationState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 950, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "tg_media_spinner_rotation",
+        label = "media_loading_spinner_rotation",
     )
-    val indeterminateSweep by transition.animateFloat(
+    val indeterminateSweepState = transition.animateFloat(
         initialValue = 85f,
         targetValue = 255f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "tg_media_spinner_sweep",
+        label = "media_loading_spinner_sweep",
     )
     val isDeterminate = progress != null && progress > 0.01f && progress < 0.999f
-    val determinateSweep by animateFloatAsState(
-        targetValue = if (isDeterminate) (progress!! * 360f).coerceIn(28f, 352f) else 85f,
+    val determinateSweepState = animateFloatAsState(
+        targetValue = if (isDeterminate) (progress * 360f).coerceIn(28f, 352f) else 85f,
         animationSpec = tween(durationMillis = 180, easing = LinearEasing),
-        label = "tg_media_spinner_progress",
+        label = "media_loading_spinner_progress",
     )
-    val activeSweep = if (isDeterminate) determinateSweep else indeterminateSweep
     val innerPad = if (showBackdrop) (size * 0.22f).coerceAtLeast(4.dp) else 2.dp
 
     Box(
@@ -86,6 +85,7 @@ fun MediaLoadingSpinner(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokePx = strokeWidth.toPx()
             val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+            val activeSweep = if (isDeterminate) determinateSweepState.value else indeterminateSweepState.value
             if (showBackdrop || isDeterminate) {
                 drawArc(
                     color = trackColor,
@@ -97,7 +97,7 @@ fun MediaLoadingSpinner(
             }
             drawArc(
                 color = ringColor,
-                startAngle = rotation - 90f,
+                startAngle = rotationState.value - 90f,
                 sweepAngle = activeSweep,
                 useCenter = false,
                 style = stroke,

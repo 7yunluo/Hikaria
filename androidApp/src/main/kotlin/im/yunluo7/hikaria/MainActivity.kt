@@ -20,6 +20,7 @@ import im.yunluo7.hikaria.data.PendingShareItem
 import im.yunluo7.hikaria.data.PendingSharePayload
 import im.yunluo7.hikaria.data.isValidAccountId
 import im.yunluo7.hikaria.service.BridgeNotificationManager
+import im.yunluo7.hikaria.ui.media.AnimatedDrawableLifecycle
 import im.yunluo7.hikaria.ui.screens.MainScreen
 import im.yunluo7.hikaria.ui.theme.HikariaTheme
 import im.yunluo7.hikaria.ui.theme.ThemeMode
@@ -73,6 +74,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        AnimatedDrawableLifecycle.setAppResumed(true)
         val registryActiveId = app.registryStore.load().activeId
         val activeCtx = app.activeAccountContext ?: app.ensureAccountContextInitialized()
         val store = if (activeCtx.accountId != registryActiveId && app.accountRegistry.find(registryActiveId) != null) {
@@ -84,6 +86,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        AnimatedDrawableLifecycle.setAppResumed(false)
         currentStore.setAppInForeground(false)
         super.onStop()
     }

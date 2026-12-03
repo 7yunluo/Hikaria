@@ -73,7 +73,7 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -192,7 +192,7 @@ fun MainScreen(store: AppStore) {
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var accountMenuAnchorBounds by remember { mutableStateOf<Rect?>(null) }
-    var topBarAccountBounds by remember { mutableStateOf(Rect.Zero) }
+    val topBarAccountBoundsRef = remember { arrayOf(Rect.Zero) }
     var showAddAccountDialog by remember { mutableStateOf(false) }
     val withLocalNetwork = rememberLocalNetworkAction {
         Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bridge", Toast.LENGTH_SHORT).show()
@@ -306,16 +306,14 @@ fun MainScreen(store: AppStore) {
     }
 
     val cachedSinglePaneRoomRef = remember { arrayOfNulls<Room>(1) }
-    val currentSelected = selectedRoom
-    if (currentSelected != null) {
-        cachedSinglePaneRoomRef[0] = currentSelected
-    } else {
-        val prevRoomId = cachedSinglePaneRoomRef[0]?.roomId
-        if (prevRoomId != null) {
-            val refreshed = store.rooms.firstOrNull { it.roomId == prevRoomId }
-            if (refreshed != null) cachedSinglePaneRoomRef[0] = refreshed
+    val refreshedCachedRoom by remember(store) {
+        derivedStateOf {
+            selectedRoom ?: cachedSinglePaneRoomRef[0]?.roomId?.let { prevRoomId ->
+                store.rooms.firstOrNull { it.roomId == prevRoomId }
+            }
         }
     }
+    refreshedCachedRoom?.let { cachedSinglePaneRoomRef[0] = it }
 
     var showGroupAssistant by remember { mutableStateOf(false) }
     val showSinglePaneGroupAssistant = !twoPane && showGroupAssistant
@@ -339,9 +337,14 @@ fun MainScreen(store: AppStore) {
 
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val clearInputFocus: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
 
     LaunchedEffect(showSinglePaneChat, selectedRoom?.roomId) {
         if (showSinglePaneChat) {
+            clearInputFocus()
             chatBackState.reset()
             chatSwipeState.reset()
             skipNextChatExitAnim = false
@@ -350,6 +353,7 @@ fun MainScreen(store: AppStore) {
     }
     LaunchedEffect(showSinglePaneGroupAssistant) {
         if (showSinglePaneGroupAssistant) {
+            clearInputFocus()
             groupAssistantBackState.reset()
             groupAssistantSwipeState.reset()
             skipNextAssistantExitAnim = false
@@ -357,6 +361,7 @@ fun MainScreen(store: AppStore) {
     }
     LaunchedEffect(hasSettingsSubPage, currentSettingsDest) {
         if (hasSettingsSubPage) {
+            clearInputFocus()
             settingsBackState.reset()
             skipNextSettingsExitAnim = false
         }
@@ -471,6 +476,7 @@ fun MainScreen(store: AppStore) {
         val blurSupported = LocalBackdropBlurSupported.current
         val titleCollapse = remember { TitleCollapse() }
         LaunchedEffect(store.selectedTab) {
+            clearInputFocus()
             titleCollapse.reset()
         }
 
@@ -492,10 +498,10 @@ fun MainScreen(store: AppStore) {
             val activeProfile = app?.accountRegistry?.active
             val openAccountSwitcher = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                accountMenuAnchorBounds = topBarAccountBounds
+                accountMenuAnchorBounds = topBarAccountBoundsRef[0]
             }
             Row(
-                modifier = Modifier.onGloballyPositioned { topBarAccountBounds = it.boundsInRoot() },
+                modifier = Modifier.onPlaced { topBarAccountBoundsRef[0] = it.boundsInRoot() },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -576,7 +582,7 @@ fun MainScreen(store: AppStore) {
         ) {
             if (twoPane) {
                 val firstFilteredRoomId by remember(store) {
-                    derivedStateOf { store.filteredRooms().firstOrNull()?.roomId }
+                    derivedStateOf { store.firstFilteredRoomId() }
                 }
                 LaunchedEffect(twoPane, selectedRoom?.roomId, firstFilteredRoomId) {
                     if (twoPane && selectedRoom == null && firstFilteredRoomId != null) {
@@ -589,7 +595,7 @@ fun MainScreen(store: AppStore) {
                 var isDraggingDivider by remember { mutableStateOf(false) }
                 var liveLeftRatio by remember { mutableFloatStateOf(store.prefsState.twoPaneLeftRatio) }
                 var resetRatioJob by remember { mutableStateOf<Job?>(null) }
-                var twoPaneContainerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                val twoPaneContainerCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
                 LaunchedEffect(store.prefsState.twoPaneLeftRatio, isDraggingDivider) {
                     if (!isDraggingDivider && resetRatioJob?.isActive != true) {
                         liveLeftRatio = store.prefsState.twoPaneLeftRatio
@@ -598,7 +604,7 @@ fun MainScreen(store: AppStore) {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .onGloballyPositioned { twoPaneContainerCoords = it },
+                        .onPlaced { twoPaneContainerCoordsRef[0] = it },
                 ) {
                 val containerWidthDp = maxWidth
                 val containerWidthPx = with(density) { containerWidthDp.toPx() }.coerceAtLeast(1f)
@@ -665,6 +671,7 @@ fun MainScreen(store: AppStore) {
                                         .fillMaxSize()
                                         .then(if (leftBackdrop != null) Modifier.layerBackdrop(leftBackdrop) else Modifier),
                                 ) {
+                                    val leftPaneSearchEnabled = !showTwoPaneGroupAssistant && !hasSettingsSubPage
                                     when (store.selectedTab) {
                                         AppTab.ROOMS -> {
                                             RoomsScreen(
@@ -673,11 +680,16 @@ fun MainScreen(store: AppStore) {
                                                 bottomSpacer = rootBottomSpacer,
                                                 collapse = titleCollapse,
                                                 selectedRoomId = paneRoom?.roomId,
-                                                onOpenRoom = { store.openRoom(it) },
+                                                onOpenRoom = {
+                                                    clearInputFocus()
+                                                    store.openRoom(it)
+                                                },
                                                 onOpenGroupAssistant = {
+                                                    clearInputFocus()
                                                     skipNextAssistantExitAnim = false
                                                     showGroupAssistant = true
                                                 },
+                                                searchEnabled = leftPaneSearchEnabled,
                                                 modifier = leftPaneModifier,
                                             )
                                         }
@@ -688,7 +700,11 @@ fun MainScreen(store: AppStore) {
                                                 topPadding = leftTopPadding,
                                                 bottomSpacer = rootBottomSpacer,
                                                 collapse = titleCollapse,
-                                                onOpenContact = { store.openContact(it) },
+                                                onOpenContact = {
+                                                    clearInputFocus()
+                                                    store.openContact(it)
+                                                },
+                                                searchEnabled = leftPaneSearchEnabled,
                                                 modifier = leftPaneModifier,
                                             )
                                         }
@@ -699,7 +715,10 @@ fun MainScreen(store: AppStore) {
                                                 topPadding = leftTopPadding,
                                                 bottomSpacer = rootBottomSpacer,
                                                 collapse = titleCollapse,
-                                                onOpenDestination = { dest -> settingsBackStack.add(dest) },
+                                                onOpenDestination = { dest ->
+                                                    clearInputFocus()
+                                                    settingsBackStack.add(dest)
+                                                },
                                                 modifier = leftPaneModifier,
                                             )
                                         }
@@ -803,7 +822,7 @@ fun MainScreen(store: AppStore) {
                     containerWidthDp = containerWidthDp,
                     containerWidthPx = containerWidthPx,
                     dividerThicknessPx = dividerThicknessPx,
-                    containerCoordinates = { twoPaneContainerCoords },
+                    containerCoordinates = { twoPaneContainerCoordsRef[0] },
                     isDragging = isDraggingDivider,
                     onDragStart = {
                         resetRatioJob?.cancel()
@@ -838,11 +857,9 @@ fun MainScreen(store: AppStore) {
                 val singlePaneRootOccluded by remember(showSinglePaneChat, showSinglePaneGroupAssistant) {
                     derivedStateOf {
                         (showSinglePaneChat &&
-                            chatOverlayProgress.value >= 0.999f &&
                             chatSwipeState.progress <= 0.001f &&
                             !chatBackState.isActive) ||
                             (showSinglePaneGroupAssistant &&
-                                groupAssistantOverlayProgress.value >= 0.999f &&
                                 groupAssistantSwipeState.progress <= 0.001f &&
                                 !groupAssistantBackState.isActive)
                     }
@@ -875,6 +892,7 @@ fun MainScreen(store: AppStore) {
                             .fillMaxSize()
                             .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
                     ) {
+                        val singlePaneRootSearchEnabled = !showSinglePaneChat && !showSinglePaneGroupAssistant && !hasSettingsSubPage
                         when (store.selectedTab) {
                             AppTab.ROOMS -> {
                                 RoomsScreen(
@@ -883,11 +901,16 @@ fun MainScreen(store: AppStore) {
                                     bottomSpacer = rootBottomSpacer,
                                     collapse = titleCollapse,
                                     selectedRoomId = null,
-                                    onOpenRoom = { store.openRoom(it) },
+                                    onOpenRoom = {
+                                        clearInputFocus()
+                                        store.openRoom(it)
+                                    },
                                     onOpenGroupAssistant = {
+                                        clearInputFocus()
                                         skipNextAssistantExitAnim = false
                                         showGroupAssistant = true
                                     },
+                                    searchEnabled = singlePaneRootSearchEnabled,
                                 )
                             }
 
@@ -897,7 +920,11 @@ fun MainScreen(store: AppStore) {
                                     topPadding = topInset,
                                     bottomSpacer = rootBottomSpacer,
                                     collapse = titleCollapse,
-                                    onOpenContact = { store.openContact(it) },
+                                    onOpenContact = {
+                                        clearInputFocus()
+                                        store.openContact(it)
+                                    },
+                                    searchEnabled = singlePaneRootSearchEnabled,
                                 )
                             }
 
@@ -907,7 +934,10 @@ fun MainScreen(store: AppStore) {
                                     topPadding = topInset,
                                     bottomSpacer = rootBottomSpacer,
                                     collapse = titleCollapse,
-                                    onOpenDestination = { dest -> settingsBackStack.add(dest) },
+                                    onOpenDestination = { dest ->
+                                        clearInputFocus()
+                                        settingsBackStack.add(dest)
+                                    },
                                 )
                             }
                         }
@@ -1061,7 +1091,10 @@ fun MainScreen(store: AppStore) {
                     store = store,
                     insets = stableSystemInsets,
                     selectedRoomId = null,
-                    onBack = { showGroupAssistant = false },
+                    onBack = {
+                        clearInputFocus()
+                        showGroupAssistant = false
+                    },
                     onOpenRoom = { store.openRoom(it) },
                     blurActive = !assistantOccluded,
                 )
@@ -1166,7 +1199,10 @@ fun MainScreen(store: AppStore) {
                             room = roomToRender,
                             insets = stableSystemInsets,
                             showBack = true,
-                            onBack = { store.closeRoom() },
+                            onBack = {
+                                clearInputFocus()
+                                store.closeRoom()
+                            },
                             onOpenRoomWallpaper = { rid ->
                                 settingsBackStack.add(SettingsDestination.ChatWallpaper(rid))
                             },
@@ -1193,6 +1229,7 @@ fun MainScreen(store: AppStore) {
             val destToRender = currentSettingsDest ?: cachedSettingsDestRef[0]
             if (destToRender != null) {
                 val popSettingsPage: () -> Unit = {
+                    clearInputFocus()
                     if (settingsBackStack.isNotEmpty()) {
                         settingsBackStack.removeAt(settingsBackStack.lastIndex)
                     }
@@ -1333,22 +1370,24 @@ fun MainScreen(store: AppStore) {
     }
 
     store.pendingShare?.let { share ->
-        val summaryText = buildString {
-            if (!share.text.isNullOrBlank()) append(share.text.trim())
-            if (share.items.isNotEmpty()) {
-                if (isNotEmpty()) append(" · ")
-                append("共 ${share.items.size} 个附件 (${share.items.first().displayName})")
-            }
-        }.ifBlank { "分享内容" }
-        val previewMsg = Message(
-            id = "share-preview",
-            roomId = 0L,
-            senderId = 0L,
-            username = "",
-            content = "[系统分享] $summaryText",
-            timestamp = "",
-            time = System.currentTimeMillis(),
-        )
+        val previewMsg = remember(share) {
+            val summaryText = buildString {
+                if (!share.text.isNullOrBlank()) append(share.text.trim())
+                if (share.items.isNotEmpty()) {
+                    if (isNotEmpty()) append(" · ")
+                    append("共 ${share.items.size} 个附件 (${share.items.first().displayName})")
+                }
+            }.ifBlank { "分享内容" }
+            Message(
+                id = "share-preview",
+                roomId = 0L,
+                senderId = 0L,
+                username = "",
+                content = "[系统分享] $summaryText",
+                timestamp = "",
+                time = System.currentTimeMillis(),
+            )
+        }
         ForwardTargetDialog(
             message = previewMsg,
             currentRoomId = store.selectedRoomId ?: 0L,

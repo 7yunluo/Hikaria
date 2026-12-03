@@ -220,4 +220,21 @@ class NonBlockingPullToRefreshTest {
         assertEquals(PullToRefreshPhase.Idle, controller.phase)
         assertEquals(0f, controller.headerOffsetPx, 0.01f)
     }
+
+    @Test
+    fun partialUpwardNudgeDuringRefreshCompleteSettlesBackToZeroOnSlowRelease() {
+        val controller = createController()
+        controller.onPostScroll(availableY = 300f, isUserInput = true)
+        controller.finishPullGesture()
+        controller.onExternalRefreshingChanged(true)
+        controller.setAnimatedOffset(100f)
+        controller.onExternalRefreshingChanged(false)
+        assertEquals(PullToRefreshPhase.RefreshComplete, controller.phase)
+
+        // Small upward nudge leaves header partially open, followed by a zero/positive velocity release.
+        controller.onPreScroll(availableY = -30f)
+        assertEquals(70f, controller.headerOffsetPx, 0.01f)
+        val preFling = controller.onPreFling(availableVelocityY = 0f)
+        assertEquals(0f, preFling.settleOffsetPx)
+    }
 }

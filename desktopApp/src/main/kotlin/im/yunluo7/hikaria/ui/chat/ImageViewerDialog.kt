@@ -285,16 +285,14 @@ fun ImageViewerDialog(
 
     fun isOriginalReadyFor(url: String): Boolean {
         val (mime, fileName) = resolveViewerUrlMediaMeta(url, mediaCache)
-        val knownSize = imageSizeByUrl[url]
-        val cachedMeta = MediaVisualMetaCache.get(null, url)
         val canUseThumbnail = QqImageUrlPolicy.shouldUseThumbnail(
             url = url,
             category = MediaCacheCategory.PHOTOS,
             mimeType = mime,
             fileName = fileName,
             loadOriginalByDefault = false,
-            width = knownSize?.width ?: cachedMeta?.width,
-            height = knownSize?.height ?: cachedMeta?.height,
+            width = null,
+            height = null,
         )
         if (!canUseThumbnail) return true
         if (loadOriginalByDefault || url in loadedOriginalUrls) return true
@@ -878,7 +876,10 @@ private fun ZoomableDesktopImagePage(
             imageWidth = imageSize.width.toFloat(),
             imageHeight = imageSize.height.toFloat(),
         )
-        return computePanBounds(cw, ch, fw, fh, scale)
+        val normalizedQuarterTurns = (((rotationDeg / 90f).roundToInt() % 2) + 2) % 2
+        val visualFittedW = if (normalizedQuarterTurns == 1) fh else fw
+        val visualFittedH = if (normalizedQuarterTurns == 1) fw else fh
+        return computePanBounds(cw, ch, visualFittedW, visualFittedH, scale)
     }
 
     LaunchedEffect(scaleAnim.value) {

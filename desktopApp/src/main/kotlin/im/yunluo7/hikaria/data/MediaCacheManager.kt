@@ -207,15 +207,31 @@ class MediaCacheManager(
         return getCachedFile(entry.cacheKey, touchAccess = touchAccess)
     }
 
+    private fun isDerivedPreviewCacheKey(cacheKey: String): Boolean =
+        cacheKey.endsWith(":thumb720") || cacheKey.endsWith(":vposter")
+
+    private fun getCachedOriginalFileByUrl(url: String, touchAccess: Boolean = false): File? {
+        if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
+        ensureIndexLoaded()
+        val memHit = urlToCacheKey[url]?.let { memoryIndex[it] }?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+        val entry = memHit ?: if (!indexLoaded) {
+            store.getMediaEntryByUrl(url)?.also { trackMemoryEntry(it) }?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+        } else {
+            null
+        } ?: return null
+        return getCachedFile(entry.cacheKey, touchAccess = touchAccess)
+    }
+
     fun getCachedOriginalFile(cacheKey: String?, url: String, touchAccess: Boolean = false): File? {
-        cacheKey?.takeIf { it.isNotBlank() }?.let { key ->
+        cacheKey?.takeIf { it.isNotBlank() && !isDerivedPreviewCacheKey(it) }?.let { key ->
             getCachedFile(key, touchAccess = touchAccess)?.let { return it }
         }
-        getCachedFileByUrl(url, touchAccess = touchAccess)?.let { return it }
         val orig = QqImageUrlPolicy.toOriginalUrl(url)
         if (orig != url) {
-            getCachedFileByUrl(orig, touchAccess = touchAccess)?.let { return it }
+            getCachedOriginalFileByUrl(orig, touchAccess = touchAccess)?.let { return it }
+            return null
         }
+        getCachedOriginalFileByUrl(url, touchAccess = touchAccess)?.let { return it }
         return null
     }
 

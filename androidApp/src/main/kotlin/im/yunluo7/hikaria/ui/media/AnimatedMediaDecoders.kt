@@ -55,9 +55,34 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 private const val MAX_ANIMATED_SOURCE_BYTES = 28 * 1024 * 1024L
-private const val MAX_APNG_FRAMES = 90
-private const val MAX_APNG_DIMENSION_PX = 720
-private const val MAX_APNG_TOTAL_BYTES = 16L * 1024L * 1024L
+private const val MAX_APNG_FRAMES = 60
+private const val MAX_APNG_DIMENSION_PX = 480
+private const val MAX_APNG_TOTAL_BYTES = 8L * 1024L * 1024L
+
+internal object AnimatedDrawableLifecycle {
+    private val activeApngDrawables = java.util.Collections.newSetFromMap(
+        java.util.WeakHashMap<ApngAnimationDrawable, Boolean>(),
+    )
+
+    @Volatile
+    private var appResumed: Boolean = true
+
+    fun isAppResumed(): Boolean = appResumed
+
+    fun register(drawable: ApngAnimationDrawable) {
+        synchronized(activeApngDrawables) {
+            activeApngDrawables.add(drawable)
+        }
+    }
+
+    fun setAppResumed(resumed: Boolean) {
+        appResumed = resumed
+        val snapshot = synchronized(activeApngDrawables) { activeApngDrawables.toList() }
+        for (drawable in snapshot) {
+            drawable.onAppResumedChanged(resumed)
+        }
+    }
+}
 
 internal object StaticOnlyCrossfadeTransitionFactory : Transition.Factory {
     private val delegate = CrossfadeTransition.Factory()
@@ -224,7 +249,7 @@ internal class ApngDecoder(
     }
 }
 
-private class ApngAnimationDrawable(
+internal class ApngAnimationDrawable(
     private val intrinsicWidth: Int,
     private val intrinsicHeight: Int,
     private val frames: List<Bitmap>,
@@ -238,8 +263,12 @@ private class ApngAnimationDrawable(
     private var frameIndex = 0
     private var completedLoops = 0
 
+    init {
+        AnimatedDrawableLifecycle.register(this)
+    }
+
     private val tickRunnable = Runnable {
-        if (!running || frames.size <= 1) return@Runnable
+        if (!running || frames.size <= 1 || !AnimatedDrawableLifecycle.isAppResumed()) return@Runnable
         val next = frameIndex + 1
         if (next >= frames.size) {
             if (numPlays > 0) {
@@ -255,6 +284,16 @@ private class ApngAnimationDrawable(
         }
         invalidateSelf()
         scheduleNextFrame()
+    }
+
+    fun onAppResumedChanged(resumed: Boolean) {
+        if (resumed) {
+            if (running && isVisible) {
+                scheduleNextFrame()
+            }
+        } else {
+            mainHandler.removeCallbacks(tickRunnable)
+        }
     }
 
     override fun getIntrinsicWidth(): Int = intrinsicWidth
@@ -314,7 +353,7 @@ private class ApngAnimationDrawable(
 
     private fun scheduleNextFrame() {
         mainHandler.removeCallbacks(tickRunnable)
-        if (!running || !isVisible) return
+        if (!running || !isVisible || !AnimatedDrawableLifecycle.isAppResumed()) return
         val delay = durationsMs.getOrElse(frameIndex) { 100L }.coerceAtLeast(20L)
         mainHandler.postAtTime(tickRunnable, SystemClock.uptimeMillis() + delay)
     }
@@ -344,6 +383,9 @@ internal class ResilientGifDecoder(
                     backingFile.takeIf { it.exists() && it.length() in 1L..MAX_ANIMATED_SOURCE_BYTES }?.readBytes()
                 }.getOrNull()
             } ?: return primaryResult
+            if (primaryResult != null && GifStreamSanitizer.sanitizeTruncatedOrMissingTrailer(rawBytes) == null) {
+                return primaryResult
+            }
             return decodeResilientFromBytes(rawBytes) ?: primaryResult
         }
 
@@ -355,6 +397,9 @@ internal class ResilientGifDecoder(
             AnimatedImageDecoder(memSource, options, enforceMinimumFrameDelay).decode()
         }.getOrNull()
         if (primaryResult != null && primaryResult.image !is coil3.BitmapImage) {
+            return primaryResult
+        }
+        if (primaryResult != null && GifStreamSanitizer.sanitizeTruncatedOrMissingTrailer(rawBytes) == null) {
             return primaryResult
         }
         return decodeResilientFromBytes(rawBytes) ?: primaryResult

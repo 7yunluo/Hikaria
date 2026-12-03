@@ -158,6 +158,7 @@ import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
 import im.yunluo7.hikaria.ui.media.DesktopInteractiveAnimatedEmoji
 import im.yunluo7.hikaria.ui.media.DesktopSuperEmojiView
+import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
@@ -2713,6 +2714,7 @@ private fun DesktopChatPhotoTile(
         contentAlignment = Alignment.Center,
     ) {
         if (file.url.isNotBlank()) {
+            val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
             CachedMediaImage(
                 cacheKey = cacheKey,
                 roomId = roomId,
@@ -2721,6 +2723,7 @@ private fun DesktopChatPhotoTile(
                 url = file.url,
                 suggestedName = file.name,
                 mimeType = file.type,
+                preferThumbnail = !loadOriginalByDefault,
                 contentScale = contentScale,
                 animated = true,
                 refreshToken = cacheRevision.toLong(),
@@ -3508,6 +3511,7 @@ private fun DesktopReplyThumbnailBox(
             -> {
                 val file = displayInfo.thumbnailFile
                 if (file != null && file.url.isNotBlank()) {
+                    val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
                     val cacheKey = remember(roomId, replyMessageId, file.fid, file.order, file.url) {
                         MediaCacheKey.forMessageFile(roomId, replyMessageId, file)
                     }
@@ -3519,6 +3523,7 @@ private fun DesktopReplyThumbnailBox(
                         url = file.url,
                         suggestedName = file.name,
                         mimeType = file.type,
+                        preferThumbnail = !loadOriginalByDefault,
                         contentDescription = displayInfo.text,
                         contentScale = if (displayInfo.isStickerThumbnail) ContentScale.Fit else ContentScale.Crop,
                         animated = false,

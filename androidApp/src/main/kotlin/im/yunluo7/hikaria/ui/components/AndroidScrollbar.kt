@@ -3,7 +3,7 @@
 
 package im.yunluo7.hikaria.ui.components
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.ScrollableState
@@ -12,12 +12,9 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -29,7 +26,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.ceil
 
@@ -162,41 +161,69 @@ private fun rememberAndroidScrollbarAlphaState(
     canScrollProvider: () -> Boolean,
     positionKeyProvider: () -> Long,
 ): State<Float> {
-    val canScroll by remember(scrollableState) { derivedStateOf(canScrollProvider) }
-    val isScrolling = scrollableState.isScrollInProgress
-    var visible by remember(scrollableState) { mutableStateOf(false) }
-    var activityTick by remember(scrollableState) { mutableLongStateOf(0L) }
+    val alphaAnim = remember(scrollableState) { Animatable(0f) }
+    val currentCanScrollProvider by rememberUpdatedState(canScrollProvider)
+    val currentPositionKeyProvider by rememberUpdatedState(positionKeyProvider)
 
     LaunchedEffect(scrollableState) {
         var lastKey: Long? = null
-        snapshotFlow(positionKeyProvider).collect { key ->
+        var hideJob: Job? = null
+        snapshotFlow {
+            Triple(
+                currentCanScrollProvider(),
+                scrollableState.isScrollInProgress,
+                currentPositionKeyProvider(),
+            )
+        }.collect { (canScroll, isScrolling, key) ->
             val prev = lastKey
             lastKey = key
-            if (prev != null && shouldWakeAndroidScrollbarOnPositionChange(canScroll, prev, key)) {
-                visible = true
-                activityTick++
+            if (!canScroll) {
+                hideJob?.cancel()
+                hideJob = null
+                if (alphaAnim.targetValue != 0f) {
+                    launch {
+                        alphaAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_OUT_MILLIS),
+                        )
+                    }
+                }
+            } else if (isScrolling) {
+                hideJob?.cancel()
+                hideJob = null
+                if (alphaAnim.targetValue != 1f) {
+                    launch {
+                        alphaAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_IN_MILLIS),
+                        )
+                    }
+                }
+            } else {
+                val woke = prev != null && shouldWakeAndroidScrollbarOnPositionChange(canScroll, prev, key)
+                if (woke && alphaAnim.targetValue != 1f) {
+                    launch {
+                        alphaAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_IN_MILLIS),
+                        )
+                    }
+                }
+                if (woke || alphaAnim.value > 0.005f || alphaAnim.targetValue > 0.005f) {
+                    hideJob?.cancel()
+                    hideJob = launch {
+                        delay(ANDROID_SCROLLBAR_HIDE_DELAY_MILLIS)
+                        alphaAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_OUT_MILLIS),
+                        )
+                    }
+                }
             }
         }
     }
 
-    LaunchedEffect(isScrolling, activityTick, canScroll) {
-        if (!canScroll) {
-            visible = false
-        } else if (isScrolling) {
-            visible = true
-        } else if (visible) {
-            delay(ANDROID_SCROLLBAR_HIDE_DELAY_MILLIS)
-            visible = false
-        }
-    }
-
-    return animateFloatAsState(
-        targetValue = if (visible && canScroll) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = if (visible && canScroll) ANDROID_SCROLLBAR_FADE_IN_MILLIS else ANDROID_SCROLLBAR_FADE_OUT_MILLIS,
-        ),
-        label = "androidScrollbarAlpha",
-    )
+    return alphaAnim.asState()
 }
 
 private fun packLazyPositionKey(index: Int, offset: Int): Long =

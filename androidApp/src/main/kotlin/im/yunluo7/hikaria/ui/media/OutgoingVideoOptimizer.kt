@@ -30,6 +30,7 @@ import im.yunluo7.hikaria.data.OutgoingVideoCacheStore
 import im.yunluo7.hikaria.data.copyBoundedStreamToFile
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.OutgoingVideoAction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -322,6 +323,10 @@ object OutgoingVideoOptimizer {
             runCatching { outputFile.delete() }
             transformer.start(editedMediaItem, outputFile.absolutePath)
             done.await()
+        } catch (ce: CancellationException) {
+            runCatching { transformer.cancel() }
+            runCatching { outputFile.delete() }
+            throw ce
         } catch (t: Throwable) {
             runCatching { transformer.cancel() }
             Result.failure(t)

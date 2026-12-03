@@ -34,9 +34,9 @@ import androidx.compose.ui.unit.sp
 import com.airbnb.lottie.LottieComposition
 import com.airbnb.lottie.LottieCompositionFactory
 import com.airbnb.lottie.compose.LottieAnimation
-import com.airbnb.lottie.compose.LottieConstants
 import com.airbnb.lottie.compose.rememberLottieAnimatable
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
+import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,6 +44,10 @@ import top.yukonga.miuix.kmp.basic.Text
 import java.util.zip.GZIPInputStream
 
 private val androidAnimatedEmojiCache = LruCache<String, LottieComposition>(96)
+
+internal fun clearAnimatedEmojiCache() {
+    androidAnimatedEmojiCache.evictAll()
+}
 
 private fun readAndroidAnimatedEmojiJson(
     context: Context,
@@ -84,8 +88,10 @@ internal fun AnimatedEmojiLottie(
     modifier: Modifier = Modifier,
     fallbackFontSizeSp: Float = 20f,
     replayToken: Int = 0,
+    maxIterations: Int = 2,
 ) {
     val context = LocalContext.current
+    val animationsActive = LocalAnimationsActive.current
     var composition by remember(codepoint) {
         mutableStateOf(androidAnimatedEmojiCache.get(codepoint))
     }
@@ -101,12 +107,20 @@ internal fun AnimatedEmojiLottie(
     val comp = composition
     if (comp != null) {
         val animatable = rememberLottieAnimatable()
-        LaunchedEffect(comp, replayToken) {
-            animatable.animate(
-                composition = comp,
-                iterations = LottieConstants.IterateForever,
-                initialProgress = 0f,
-            )
+        var settledReplayToken by remember(comp) { mutableIntStateOf(-1) }
+        val shouldPlay = animationsActive && settledReplayToken != replayToken
+        LaunchedEffect(comp, replayToken, shouldPlay) {
+            if (!shouldPlay) return@LaunchedEffect
+            try {
+                animatable.animate(
+                    composition = comp,
+                    iterations = maxIterations.coerceAtLeast(1),
+                    initialProgress = 0f,
+                )
+                settledReplayToken = replayToken
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            }
         }
         LottieAnimation(
             composition = comp,

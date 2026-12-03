@@ -218,15 +218,31 @@ class MediaCacheManager(
         return getCachedFile(entry.cacheKey, touchAccess = touchAccess)
     }
 
+    private fun isDerivedPreviewCacheKey(cacheKey: String): Boolean =
+        cacheKey.endsWith(":thumb720") || cacheKey.endsWith(":vposter")
+
+    private fun getCachedOriginalFileByUrl(url: String, touchAccess: Boolean = false): File? {
+        if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
+        ensureIndexLoaded()
+        val memHit = urlToCacheKey[url]?.let { memoryIndex[it] }?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+        val entry = memHit ?: if (!indexLoaded) {
+            store.getMediaEntryByUrl(url)?.also { trackMemoryEntry(it) }?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+        } else {
+            null
+        } ?: return null
+        return getCachedFile(entry.cacheKey, touchAccess = touchAccess)
+    }
+
     fun getCachedOriginalFile(cacheKey: String?, url: String, touchAccess: Boolean = false): File? {
-        cacheKey?.takeIf { it.isNotBlank() }?.let { key ->
+        cacheKey?.takeIf { it.isNotBlank() && !isDerivedPreviewCacheKey(it) }?.let { key ->
             getCachedFile(key, touchAccess = touchAccess)?.let { return it }
         }
-        getCachedFileByUrl(url, touchAccess = touchAccess)?.let { return it }
         val orig = QqImageUrlPolicy.toOriginalUrl(url)
         if (orig != url) {
-            getCachedFileByUrl(orig, touchAccess = touchAccess)?.let { return it }
+            getCachedOriginalFileByUrl(orig, touchAccess = touchAccess)?.let { return it }
+            return null
         }
+        getCachedOriginalFileByUrl(url, touchAccess = touchAccess)?.let { return it }
         return null
     }
 
@@ -243,6 +259,34 @@ class MediaCacheManager(
 
     fun hasCachedOriginal(cacheKey: String?, url: String): Boolean =
         getCachedOriginalFile(cacheKey, url, touchAccess = false) != null
+
+    fun peekHasCachedOriginal(cacheKey: String?, url: String): Boolean {
+        cacheKey?.takeIf { it.isNotBlank() && !isDerivedPreviewCacheKey(it) }?.let { key ->
+            val entry = memoryIndex[key]
+            if (entry != null && entry.sizeBytes > 0L) return true
+        }
+        val targetUrl = QqImageUrlPolicy.toOriginalUrl(url).ifBlank { url }
+        if (targetUrl.isBlank() || isInlineDataUri(targetUrl) || targetUrl.length > MAX_SOURCE_URL_LENGTH) {
+            return false
+        }
+        val entry = urlToCacheKey[targetUrl]?.let { memoryIndex[it] } ?: return false
+        return !isDerivedPreviewCacheKey(entry.cacheKey) && entry.sizeBytes > 0L
+    }
+
+    fun peekCachedEntryByUrl(url: String): MediaCacheEntry? {
+        if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
+        urlToCacheKey[url]?.let { memoryIndex[it] }?.let { return it }
+        val orig = QqImageUrlPolicy.toOriginalUrl(url)
+        if (orig != url) {
+            urlToCacheKey[orig]?.let { memoryIndex[it] }?.let { return it }
+        }
+        return null
+    }
+
+    fun peekCachedEntry(cacheKey: String): MediaCacheEntry? {
+        if (cacheKey.isBlank()) return null
+        return memoryIndex[cacheKey]
+    }
 
     fun getCachedEntryByUrl(url: String): MediaCacheEntry? {
         if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
@@ -752,7 +796,7 @@ class MediaCacheManager(
                 if (currentFile.readBytes().contentEquals(bytes)) {
                     val now = System.currentTimeMillis()
                     val currentEntry = memoryIndex[cacheKey]
-                    if (currentEntry != null) {
+                    if (currentEntry != null && now - currentEntry.lastAccessedAt > TOUCH_THROTTLE_MS) {
                         val touched = currentEntry.copy(lastAccessedAt = now)
                         store.upsertMediaEntry(touched)
                         trackMemoryEntry(touched)
@@ -1168,6 +1212,21 @@ class MediaCacheManager(
         return memoryIndex.values.any { it.localPath == localPath }
     }
 
+    private fun collectReferencedLocalPaths(): HashSet<String> {
+        ensureIndexLoaded()
+        return memoryIndex.values.mapTo(HashSet()) { it.localPath }
+    }
+
+    private fun deleteUnreferencedLocalFiles(entries: List<MediaCacheEntry>) {
+        if (entries.isEmpty()) return
+        val stillReferenced = collectReferencedLocalPaths()
+        for (entry in entries) {
+            if (entry.localPath !in stillReferenced) {
+                runCatching { resolveLocalFile(entry.localPath).delete() }
+            }
+        }
+    }
+
     @OptIn(ExperimentalCoilApi::class)
     fun enforcePolicy(
         keepMedia: KeepMediaPeriod,
@@ -1205,11 +1264,7 @@ class MediaCacheManager(
             for (entry in toEvict) {
                 untrackMemoryEntry(entry.cacheKey)
             }
-            for (entry in toEvict) {
-                if (!isLocalPathStillReferenced(entry.localPath)) {
-                    runCatching { resolveLocalFile(entry.localPath).delete() }
-                }
-            }
+            deleteUnreferencedLocalFiles(toEvict)
             store.deleteMediaEntries(keys)
         }
 
@@ -1230,11 +1285,7 @@ class MediaCacheManager(
         for (entry in entries) {
             untrackMemoryEntry(entry.cacheKey)
         }
-        for (entry in entries) {
-            if (!isLocalPathStillReferenced(entry.localPath)) {
-                runCatching { resolveLocalFile(entry.localPath).delete() }
-            }
-        }
+        deleteUnreferencedLocalFiles(entries)
         store.deleteMediaEntries(entries.map { it.cacheKey })
 
         if (MediaCacheCategory.PHOTOS in categories ||
@@ -1257,11 +1308,7 @@ class MediaCacheManager(
         for (entry in entries) {
             untrackMemoryEntry(entry.cacheKey)
         }
-        for (entry in entries) {
-            if (!isLocalPathStillReferenced(entry.localPath)) {
-                runCatching { resolveLocalFile(entry.localPath).delete() }
-            }
-        }
+        deleteUnreferencedLocalFiles(entries)
         store.deleteMediaEntries(entries.map { it.cacheKey })
         runCatching { appContext.imageLoader.memoryCache?.clear() }
     }

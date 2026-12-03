@@ -68,7 +68,19 @@ data class StickerSyncResult(
 data class DownloadedStickerPayload(
     val bytes: ByteArray,
     val mtime: Long?,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DownloadedStickerPayload) return false
+        return bytes.contentEquals(other.bytes) && mtime == other.mtime
+    }
+
+    override fun hashCode(): Int {
+        var result = bytes.contentHashCode()
+        result = 31 * result + (mtime?.hashCode() ?: 0)
+        return result
+    }
+}
 
 interface StickerSyncTransport {
     suspend fun requestToken(): Result<String>

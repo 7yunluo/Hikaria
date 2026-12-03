@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -222,7 +224,7 @@ internal class NonBlockingPullToRefreshController(
                 )
             }
             PullToRefreshPhase.RefreshComplete -> {
-                val settleOffsetPx = if (headerOffsetPx > 0f && availableVelocityY < 0f) 0f else null
+                val settleOffsetPx = if (headerOffsetPx > 0f) 0f else null
                 PreFlingResult(
                     consumedVelocityY = 0f,
                     releaseResult = null,
@@ -541,11 +543,15 @@ fun NonBlockingPullToRefresh(
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Final)
-                if (event.changes.none { it.pressed } && state.controller.isPullGestureActive) {
+                if (state.controller.isPullGestureActive && event.changes.none { it.pressed }) {
                     state.onPointerReleasedFallback()
                 }
             }
         }
+    }
+
+    val showHeader by remember(state) {
+        derivedStateOf { state.phase != PullToRefreshPhase.Idle && state.headerOffsetPx > 0.5f }
     }
 
     Box(
@@ -562,46 +568,73 @@ fun NonBlockingPullToRefresh(
             content()
         }
 
-        if (state.headerOffsetPx > 0.5f && state.phase != PullToRefreshPhase.Idle) {
-            val headerHeightDp = with(density) { state.headerOffsetPx.toDp() }
-            val headerAlpha = (state.headerOffsetPx / (refreshingOffsetPx * 0.85f)).coerceIn(0f, 1f)
-            val pullProgress = (state.headerOffsetPx / triggerThresholdPx).coerceIn(0f, 1f)
-            val statusText = when (state.phase) {
-                PullToRefreshPhase.Pulling -> refreshTexts.getOrElse(0) { "下拉刷新" }
-                PullToRefreshPhase.ThresholdReached -> refreshTexts.getOrElse(1) { "松开刷新" }
-                PullToRefreshPhase.Refreshing -> refreshTexts.getOrElse(2) { "正在刷新…" }
-                PullToRefreshPhase.RefreshComplete -> refreshTexts.getOrElse(3) { "刷新完成" }
-                PullToRefreshPhase.Idle -> ""
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(top = contentPadding.calculateTopPadding())
-                    .height(headerHeightDp)
-                    .clipToBounds()
-                    .graphicsLayer { alpha = headerAlpha },
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PullRefreshPhaseIndicator(
-                        phase = state.phase,
-                        pullProgress = pullProgress,
-                        color = color,
-                    )
-                    if (statusText.isNotEmpty()) {
-                        Text(
-                            text = statusText,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = color,
-                            maxLines = 1,
-                        )
-                    }
+        if (showHeader) {
+            PullRefreshHeaderOverlay(
+                state = state,
+                refreshingOffsetPx = refreshingOffsetPx,
+                triggerThresholdPx = triggerThresholdPx,
+                topPadding = contentPadding.calculateTopPadding(),
+                color = color,
+                refreshTexts = refreshTexts,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PullRefreshHeaderOverlay(
+    state: NonBlockingPullToRefreshState,
+    refreshingOffsetPx: Float,
+    triggerThresholdPx: Float,
+    topPadding: androidx.compose.ui.unit.Dp,
+    color: Color,
+    refreshTexts: List<String>,
+    modifier: Modifier = Modifier,
+) {
+    val phase = state.phase
+    val statusText = when (phase) {
+        PullToRefreshPhase.Pulling -> refreshTexts.getOrElse(0) { "下拉刷新" }
+        PullToRefreshPhase.ThresholdReached -> refreshTexts.getOrElse(1) { "松开刷新" }
+        PullToRefreshPhase.Refreshing -> refreshTexts.getOrElse(2) { "正在刷新…" }
+        PullToRefreshPhase.RefreshComplete -> refreshTexts.getOrElse(3) { "刷新完成" }
+        PullToRefreshPhase.Idle -> ""
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = topPadding)
+            .layout { measurable, constraints ->
+                val h = state.headerOffsetPx.roundToInt().coerceAtLeast(0)
+                val boundedConstraints = constraints.copy(minHeight = h, maxHeight = h)
+                val placeable = measurable.measure(boundedConstraints)
+                layout(placeable.width, h) {
+                    placeable.placeRelative(0, 0)
                 }
+            }
+            .clipToBounds()
+            .graphicsLayer {
+                alpha = (state.headerOffsetPx / (refreshingOffsetPx * 0.85f)).coerceIn(0f, 1f)
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PullRefreshPhaseIndicator(
+                phase = phase,
+                progressProvider = { (state.headerOffsetPx / triggerThresholdPx).coerceIn(0f, 1f) },
+                color = color,
+            )
+            if (statusText.isNotEmpty()) {
+                Text(
+                    text = statusText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = color,
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -610,7 +643,7 @@ fun NonBlockingPullToRefresh(
 @Composable
 private fun PullRefreshPhaseIndicator(
     phase: PullToRefreshPhase,
-    pullProgress: Float,
+    progressProvider: () -> Float,
     color: Color,
     modifier: Modifier = Modifier,
 ) {
@@ -642,13 +675,14 @@ private fun PullRefreshPhaseIndicator(
                 drawArc(
                     color = color,
                     startAngle = -90f,
-                    sweepAngle = (pullProgress * 300f).coerceIn(24f, 300f),
+                    sweepAngle = (progressProvider() * 300f).coerceIn(24f, 300f),
                     useCenter = false,
                     style = stroke,
                 )
             }
         }
         PullToRefreshPhase.RefreshComplete -> {
+            val checkPath = remember { Path() }
             Canvas(modifier = modifier.size(18.dp)) {
                 val strokePx = 2.dp.toPx()
                 val ringStroke = Stroke(width = strokePx, cap = StrokeCap.Round)
@@ -659,11 +693,10 @@ private fun PullRefreshPhaseIndicator(
                     useCenter = false,
                     style = ringStroke,
                 )
-                val checkPath = Path().apply {
-                    moveTo(size.width * 0.29f, size.height * 0.52f)
-                    lineTo(size.width * 0.44f, size.height * 0.67f)
-                    lineTo(size.width * 0.72f, size.height * 0.36f)
-                }
+                checkPath.reset()
+                checkPath.moveTo(size.width * 0.29f, size.height * 0.52f)
+                checkPath.lineTo(size.width * 0.44f, size.height * 0.67f)
+                checkPath.lineTo(size.width * 0.72f, size.height * 0.36f)
                 drawPath(
                     path = checkPath,
                     color = color,

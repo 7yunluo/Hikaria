@@ -68,6 +68,7 @@ fun ContactsScreen(
     bottomSpacer: Dp,
     collapse: TitleCollapse,
     onOpenContact: (ContactItem) -> Unit,
+    searchEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     var tabIndex by rememberSaveable { mutableIntStateOf(0) } // 0: 好友, 1: 群聊
@@ -133,6 +134,7 @@ fun ContactsScreen(
                     query = store.contactQuery,
                     onQueryChange = store::updateContactQuery,
                     label = "搜索好友、群名、拼音或号码",
+                    enabled = searchEnabled,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
             }

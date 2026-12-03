@@ -94,4 +94,20 @@ class MessageIdMatcherTest {
         assertFalse(MessageIdMatcher.isDuplicateMessageId(groupId, groupIdDrift))
         assertTrue(MessageIdMatcher.isDuplicateMessageId(groupId, groupId))
     }
+
+    @Test
+    fun fastPathSkipsNonPackedAndPendingIdsAndCachesRepeatedLookups() {
+        assertTrue(MessageIdMatcher.isEquivalent("pending-1001", "pending-1001"))
+        assertFalse(MessageIdMatcher.isEquivalent("pending-1001", "pending-1002"))
+        assertFalse(MessageIdMatcher.isEquivalent("pending-1234567890123456", "srv-msg-1"))
+        assertFalse(MessageIdMatcher.isEquivalent("short-id", "another-short-id"))
+        assertFalse(MessageIdMatcher.isEquivalent("this-id-is-way-too-long-to-be-packed-base64", "srv-2"))
+
+        val packedA = encodeGroupId(groupId = 987654L, senderId = 111222L, seq = 77L, random = 55L, time = 1700000100L)
+        val packedB = encodeGroupId(groupId = 987654L, senderId = 0L, seq = 77L, random = 0L, time = 0L)
+        // Call twice to validate cache hit consistency
+        assertTrue(MessageIdMatcher.isEquivalent(packedA, packedB))
+        assertTrue(MessageIdMatcher.isEquivalent(packedA, packedB))
+        assertFalse(MessageIdMatcher.isDuplicateMessageId(packedA, "pending-$packedB"))
+    }
 }
