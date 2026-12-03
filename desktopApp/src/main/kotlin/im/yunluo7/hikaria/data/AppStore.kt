@@ -262,6 +262,9 @@ class AppStore(
     var pendingVideoProgress by mutableStateOf<Map<String, PendingVideoProgress>>(emptyMap())
         private set
 
+    var pendingFileProgress by mutableStateOf<Map<String, Float?>>(emptyMap())
+        private set
+
     var remoteSearchResults by mutableStateOf<List<Message>?>(null)
         private set
 
@@ -464,6 +467,14 @@ class AppStore(
         ) : PendingOutgoingPayload
 
         data class Repeat(val sourceMessage: Message) : PendingOutgoingPayload
+
+        data class File(
+            val fileName: String,
+            val mimeType: String,
+            val fileSize: Long? = null,
+            val localFilePath: String? = null,
+            val bytes: ByteArray? = null,
+        ) : PendingOutgoingPayload
     }
 
     private data class PendingImageFileTask(
@@ -557,6 +568,9 @@ class AppStore(
         removePendingUploadHashesFor(pendingId)
         if (pendingVideoProgress.containsKey(pendingId)) {
             pendingVideoProgress = pendingVideoProgress - pendingId
+        }
+        if (pendingFileProgress.containsKey(pendingId)) {
+            pendingFileProgress = pendingFileProgress - pendingId
         }
     }
 
@@ -3058,7 +3072,16 @@ class AppStore(
             is PendingOutgoingPayload.Sticker -> incoming.files.any { it.isImage }
             is PendingOutgoingPayload.Voice -> incoming.files.any { it.isAudio }
             is PendingOutgoingPayload.Video -> incoming.files.any {
-                it.isVideo || it.name.equals(meta.fileName, ignoreCase = true)
+                val incomingName = it.name
+                it.isVideo || (!incomingName.isNullOrBlank() && incomingName.equals(meta.fileName, ignoreCase = true))
+            }
+            is PendingOutgoingPayload.File -> incoming.files.any { f ->
+                val incomingName = f.name
+                val incomingSize = f.size
+                !f.isImage && !f.isAudio && (
+                    (!incomingName.isNullOrBlank() && incomingName.equals(meta.fileName, ignoreCase = true)) ||
+                        (meta.fileSize != null && meta.fileSize > 0L && incomingSize == meta.fileSize)
+                    )
             }
             is PendingOutgoingPayload.Repeat -> matchesFallbackPending(pending, incoming)
             is PendingOutgoingPayload.Text -> MessageFormatter.matchesPendingOutgoing(
@@ -3082,6 +3105,19 @@ class AppStore(
             val pendingName = pending.files.firstOrNull { it.isVideo }?.name
             return incoming.files.any {
                 it.isVideo || (!pendingName.isNullOrBlank() && it.name.equals(pendingName, ignoreCase = true))
+            }
+        }
+        val pendingFile = pending.files.firstOrNull { !it.isImage && !it.isAudio && !it.isVideo }
+        if (pendingFile != null) {
+            val pendingName = pendingFile.name
+            val pendingSize = pendingFile.size
+            return incoming.files.any { f ->
+                val incomingName = f.name
+                val incomingSize = f.size
+                !f.isImage && !f.isAudio && (
+                    (!pendingName.isNullOrBlank() && !incomingName.isNullOrBlank() && incomingName.equals(pendingName, ignoreCase = true)) ||
+                        (pendingSize != null && pendingSize > 0L && incomingSize == pendingSize)
+                    )
             }
         }
         if (!pending.code.isNullOrBlank()) {
@@ -3218,6 +3254,71 @@ class AppStore(
                 }
                 registerAndStartPendingJob(pendingId, job)
             }
+            is PendingOutgoingPayload.File -> {
+                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
+                pendingFileProgress = pendingFileProgress + (pendingId to 0f)
+                val job = ioScope.launch(start = CoroutineStart.LAZY) {
+                    val onProgress: (Float) -> Unit = { ratio ->
+                        onMain {
+                            if (pendingOutgoingMeta.containsKey(pendingId)) {
+                                pendingFileProgress = pendingFileProgress + (pendingId to ratio.coerceIn(0f, 1f))
+                            }
+                        }
+                    }
+                    val onCacheHit: () -> Unit = {
+                        onMain {
+                            if (pendingOutgoingMeta.containsKey(pendingId)) {
+                                pendingFileProgress = pendingFileProgress + (pendingId to null)
+                            }
+                        }
+                    }
+                    val res = when {
+                        meta.bytes != null -> {
+                            bridgeClient.sendChunkedFileMessage(
+                                roomId = roomId,
+                                fileName = meta.fileName,
+                                fileBytes = meta.bytes,
+                                mimeType = meta.mimeType,
+                                onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                                onCacheHit = onCacheHit,
+                                onProgress = onProgress,
+                            )
+                        }
+                        !meta.localFilePath.isNullOrBlank() -> {
+                            val localFile = File(meta.localFilePath)
+                            if (!localFile.exists() || !localFile.isFile || localFile.length() <= 0L) {
+                                Result.failure(IllegalStateException("原文件已不存在：${meta.fileName}"))
+                            } else {
+                                bridgeClient.sendChunkedFileMessage(
+                                    roomId = roomId,
+                                    fileName = meta.fileName,
+                                    file = localFile,
+                                    mimeType = meta.mimeType,
+                                    onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                                    onCacheHit = onCacheHit,
+                                    onProgress = onProgress,
+                                )
+                            }
+                        }
+                        else -> Result.failure(IllegalStateException("原文件引用已失效，请重新选择发送"))
+                    }
+                    onMain {
+                        if (!pendingOutgoingMeta.containsKey(pendingId)) {
+                            pendingFileProgress = pendingFileProgress - pendingId
+                            return@onMain
+                        }
+                        res.onSuccess {
+                            pendingFileProgress = pendingFileProgress + (pendingId to null)
+                            schedulePendingTimeout(roomId, pendingId, 60_000L)
+                        }.onFailure { err ->
+                            pendingFileProgress = pendingFileProgress - pendingId
+                            markPendingFailed(roomId, pendingId)
+                            emitToast(err.message ?: "文件重试发送失败：${meta.fileName}")
+                        }
+                    }
+                }
+                registerAndStartPendingJob(pendingId, job)
+            }
             is PendingOutgoingPayload.Repeat -> {
                 updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
                 ioScope.launch {
@@ -3262,6 +3363,7 @@ class AppStore(
             removed.stagedTempFile?.let { path -> runCatching { File(path).delete() } }
         }
         pendingVideoProgress = pendingVideoProgress - pendingId
+        pendingFileProgress = pendingFileProgress - pendingId
         val current = messagesByRoom[roomId] ?: return
         messagesByRoom = messagesByRoom + (roomId to current.filterNot { it.id == pendingId })
     }
@@ -3282,6 +3384,9 @@ class AppStore(
         pendingTimeoutJobs.remove(targetPendingId)?.cancel()
         if (pendingVideoProgress.containsKey(targetPendingId)) {
             pendingVideoProgress = pendingVideoProgress - targetPendingId
+        }
+        if (pendingFileProgress.containsKey(targetPendingId)) {
+            pendingFileProgress = pendingFileProgress - targetPendingId
         }
         markPendingFailed(roomId, targetPendingId)
     }
@@ -3557,28 +3662,18 @@ class AppStore(
                         continue
                     }
                     onMain {
-                        fileUploadProgress = FileUploadProgress(roomId = targetRoomId, fileName = item.displayName, progress = 0f)
-                    }
-                    val res = bridgeClient.sendChunkedFileMessage(
-                        roomId = targetRoomId,
-                        fileName = item.displayName,
-                        fileBytes = bytes,
-                        mimeType = item.mimeType.ifBlank { "application/octet-stream" },
-                    ) { ratio ->
-                        onMain {
-                            fileUploadProgress = FileUploadProgress(roomId = targetRoomId, fileName = item.displayName, progress = ratio.coerceIn(0f, 1f))
-                        }
-                    }
-                    onMain {
-                        fileUploadProgress = null
-                        res.onFailure { err -> emitToast(err.message ?: "分享文件上传失败") }
+                        sendFile(
+                            roomId = targetRoomId,
+                            fileName = item.displayName,
+                            fileBytes = bytes,
+                            mimeType = item.mimeType.ifBlank { "application/octet-stream" },
+                        )
                     }
                 }
             }
             if (!captionSent && text.isNotEmpty()) {
                 onMain { sendMessage(targetRoomId, text) }
             }
-            onMain { emitToast("已发送分享内容") }
         }
     }
 
@@ -4120,27 +4215,77 @@ class AppStore(
             emitToast("Bridge 未连接，无法上传文件")
             return
         }
-        if (fileUploadProgress != null) {
-            emitToast("当前已有文件正在上传，请稍候")
-            return
-        }
         reattachToLiveTailForOutgoing(roomId)
-        fileUploadProgress = FileUploadProgress(roomId = roomId, fileName = fileName, progress = 0f)
-        ioScope.launch {
-            val result = bridgeClient.sendChunkedFileMessage(roomId, fileName, fileBytes, mimeType) { ratio ->
+        val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+        val now = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
+        val pendingId = nextPendingMessageId()
+        val fileSize = fileBytes.size.toLong().takeIf { it > 0L }
+        val pendingMsg = Message(
+            id = pendingId,
+            roomId = roomId,
+            senderId = selfAccount?.uin ?: 0L,
+            username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+            content = "",
+            timestamp = timestamp,
+            time = now,
+            isSelf = true,
+            files = listOf(
+                MessageFile(
+                    type = mimeType,
+                    url = "",
+                    size = fileSize,
+                    name = fileName,
+                ),
+            ),
+            sendStatus = SendStatus.SENDING,
+        )
+        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.File(
+            fileName = fileName,
+            mimeType = mimeType,
+            fileSize = fileSize,
+            bytes = fileBytes,
+        )
+        pendingFileProgress = pendingFileProgress + (pendingId to 0f)
+        messagesByRoom = messagesByRoom + (roomId to (messagesByRoom[roomId].orEmpty() + pendingMsg))
+
+        val job = ioScope.launch(start = CoroutineStart.LAZY) {
+            val result = bridgeClient.sendChunkedFileMessage(
+                roomId = roomId,
+                fileName = fileName,
+                fileBytes = fileBytes,
+                mimeType = mimeType,
+                onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                onCacheHit = {
+                    onMain {
+                        if (pendingOutgoingMeta.containsKey(pendingId)) {
+                            pendingFileProgress = pendingFileProgress + (pendingId to null)
+                        }
+                    }
+                },
+            ) { ratio ->
                 onMain {
-                    fileUploadProgress = FileUploadProgress(roomId = roomId, fileName = fileName, progress = ratio.coerceIn(0f, 1f))
+                    if (pendingOutgoingMeta.containsKey(pendingId)) {
+                        pendingFileProgress = pendingFileProgress + (pendingId to ratio.coerceIn(0f, 1f))
+                    }
                 }
             }
             onMain {
-                fileUploadProgress = null
+                if (!pendingOutgoingMeta.containsKey(pendingId)) {
+                    pendingFileProgress = pendingFileProgress - pendingId
+                    return@onMain
+                }
                 result.onSuccess {
-                    emitToast("已提交文件上传：$fileName")
+                    pendingFileProgress = pendingFileProgress + (pendingId to null)
+                    schedulePendingTimeout(roomId, pendingId, 60_000L)
                 }.onFailure { err ->
+                    pendingFileProgress = pendingFileProgress - pendingId
+                    markPendingFailed(roomId, pendingId)
                     emitToast(err.message ?: "文件上传失败")
                 }
             }
         }
+        registerAndStartPendingJob(pendingId, job)
     }
 
     fun sendFiles(
@@ -4153,61 +4298,109 @@ class AppStore(
             emitToast("Bridge 未连接，无法上传文件")
             return
         }
-        if (fileUploadProgress != null) {
-            emitToast("当前已有文件正在上传，请稍候")
-            return
-        }
         reattachToLiveTailForOutgoing(roomId)
-        val firstDisplayName = displayNames.getOrNull(0)?.takeIf { it.isNotBlank() } ?: files.first().first.name
-        fileUploadProgress = FileUploadProgress(roomId = roomId, fileName = firstDisplayName, progress = 0f)
+
+        data class PreparedPendingFileTask(
+            val pendingId: String,
+            val file: File,
+            val fileName: String,
+            val mimeType: String,
+            val message: Message,
+            val meta: PendingOutgoingPayload.File,
+        )
+
+        val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+        val now = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
+        val tasks = mutableListOf<PreparedPendingFileTask>()
+
+        files.forEachIndexed { idx, (file, mimeType) ->
+            val fileName = displayNames.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                ?: file.name.ifBlank { "file_${System.currentTimeMillis()}" }
+            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                emitToast("无法读取文件：$fileName")
+                return@forEachIndexed
+            }
+            val pendingId = nextPendingMessageId()
+            val fileSize = file.length().takeIf { it > 0L }
+            val fileUrl = file.toURI().toString()
+            val pendingMsg = Message(
+                id = pendingId,
+                roomId = roomId,
+                senderId = selfAccount?.uin ?: 0L,
+                username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                content = "",
+                timestamp = timestamp,
+                time = now + idx,
+                isSelf = true,
+                files = listOf(
+                    MessageFile(
+                        type = mimeType,
+                        url = fileUrl,
+                        size = fileSize,
+                        name = fileName,
+                    ),
+                ),
+                sendStatus = SendStatus.SENDING,
+            )
+            val meta = PendingOutgoingPayload.File(
+                fileName = fileName,
+                mimeType = mimeType,
+                fileSize = fileSize,
+                localFilePath = file.absolutePath,
+            )
+            tasks.add(PreparedPendingFileTask(pendingId, file, fileName, mimeType, pendingMsg, meta))
+        }
+
+        if (tasks.isEmpty()) return
+
+        tasks.forEach { task ->
+            pendingOutgoingMeta[task.pendingId] = task.meta
+            pendingFileProgress = pendingFileProgress + (task.pendingId to 0f)
+        }
+        messagesByRoom = messagesByRoom + (roomId to (messagesByRoom[roomId].orEmpty() + tasks.map { it.message }))
+
         ioScope.launch {
-            var submittedCount = 0
-            var firstSubmittedName: String? = null
-            try {
-                files.forEachIndexed { idx, (file, mimeType) ->
-                    val fileName = displayNames.getOrNull(idx)?.takeIf { it.isNotBlank() }
-                        ?: file.name.ifBlank { "file_${System.currentTimeMillis()}" }
-                    if (!file.exists() || !file.isFile || file.length() <= 0L) {
-                        onMain { emitToast("无法读取文件：$fileName") }
-                        return@forEachIndexed
-                    }
-                    onMain {
-                        fileUploadProgress = FileUploadProgress(roomId = roomId, fileName = fileName, progress = 0f)
-                    }
+            for (task in tasks) {
+                if (!pendingOutgoingMeta.containsKey(task.pendingId)) continue
+                val itemJob = ioScope.launch(start = CoroutineStart.LAZY) {
                     val result = bridgeClient.sendChunkedFileMessage(
                         roomId = roomId,
-                        fileName = fileName,
-                        file = file,
-                        mimeType = mimeType,
+                        fileName = task.fileName,
+                        file = task.file,
+                        mimeType = task.mimeType,
+                        onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, task.pendingId) },
+                        onCacheHit = {
+                            onMain {
+                                if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                    pendingFileProgress = pendingFileProgress + (task.pendingId to null)
+                                }
+                            }
+                        },
                     ) { ratio ->
                         onMain {
-                            fileUploadProgress = FileUploadProgress(
-                                roomId = roomId,
-                                fileName = fileName,
-                                progress = ratio.coerceIn(0f, 1f),
-                            )
+                            if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                pendingFileProgress = pendingFileProgress + (task.pendingId to ratio.coerceIn(0f, 1f))
+                            }
                         }
                     }
-                    result.onSuccess {
-                        if (firstSubmittedName == null) firstSubmittedName = fileName
-                        submittedCount += 1
-                    }.onFailure { err ->
-                        onMain { emitToast(err.message ?: "文件上传失败：$fileName") }
+                    onMain {
+                        if (!pendingOutgoingMeta.containsKey(task.pendingId)) {
+                            pendingFileProgress = pendingFileProgress - task.pendingId
+                            return@onMain
+                        }
+                        result.onSuccess {
+                            pendingFileProgress = pendingFileProgress + (task.pendingId to null)
+                            schedulePendingTimeout(roomId, task.pendingId, 60_000L)
+                        }.onFailure { err ->
+                            pendingFileProgress = pendingFileProgress - task.pendingId
+                            markPendingFailed(roomId, task.pendingId)
+                            emitToast(err.message ?: "文件上传失败：${task.fileName}")
+                        }
                     }
                 }
-            } finally {
-                onMain {
-                    fileUploadProgress = null
-                }
-            }
-            if (submittedCount > 0) {
-                onMain {
-                    val toast = if (submittedCount == 1) {
-                        "已提交文件上传：${firstSubmittedName ?: firstDisplayName}"
-                    } else {
-                        "已提交 $submittedCount 个文件上传"
-                    }
-                    emitToast(toast)
+                if (registerAndStartPendingJob(task.pendingId, itemJob)) {
+                    itemJob.join()
                 }
             }
         }
@@ -8827,14 +9020,26 @@ internal fun mergeUserProfile(
 )
 
 private val FETCH_MESSAGE_NOTICE_REGEX = Regex("""已拉取\s*\d+\s*条消息""")
+private val SILENT_SEND_STATUS_NOTICES = setOf(
+    "视频发送中",
+    "视频发送成功",
+    "文件上传中",
+    "文件上传成功",
+    "图片发送中",
+    "图片发送成功",
+    "图片上传中",
+    "图片上传成功",
+)
 
 internal fun shouldShowServerNotice(
     text: String,
     isError: Boolean,
     showFetchMessageToast: Boolean,
 ): Boolean {
-    if (isError || showFetchMessageToast) return true
+    if (isError) return true
     val trimmed = text.trim()
+    if (trimmed in SILENT_SEND_STATUS_NOTICES) return false
+    if (showFetchMessageToast) return true
     if (trimmed == "开始拉取消息") return false
     return !FETCH_MESSAGE_NOTICE_REGEX.containsMatchIn(trimmed)
 }

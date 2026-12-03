@@ -211,6 +211,12 @@ class SettingsAndWallpaperTest {
         assertTrue(shouldShowServerNotice(paddedStartNotice, isError = false, showFetchMessageToast = true))
         assertTrue(shouldShowServerNotice(groupNotice, isError = false, showFetchMessageToast = true))
         assertTrue(shouldShowServerNotice(plainNotice, isError = false, showFetchMessageToast = true))
+
+        for (silentNotice in listOf("视频发送中", "视频发送成功", "文件上传中", "文件上传成功")) {
+            assertFalse(shouldShowServerNotice(silentNotice, isError = false, showFetchMessageToast = false))
+            assertFalse(shouldShowServerNotice(silentNotice, isError = false, showFetchMessageToast = true))
+            assertTrue(shouldShowServerNotice(silentNotice, isError = true, showFetchMessageToast = false))
+        }
     }
 
     @Test

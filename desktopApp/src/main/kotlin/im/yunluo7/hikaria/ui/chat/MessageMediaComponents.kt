@@ -1602,6 +1602,7 @@ private fun DesktopMessageVisualContent(
         bubbleBg
     }
     val bubbleFg = if (message.isSelf) liuli.onSelfBubble else liuli.onOtherBubble
+    val isSending = message.isSelf && message.sendStatus == SendStatus.SENDING
     val linkColor = if (message.isSelf) liuli.selfBubbleLink else liuli.otherBubbleLink
     val recallBorderColor = chatColors.mentionAccent.copy(alpha = if (liuli.isDark) 0.78f else 0.72f)
     val isSurfaceBubble = (!message.isSelf && store.prefsState.colorRoles.otherBubble == OtherBubbleChoice.SURFACE) ||
@@ -1824,6 +1825,7 @@ private fun DesktopMessageVisualContent(
                                         file = file,
                                         ratio = effectiveRatio(idx, file),
                                         maxDimDp = maxStickerDim,
+                                        isSending = isSending,
                                         dragEnabled = canDragMedia,
                                         onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                         onClick = { onOpenImageAtIndex(idx) },
@@ -1838,6 +1840,7 @@ private fun DesktopMessageVisualContent(
                 MediaTimestampPill(
                     message = message,
                     containerAlpha = 0.40f,
+                    showSendingSpinner = standaloneFace != null,
                     onRetryPending = onRetryPending,
                     modifier = Modifier
                         .align(Alignment.End)
@@ -1909,6 +1912,7 @@ private fun DesktopMessageVisualContent(
                             file = file,
                             isLongImage = displaySize.isLongImage,
                             isAnimated = effectiveAnimated(0, file),
+                            isSending = isSending,
                             dragEnabled = canDragMedia,
                             onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
                             onClick = { onOpenImageAtIndex(0) },
@@ -1922,6 +1926,7 @@ private fun DesktopMessageVisualContent(
                             files = message.files,
                             cacheRevision = cacheRevision,
                             animatedFlags = detectedAnimatedFlags,
+                            isSending = isSending,
                             dragEnabled = canDragMedia,
                             onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
                             onClickFile = { idx, _ -> onOpenImageAtIndex(idx) },
@@ -1932,6 +1937,7 @@ private fun DesktopMessageVisualContent(
                     MediaTimestampPill(
                         message = message,
                         containerAlpha = 0.50f,
+                        showSendingSpinner = false,
                         onRetryPending = onRetryPending,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -2008,6 +2014,7 @@ private fun DesktopMessageVisualContent(
                     MediaTimestampPill(
                         message = message,
                         containerAlpha = 0.50f,
+                        showSendingSpinner = false,
                         onRetryPending = onRetryPending,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -2086,6 +2093,7 @@ private fun DesktopMessageVisualContent(
                                                 file = file,
                                                 ratio = ratio,
                                                 maxDimDp = 136f,
+                                                isSending = isSending,
                                                 dragEnabled = canDragMedia,
                                                 onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                                 onClick = { onOpenImageAtIndex(idx) },
@@ -2106,6 +2114,7 @@ private fun DesktopMessageVisualContent(
                                                 file = file,
                                                 isLongImage = displaySize.isLongImage,
                                                 isAnimated = effectiveAnimated(idx, file),
+                                                isSending = isSending,
                                                 dragEnabled = canDragMedia,
                                                 onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                                 onClick = { onOpenImageAtIndex(idx) },
@@ -2128,6 +2137,7 @@ private fun DesktopMessageVisualContent(
                                     file = file,
                                     isLongImage = displaySize.isLongImage,
                                     isAnimated = effectiveAnimated(0, file),
+                                    isSending = isSending,
                                     dragEnabled = canDragMedia,
                                     onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
                                     onClick = { onOpenImageAtIndex(0) },
@@ -2141,6 +2151,7 @@ private fun DesktopMessageVisualContent(
                                     files = message.files,
                                     cacheRevision = cacheRevision,
                                     animatedFlags = detectedAnimatedFlags,
+                                    isSending = isSending,
                                     dragEnabled = canDragMedia,
                                     onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
                                     onClickFile = { idx, _ -> onOpenImageAtIndex(idx) },
@@ -2174,6 +2185,7 @@ private fun DesktopMessageVisualContent(
                                     BubbleTimestampRow(
                                         message = message,
                                         bubbleFg = bubbleFg,
+                                        showSendingSpinner = false,
                                         onRetryPending = onRetryPending,
                                     )
                                 },
@@ -2311,6 +2323,7 @@ private fun DesktopMessageVisualContent(
                                     file = file,
                                     ratio = ratio,
                                     maxDimDp = 136f,
+                                    isSending = isSending,
                                     dragEnabled = canDragMedia,
                                     onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                     onClick = { onOpenImageAtIndex(idx) },
@@ -2332,6 +2345,7 @@ private fun DesktopMessageVisualContent(
                                     file = file,
                                     isLongImage = displaySize.isLongImage,
                                     isAnimated = effectiveAnimated(idx, file),
+                                    isSending = isSending,
                                     dragEnabled = canDragMedia,
                                     onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                     onClick = { onOpenImageAtIndex(idx) },
@@ -2380,6 +2394,7 @@ private fun DesktopMessageVisualContent(
                                 bubbleFg = bubbleFg,
                                 selectionMode = selectionMode,
                                 onToggleSelect = onToggleSelect,
+                                onRetryPending = onRetryPending,
                                 modifier = Modifier
                                     .padding(bottom = bottomGap)
                                     .then(
@@ -2480,6 +2495,7 @@ private fun DesktopMessageVisualContent(
                             BubbleTimestampRow(
                                 message = message,
                                 bubbleFg = bubbleFg,
+                                showSendingSpinner = !message.files.any { !it.isAudio },
                                 onRetryPending = onRetryPending,
                             )
                         },
@@ -2552,6 +2568,7 @@ private fun DesktopMessageVisualContent(
                                 BubbleTimestampRow(
                                     message = message,
                                     bubbleFg = bubbleFg,
+                                    showSendingSpinner = !message.files.any { !it.isAudio },
                                     onRetryPending = onRetryPending,
                                 )
                             }
@@ -2573,6 +2590,7 @@ private fun DesktopChatStickerItem(
     file: MessageFile,
     ratio: Float?,
     maxDimDp: Float,
+    isSending: Boolean = false,
     dragEnabled: Boolean = true,
     onDecoded: (width: Int, height: Int, isAnimated: Boolean) -> Unit,
     onClick: () -> Unit,
@@ -2617,6 +2635,7 @@ private fun DesktopChatStickerItem(
                 animated = true,
                 refreshToken = cacheRevision.toLong(),
                 maxDimensionPx = 360,
+                showLoadingSpinner = !isSending,
                 spinnerSize = 30.dp,
                 onDecoded = onDecoded,
                 onError = onErrorRetry,
@@ -2646,6 +2665,12 @@ private fun DesktopChatStickerItem(
                 MediaErrorPlaceholder(label = "表情")
             }
         }
+        if (isSending) {
+            MediaLoadingSpinner(
+                progress = null,
+                size = 30.dp,
+            )
+        }
     }
 }
 
@@ -2659,6 +2684,7 @@ private fun DesktopChatPhotoTile(
     isAnimated: Boolean,
     contentScale: ContentScale = ContentScale.Fit,
     spinnerSize: Dp = 42.dp,
+    isSending: Boolean = false,
     dragEnabled: Boolean = true,
     onDecoded: (width: Int, height: Int, isAnimated: Boolean) -> Unit,
     onClick: () -> Unit,
@@ -2699,6 +2725,7 @@ private fun DesktopChatPhotoTile(
                 animated = true,
                 refreshToken = cacheRevision.toLong(),
                 maxDimensionPx = 960,
+                showLoadingSpinner = !isSending,
                 spinnerSize = spinnerSize,
                 onDecoded = onDecoded,
                 onError = onErrorRetry,
@@ -2742,6 +2769,12 @@ private fun DesktopChatPhotoTile(
         } else {
             MediaErrorPlaceholder(label = file.name ?: "图片")
         }
+        if (isSending) {
+            MediaLoadingSpinner(
+                progress = null,
+                size = spinnerSize,
+            )
+        }
     }
 }
 
@@ -2752,6 +2785,7 @@ private fun PhotoAlbumGrid(
     files: List<MessageFile>,
     cacheRevision: Int,
     animatedFlags: Map<Int, Boolean>,
+    isSending: Boolean = false,
     dragEnabled: Boolean = true,
     onDecoded: (index: Int, file: MessageFile, width: Int, height: Int, isAnimated: Boolean) -> Unit,
     onClickFile: (index: Int, file: MessageFile) -> Unit,
@@ -2778,6 +2812,7 @@ private fun PhotoAlbumGrid(
                         isAnimated = animatedFlags[idx] == true,
                         contentScale = ContentScale.Crop,
                         spinnerSize = 32.dp,
+                        isSending = isSending,
                         dragEnabled = dragEnabled,
                         onDecoded = { w, h, anim -> onDecoded(idx, file, w, h, anim) },
                         onClick = { onClickFile(idx, file) },
@@ -2802,6 +2837,7 @@ private fun PhotoAlbumGrid(
                     isAnimated = animatedFlags[0] == true,
                     contentScale = ContentScale.Crop,
                     spinnerSize = 36.dp,
+                    isSending = isSending,
                     dragEnabled = dragEnabled,
                     onDecoded = { w, h, anim -> onDecoded(0, topFile, w, h, anim) },
                     onClick = { onClickFile(0, topFile) },
@@ -2832,6 +2868,7 @@ private fun PhotoAlbumGrid(
                         isAnimated = animatedFlags[leftIdx] == true,
                         contentScale = ContentScale.Crop,
                         spinnerSize = 32.dp,
+                        isSending = isSending,
                         dragEnabled = dragEnabled,
                         onDecoded = { w, h, anim -> onDecoded(leftIdx, leftFile, w, h, anim) },
                         onClick = { onClickFile(leftIdx, leftFile) },
@@ -2851,6 +2888,7 @@ private fun PhotoAlbumGrid(
                             isAnimated = animatedFlags[rightIdx] == true,
                             contentScale = ContentScale.Crop,
                             spinnerSize = 32.dp,
+                            isSending = isSending,
                             dragEnabled = dragEnabled,
                             onDecoded = { w, h, anim -> onDecoded(rightIdx, rightFile, w, h, anim) },
                             onClick = { onClickFile(rightIdx, rightFile) },
@@ -3666,6 +3704,7 @@ private fun DesktopReplyThumbnailBox(
 private fun MediaTimestampPill(
     message: Message,
     containerAlpha: Float,
+    showSendingSpinner: Boolean = true,
     onRetryPending: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -3681,11 +3720,14 @@ private fun MediaTimestampPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        if (message.isSelf && message.sendStatus == SendStatus.SENDING) {
-            Text(
-                text = "发送中…",
-                fontSize = 10.sp,
-                color = Color.White.copy(alpha = 0.90f),
+        if (showSendingSpinner && message.isSelf && message.sendStatus == SendStatus.SENDING) {
+            MediaLoadingSpinner(
+                progress = null,
+                size = 12.dp,
+                strokeWidth = 1.5.dp,
+                showBackdrop = false,
+                ringColor = Color.White.copy(alpha = 0.92f),
+                trackColor = Color.White.copy(alpha = 0.22f),
             )
         } else if (message.isSelf && message.sendStatus == SendStatus.FAILED) {
             Text(
@@ -3709,6 +3751,7 @@ private fun MediaTimestampPill(
 private fun BubbleTimestampRow(
     message: Message,
     bubbleFg: Color,
+    showSendingSpinner: Boolean = true,
     onRetryPending: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -3721,11 +3764,14 @@ private fun BubbleTimestampRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (message.isSelf && message.sendStatus == SendStatus.SENDING) {
-            Text(
-                text = "发送中…",
-                fontSize = 10.sp,
-                color = bubbleFg.copy(alpha = 0.65f),
+        if (showSendingSpinner && message.isSelf && message.sendStatus == SendStatus.SENDING) {
+            MediaLoadingSpinner(
+                progress = null,
+                size = 12.dp,
+                strokeWidth = 1.5.dp,
+                showBackdrop = false,
+                ringColor = bubbleFg.copy(alpha = 0.68f),
+                trackColor = bubbleFg.copy(alpha = 0.18f),
             )
         } else if (message.isSelf && message.sendStatus == SendStatus.FAILED) {
             Box(
@@ -3893,7 +3939,9 @@ private fun DesktopChatVideoTile(
         MessageVisualClassifier.computeVideoDisplaySize(aspectRatio)
     }
 
+    val isSending = message.isSelf && message.sendStatus == SendStatus.SENDING
     val pendingProg = store.pendingVideoProgress[message.id]
+    val fileProg = store.pendingFileProgress[message.id]
     val dlProgress = store.fileDownloadProgress[cacheKey]
     var localResolving by remember(cacheKey) { mutableStateOf(false) }
 
@@ -3902,7 +3950,7 @@ private fun DesktopChatVideoTile(
         ?: ((file.durationSec ?: 0) * 1000L)
     val badgeParts = buildList {
         if (pendingProg != null) {
-            val pct = pendingProg.progress?.let { " ${(it * 100).roundToInt()}%" }.orEmpty()
+            val pct = pendingProg.progress?.takeIf { it < 0.999f }?.let { " ${(it * 100).roundToInt()}%" }.orEmpty()
             add("${pendingProg.stageLabel}$pct")
         } else if (dlProgress != null) {
             add("下载中 ${(dlProgress * 100).roundToInt()}%")
@@ -3911,12 +3959,14 @@ private fun DesktopChatVideoTile(
         } else {
             if (durationMs > 0L) add(OutgoingMediaPolicy.formatDurationClock(durationMs))
             file.size?.takeIf { it > 0L }?.let { add(formatMediaBytes(it)) }
-            if (isEmpty()) add("视频")
+            if (isEmpty()) add(if (isSending) "发送中…" else "视频")
         }
     }
 
-    val isBusy = pendingProg != null || dlProgress != null || localResolving
-    val busyProgress = pendingProg?.progress ?: dlProgress
+    val isBusy = pendingProg != null || dlProgress != null || localResolving || isSending
+    val busyProgress = pendingProg?.progress?.takeIf { it < 0.999f }
+        ?: fileProg?.takeIf { it < 0.999f }
+        ?: dlProgress
 
     Box(
         modifier = modifier
@@ -3937,7 +3987,7 @@ private fun DesktopChatVideoTile(
                 )
             }
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(enabled = selectionMode || pendingProg == null) {
+            .clickable(enabled = selectionMode || (!isSending && pendingProg == null)) {
                 if (selectionMode) {
                     onToggleSelect()
                 } else if (store.prefsState.videoPlaybackMode == VideoPlaybackMode.EXTERNAL) {
@@ -4040,20 +4090,31 @@ private fun FileAttachmentCard(
     bubbleFg: Color,
     selectionMode: Boolean,
     onToggleSelect: () -> Unit,
+    onRetryPending: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
     val cacheKey = remember(message.roomId, message.id, file.fid, file.order, file.url) {
         MediaCacheKey.forMessageFile(message.roomId, message.id, file)
     }
+    val isSending = message.isSelf && message.sendStatus == SendStatus.SENDING
+    val isFailed = message.isSelf && message.sendStatus == SendStatus.FAILED
+    val uploadProgress = if (isSending) store.pendingFileProgress[message.id] else null
     val dlProgress = store.fileDownloadProgress[cacheKey]
     val cached = remember(cacheKey, file.url, store.cacheRevision, dlProgress == null) {
         resolveCachedMessageFile(store.mediaCache, message.roomId, message.id, file) != null
     }
+    val fileSizeText = file.size?.takeIf { it > 0L }?.let(::formatMediaBytes)
     val subText = when {
+        isSending && uploadProgress != null && uploadProgress < 0.999f ->
+            listOfNotNull(fileSizeText, "上传中 ${(uploadProgress * 100).roundToInt().coerceIn(0, 100)}%").joinToString(" · ")
+        isSending ->
+            listOfNotNull(fileSizeText, "发送中…").joinToString(" · ")
+        isFailed ->
+            listOfNotNull(fileSizeText, "发送失败，点击重试").joinToString(" · ")
         dlProgress != null -> "下载中 ${(dlProgress * 100).roundToInt()}%"
-        cached -> listOfNotNull(file.size?.takeIf { it > 0L }?.let(::formatMediaBytes), "已缓存").joinToString(" · ")
-        else -> listOfNotNull(file.size?.takeIf { it > 0L }?.let(::formatMediaBytes), "点击下载").joinToString(" · ")
+        cached -> listOfNotNull(fileSizeText, "已缓存").joinToString(" · ")
+        else -> listOfNotNull(fileSizeText, "点击下载").joinToString(" · ")
     }
     Row(
         modifier = modifier
@@ -4061,7 +4122,7 @@ private fun FileAttachmentCard(
             .clip(AttachmentCardShape)
             .background(bubbleFg.copy(alpha = 0.08f))
             .desktopInAppDraggable(
-                enabled = !selectionMode && !message.deleted,
+                enabled = !selectionMode && !message.deleted && !isSending,
                 key = "${message.id}_${file.fid}_${file.url}",
             ) {
                 DesktopDragPayload.MessageAttachmentFile(
@@ -4070,11 +4131,11 @@ private fun FileAttachmentCard(
                     file = file,
                 )
             }
-            .clickable {
-                if (selectionMode) {
-                    onToggleSelect()
-                } else {
-                    store.downloadAndOpenFile(message.roomId, message.id, file) { localFile, _ ->
+            .clickable(enabled = selectionMode || isFailed || !isSending) {
+                when {
+                    selectionMode -> onToggleSelect()
+                    isFailed -> onRetryPending()
+                    !isSending -> store.downloadAndOpenFile(message.roomId, message.id, file) { localFile, _ ->
                         if (!DesktopPlatform.openFileWithSystem(localFile)) {
                             DesktopPlatform.openDirectoryInFileManager(localFile)
                         }
@@ -4084,12 +4145,31 @@ private fun FileAttachmentCard(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = MiuixIcons.File,
-            contentDescription = null,
-            tint = liuli.brand,
-            modifier = Modifier.size(22.dp),
-        )
+        Box(
+            modifier = Modifier.size(34.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                isSending -> MediaLoadingSpinner(
+                    progress = uploadProgress?.takeIf { it < 0.999f },
+                    size = 34.dp,
+                    strokeWidth = 2.5.dp,
+                    showBackdrop = true,
+                )
+                dlProgress != null -> MediaLoadingSpinner(
+                    progress = dlProgress,
+                    size = 34.dp,
+                    strokeWidth = 2.5.dp,
+                    showBackdrop = true,
+                )
+                else -> Icon(
+                    imageVector = MiuixIcons.File,
+                    contentDescription = null,
+                    tint = liuli.brand,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
         Spacer(modifier = Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(

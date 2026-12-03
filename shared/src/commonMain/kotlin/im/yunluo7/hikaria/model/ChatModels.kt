@@ -695,6 +695,16 @@ data class BridgeLoginForm(
     val storageType: String = "sqlite",
     val mdbConnStr: String = "",
     val useNT: Boolean = true,
+    val signAPIAddress: String? = null,
+    val signAPIKey: String? = null,
+    val forceAlgoT544: Boolean? = null,
+    val forceWt: Boolean? = null,
+    val apkInfo: String? = null,
+    val rdsHost: String? = null,
+    val sqlHost: String? = null,
+    val sqlUsername: String? = null,
+    val sqlPassword: String? = null,
+    val sqlDatabase: String? = null,
 )
 
 data class SliderCaptchaChallenge(

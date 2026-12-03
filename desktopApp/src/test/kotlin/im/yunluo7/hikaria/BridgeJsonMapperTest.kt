@@ -12,6 +12,7 @@ import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -141,6 +142,68 @@ class BridgeJsonMapperTest {
         val md5 = "5EBE2294ECD0E0F08EAB7690D2A6EE69"
         val preHashed = BridgeJsonMapper.buildLoginPayload(BridgeLoginForm(username = "762300446", password = md5))
         assertEquals("5ebe2294ecd0e0f08eab7690d2a6ee69", preHashed.getString("password"))
+    }
+
+    @Test
+    fun roundTripsAdvancedSetupAccountFieldsWithoutDroppingSignConfig() {
+        val rawSetup = JSONObject(
+            """
+            {
+              "username": 762300446,
+              "password": "5ebe2294ecd0e0f08eab7690d2a6ee69",
+              "protocol": 66,
+              "autologin": true,
+              "onlineStatus": 11,
+              "storageType": "sqlite",
+              "mdbConnStr": "mongodb://localhost",
+              "useNT": true,
+              "signAPIAddress": "https://qsignexp.dml.moe/9.3.50",
+              "signAPIKey": "icalingua",
+              "forceAlgoT544": true,
+              "forceWt": false,
+              "apkInfo": "{\"ver\":\"9.3.50\"}",
+              "rdsHost": "redis://localhost",
+              "sqlHost": "127.0.0.1",
+              "sqlUsername": "root",
+              "sqlPassword": "pw",
+              "sqlDatabase": "hikaria"
+            }
+            """.trimIndent(),
+        )
+        val parsed = BridgeJsonMapper.parseSetupAccount(rawSetup)
+        assertEquals(66, parsed.protocol)
+        assertEquals("https://qsignexp.dml.moe/9.3.50", parsed.signAPIAddress)
+        assertEquals("icalingua", parsed.signAPIKey)
+        assertEquals(true, parsed.forceAlgoT544)
+        assertEquals(false, parsed.forceWt)
+        assertEquals("{\"ver\":\"9.3.50\"}", parsed.apkInfo)
+        assertEquals("redis://localhost", parsed.rdsHost)
+        assertEquals("127.0.0.1", parsed.sqlHost)
+        assertEquals("root", parsed.sqlUsername)
+        assertEquals("pw", parsed.sqlPassword)
+        assertEquals("hikaria", parsed.sqlDatabase)
+
+        val rebuilt = BridgeJsonMapper.buildLoginPayload(parsed)
+        assertEquals("https://qsignexp.dml.moe/9.3.50", rebuilt.getString("signAPIAddress"))
+        assertEquals("icalingua", rebuilt.getString("signAPIKey"))
+        assertTrue(rebuilt.getBoolean("forceAlgoT544"))
+        assertFalse(rebuilt.getBoolean("forceWt"))
+        assertEquals("{\"ver\":\"9.3.50\"}", rebuilt.getString("apkInfo"))
+        assertEquals("redis://localhost", rebuilt.getString("rdsHost"))
+        assertEquals("127.0.0.1", rebuilt.getString("sqlHost"))
+        assertEquals("root", rebuilt.getString("sqlUsername"))
+        assertEquals("pw", rebuilt.getString("sqlPassword"))
+        assertEquals("hikaria", rebuilt.getString("sqlDatabase"))
+
+        // Omitted optional fields stay absent instead of injecting nulls/empty strings
+        val minimal = BridgeJsonMapper.parseSetupAccount(JSONObject("""{"username":762300446,"protocol":66}"""))
+        assertNull(minimal.signAPIAddress)
+        assertNull(minimal.signAPIKey)
+        assertNull(minimal.forceAlgoT544)
+        val minimalPayload = BridgeJsonMapper.buildLoginPayload(minimal)
+        assertFalse(minimalPayload.has("signAPIAddress"))
+        assertFalse(minimalPayload.has("signAPIKey"))
+        assertFalse(minimalPayload.has("forceAlgoT544"))
     }
 
     @Test

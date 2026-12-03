@@ -500,6 +500,7 @@ internal fun MessageVisualContent(
     cacheRevision: Int,
     fileDownloadProgressFor: (String) -> Float? = { null },
     videoStageProgress: Pair<String, Float>? = null,
+    fileUploadProgress: Float? = null,
     onResolveFileUrl: (MessageFile, (String) -> Unit) -> Unit = { _, _ -> },
     isFileCached: (MessageFile) -> Boolean,
     onToggleSelect: () -> Unit,
@@ -544,6 +545,7 @@ internal fun MessageVisualContent(
         bubbleBg
     }
     val bubbleFg = if (message.isSelf) chatColors.onMyBubble else chatColors.onOtherBubble
+    val isSending = message.isSelf && message.sendStatus == SendStatus.SENDING
     val recallBorderColor = chatColors.mentionAccent.copy(alpha = if (chatColors.isDark) 0.78f else 0.72f)
     val subtleHairlineColor = if (!chatColors.isDark && !isHighlighted && !isRecalled) {
         Color.Black.copy(alpha = 0.06f)
@@ -885,6 +887,7 @@ internal fun MessageVisualContent(
                                             file = file,
                                             ratio = effectiveRatio(idx, file),
                                             maxDimDp = maxStickerDim,
+                                            isSending = isSending,
                                             onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                             onClick = {
                                                 if (previewMode) return@ChatStickerItem
@@ -906,6 +909,7 @@ internal fun MessageVisualContent(
                     MediaTimestampPill(
                         message = message,
                         containerAlpha = 0.40f,
+                        showSendingSpinner = standaloneFace != null,
                         onRetryPending = { if (!previewMode) onRetryPending() },
                         modifier = Modifier
                             .align(Alignment.End)
@@ -983,6 +987,7 @@ internal fun MessageVisualContent(
                                 targetHeightDp = displaySize.heightDp,
                                 isLongImage = displaySize.isLongImage,
                                 isAnimated = effectiveAnimated(0, file),
+                                isSending = isSending,
                                 onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
                                 onClick = {
                                     if (previewMode) return@ChatPhotoItem
@@ -1002,7 +1007,8 @@ internal fun MessageVisualContent(
                                 messageId = message.id,
                                 files = message.files,
                                 cacheRevision = cacheRevision,
-                                animatedFlags = detectedAnimatedFlags,
+                                isAnimatedFor = { idx, f -> effectiveAnimated(idx, f) },
+                                isSending = isSending,
                                 onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
                                 onClickFile = { idx, f ->
                                     if (previewMode) return@PhotoAlbumGrid
@@ -1020,6 +1026,7 @@ internal fun MessageVisualContent(
                         MediaTimestampPill(
                             message = message,
                             containerAlpha = 0.50f,
+                            showSendingSpinner = false,
                             onRetryPending = { if (!previewMode) onRetryPending() },
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -1102,6 +1109,7 @@ internal fun MessageVisualContent(
                                     initialRatio = ratio,
                                     downloadProgress = fileDownloadProgressFor(fileKey),
                                     stageProgress = if (idx == 0) videoStageProgress else null,
+                                    isSending = isSending,
                                     onResolveFileUrl = onResolveFileUrl,
                                     onDecodedMeta = { w, h, durMs ->
                                         onMediaDecoded(idx, file, w, h, false)
@@ -1117,6 +1125,7 @@ internal fun MessageVisualContent(
                                         if (previewMode) return@ChatVideoItem
                                         when {
                                             multiSelectMode -> onToggleSelect()
+                                            isSending -> Unit
                                             isSearchActive -> onLocateInContext()
                                             else -> onOpenFile(file)
                                         }
@@ -1127,6 +1136,7 @@ internal fun MessageVisualContent(
                                     MediaTimestampPill(
                                         message = message,
                                         containerAlpha = 0.50f,
+                                        showSendingSpinner = false,
                                         onRetryPending = { if (!previewMode) onRetryPending() },
                                         modifier = Modifier
                                             .align(Alignment.BottomEnd)
@@ -1211,6 +1221,7 @@ internal fun MessageVisualContent(
                                                 file = file,
                                                 ratio = ratio,
                                                 maxDimDp = 136f,
+                                                isSending = isSending,
                                                 onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                                 onClick = {
                                                     if (previewMode) return@ChatStickerItem
@@ -1235,7 +1246,8 @@ internal fun MessageVisualContent(
                                                 targetWidthDp = displaySize.widthDp,
                                                 targetHeightDp = displaySize.heightDp,
                                                 isLongImage = displaySize.isLongImage,
-                                                isAnimated = detectedAnimatedFlags[idx] == true,
+                                                isAnimated = effectiveAnimated(idx, file),
+                                                isSending = isSending,
                                                 onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                                 onClick = {
                                                     if (previewMode) return@ChatPhotoItem
@@ -1268,6 +1280,7 @@ internal fun MessageVisualContent(
                                     initialRatio = ratio,
                                     downloadProgress = fileDownloadProgressFor(fileKey),
                                     stageProgress = videoStageProgress,
+                                    isSending = isSending,
                                     onResolveFileUrl = onResolveFileUrl,
                                     onDecodedMeta = { w, h, durMs ->
                                         onMediaDecoded(0, file, w, h, false)
@@ -1283,6 +1296,7 @@ internal fun MessageVisualContent(
                                         if (previewMode) return@ChatVideoItem
                                         when {
                                             multiSelectMode -> onToggleSelect()
+                                            isSending -> Unit
                                             isSearchActive -> onLocateInContext()
                                             else -> onOpenFile(file)
                                         }
@@ -1301,7 +1315,8 @@ internal fun MessageVisualContent(
                                     targetWidthDp = displaySize.widthDp,
                                     targetHeightDp = displaySize.heightDp,
                                     isLongImage = displaySize.isLongImage,
-                                    isAnimated = detectedAnimatedFlags[0] == true,
+                                    isAnimated = effectiveAnimated(0, file),
+                                    isSending = isSending,
                                     onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
                                     onClick = {
                                         if (previewMode) return@ChatPhotoItem
@@ -1330,6 +1345,7 @@ internal fun MessageVisualContent(
                                             initialRatio = ratio,
                                             downloadProgress = fileDownloadProgressFor(fileKey),
                                             stageProgress = if (idx == 0) videoStageProgress else null,
+                                            isSending = isSending,
                                             onResolveFileUrl = onResolveFileUrl,
                                             onDecodedMeta = { w, h, durMs ->
                                                 onMediaDecoded(idx, file, w, h, false)
@@ -1345,6 +1361,7 @@ internal fun MessageVisualContent(
                                                 if (previewMode) return@ChatVideoItem
                                                 when {
                                                     multiSelectMode -> onToggleSelect()
+                                                    isSending -> Unit
                                                     isSearchActive -> onLocateInContext()
                                                     else -> onOpenFile(file)
                                                 }
@@ -1359,7 +1376,8 @@ internal fun MessageVisualContent(
                                     messageId = message.id,
                                     files = message.files,
                                     cacheRevision = cacheRevision,
-                                    animatedFlags = detectedAnimatedFlags,
+                                    isAnimatedFor = { idx, f -> effectiveAnimated(idx, f) },
+                                    isSending = isSending,
                                     onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
                                     onClickFile = { idx, f ->
                                         if (previewMode) return@PhotoAlbumGrid
@@ -1390,6 +1408,7 @@ internal fun MessageVisualContent(
                                     BubbleTimestampRow(
                                         message = message,
                                         bubbleFg = bubbleFg,
+                                        showSendingSpinner = false,
                                         onRetryPending = { if (!previewMode) onRetryPending() },
                                     )
                                 },
@@ -1523,6 +1542,7 @@ internal fun MessageVisualContent(
                                         file = file,
                                         ratio = ratio,
                                         maxDimDp = 136f,
+                                        isSending = isSending,
                                         onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                         onClick = {
                                             if (previewMode) return@ChatStickerItem
@@ -1548,7 +1568,8 @@ internal fun MessageVisualContent(
                                         targetWidthDp = displaySize.widthDp,
                                         targetHeightDp = displaySize.heightDp,
                                         isLongImage = displaySize.isLongImage,
-                                        isAnimated = detectedAnimatedFlags[idx] == true,
+                                        isAnimated = effectiveAnimated(idx, file),
+                                        isSending = isSending,
                                         onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                         onClick = {
                                             if (previewMode) return@ChatPhotoItem
@@ -1641,6 +1662,7 @@ internal fun MessageVisualContent(
                                         maxHeightDp = 280f,
                                         downloadProgress = fileDownloadProgressFor(fileKey),
                                         stageProgress = if (idx == 0) videoStageProgress else null,
+                                        isSending = isSending,
                                         onResolveFileUrl = onResolveFileUrl,
                                         onDecodedMeta = { w, h, durMs ->
                                             onMediaDecoded(idx, file, w, h, false)
@@ -1654,7 +1676,11 @@ internal fun MessageVisualContent(
                                         },
                                         onClick = {
                                             if (!previewMode) {
-                                                if (multiSelectMode) onToggleSelect() else onOpenFile(file)
+                                                when {
+                                                    multiSelectMode -> onToggleSelect()
+                                                    isSending -> Unit
+                                                    else -> onOpenFile(file)
+                                                }
                                             }
                                         },
                                         onLongClick = onLongPressAction,
@@ -1668,11 +1694,20 @@ internal fun MessageVisualContent(
                                     MediaCacheKey.forMessageFile(message.roomId, message.id, file)
                                 }
                                 val dlProgress = fileDownloadProgressFor(fileKey)
+                                val uploadProgress = if (isSending && idx == 0) fileUploadProgress else null
+                                val isFileFailed = message.isSelf && message.sendStatus == SendStatus.FAILED
+                                val fileSizeText = file.size?.takeIf { it > 0L }?.let(::formatMediaBytes)
                                 val cached = remember(fileKey, cacheRevision) { isFileCached(file) }
                                 val subText = when {
+                                    isSending && uploadProgress != null && uploadProgress < 0.999f ->
+                                        listOfNotNull(fileSizeText, "上传中 ${(uploadProgress * 100).toInt().coerceIn(0, 100)}%").joinToString(" · ")
+                                    isSending ->
+                                        listOfNotNull(fileSizeText, "发送中…").joinToString(" · ")
+                                    isFileFailed ->
+                                        listOfNotNull(fileSizeText, "发送失败，点击重试").joinToString(" · ")
                                     dlProgress != null -> "下载中 ${(dlProgress * 100).toInt()}%"
-                                    cached -> listOfNotNull(file.size?.let(::formatMediaBytes), "已缓存").joinToString(" · ")
-                                    else -> listOfNotNull(file.size?.let(::formatMediaBytes), "点击下载").joinToString(" · ")
+                                    cached -> listOfNotNull(fileSizeText, "已缓存").joinToString(" · ")
+                                    else -> listOfNotNull(fileSizeText, "点击下载").joinToString(" · ")
                                 }
                                 Row(
                                     modifier = Modifier
@@ -1683,7 +1718,11 @@ internal fun MessageVisualContent(
                                         .combinedClickable(
                                             onClick = {
                                                 if (!previewMode) {
-                                                    if (multiSelectMode) onToggleSelect() else onOpenFile(file)
+                                                    when {
+                                                        multiSelectMode -> onToggleSelect()
+                                                        isFileFailed -> onRetryPending()
+                                                        !isSending -> onOpenFile(file)
+                                                    }
                                                 }
                                             },
                                             onLongClick = onLongPressAction,
@@ -1691,12 +1730,31 @@ internal fun MessageVisualContent(
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        imageVector = MiuixIcons.File,
-                                        contentDescription = null,
-                                        tint = MiuixTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp),
-                                    )
+                                    Box(
+                                        modifier = Modifier.size(34.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        when {
+                                            isSending -> MediaLoadingSpinner(
+                                                progress = uploadProgress?.takeIf { it < 0.999f },
+                                                size = 34.dp,
+                                                strokeWidth = 2.5.dp,
+                                                showBackdrop = true,
+                                            )
+                                            dlProgress != null -> MediaLoadingSpinner(
+                                                progress = dlProgress,
+                                                size = 34.dp,
+                                                strokeWidth = 2.5.dp,
+                                                showBackdrop = true,
+                                            )
+                                            else -> Icon(
+                                                imageVector = MiuixIcons.File,
+                                                contentDescription = null,
+                                                tint = MiuixTheme.colorScheme.primary,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                    }
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -1846,6 +1904,7 @@ internal fun MessageVisualContent(
                                 BubbleTimestampRow(
                                     message = message,
                                     bubbleFg = bubbleFg,
+                                    showSendingSpinner = !message.files.any { !it.isAudio },
                                     onRetryPending = { if (!previewMode) onRetryPending() },
                                 )
                             },
@@ -1919,6 +1978,7 @@ internal fun MessageVisualContent(
                                     BubbleTimestampRow(
                                         message = message,
                                         bubbleFg = bubbleFg,
+                                        showSendingSpinner = !message.files.any { !it.isAudio },
                                         onRetryPending = { if (!previewMode) onRetryPending() },
                                     )
                                 }
@@ -2394,6 +2454,7 @@ internal fun ReplyThumbnailBox(
 private fun MediaTimestampPill(
     message: Message,
     containerAlpha: Float,
+    showSendingSpinner: Boolean = true,
     onRetryPending: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2409,11 +2470,14 @@ private fun MediaTimestampPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        if (message.isSelf && message.sendStatus == SendStatus.SENDING) {
-            Text(
-                text = "发送中…",
-                fontSize = 10.sp,
-                color = Color.White.copy(alpha = 0.90f),
+        if (showSendingSpinner && message.isSelf && message.sendStatus == SendStatus.SENDING) {
+            MediaLoadingSpinner(
+                progress = null,
+                size = 12.dp,
+                strokeWidth = 1.5.dp,
+                showBackdrop = false,
+                ringColor = Color.White.copy(alpha = 0.92f),
+                trackColor = Color.White.copy(alpha = 0.22f),
             )
         } else if (message.isSelf && message.sendStatus == SendStatus.FAILED) {
             Text(
@@ -2436,6 +2500,7 @@ private fun MediaTimestampPill(
 private fun BubbleTimestampRow(
     message: Message,
     bubbleFg: Color,
+    showSendingSpinner: Boolean = true,
     onRetryPending: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2448,11 +2513,14 @@ private fun BubbleTimestampRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (message.isSelf && message.sendStatus == SendStatus.SENDING) {
-            Text(
-                text = "发送中…",
-                fontSize = 10.sp,
-                color = bubbleFg.copy(alpha = 0.65f),
+        if (showSendingSpinner && message.isSelf && message.sendStatus == SendStatus.SENDING) {
+            MediaLoadingSpinner(
+                progress = null,
+                size = 12.dp,
+                strokeWidth = 1.5.dp,
+                showBackdrop = false,
+                ringColor = bubbleFg.copy(alpha = 0.68f),
+                trackColor = bubbleFg.copy(alpha = 0.18f),
             )
         } else if (message.isSelf && message.sendStatus == SendStatus.FAILED) {
             Box(
@@ -2621,6 +2689,7 @@ private fun ChatStickerItem(
     file: MessageFile,
     ratio: Float?,
     maxDimDp: Float,
+    isSending: Boolean = false,
     onDecoded: (width: Int, height: Int, isAnimated: Boolean) -> Unit,
     onClick: () -> Unit,
     onErrorRetry: () -> Unit,
@@ -2741,7 +2810,12 @@ private fun ChatStickerItem(
                 },
                 modifier = Modifier.fillMaxSize(),
             )
-            if (isLoading && !hasDecoded) {
+            if (isSending) {
+                MediaLoadingSpinner(
+                    progress = null,
+                    size = 30.dp,
+                )
+            } else if (isLoading && !hasDecoded) {
                 MediaLoadingSpinner(
                     progress = downloadProgress,
                     size = 30.dp,
@@ -2751,6 +2825,12 @@ private fun ChatStickerItem(
             MediaErrorPlaceholder(
                 label = if (loadFailed) "刷新表情" else "表情",
             )
+            if (isSending) {
+                MediaLoadingSpinner(
+                    progress = null,
+                    size = 30.dp,
+                )
+            }
         }
     }
 }
@@ -2767,6 +2847,7 @@ private fun ChatPhotoItem(
     isLongImage: Boolean,
     isAnimated: Boolean,
     contentScale: ContentScale = ContentScale.Fit,
+    isSending: Boolean = false,
     onDecoded: (width: Int, height: Int, isAnimated: Boolean) -> Unit,
     onClick: () -> Unit,
     onErrorRetry: () -> Unit,
@@ -2938,7 +3019,12 @@ private fun ChatPhotoItem(
                 },
                 modifier = Modifier.fillMaxSize(),
             )
-            if (isLoading && !hasDecoded) {
+            if (isSending) {
+                MediaLoadingSpinner(
+                    progress = null,
+                    size = if (contentScale == ContentScale.Crop) 32.dp else 42.dp,
+                )
+            } else if (isLoading && !hasDecoded) {
                 MediaLoadingSpinner(
                     progress = downloadProgress,
                     size = if (contentScale == ContentScale.Crop) 32.dp else 42.dp,
@@ -2970,6 +3056,12 @@ private fun ChatPhotoItem(
             MediaErrorPlaceholder(
                 label = if (loadFailed) "点击刷新图片" else (file.name ?: "图片"),
             )
+            if (isSending) {
+                MediaLoadingSpinner(
+                    progress = null,
+                    size = if (contentScale == ContentScale.Crop) 32.dp else 42.dp,
+                )
+            }
         }
     }
 }
@@ -2986,6 +3078,7 @@ private fun ChatVideoItem(
     maxHeightDp: Float = 320f,
     downloadProgress: Float? = null,
     stageProgress: Pair<String, Float>? = null,
+    isSending: Boolean = false,
     onResolveFileUrl: (MessageFile, (String) -> Unit) -> Unit = { _, _ -> },
     onDecodedMeta: (width: Int, height: Int, durationMs: Long) -> Unit = { _, _, _ -> },
     onClick: () -> Unit,
@@ -3068,15 +3161,22 @@ private fun ChatVideoItem(
     }
 
     val activePoster = posterFile
-    val activeProgress = stageProgress?.second ?: downloadProgress
-    val badgeText = remember(stageProgress, downloadProgress, probedDurationMs, file.size) {
+    val activeProgress: Float? = stageProgress?.second?.takeIf { it >= 0f && it < 0.999f } ?: downloadProgress
+    val showSpinner = stageProgress != null || downloadProgress != null || isSending
+    val badgeText = remember(stageProgress, downloadProgress, isSending, probedDurationMs, file.size) {
         when {
-            stageProgress != null -> "${stageProgress.first} ${(stageProgress.second * 100).toInt().coerceIn(0, 100)}%"
+            stageProgress != null -> {
+                if (stageProgress.second in 0f..0.9989f) {
+                    "${stageProgress.first} ${(stageProgress.second * 100).toInt().coerceIn(0, 100)}%"
+                } else {
+                    stageProgress.first
+                }
+            }
             downloadProgress != null -> "下载中 ${(downloadProgress * 100).toInt().coerceIn(0, 100)}%"
             else -> buildList {
                 if (probedDurationMs > 0L) add(OutgoingMediaPolicy.formatDurationClock(probedDurationMs))
                 file.size?.takeIf { it > 0L }?.let { add(formatMediaBytes(it)) }
-            }.joinToString(" · ").ifBlank { "视频" }
+            }.joinToString(" · ").ifBlank { if (isSending) "发送中…" else "视频" }
         }
     }
 
@@ -3129,7 +3229,7 @@ private fun ChatVideoItem(
         }
 
         // Center play button or loading spinner
-        if (activeProgress != null) {
+        if (showSpinner) {
             MediaLoadingSpinner(
                 progress = activeProgress,
                 size = 48.dp,
@@ -3166,7 +3266,8 @@ private fun PhotoAlbumGrid(
     messageId: String,
     files: List<MessageFile>,
     cacheRevision: Int,
-    animatedFlags: Map<Int, Boolean>,
+    isAnimatedFor: (Int, MessageFile) -> Boolean,
+    isSending: Boolean = false,
     onDecoded: (index: Int, file: MessageFile, width: Int, height: Int, isAnimated: Boolean) -> Unit,
     onClickFile: (index: Int, file: MessageFile) -> Unit,
     onErrorRetry: () -> Unit,
@@ -3192,8 +3293,9 @@ private fun PhotoAlbumGrid(
                         targetWidthDp = 130f,
                         targetHeightDp = 160f,
                         isLongImage = false,
-                        isAnimated = animatedFlags[idx] == true,
+                        isAnimated = isAnimatedFor(idx, file),
                         contentScale = ContentScale.Crop,
+                        isSending = isSending,
                         onDecoded = { w, h, anim -> onDecoded(idx, file, w, h, anim) },
                         onClick = { onClickFile(idx, file) },
                         onErrorRetry = onErrorRetry,
@@ -3217,8 +3319,9 @@ private fun PhotoAlbumGrid(
                     targetWidthDp = 260f,
                     targetHeightDp = 148f,
                     isLongImage = false,
-                    isAnimated = animatedFlags[0] == true,
+                    isAnimated = isAnimatedFor(0, topFile),
                     contentScale = ContentScale.Crop,
+                    isSending = isSending,
                     onDecoded = { w, h, anim -> onDecoded(0, topFile, w, h, anim) },
                     onClick = { onClickFile(0, topFile) },
                     onErrorRetry = onErrorRetry,
@@ -3248,8 +3351,9 @@ private fun PhotoAlbumGrid(
                         targetWidthDp = 130f,
                         targetHeightDp = 129f,
                         isLongImage = false,
-                        isAnimated = animatedFlags[leftIdx] == true,
+                        isAnimated = isAnimatedFor(leftIdx, leftFile),
                         contentScale = ContentScale.Crop,
+                        isSending = isSending,
                         onDecoded = { w, h, anim -> onDecoded(leftIdx, leftFile, w, h, anim) },
                         onClick = { onClickFile(leftIdx, leftFile) },
                         onErrorRetry = onErrorRetry,
@@ -3268,8 +3372,9 @@ private fun PhotoAlbumGrid(
                             targetWidthDp = 130f,
                             targetHeightDp = 129f,
                             isLongImage = false,
-                            isAnimated = animatedFlags[rightIdx] == true,
+                            isAnimated = isAnimatedFor(rightIdx, rightFile),
                             contentScale = ContentScale.Crop,
+                            isSending = isSending,
                             onDecoded = { w, h, anim -> onDecoded(rightIdx, rightFile, w, h, anim) },
                             onClick = { onClickFile(rightIdx, rightFile) },
                             onErrorRetry = onErrorRetry,

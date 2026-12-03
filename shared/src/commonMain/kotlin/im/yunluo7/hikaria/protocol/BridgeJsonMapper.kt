@@ -478,6 +478,16 @@ object BridgeJsonMapper {
             storageType = obj.optString("storageType", "sqlite").ifBlank { "sqlite" },
             mdbConnStr = obj.optString("mdbConnStr", ""),
             useNT = obj.optBoolean("useNT", true),
+            signAPIAddress = obj.optPresentString("signAPIAddress"),
+            signAPIKey = obj.optPresentString("signAPIKey"),
+            forceAlgoT544 = obj.optPresentBoolean("forceAlgoT544"),
+            forceWt = obj.optPresentBoolean("forceWt"),
+            apkInfo = obj.optPresentString("apkInfo"),
+            rdsHost = obj.optPresentString("rdsHost"),
+            sqlHost = obj.optPresentString("sqlHost"),
+            sqlUsername = obj.optPresentString("sqlUsername"),
+            sqlPassword = obj.optPresentString("sqlPassword"),
+            sqlDatabase = obj.optPresentString("sqlDatabase"),
         )
     }
 
@@ -718,6 +728,16 @@ object BridgeJsonMapper {
         put("storageType", form.storageType)
         put("mdbConnStr", form.mdbConnStr)
         put("useNT", form.useNT)
+        form.signAPIAddress?.let { put("signAPIAddress", it) }
+        form.signAPIKey?.let { put("signAPIKey", it) }
+        form.forceAlgoT544?.let { put("forceAlgoT544", it) }
+        form.forceWt?.let { put("forceWt", it) }
+        form.apkInfo?.let { put("apkInfo", it) }
+        form.rdsHost?.let { put("rdsHost", it) }
+        form.sqlHost?.let { put("sqlHost", it) }
+        form.sqlUsername?.let { put("sqlUsername", it) }
+        form.sqlPassword?.let { put("sqlPassword", it) }
+        form.sqlDatabase?.let { put("sqlDatabase", it) }
     }
 
     fun buildRoomObject(room: Room): JSONObject = JSONObject().apply {
@@ -1234,4 +1254,10 @@ object BridgeJsonMapper {
         val s = optString(key, "")
         return s.takeIf { it.isNotEmpty() && it != "null" }
     }
+
+    private fun JSONObject.optPresentString(key: String): String? =
+        if (has(key) && !isNull(key)) optCleanString(key) else null
+
+    private fun JSONObject.optPresentBoolean(key: String): Boolean? =
+        if (has(key) && !isNull(key)) optBoolean(key) else null
 }
