@@ -469,7 +469,7 @@ class AppStore(
     private val groupEssenceMutationEpoch = ConcurrentHashMap<Long, Long>()
     private val groupMemberCounts = mutableMapOf<Long, Int>()
     private val pendingOutgoingMeta = mutableMapOf<String, PendingOutgoingPayload>()
-    private val pendingUploadHashes = ConcurrentHashMap<String, Pair<Long, String>>()
+    private val pendingUploadHashes = PendingUploadHashTracker()
     private val fallbackRenewTimestamp = mutableMapOf<String, Long>()
     private val deferredIncomingByRoom = mutableMapOf<Long, MutableList<Message>>()
     private val liveTailCacheByRoom = mutableMapOf<Long, List<Message>>()
@@ -3237,13 +3237,28 @@ class AppStore(
                         return@launch
                     }
 
+                    val durationSec = if (meta.durationMs > 0L) {
+                        ((meta.durationMs + 500L) / 1000L).toInt().coerceAtLeast(1)
+                    } else {
+                        null
+                    }
+                    val sendAsNativeVideo = !meta.sendOriginal && uploadMime.equals("video/mp4", ignoreCase = true)
                     val res = try {
                         bridgeClient.sendChunkedFileMessage(
                             roomId = roomId,
                             fileName = uploadName,
                             file = uploadFile,
                             mimeType = uploadMime,
-                            onFileHashReady = { hash -> pendingUploadHashes[hash] = roomId to pendingId },
+                            onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                            asVideo = sendAsNativeVideo,
+                            videoWidth = meta.width.takeIf { it > 0 },
+                            videoHeight = meta.height.takeIf { it > 0 },
+                            videoDurationSec = durationSec,
+                            onCacheHit = {
+                                onMain {
+                                    pendingVideoProgress = pendingVideoProgress + (pendingId to ("秒传中" to 1f))
+                                }
+                            },
                         ) { ratio ->
                             onMain {
                                 pendingVideoProgress = pendingVideoProgress + (pendingId to ("上传中" to ratio.coerceIn(0f, 1f)))
@@ -3291,17 +3306,15 @@ class AppStore(
     }
 
     private fun removePendingUploadHashesFor(pendingId: String) {
-        pendingUploadHashes.entries.removeIf { it.value.second == pendingId }
+        pendingUploadHashes.removeByPendingId(pendingId)
     }
 
     internal fun registerPendingUploadHash(fileHash: String, roomId: Long, pendingId: String) {
-        if (fileHash.isNotBlank()) {
-            pendingUploadHashes[fileHash] = roomId to pendingId
-        }
+        pendingUploadHashes.register(fileHash, roomId, pendingId)
     }
 
     internal fun handleSendMessageFailed(roomId: Long, fileHash: String?, @Suppress("UNUSED_PARAMETER") error: String) {
-        val mapped = fileHash?.let { pendingUploadHashes.remove(it) }?.takeIf { it.first == roomId }?.second
+        val mapped = pendingUploadHashes.consume(roomId, fileHash)
         val targetPendingId = mapped ?: messagesByRoom[roomId].orEmpty().firstOrNull { msg ->
             msg.id.startsWith("pending-") &&
                 msg.isSelf &&
@@ -4462,6 +4475,12 @@ class AppStore(
                     )
                 }
 
+                val durationSec = if (prepared.durationMs > 0L) {
+                    ((prepared.durationMs + 500L) / 1000L).toInt().coerceAtLeast(1)
+                } else {
+                    null
+                }
+
                 onMain {
                     if (pendingOutgoingMeta.containsKey(task.pendingId)) {
                         pendingOutgoingMeta[task.pendingId] = PendingOutgoingPayload.Video(
@@ -4476,11 +4495,6 @@ class AppStore(
                             width = prepared.width,
                             height = prepared.height,
                         )
-                        val durationSec = if (prepared.durationMs > 0L) {
-                            ((prepared.durationMs + 500L) / 1000L).toInt().coerceAtLeast(1)
-                        } else {
-                            null
-                        }
                         val roomMsgs = messagesByRoom[roomId]
                         if (roomMsgs != null) {
                             messagesByRoom = messagesByRoom + (
@@ -4510,13 +4524,23 @@ class AppStore(
                     pendingVideoProgress = pendingVideoProgress + (task.pendingId to ("上传中" to 0f))
                 }
 
+                val sendAsNativeVideo = !sendOriginal && prepared.mimeType.equals("video/mp4", ignoreCase = true)
                 val uploadRes = try {
                     bridgeClient.sendChunkedFileMessage(
                         roomId = roomId,
                         fileName = prepared.fileName,
                         file = uploadFile,
                         mimeType = prepared.mimeType,
-                        onFileHashReady = { hash -> pendingUploadHashes[hash] = roomId to task.pendingId },
+                        onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, task.pendingId) },
+                        asVideo = sendAsNativeVideo,
+                        videoWidth = prepared.width.takeIf { it > 0 },
+                        videoHeight = prepared.height.takeIf { it > 0 },
+                        videoDurationSec = durationSec,
+                        onCacheHit = {
+                            onMain {
+                                pendingVideoProgress = pendingVideoProgress + (task.pendingId to ("秒传中" to 1f))
+                            }
+                        },
                     ) { ratio ->
                         onMain {
                             pendingVideoProgress = pendingVideoProgress + (

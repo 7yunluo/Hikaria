@@ -525,6 +525,11 @@ object BridgeJsonMapper {
         atMentions: List<AtMention> = emptyList(),
         uploadedFile: Triple<String, String, Long>? = null,
         audioFileMeta: Pair<String, Long>? = null,
+        uploadedFileName: String? = null,
+        asVideo: Boolean = false,
+        videoWidth: Int? = null,
+        videoHeight: Int? = null,
+        videoDurationSec: Int? = null,
     ): JSONObject = JSONObject().apply {
         put("roomId", roomId)
         put("content", content)
@@ -582,6 +587,11 @@ object BridgeJsonMapper {
                     put("path", hash)
                     put("type", mimeType)
                     put("size", size)
+                    if (!uploadedFileName.isNullOrBlank()) put("name", uploadedFileName)
+                    if (asVideo) put("asVideo", true)
+                    if (videoWidth != null && videoWidth > 0) put("width", videoWidth)
+                    if (videoHeight != null && videoHeight > 0) put("height", videoHeight)
+                    if (videoDurationSec != null && videoDurationSec > 0) put("duration", videoDurationSec)
                 },
             )
         } else if (audioFileMeta != null) {

@@ -833,6 +833,7 @@ class BridgeClient(
         fileName: String,
         file: File,
         onProgress: (Float) -> Unit,
+        onCacheHit: (() -> Unit)? = null,
     ): Result<String> {
         if (!file.exists() || !file.isFile) {
             return Result.failure(IllegalStateException("待上传文件不存在"))
@@ -909,6 +910,7 @@ class BridgeClient(
                     }
                     if (allSuccess) {
                         onProgress(1f)
+                        onCacheHit?.invoke()
                         break
                     }
                     if (!uploaded) {
@@ -920,6 +922,7 @@ class BridgeClient(
             }
         } else {
             onProgress(1f)
+            onCacheHit?.invoke()
         }
         return Result.success(fileHash)
     }
@@ -930,10 +933,15 @@ class BridgeClient(
         file: File,
         mimeType: String = "application/octet-stream",
         onFileHashReady: ((String) -> Unit)? = null,
+        asVideo: Boolean = false,
+        videoWidth: Int? = null,
+        videoHeight: Int? = null,
+        videoDurationSec: Int? = null,
+        onCacheHit: (() -> Unit)? = null,
         onProgress: (Float) -> Unit,
     ): Result<Unit> {
         val totalSize = file.length()
-        val fileHash = uploadFileToBridge(fileName, file, onProgress).getOrElse {
+        val fileHash = uploadFileToBridge(fileName, file, onProgress, onCacheHit).getOrElse {
             return Result.failure(it)
         }
         val activeSocket = waitForSocketConnected(10_000L)
@@ -943,6 +951,11 @@ class BridgeClient(
             roomId = roomId,
             content = "",
             uploadedFile = Triple(fileHash, effectiveMime, totalSize),
+            uploadedFileName = fileName,
+            asVideo = asVideo,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+            videoDurationSec = videoDurationSec,
         )
         onFileHashReady?.invoke(fileHash)
         activeSocket.emit("sendMessage", payload)
@@ -953,6 +966,7 @@ class BridgeClient(
         fileName: String,
         fileBytes: ByteArray,
         onProgress: (Float) -> Unit,
+        onCacheHit: (() -> Unit)? = null,
     ): Result<String> {
         val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
         val totalSize = fileBytes.size.toLong()
@@ -1023,6 +1037,7 @@ class BridgeClient(
             }
         } else {
             onProgress(1f)
+            if (allSuccess) onCacheHit?.invoke()
         }
         return Result.success(fileHash)
     }
@@ -1033,10 +1048,15 @@ class BridgeClient(
         fileBytes: ByteArray,
         mimeType: String = "application/octet-stream",
         onFileHashReady: ((String) -> Unit)? = null,
+        asVideo: Boolean = false,
+        videoWidth: Int? = null,
+        videoHeight: Int? = null,
+        videoDurationSec: Int? = null,
+        onCacheHit: (() -> Unit)? = null,
         onProgress: (Float) -> Unit,
     ): Result<Unit> {
         val totalSize = fileBytes.size.toLong()
-        val fileHash = uploadBytesToBridge(fileName, fileBytes, onProgress).getOrElse {
+        val fileHash = uploadBytesToBridge(fileName, fileBytes, onProgress, onCacheHit).getOrElse {
             return Result.failure(it)
         }
         val activeSocket = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 连接已断开"))
@@ -1045,6 +1065,11 @@ class BridgeClient(
             roomId = roomId,
             content = "",
             uploadedFile = Triple(fileHash, effectiveMime, totalSize),
+            uploadedFileName = fileName,
+            asVideo = asVideo,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+            videoDurationSec = videoDurationSec,
         )
         onFileHashReady?.invoke(fileHash)
         activeSocket.emit("sendMessage", payload)

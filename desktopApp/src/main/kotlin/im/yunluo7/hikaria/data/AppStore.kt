@@ -486,7 +486,19 @@ class AppStore(
     private val groupEssenceMutationEpoch = ConcurrentHashMap<Long, Long>()
     private val groupMemberCounts = mutableMapOf<Long, Int>()
     private val pendingOutgoingMeta = ConcurrentHashMap<String, PendingOutgoingPayload>()
-    private val pendingUploadHashes = ConcurrentHashMap<String, Pair<Long, String>>()
+    private val pendingUploadHashes = PendingUploadHashTracker()
+    @Volatile
+    private var outgoingVideoCacheStore: OutgoingVideoCacheStore? = null
+
+    private fun outgoingVideoCache(): OutgoingVideoCacheStore {
+        val existing = outgoingVideoCacheStore
+        if (existing != null) return existing
+        return synchronized(this) {
+            outgoingVideoCacheStore ?: OutgoingVideoCacheStore(
+                File(paths?.cacheDir ?: File(System.getProperty("java.io.tmpdir")), "outgoing_video_cache"),
+            ).also { outgoingVideoCacheStore = it }
+        }
+    }
     private val pendingSendJobs = ConcurrentHashMap<String, Job>()
     private val pendingTimeoutJobs = ConcurrentHashMap<String, Job>()
     private val fallbackRenewTimestamp = mutableMapOf<String, Long>()
@@ -549,7 +561,7 @@ class AppStore(
     }
 
     private fun removePendingUploadHashesFor(pendingId: String) {
-        pendingUploadHashes.entries.removeIf { it.value.second == pendingId }
+        pendingUploadHashes.removeByPendingId(pendingId)
     }
 
     /** 乐观消息被服务端回显替换后仍沿用原 pending key，避免 LazyColumn key 切换导致动画闪烁。 */
@@ -3255,13 +3267,11 @@ class AppStore(
     }
 
     internal fun registerPendingUploadHash(fileHash: String, roomId: Long, pendingId: String) {
-        if (fileHash.isNotBlank()) {
-            pendingUploadHashes[fileHash] = roomId to pendingId
-        }
+        pendingUploadHashes.register(fileHash, roomId, pendingId)
     }
 
     internal fun handleSendMessageFailed(roomId: Long, fileHash: String?, @Suppress("UNUSED_PARAMETER") error: String) {
-        val mapped = fileHash?.let { pendingUploadHashes.remove(it) }?.takeIf { it.first == roomId }?.second
+        val mapped = pendingUploadHashes.consume(roomId, fileHash)
         val targetPendingId = mapped ?: messagesByRoom[roomId].orEmpty().firstOrNull { msg ->
             msg.id.startsWith("pending-") &&
                 msg.isSelf &&
@@ -4218,13 +4228,13 @@ class AppStore(
         }
 
         val ffmpegAvailable = DesktopVideoEngine.isFfmpegAvailable()
-        val effectiveSendOriginal = sendOriginal || !ffmpegAvailable
-        val maxInputBytes = if (effectiveSendOriginal) {
+        val canCompress = !sendOriginal && ffmpegAvailable
+        val maxInputBytes = if (!canCompress) {
             OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES
         } else {
             OutgoingMediaPolicy.MAX_COMPRESS_INPUT_VIDEO_BYTES
         }
-        val maxLimitLabel = if (effectiveSendOriginal) "100 MB" else "500 MB"
+        val maxLimitLabel = if (!canCompress) "100 MB" else "500 MB"
 
         val validItems = mutableListOf<Pair<File, String?>>()
         files.forEachIndexed { idx, file ->
@@ -4342,7 +4352,7 @@ class AppStore(
                     durationMs = durationMs,
                     width = width,
                     height = height,
-                    sendOriginal = effectiveSendOriginal,
+                    sendOriginal = sendOriginal,
                     caption = itemCaption,
                     mentions = itemMentions,
                 )
@@ -4417,50 +4427,76 @@ class AppStore(
             var uploadFile = sourceFile
             var uploadMime = meta.mimeType
             var uploadName = meta.fileName
+            var usedCompressedFile = false
 
             if (action == OutgoingVideoAction.COMPRESS) {
                 if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
                     onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
                     return
                 }
-                val tmpDir = (paths?.cacheDir ?: File(System.getProperty("java.io.tmpdir"))).apply { mkdirs() }
-                val outFile = File(tmpDir, "compressed_${pendingId}_${System.currentTimeMillis()}.mp4")
-                outFileToCleanup = outFile
-                onMain {
-                    if (pendingOutgoingMeta.containsKey(pendingId)) {
-                        pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("压缩中…", 0f))
-                    }
-                }
-                val compressRes = DesktopVideoEngine.compressVideo(
-                    inputFile = sourceFile,
-                    outputFile = outFile,
-                    totalDurationMs = meta.durationMs,
-                ) { ratio ->
+                val baseName = meta.fileName.substringBeforeLast('.', meta.fileName).ifBlank { "video" }
+                val sourceHash = OutgoingVideoCacheStore.computeFileSha256Hex(sourceFile)
+                val videoCacheKey = OutgoingVideoCacheStore.buildCacheKey(sourceHash)
+                val cachedCompressed = outgoingVideoCache().getCachedFile(videoCacheKey)
+                if (cachedCompressed != null && cachedCompressed.length() <= OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
+                    uploadFile = cachedCompressed
+                    stagedFile = null
+                    outFileToCleanup = null
+                    uploadMime = "video/mp4"
+                    uploadName = "$baseName.mp4"
+                    usedCompressedFile = true
+                } else {
+                    val tmpDir = (paths?.cacheDir ?: File(System.getProperty("java.io.tmpdir"))).apply { mkdirs() }
+                    val outFile = File(tmpDir, "compressed_${pendingId}_${System.currentTimeMillis()}.mp4")
+                    outFileToCleanup = outFile
                     onMain {
                         if (pendingOutgoingMeta.containsKey(pendingId)) {
-                            pendingVideoProgress = pendingVideoProgress + (
-                                pendingId to PendingVideoProgress("压缩中…", ratio.coerceIn(0f, 1f))
-                                )
+                            pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("压缩中…", 0f))
                         }
                     }
-                }
-                if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
-                    runCatching { outFile.delete() }
-                    onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
-                    return
-                }
-                val compressed = compressRes.getOrNull()
-                if (compressed != null && compressed.exists() && compressed.length() > 0L &&
-                    (compressed.length() < sourceFile.length() || !meta.mimeType.equals("video/mp4", ignoreCase = true))
-                ) {
-                    uploadFile = compressed
-                    stagedFile = compressed
-                    uploadMime = "video/mp4"
-                    val baseName = meta.fileName.substringBeforeLast('.', meta.fileName).ifBlank { "video" }
-                    uploadName = "$baseName.mp4"
-                } else {
-                    runCatching { outFile.delete() }
-                    outFileToCleanup = null
+                    val compressRes = DesktopVideoEngine.compressVideo(
+                        inputFile = sourceFile,
+                        outputFile = outFile,
+                        totalDurationMs = meta.durationMs,
+                    ) { ratio ->
+                        onMain {
+                            if (pendingOutgoingMeta.containsKey(pendingId)) {
+                                pendingVideoProgress = pendingVideoProgress + (
+                                    pendingId to PendingVideoProgress("压缩中…", ratio.coerceIn(0f, 1f))
+                                    )
+                            }
+                        }
+                    }
+                    if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
+                        runCatching { outFile.delete() }
+                        onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+                        return
+                    }
+                    val compressed = compressRes.getOrNull()
+                    if (compressed != null && compressed.exists() && compressed.length() > 0L &&
+                        (compressed.length() < sourceFile.length() || !meta.mimeType.equals("video/mp4", ignoreCase = true))
+                    ) {
+                        val persisted = if (compressed.length() <= OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
+                            runCatching { outgoingVideoCache().putCompressedFile(videoCacheKey, compressed) }.getOrNull()
+                        } else {
+                            null
+                        }
+                        if (persisted != null && persisted.exists() && persisted.length() > 0L) {
+                            runCatching { compressed.delete() }
+                            stagedFile = null
+                            outFileToCleanup = null
+                            uploadFile = persisted
+                        } else {
+                            uploadFile = compressed
+                            stagedFile = compressed
+                        }
+                        uploadMime = "video/mp4"
+                        uploadName = "$baseName.mp4"
+                        usedCompressedFile = true
+                    } else {
+                        runCatching { outFile.delete() }
+                        outFileToCleanup = null
+                    }
                 }
             }
 
@@ -4555,6 +4591,18 @@ class AppStore(
                 }
             }
 
+            val sendAsNativeVideo = !meta.sendOriginal && uploadMime.equals("video/mp4", ignoreCase = true)
+            val durationSec = if (meta.durationMs > 0L) {
+                ((meta.durationMs + 500L) / 1000L).toInt().coerceAtLeast(1)
+            } else {
+                null
+            }
+            val (outW, outH) = if (usedCompressedFile) {
+                OutgoingMediaPolicy.computeCompressedVideoDimensions(meta.width, meta.height)
+            } else {
+                meta.width to meta.height
+            }
+
             val uploadRes = videoChunkSender?.invoke(
                 roomId,
                 uploadName,
@@ -4566,7 +4614,20 @@ class AppStore(
                 fileName = uploadName,
                 file = uploadFile,
                 mimeType = uploadMime,
-                onFileHashReady = { hash -> pendingUploadHashes[hash] = roomId to pendingId },
+                onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                asVideo = sendAsNativeVideo,
+                videoWidth = outW.takeIf { it > 0 },
+                videoHeight = outH.takeIf { it > 0 },
+                videoDurationSec = durationSec,
+                onCacheHit = {
+                    onMain {
+                        if (pendingOutgoingMeta.containsKey(pendingId)) {
+                            pendingVideoProgress = pendingVideoProgress + (
+                                pendingId to PendingVideoProgress("秒传中…", 1f)
+                                )
+                        }
+                    }
+                },
                 onProgress = onUploadProgress,
             )
 

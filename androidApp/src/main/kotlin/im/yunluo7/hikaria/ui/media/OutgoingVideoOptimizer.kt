@@ -26,6 +26,7 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import im.yunluo7.hikaria.data.BoundedReadLimitException
+import im.yunluo7.hikaria.data.OutgoingVideoCacheStore
 import im.yunluo7.hikaria.data.copyBoundedStreamToFile
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.OutgoingVideoAction
@@ -51,6 +52,19 @@ data class PreparedOutgoingVideo(
 )
 
 object OutgoingVideoOptimizer {
+
+    @Volatile
+    private var cachedVideoStore: OutgoingVideoCacheStore? = null
+
+    private fun videoCacheStore(context: Context): OutgoingVideoCacheStore {
+        val existing = cachedVideoStore
+        if (existing != null) return existing
+        return synchronized(this) {
+            cachedVideoStore ?: OutgoingVideoCacheStore(
+                File(context.applicationContext.cacheDir, "outgoing_video_cache"),
+            ).also { cachedVideoStore = it }
+        }
+    }
 
     @OptIn(UnstableApi::class)
     suspend fun prepareVideoForUpload(
@@ -86,7 +100,7 @@ object OutgoingVideoOptimizer {
                 val inputStream = appContext.contentResolver.openInputStream(uri)
                     ?: error("无法读取视频文件：$effectiveName")
                 inputStream.use { stream ->
-                    copyBoundedStreamToFile(stream, stagedSource, copyLimit, limitHint)
+                    copyBoundedStreamToFile(stream, stagedSource, copyLimit, limitHint).second
                 }
             }
         }
@@ -98,6 +112,7 @@ object OutgoingVideoOptimizer {
                 else IllegalStateException(err?.message ?: "读取视频失败：$effectiveName", err),
             )
         }
+        val sourceSha256Hex = copyRes.getOrThrow()
 
         val (width, height, durationMs, posterFile) = withContext(Dispatchers.IO) {
             probeAndExtractTempPoster(stagedSource, File(workDir, "poster_$id.jpg"))
@@ -134,6 +149,33 @@ object OutgoingVideoOptimizer {
             )
         }
 
+        val cacheStore = videoCacheStore(appContext)
+        val cacheKey = OutgoingVideoCacheStore.buildCacheKey(sourceSha256Hex)
+        val (outW, outH) = OutgoingMediaPolicy.computeCompressedVideoDimensions(width, height)
+        val finalName = OutgoingMediaPolicy.ensureVideoFileName(
+            effectiveName.substringBeforeLast('.') + ".mp4",
+            "video/mp4",
+        )
+        val cachedCompressed = withContext(Dispatchers.IO) {
+            cacheStore.getCachedFile(cacheKey)
+        }
+        if (cachedCompressed != null && cachedCompressed.length() <= OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
+            onStageProgress("压缩中", 1f)
+            return Result.success(
+                PreparedOutgoingVideo(
+                    file = cachedCompressed,
+                    mimeType = "video/mp4",
+                    fileName = finalName,
+                    width = if (outW > 0) outW else width,
+                    height = if (outH > 0) outH else height,
+                    durationMs = durationMs,
+                    posterFile = posterFile,
+                    wasCompressed = true,
+                    cleanupTempFiles = cleanupFiles,
+                ),
+            )
+        }
+
         val compressedOut = File(workDir, "cmp_$id.mp4")
         cleanupFiles.add(compressedOut)
         onStageProgress("压缩中", 0f)
@@ -158,14 +200,13 @@ object OutgoingVideoOptimizer {
                     cleanupFiles.forEach { runCatching { it.delete() } }
                     return Result.failure(IllegalStateException("$effectiveName 压缩后仍超过 100 MB 上限"))
                 }
-                val (outW, outH) = OutgoingMediaPolicy.computeCompressedVideoDimensions(width, height)
-                val finalName = OutgoingMediaPolicy.ensureVideoFileName(
-                    effectiveName.substringBeforeLast('.') + ".mp4",
-                    "video/mp4",
-                )
+                val persisted = withContext(Dispatchers.IO) {
+                    runCatching { cacheStore.putCompressedFile(cacheKey, compressedOut) }.getOrNull()
+                }
+                val resultFile = persisted ?: compressedOut
                 return Result.success(
                     PreparedOutgoingVideo(
-                        file = compressedOut,
+                        file = resultFile,
                         mimeType = "video/mp4",
                         fileName = finalName,
                         width = if (outW > 0) outW else width,

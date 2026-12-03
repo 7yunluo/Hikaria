@@ -1794,6 +1794,59 @@ class AppStoreTest {
     }
 
     @Test
+    fun handleSendMessageFailedIsolatesConcurrentSameHashUploadsAcrossRooms() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor()
+        val tempFile = Files.createTempFile("hikaria-video-multi-", ".mp4").toFile().apply {
+            writeBytes(ByteArray(2048) { (it % 157).toByte() })
+        }
+        val store = AppStore(mainDispatcher = { block -> mainExecutor.execute(block) })
+        try {
+            val room1 = -98241031L
+            val room2 = -98241032L
+            store.bridgeConnectedOverrideForTest = true
+            val submittedCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val bothSubmitted = CompletableDeferred<Unit>()
+            store.videoChunkSender = { _, _, _, _, _ ->
+                if (submittedCount.incrementAndGet() >= 2) {
+                    bothSubmitted.complete(Unit)
+                }
+                Result.success(Unit)
+            }
+
+            store.sendVideoFiles(room1, listOf(tempFile), sendOriginal = false)
+            store.sendVideoFiles(room2, listOf(tempFile), sendOriginal = false)
+            withTimeout(5_000L) { bothSubmitted.await() }
+
+            val pendingIdsDeferred = CompletableDeferred<Pair<String, String>>()
+            mainExecutor.execute {
+                val p1 = store.messagesFor(room1).lastOrNull()?.id.orEmpty()
+                val p2 = store.messagesFor(room2).lastOrNull()?.id.orEmpty()
+                store.registerPendingUploadHash("shared-sha256", room1, p1)
+                store.registerPendingUploadHash("shared-sha256", room2, p2)
+                pendingIdsDeferred.complete(p1 to p2)
+            }
+            val (p1, p2) = withTimeout(5_000L) { pendingIdsDeferred.await() }
+            assertTrue(p1.startsWith("pending-") && p2.startsWith("pending-"))
+
+            // Failing room2 must NOT cancel or mark room1 as failed
+            val checkDeferred = CompletableDeferred<Pair<SendStatus?, SendStatus?>>()
+            mainExecutor.execute {
+                store.handleSendMessageFailed(room2, "shared-sha256", "room2 failed")
+                val s1 = store.messagesFor(room1).firstOrNull { it.id == p1 }?.sendStatus
+                val s2 = store.messagesFor(room2).firstOrNull { it.id == p2 }?.sendStatus
+                checkDeferred.complete(s1 to s2)
+            }
+            val (s1, s2) = withTimeout(5_000L) { checkDeferred.await() }
+            assertEquals(SendStatus.SENDING, s1)
+            assertEquals(SendStatus.FAILED, s2)
+        } finally {
+            store.close()
+            mainExecutor.shutdownNow()
+            tempFile.delete()
+        }
+    }
+
+    @Test
     fun applySetMessagesReconcilesStaleRoomPreviewAndMergesLargerWindow() {
         val store = AppStore()
         val roomId = 20001L
