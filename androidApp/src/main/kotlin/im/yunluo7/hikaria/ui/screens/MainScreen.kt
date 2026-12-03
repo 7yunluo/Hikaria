@@ -1298,7 +1298,7 @@ fun MainScreen(store: AppStore) {
         }
     }
 
-    val setupState = store.sessionState as? BridgeSessionState.NeedSetup
+    val setupState = store.activeLoginDialogState
     if (store.showLoginDialog && setupState != null) {
         BridgeLoginDialog(
             state = setupState,

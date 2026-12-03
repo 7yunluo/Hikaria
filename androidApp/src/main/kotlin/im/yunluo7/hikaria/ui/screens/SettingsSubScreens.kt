@@ -668,6 +668,14 @@ fun BridgeSettingsScreen(
                         endActions = { ValueText(if (store.isReLoggingInQq) "重登中…" else "重登") },
                         onClick = { store.reLoginQq() },
                     )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "QQ 协议与签名配置",
+                        summary = "自选设备协议、配置签名服务器 API 与自定义登录参数",
+                        startAction = { SettingIcon(MiuixIcons.Tune) },
+                        endActions = { ValueText("配置") },
+                        onClick = { store.openLoginDialog() },
+                    )
                 }
                 GroupDivider()
                 val connSummary = when (val state = store.connectionState) {

@@ -13,6 +13,7 @@ import android.util.Base64
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,10 +44,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.protocol.BridgeProtocolCatalog
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
@@ -69,14 +72,33 @@ fun BridgeLoginDialog(
     onRandomDevice: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    var uin by remember(state.savedForm.username) { mutableStateOf(state.savedForm.username) }
-    var password by remember(state.savedForm.password) { mutableStateOf(state.savedForm.password) }
-    var protocol by remember(state.savedForm.protocol) {
-        mutableIntStateOf(if (state.savedForm.protocol == 0) 64 else state.savedForm.protocol)
+    val saved = state.savedForm
+    var uin by remember(saved.username) { mutableStateOf(saved.username) }
+    var password by remember(saved.password) { mutableStateOf(saved.password) }
+    val initialProtocol = if (saved.protocol == 0) 64 else saved.protocol
+    var protocol by remember(saved.protocol) { mutableIntStateOf(initialProtocol) }
+    var selectedCategoryId by remember(saved.protocol) {
+        mutableStateOf(BridgeProtocolCatalog.resolveSelection(initialProtocol).category.id)
     }
-    var autologin by remember { mutableStateOf(true) }
+    var customProtocolText by remember(saved.protocol) {
+        mutableStateOf(initialProtocol.toString())
+    }
+    var signApiAddress by remember(saved.signAPIAddress) { mutableStateOf(saved.signAPIAddress.orEmpty()) }
+    var signApiKey by remember(saved.signAPIKey) { mutableStateOf(saved.signAPIKey.orEmpty()) }
+    var apkInfoText by remember(saved.apkInfo) { mutableStateOf(saved.apkInfo.orEmpty()) }
+    var autologin by remember(saved.autologin) { mutableStateOf(saved.autologin) }
+    var useNT by remember(saved.useNT) { mutableStateOf(saved.useNT) }
+    var forceAlgoT544 by remember(saved.forceAlgoT544) { mutableStateOf(saved.forceAlgoT544 == true) }
+    var forceWt by remember(saved.forceWt) { mutableStateOf(saved.forceWt == true) }
+    var showAdvanced by remember(saved.forceAlgoT544, saved.forceWt, saved.useNT) {
+        mutableStateOf(saved.forceAlgoT544 == true || saved.forceWt == true || !saved.useNT)
+    }
+    var showCategoryPicker by remember { mutableStateOf(false) }
+    var showVersionPicker by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+
     var loginTabIndex by remember {
-        mutableIntStateOf(if (state.savedForm.password.isNotBlank() && state.qrCodeBase64 == null) 1 else 0)
+        mutableIntStateOf(if (saved.password.isNotBlank() && state.qrCodeBase64 == null) 1 else 0)
     }
     var smsCode by remember { mutableStateOf("") }
     var smsCountdown by remember { mutableIntStateOf(0) }
@@ -89,14 +111,14 @@ fun BridgeLoginDialog(
         }
     }
 
-    val protocols = remember {
-        listOf(
-            64 to "Pad 9.2",
-            63 to "Phone 9.2",
-            30003 to "Watch",
-            5 to "iPad",
-        )
+    val selectedCategory = remember(selectedCategoryId) {
+        BridgeProtocolCatalog.categories.firstOrNull { it.id == selectedCategoryId }
+            ?: BridgeProtocolCatalog.CUSTOM_CATEGORY
     }
+    val selectedOption = remember(selectedCategory, protocol) {
+        selectedCategory.protocols.firstOrNull { it.code == protocol }
+    }
+    val isCustomCategory = selectedCategory.id == BridgeProtocolCatalog.CUSTOM_CATEGORY.id
 
     val smsChallenge = state.smsChallenge
 
@@ -217,12 +239,92 @@ fun BridgeLoginDialog(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-                SegmentedSelector(
-                    options = protocols.map { it.second },
-                    selectedIndex = protocols.indexOfFirst { it.first == protocol }.coerceAtLeast(0),
-                    onSelect = { idx -> protocols.getOrNull(idx)?.let { protocol = it.first } },
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "协议与版本",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AndroidSelectorButton(
+                        label = "设备类型",
+                        value = selectedCategory.label,
+                        onClick = { showCategoryPicker = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                    AndroidSelectorButton(
+                        label = "协议版本",
+                        value = when {
+                            selectedOption != null -> "${selectedOption.label} (${selectedOption.code})"
+                            else -> "自定义 ($protocol)"
+                        },
+                        onClick = { showVersionPicker = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (isCustomCategory) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextField(
+                        value = customProtocolText,
+                        onValueChange = { raw ->
+                            customProtocolText = raw
+                            localError = null
+                            raw.trim().toIntOrNull()?.let { parsed -> protocol = parsed }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "自定义协议号 (-1 或数字如 66)",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                    )
+                    if (protocol == -1) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TextField(
+                            value = apkInfoText,
+                            onValueChange = {
+                                apkInfoText = it
+                                localError = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = "Custom APK Info (JSON)",
+                            useLabelAsPlaceholder = true,
+                            singleLine = false,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                TextField(
+                    value = signApiAddress,
+                    onValueChange = { signApiAddress = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "签名服务器地址 (Head Sign API Address)",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                TextField(
+                    value = signApiKey,
+                    onValueChange = { signApiKey = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "签名服务器 Key (可选)",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                )
+
+                if (BridgeProtocolCatalog.likelyNeedsSignApi(protocol) && signApiAddress.isBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "提示：${BridgeProtocolCatalog.describeProtocol(protocol)} 通常需要填写签名服务器地址，否则可能禁止登录或无法发消息。",
+                        fontSize = 11.5.sp,
+                        color = MiuixTheme.colorScheme.primary,
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
@@ -230,28 +332,59 @@ fun BridgeLoginDialog(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(MiuixTheme.colorScheme.surface)
-                        .clickable { autologin = !autologin }
+                        .clickable { showAdvanced = !showAdvanced }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Bridge 启动时自动登录",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MiuixTheme.colorScheme.onSurface,
+                    Text(
+                        text = "高级选项（自动登录 / NT / Tlv544 / WT）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = if (showAdvanced) "收起" else "展开",
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.primary,
+                    )
+                }
+
+                if (showAdvanced) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MiuixTheme.colorScheme.surface)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AndroidSwitchRow(
+                            title = "Bridge 启动时自动登录",
+                            subtitle = "Bridge 重启后自动登录此 QQ",
+                            checked = autologin,
+                            onCheckedChange = { autologin = it },
                         )
-                        Text(
-                            text = "Bridge 重启后自动登录此 QQ",
-                            fontSize = 11.5.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        AndroidSwitchRow(
+                            title = "Use NT's register",
+                            subtitle = "使用 NT 上线以支持 QQNT 新特性（推荐开启）",
+                            checked = useNT,
+                            onCheckedChange = { useNT = it },
+                        )
+                        AndroidSwitchRow(
+                            title = "Use 8.9.50's Tlv544",
+                            subtitle = "强制使用 8.9.50 算法计算 Tlv544",
+                            checked = forceAlgoT544,
+                            onCheckedChange = { forceAlgoT544 = it },
+                        )
+                        AndroidSwitchRow(
+                            title = "Force WT login",
+                            subtitle = "强制使用旧版 WT 登录",
+                            checked = forceWt,
+                            onCheckedChange = { forceWt = it },
                         )
                     }
-                    GlassSwitch(
-                        checked = autologin,
-                        onCheckedChange = { autologin = it },
-                    )
                 }
 
                 val qrBase64 = state.qrCodeBase64?.takeIf { it.isNotBlank() }
@@ -307,7 +440,7 @@ fun BridgeLoginDialog(
                 }
             }
 
-            val errMsg = state.errorMessage?.takeIf { it.isNotBlank() }
+            val errMsg = localError ?: state.errorMessage?.takeIf { it.isNotBlank() }
             if (errMsg != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -344,14 +477,37 @@ fun BridgeLoginDialog(
                             text = actionLabel,
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                             onClick = {
+                                val resolvedProtocol = if (isCustomCategory) {
+                                    val parsed = customProtocolText.trim().toIntOrNull()
+                                    if (parsed == null) {
+                                        localError = "自定义协议号必须是整数（如 -1 或 66）"
+                                        return@TextButton
+                                    }
+                                    parsed
+                                } else {
+                                    protocol
+                                }
+                                if (resolvedProtocol == -1) {
+                                    val jsonErr = BridgeProtocolCatalog.validateApkInfoJson(apkInfoText)
+                                    if (jsonErr != null) {
+                                        localError = jsonErr
+                                        return@TextButton
+                                    }
+                                }
+                                localError = null
                                 val nextPassword = if (loginTabIndex == 0) "" else password
                                 onSubmitLogin(
-                                    state.savedForm.copy(
+                                    saved.copy(
                                         username = uin.trim(),
                                         password = nextPassword,
-                                        protocol = protocol,
+                                        protocol = resolvedProtocol,
                                         autologin = autologin,
-                                        useNT = true,
+                                        useNT = useNT,
+                                        signAPIAddress = signApiAddress.trim(),
+                                        signAPIKey = signApiKey.trim(),
+                                        forceAlgoT544 = forceAlgoT544,
+                                        forceWt = forceWt,
+                                        apkInfo = if (resolvedProtocol == -1) apkInfoText.trim() else saved.apkInfo.orEmpty(),
                                     ),
                                 )
                             },
@@ -360,6 +516,43 @@ fun BridgeLoginDialog(
                 }
             }
         }
+    }
+
+    if (showCategoryPicker) {
+        AndroidProtocolPickerDialog(
+            title = "选择设备类型",
+            items = BridgeProtocolCatalog.categories.map { it.id to it.label },
+            selectedKey = selectedCategory.id,
+            onSelect = { catId ->
+                val category = BridgeProtocolCatalog.categories.firstOrNull { it.id == catId }
+                    ?: return@AndroidProtocolPickerDialog
+                selectedCategoryId = category.id
+                protocol = category.defaultCode
+                customProtocolText = category.defaultCode.toString()
+                localError = null
+                showCategoryPicker = false
+            },
+            onDismiss = { showCategoryPicker = false },
+        )
+    }
+
+    if (showVersionPicker) {
+        val options = remember(selectedCategory) {
+            if (selectedCategory.protocols.size > 4) selectedCategory.protocols.reversed() else selectedCategory.protocols
+        }
+        AndroidProtocolPickerDialog(
+            title = "选择协议版本 (${selectedCategory.label})",
+            items = options.map { it.code.toString() to "${it.label} (${it.code})" },
+            selectedKey = protocol.toString(),
+            onSelect = { codeStr ->
+                val code = codeStr.toIntOrNull() ?: return@AndroidProtocolPickerDialog
+                protocol = code
+                customProtocolText = code.toString()
+                localError = null
+                showVersionPicker = false
+            },
+            onDismiss = { showVersionPicker = false },
+        )
     }
 
     showVerifyWebUrl?.let { webUrl ->
@@ -374,6 +567,134 @@ fun BridgeLoginDialog(
             },
             onDismiss = { showVerifyWebUrl = null },
         )
+    }
+}
+
+@Composable
+private fun AndroidSelectorButton(
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(MiuixTheme.colorScheme.surface)
+            .border(1.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = value,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun AndroidSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                fontSize = 11.5.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+        GlassSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
+    }
+}
+
+@Composable
+private fun AndroidProtocolPickerDialog(
+    title: String,
+    items: List<Pair<String, String>>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    CenteredDialog(
+        show = true,
+        title = title,
+        onDismissRequest = onDismiss,
+    ) {
+        val scrollState = rememberScrollState()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 360.dp)
+                .verticalScrollbar(scrollState, compact = true)
+                .verticalScroll(scrollState),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            items.forEach { (key, label) ->
+                val selected = key == selectedKey
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            else MiuixTheme.colorScheme.surface,
+                        )
+                        .clickable { onSelect(key) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 13.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                    )
+                    if (selected) {
+                        Text(
+                            text = "当前",
+                            fontSize = 11.5.sp,
+                            color = MiuixTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(text = "取消", onClick = onDismiss)
+        }
     }
 }
 

@@ -503,6 +503,7 @@ private fun BridgeSettingsTab(
                     onOpenSelfProfile()
                 }
                 SettingsActionBtn("重新登录 QQ") { store.reLoginQq() }
+                SettingsActionBtn("协议与签名配置") { store.openLoginDialog() }
                 SettingsActionBtn("断开连接") { store.disconnectBridge() }
             } else {
                 SettingsActionBtn("立即连接", primary = true) { store.connectBridge() }

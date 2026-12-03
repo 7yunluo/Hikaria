@@ -1671,7 +1671,7 @@ fun main() {
                         )
 
                         // 全部桌面弹窗宿主
-                        val setupState = store.sessionState as? BridgeSessionState.NeedSetup
+                        val setupState = store.activeLoginDialogState
                         if (store.showLoginDialog && setupState != null) {
                             BridgeLoginDialog(
                                 state = setupState,

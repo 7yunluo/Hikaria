@@ -179,6 +179,9 @@ class BridgeClient(
     @Volatile
     private var supportsHistorySyncProgress: Boolean = false
 
+    @Volatile
+    private var supportsAccountConfig: Boolean = false
+
     val currentBaseUrl: String get() = baseUrl
     val currentSelfUin: Long get() = selfUin
     val isConnected: Boolean get() = socket?.connected() == true
@@ -249,6 +252,8 @@ class BridgeClient(
         supportsNotifyMode = false
         supportsNotificationSync = false
         supportsHistorySyncProgress = false
+        supportsAccountConfig = false
+        supportsHistorySyncProgress = false
         if (current != null && listener != null) {
             current.io()?.off(Manager.EVENT_RECONNECT_ATTEMPT, listener)
         }
@@ -311,6 +316,7 @@ class BridgeClient(
             supportsNotificationSync = cap?.optBoolean("syncNotificationSettings", false) == true
             callbacks.onNotificationCapabilitiesChanged(supportsNotifyMode, supportsNotificationSync)
             supportsHistorySyncProgress = cap?.optBoolean("historySyncProgress", false) == true
+            supportsAccountConfig = cap?.optBoolean("accountConfig", false) == true
             callbacks.onHistorySyncCapabilityChanged(supportsHistorySyncProgress)
         }
 
@@ -2131,6 +2137,22 @@ class BridgeClient(
 
     fun submitLogin(form: BridgeLoginForm) {
         socket?.takeIf { it.connected() }?.emit("login", BridgeJsonMapper.buildLoginPayload(form))
+    }
+
+    suspend fun fetchAccountConfig(): BridgeLoginForm? {
+        val s = socket?.takeIf { it.connected() } ?: return null
+        if (!supportsAccountConfig) return null
+        val obj = withTimeoutOrNull(5_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getAccountConfig",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return null
+        return BridgeJsonMapper.parseSetupAccount(obj)
     }
 
     fun submitSliderTicket(ticket: String) {

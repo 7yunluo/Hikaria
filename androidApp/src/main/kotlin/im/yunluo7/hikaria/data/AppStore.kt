@@ -236,6 +236,14 @@ class AppStore(
     var showLoginDialog by mutableStateOf(false)
         private set
 
+    private var lastKnownSetupForm by mutableStateOf<BridgeLoginForm?>(null)
+
+    var manualLoginDialogState by mutableStateOf<BridgeSessionState.NeedSetup?>(null)
+        private set
+
+    val activeLoginDialogState: BridgeSessionState.NeedSetup?
+        get() = (sessionState as? BridgeSessionState.NeedSetup) ?: manualLoginDialogState
+
     var loadingHistoryRoomId by mutableStateOf<Long?>(null)
         private set
 
@@ -711,6 +719,8 @@ class AppStore(
                 override fun onNeedSetup(savedForm: BridgeLoginForm) = onMain {
                     stopQrPolling()
                     isInitialCacheLoading = false
+                    lastKnownSetupForm = savedForm
+                    manualLoginDialogState = null
                     sessionState = BridgeSessionState.NeedSetup(savedForm = savedForm)
                     showLoginDialog = true
                 }
@@ -800,6 +810,7 @@ class AppStore(
                     hasReceivedLiveSnapshot = true
                     isInitialCacheLoading = false
                     showLoginDialog = false
+                    manualLoginDialogState = null
                     sessionState = BridgeSessionState.Connected(
                         account = account,
                         bridgeVersion = bridgeVersion,
@@ -827,6 +838,7 @@ class AppStore(
                     refreshContactsFromBridge()
                     refreshSystemRequests()
                     reloadSelectedRoomIfTailAttached()
+                    syncAccountConfigFromBridgeIfNeeded(account.uin)
                 }
 
                 override fun onSetAllRooms(rooms: List<Room>) = onMain {
@@ -1372,8 +1384,34 @@ class AppStore(
     private fun currentSetupStateOrDefault(): BridgeSessionState.NeedSetup {
         val existing = sessionState as? BridgeSessionState.NeedSetup
         if (existing != null) return existing
+        manualLoginDialogState?.let { return it }
         val knownUin = (lastKnownAccount?.uin ?: 0L).takeIf { it > 0L }?.toString().orEmpty()
-        return BridgeSessionState.NeedSetup(savedForm = BridgeLoginForm(username = knownUin))
+        val baseForm = lastKnownSetupForm?.let { form ->
+            if (form.username.isBlank() && knownUin.isNotBlank()) form.copy(username = knownUin) else form
+        } ?: BridgeLoginForm(username = knownUin)
+        return BridgeSessionState.NeedSetup(savedForm = baseForm)
+    }
+
+    private fun syncAccountConfigFromBridgeIfNeeded(expectedUin: Long = 0L, force: Boolean = false) {
+        if (!bridgeClient.isConnected) return
+        val cached = lastKnownSetupForm
+        if (!force && cached != null && (expectedUin <= 0L || cached.username == expectedUin.toString())) {
+            return
+        }
+        ioScope.launch {
+            val fetched = bridgeClient.fetchAccountConfig() ?: return@launch
+            onMain {
+                lastKnownSetupForm = fetched
+                val curNeedSetup = sessionState as? BridgeSessionState.NeedSetup
+                if (curNeedSetup != null && !curNeedSetup.isSubmitting && curNeedSetup.qrCodeBase64 == null) {
+                    sessionState = curNeedSetup.copy(savedForm = fetched)
+                }
+                val curManual = manualLoginDialogState
+                if (curManual != null && !curManual.isSubmitting && curManual.qrCodeBase64 == null) {
+                    manualLoginDialogState = curManual.copy(savedForm = fetched)
+                }
+            }
+        }
     }
 
     fun reLoginQq() {
@@ -1396,14 +1434,25 @@ class AppStore(
     }
 
     fun openLoginDialog() {
-        if (sessionState is BridgeSessionState.NeedSetup) {
-            showLoginDialog = true
+        when (sessionState) {
+            is BridgeSessionState.NeedSetup -> {
+                manualLoginDialogState = null
+                showLoginDialog = true
+                syncAccountConfigFromBridgeIfNeeded(force = lastKnownSetupForm == null)
+            }
+            is BridgeSessionState.Connected -> {
+                manualLoginDialogState = currentSetupStateOrDefault()
+                showLoginDialog = true
+                syncAccountConfigFromBridgeIfNeeded(force = true)
+            }
+            else -> Unit
         }
     }
 
     fun dismissLoginDialog() {
         stopQrPolling()
         showLoginDialog = false
+        manualLoginDialogState = null
     }
 
     fun submitBridgeLogin(form: BridgeLoginForm) {
@@ -1412,8 +1461,9 @@ class AppStore(
             return
         }
         stopQrPolling()
-        val current = sessionState as? BridgeSessionState.NeedSetup ?: BridgeSessionState.NeedSetup()
-        sessionState = current.copy(
+        lastKnownSetupForm = form
+        val current = activeLoginDialogState ?: BridgeSessionState.NeedSetup()
+        val updated = current.copy(
             savedForm = form,
             sliderChallenge = null,
             deviceVerifyChallenge = null,
@@ -1421,11 +1471,16 @@ class AppStore(
             errorMessage = null,
             isSubmitting = true,
         )
+        if (sessionState is BridgeSessionState.NeedSetup) {
+            sessionState = updated
+        } else {
+            manualLoginDialogState = updated
+        }
         bridgeClient.submitLogin(form)
     }
 
     fun confirmQrScanned() {
-        val current = sessionState as? BridgeSessionState.NeedSetup ?: return
+        val current = activeLoginDialogState ?: return
         bridgeClient.submitLogin(current.savedForm)
     }
 
@@ -1435,21 +1490,24 @@ class AppStore(
             emitToast("滑块凭据为空")
             return
         }
-        val current = sessionState as? BridgeSessionState.NeedSetup
+        val current = activeLoginDialogState
         if (current != null) {
-            sessionState = current.copy(sliderChallenge = null, isSubmitting = true, errorMessage = null)
+            val updated = current.copy(sliderChallenge = null, isSubmitting = true, errorMessage = null)
+            if (sessionState is BridgeSessionState.NeedSetup) sessionState = updated else manualLoginDialogState = updated
         }
         bridgeClient.submitSliderTicket(clean)
     }
 
     fun cancelSliderChallenge() {
-        val current = sessionState as? BridgeSessionState.NeedSetup ?: return
-        sessionState = current.copy(sliderChallenge = null, isSubmitting = false)
+        val current = activeLoginDialogState ?: return
+        val updated = current.copy(sliderChallenge = null, isSubmitting = false)
+        if (sessionState is BridgeSessionState.NeedSetup) sessionState = updated else manualLoginDialogState = updated
     }
 
     fun completeDeviceVerify() {
-        val current = sessionState as? BridgeSessionState.NeedSetup ?: return
-        sessionState = current.copy(deviceVerifyChallenge = null, isSubmitting = true, errorMessage = null)
+        val current = activeLoginDialogState ?: return
+        val updated = current.copy(deviceVerifyChallenge = null, isSubmitting = true, errorMessage = null)
+        if (sessionState is BridgeSessionState.NeedSetup) sessionState = updated else manualLoginDialogState = updated
         bridgeClient.submitVerifyReLogin()
     }
 
@@ -1462,16 +1520,18 @@ class AppStore(
             emitToast("请输入验证码")
             return
         }
-        val current = sessionState as? BridgeSessionState.NeedSetup
+        val current = activeLoginDialogState
         if (current != null) {
-            sessionState = current.copy(isSubmitting = true, errorMessage = null)
+            val updated = current.copy(isSubmitting = true, errorMessage = null)
+            if (sessionState is BridgeSessionState.NeedSetup) sessionState = updated else manualLoginDialogState = updated
         }
         bridgeClient.submitSmsCode(code)
     }
 
     fun completeNtOrUrlVerify() {
-        val current = sessionState as? BridgeSessionState.NeedSetup ?: return
-        sessionState = current.copy(smsChallenge = null, isSubmitting = true, errorMessage = null)
+        val current = activeLoginDialogState ?: return
+        val updated = current.copy(smsChallenge = null, isSubmitting = true, errorMessage = null)
+        if (sessionState is BridgeSessionState.NeedSetup) sessionState = updated else manualLoginDialogState = updated
         bridgeClient.reLogin()
     }
 
@@ -1491,8 +1551,8 @@ class AppStore(
             while (isActive) {
                 delay(5_000L)
                 onMain {
-                    val cur = sessionState
-                    if (cur is BridgeSessionState.NeedSetup && !cur.qrCodeBase64.isNullOrBlank() && bridgeClient.isConnected) {
+                    val cur = activeLoginDialogState
+                    if (cur != null && !cur.qrCodeBase64.isNullOrBlank() && bridgeClient.isConnected) {
                         bridgeClient.submitLogin(form.copy(password = ""))
                     } else {
                         stopQrPolling()
