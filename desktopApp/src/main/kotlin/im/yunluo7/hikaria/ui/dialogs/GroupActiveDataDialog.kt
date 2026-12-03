@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.platform.DesktopPlatform
@@ -79,6 +80,7 @@ fun GroupActiveDataDialog(
     }
 
     val members = store.groupMembersByRoom[roomId].orEmpty()
+    val friendRemarks = store.friendRemarksByUserId
     val nowMs = System.currentTimeMillis()
     val dayMs = 86_400_000L
 
@@ -97,15 +99,17 @@ fun GroupActiveDataDialog(
         )
     }
 
-    val sortedMembers = remember(members, sortMode, query) {
+    val sortedMembers = remember(members, sortMode, query, friendRemarks) {
         val q = query.trim().lowercase()
         val filtered = if (q.isEmpty()) {
             members
         } else {
             members.filter { m ->
-                m.displayName.lowercase().contains(q) ||
-                    m.nickname.lowercase().contains(q) ||
-                    m.userId.toString().contains(q)
+                UserSearchMatcher.matchesGroupMember(
+                    member = m,
+                    query = q,
+                    remark = friendRemarks[m.userId].orEmpty(),
+                )
             }
         }
         when (sortMode) {
@@ -208,7 +212,7 @@ fun GroupActiveDataDialog(
             DesktopSearchField(
                 query = query,
                 onQueryChange = { query = it },
-                placeholder = "搜索成员",
+                placeholder = "搜索成员 / 备注 / QQ",
                 modifier = Modifier.width(180.dp),
             )
         }
@@ -296,15 +300,20 @@ fun GroupActiveDataDialog(
                                     }
                                 }
                             }
-                            val joinLabel = if (joinMs > 0L) {
+                            val memberRemark = friendRemarks[member.userId]
+                                ?.takeIf { it.isNotBlank() && it != member.displayName }
+                            val baseLabel = if (joinMs > 0L) {
                                 "入群 ${SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(joinMs))}"
                             } else {
                                 "QQ ${member.userId}"
                             }
+                            val joinLabel = if (memberRemark != null) "备注 $memberRemark · $baseLabel" else baseLabel
                             Text(
                                 text = joinLabel,
                                 fontSize = 11.sp,
                                 color = liuli.onGlassSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Text(

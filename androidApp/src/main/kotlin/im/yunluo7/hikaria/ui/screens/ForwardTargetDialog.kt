@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.ContactAlphabetIndex
+import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
@@ -95,10 +96,18 @@ fun ForwardTargetDialog(
         }
     }
 
-    val filtered = remember(targets, query) {
+    val contactsById = remember(contacts) { UserSearchMatcher.buildContactById(contacts) }
+    val filtered = remember(targets, query, contactsById) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) targets
-        else targets.filter { it.name.lowercase().contains(q) || it.roomId.toString().contains(q) }
+        else targets.filter {
+            UserSearchMatcher.matchesTarget(
+                roomId = it.roomId,
+                name = it.name,
+                query = q,
+                contact = contactsById[it.roomId],
+            )
+        }
     }
 
     val textOptions = LocalChatTextDisplayOptions.current

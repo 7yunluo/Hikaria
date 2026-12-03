@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.protocol
 
+import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.GroupMember
 
 /**
@@ -49,6 +50,7 @@ object GroupMentionPolicy {
     fun filterAndSortMembers(
         members: List<GroupMember>,
         rawQuery: String,
+        remarkByUserId: Map<Long, String> = emptyMap(),
     ): List<GroupMember> {
         val deduped = dedupeMembers(members)
         if (deduped.isEmpty()) return emptyList()
@@ -66,7 +68,8 @@ object GroupMentionPolicy {
         return deduped
             .asSequence()
             .mapNotNull { member ->
-                val quality = matchQuality(member, q) ?: return@mapNotNull null
+                val remark = remarkByUserId[member.userId].orEmpty()
+                val quality = matchQuality(member, q, remark) ?: return@mapNotNull null
                 quality to member
             }
             .sortedWith(
@@ -82,12 +85,22 @@ object GroupMentionPolicy {
             .toList()
     }
 
-    fun formatMemberSubtitle(member: GroupMember): String =
-        if (member.card.isNotBlank() && member.nickname.isNotBlank() && member.card != member.nickname) {
-            "${member.nickname} · ${member.userId}"
-        } else {
-            member.userId.toString()
+    fun formatMemberSubtitle(member: GroupMember, remark: String = ""): String {
+        val cleanRemark = remark.trim()
+        val parts = ArrayList<String>(3)
+        if (cleanRemark.isNotEmpty() && cleanRemark != member.displayName) {
+            parts.add("备注: $cleanRemark")
         }
+        if (member.card.isNotBlank() &&
+            member.nickname.isNotBlank() &&
+            member.card != member.nickname &&
+            member.nickname != cleanRemark
+        ) {
+            parts.add(member.nickname)
+        }
+        parts.add(member.userId.toString())
+        return parts.joinToString(" · ")
+    }
 
     fun shouldFetchGroupMembers(
         cachedMembers: List<GroupMember>?,
@@ -149,16 +162,16 @@ object GroupMentionPolicy {
         return byId.values.toList()
     }
 
-    private fun matchQuality(member: GroupMember, q: String): Int? {
-        val uid = member.userId.toString()
-        val display = member.displayName.lowercase()
-        val card = member.card.lowercase()
-        val nickname = member.nickname.lowercase()
-        if (uid == q || display == q || card == q || nickname == q) return 0
-        if (uid.startsWith(q) || display.startsWith(q) || card.startsWith(q) || nickname.startsWith(q)) return 1
-        if (uid.contains(q) || display.contains(q) || card.contains(q) || nickname.contains(q)) return 2
-        return null
-    }
+    private fun matchQuality(member: GroupMember, q: String, remark: String): Int? =
+        UserSearchMatcher.matchQuality(
+            query = q,
+            id = member.userId,
+            member.displayName,
+            member.card,
+            member.nickname,
+            remark,
+            allowPinyin = true,
+        )
 
     private fun roleSortOrder(role: String): Int = when (role.trim().lowercase()) {
         "owner" -> 0

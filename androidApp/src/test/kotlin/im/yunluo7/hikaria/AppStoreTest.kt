@@ -956,6 +956,37 @@ class AppStoreTest {
         assertEquals("林总", store.rooms.first { it.roomId == uid }.roomName)
         assertEquals("林总", store.contacts.first { it.id == uid }.name)
         assertEquals("林总", store.contacts.first { it.id == uid }.remark)
+        assertEquals("林总", store.friendRemarksByUserId[uid])
+        assertEquals("林总", store.remarkForUser(uid))
+    }
+
+    @Test
+    fun filteredRoomsMatchesContactRemarkOriginalNicknameAndRoomId() {
+        val store = createSeededStore()
+        val uid = 104857601L
+        val gid = -98241021L
+        store.seedStateForTest(
+            rooms = listOf(
+                Room(roomId = uid, roomName = "真实昵称", utime = 200L),
+                Room(roomId = gid, roomName = "原群名称", utime = 100L),
+            ),
+            contacts = listOf(
+                ContactItem(id = uid, name = "好友备注名", remark = "好友备注名", signature = "昵称: 真实昵称"),
+                ContactItem(id = gid, name = "常用群备注", remark = "常用群备注", isGroup = true),
+            ),
+        )
+
+        store.updateRoomQuery("好友备注")
+        assertEquals(listOf(uid), store.filteredRooms().map { it.roomId })
+
+        store.updateRoomQuery("真实昵称")
+        assertEquals(listOf(uid), store.filteredRooms().map { it.roomId })
+
+        store.updateRoomQuery("常用群备注")
+        assertEquals(listOf(gid), store.filteredRooms().map { it.roomId })
+
+        store.updateRoomQuery("98241021")
+        assertEquals(listOf(gid), store.filteredRooms().map { it.roomId })
     }
 
     @Test

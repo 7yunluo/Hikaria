@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheCategory
+import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.GroupEssenceMessage
 import im.yunluo7.hikaria.model.GroupEssenceSegmentKind
 import im.yunluo7.hikaria.model.UserProfileTarget
@@ -135,15 +136,31 @@ fun GroupEssenceDialog(
         loadPage(pageStart = 0, append = false)
     }
 
-    val filteredItems = remember(items, query) {
+    val friendRemarks = store.friendRemarksByUserId
+    val roomMembers = store.groupMembersByRoom[roomId].orEmpty()
+    val memberById = remember(roomMembers) { roomMembers.associateBy { it.userId } }
+    val filteredItems = remember(items, query, friendRemarks, memberById) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) {
             items
         } else {
             items.filter { item ->
-                item.senderNick.lowercase().contains(q) ||
-                    item.senderUin.toString().contains(q) ||
-                    item.addDigestNick.lowercase().contains(q) ||
+                UserSearchMatcher.matchesSenderQuery(
+                    senderId = item.senderUin,
+                    senderName = item.senderNick,
+                    query = q,
+                    remarkByUserId = friendRemarks,
+                    member = memberById[item.senderUin],
+                    allowPinyin = false,
+                ) ||
+                    UserSearchMatcher.matchesSenderQuery(
+                        senderId = item.addDigestUin,
+                        senderName = item.addDigestNick,
+                        query = q,
+                        remarkByUserId = friendRemarks,
+                        member = memberById[item.addDigestUin],
+                        allowPinyin = false,
+                    ) ||
                     buildEssencePlainText(item).lowercase().contains(q)
             }
         }

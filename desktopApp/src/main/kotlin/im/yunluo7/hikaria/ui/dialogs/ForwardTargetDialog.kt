@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.ContactAlphabetIndex
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
@@ -103,10 +104,18 @@ fun ForwardTargetDialog(
         }
     }
 
-    val filtered = remember(allTargets, query) {
+    val contactsById = store.contactsById
+    val filtered = remember(allTargets, query, contactsById) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) allTargets
-        else allTargets.filter { it.name.lowercase().contains(q) || it.roomId.toString().contains(q) }
+        else allTargets.filter {
+            UserSearchMatcher.matchesTarget(
+                roomId = it.roomId,
+                name = it.name,
+                query = q,
+                contact = contactsById[it.roomId],
+            )
+        }
     }
 
     val textOptions = LocalChatTextDisplayOptions.current

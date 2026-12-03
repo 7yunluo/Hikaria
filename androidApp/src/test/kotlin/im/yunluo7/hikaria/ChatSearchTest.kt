@@ -47,6 +47,24 @@ class ChatSearchTest {
         )
 
         assertEquals(listOf("3", "1"), matches.map { it.id })
+
+        val remarkMatches = filterLocalSearchMatches(
+            messages = listOf(m1, m2),
+            query = "好友备注甲",
+            senderId = null,
+            timeRange = SearchTimeRange.ALL,
+            remarkByUserId = mapOf(20L to "好友备注甲"),
+        )
+        assertEquals(listOf("2"), remarkMatches.map { it.id })
+
+        val noPinyinFalsePositive = filterLocalSearchMatches(
+            messages = listOf(m1, m2),
+            query = "hybzj",
+            senderId = null,
+            timeRange = SearchTimeRange.ALL,
+            remarkByUserId = mapOf(20L to "好友备注甲"),
+        )
+        assertEquals(emptyList<String>(), noPinyinFalsePositive.map { it.id })
     }
 
     @Test

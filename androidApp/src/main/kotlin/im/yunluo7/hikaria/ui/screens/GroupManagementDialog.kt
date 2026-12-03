@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.SenderBadgeKind
@@ -111,6 +112,7 @@ fun GroupManagementDialog(
     var isSubmittingLeave by remember(room.roomId) { mutableStateOf(false) }
     var isTogglingWholeMute by remember(room.roomId) { mutableStateOf(false) }
 
+    val friendRemarks = store.friendRemarksByUserId
     val nowMs = System.currentTimeMillis()
     val adminCount = remember(members) {
         members.count { GroupRoleRank.from(it.role).rank >= GroupRoleRank.ADMIN.rank }
@@ -118,7 +120,7 @@ fun GroupManagementDialog(
     val mutedCount = remember(members, nowMs) {
         members.count { it.isMuted(nowMs) }
     }
-    val filteredMembers = remember(members, query, filterMode, nowMs) {
+    val filteredMembers = remember(members, query, filterMode, nowMs, friendRemarks) {
         val q = query.trim().lowercase()
         members
             .filter { m ->
@@ -128,10 +130,11 @@ fun GroupManagementDialog(
                     AndroidMemberFilterMode.MUTED -> m.isMuted(nowMs)
                 }
                 val qMatch = q.isEmpty() ||
-                    m.displayName.lowercase().contains(q) ||
-                    m.nickname.lowercase().contains(q) ||
-                    m.card.lowercase().contains(q) ||
-                    m.userId.toString().contains(q)
+                    UserSearchMatcher.matchesGroupMember(
+                        member = m,
+                        query = q,
+                        remark = friendRemarks[m.userId].orEmpty(),
+                    )
                 modeMatch && qMatch
             }
             .sortedWith(
@@ -233,7 +236,7 @@ fun GroupManagementDialog(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
-            label = "搜索成员 / 群名片 / QQ",
+            label = "搜索成员备注 / 群名片 / 昵称 / QQ",
             useLabelAsPlaceholder = true,
             singleLine = true,
         )
@@ -364,8 +367,11 @@ fun GroupManagementDialog(
                                     }
                                 }
                             }
+                            val memberRemark = friendRemarks[member.userId]
+                                ?.takeIf { it.isNotBlank() && it != member.displayName }
                             val sub = buildString {
                                 append("QQ ${member.userId}")
+                                if (memberRemark != null) append(" · 备注 $memberRemark")
                                 if (isMuted) append(" · 禁言至 ${formatMuteUntil(member.shutupTime)}")
                             }
                             Text(

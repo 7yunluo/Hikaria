@@ -40,6 +40,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.UserSearchCandidate
+import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
@@ -71,21 +73,58 @@ fun GlobalSearchDialog(
     var queryInput by remember { mutableStateOf(initialQuery) }
     var selectedRange by remember { mutableStateOf(SearchTimeRange.ALL) }
     var showSenderFilter by remember { mutableStateOf(false) }
-    var senderQqInput by remember { mutableStateOf("") }
+    var senderFilterInput by remember { mutableStateOf("") }
+    var selectedSender by remember { mutableStateOf<UserSearchCandidate?>(null) }
     var activeKeyword by remember { mutableStateOf(initialQuery.trim()) }
     var hasSearched by remember { mutableStateOf(false) }
 
-    fun triggerSearch(loadMore: Boolean) {
+    val allGroupMembers = remember(store.groupMembersByRoom) {
+        store.groupMembersByRoom.values.flatten()
+    }
+    val senderCandidates = remember(
+        senderFilterInput,
+        selectedSender,
+        store.contacts,
+        store.rooms,
+        allGroupMembers,
+    ) {
+        if (senderFilterInput.isBlank() || selectedSender != null) {
+            emptyList()
+        } else {
+            UserSearchMatcher.searchUserCandidates(
+                query = senderFilterInput,
+                contacts = store.contacts,
+                rooms = store.rooms,
+                groupMembers = allGroupMembers,
+                limit = 8,
+            )
+        }
+    }
+    val resolvedSenderId = remember(
+        selectedSender,
+        senderFilterInput,
+        store.contacts,
+        store.rooms,
+        allGroupMembers,
+    ) {
+        selectedSender?.userId ?: UserSearchMatcher.resolveExactOrSingleUserId(
+            input = senderFilterInput,
+            contacts = store.contacts,
+            rooms = store.rooms,
+            groupMembers = allGroupMembers,
+        )
+    }
+
+    fun triggerSearch(loadMore: Boolean, explicitSenderId: Long? = resolvedSenderId) {
         val kw = queryInput.trim()
-        val senderId = senderQqInput.trim().toLongOrNull()?.takeIf { it > 0L }
         val (startTime, endTime) = selectedRange.computeBounds()
-        if (kw.isEmpty() && senderId == null && startTime == null) return
+        if (kw.isEmpty() && explicitSenderId == null && startTime == null) return
         activeKeyword = kw
         hasSearched = true
         store.searchMessagesGlobal(
             keyword = kw,
             roomId = 0L,
-            senderId = senderId,
+            senderId = explicitSenderId,
             startTime = startTime,
             endTime = endTime,
             loadMore = loadMore,
@@ -121,7 +160,7 @@ fun GlobalSearchDialog(
             )
             val canSearch = queryInput.isNotBlank() ||
                 selectedRange != SearchTimeRange.ALL ||
-                (senderQqInput.trim().toLongOrNull() ?: 0L) > 0L
+                resolvedSenderId != null
             TextButton(
                 text = if (store.isGlobalSearching) "搜索中" else "搜索",
                 colors = ButtonDefaults.textButtonColorsPrimary(),
@@ -151,7 +190,7 @@ fun GlobalSearchDialog(
                         )
                         .clickable {
                             selectedRange = range
-                            if (queryInput.isNotBlank() || range != SearchTimeRange.ALL || senderQqInput.isNotBlank()) {
+                            if (queryInput.isNotBlank() || range != SearchTimeRange.ALL || resolvedSenderId != null) {
                                 triggerSearch(loadMore = false)
                             }
                         }
@@ -165,11 +204,15 @@ fun GlobalSearchDialog(
                     )
                 }
             }
+            val senderChipActive = showSenderFilter || resolvedSenderId != null
+            val senderChipText = selectedSender?.let { "发信人: ${it.displayName}" }
+                ?: resolvedSenderId?.let { "发信人: $it" }
+                ?: "按发信人筛选"
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(
-                        if (showSenderFilter || senderQqInput.isNotBlank()) {
+                        if (senderChipActive) {
                             MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)
                         } else {
                             MiuixTheme.colorScheme.surfaceContainerHigh
@@ -179,10 +222,10 @@ fun GlobalSearchDialog(
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
                 Text(
-                    text = if (senderQqInput.isNotBlank()) "发信人: $senderQqInput" else "按 QQ 筛选",
+                    text = senderChipText,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = if (showSenderFilter || senderQqInput.isNotBlank()) {
+                    color = if (senderChipActive) {
                         MiuixTheme.colorScheme.primary
                     } else {
                         MiuixTheme.colorScheme.onSurface
@@ -193,14 +236,86 @@ fun GlobalSearchDialog(
 
         if (showSenderFilter) {
             Spacer(modifier = Modifier.height(8.dp))
-            TextField(
-                value = senderQqInput,
-                onValueChange = { next -> senderQqInput = next.filter { it.isDigit() } },
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                label = "发送人 QQ 号（可选）",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TextField(
+                    value = senderFilterInput,
+                    onValueChange = { next ->
+                        senderFilterInput = next
+                        selectedSender = null
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = "发送人备注 / 昵称 / QQ 号（可选）",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                )
+                if (senderFilterInput.isNotBlank() || selectedSender != null) {
+                    TextButton(
+                        text = "清除",
+                        onClick = {
+                            senderFilterInput = ""
+                            selectedSender = null
+                            if (queryInput.isNotBlank() || selectedRange != SearchTimeRange.ALL) {
+                                triggerSearch(loadMore = false, explicitSenderId = null)
+                            }
+                        },
+                    )
+                }
+            }
+            if (senderCandidates.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                        .padding(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    senderCandidates.forEach { candidate ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    selectedSender = candidate
+                                    senderFilterInput = candidate.displayName
+                                    triggerSearch(loadMore = false, explicitSenderId = candidate.userId)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChatAvatar(
+                                id = candidate.userId,
+                                name = candidate.displayName,
+                                isGroup = false,
+                                size = 26.dp,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = candidate.displayName,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = candidate.subtitle,
+                                    fontSize = 11.sp,
+                                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))

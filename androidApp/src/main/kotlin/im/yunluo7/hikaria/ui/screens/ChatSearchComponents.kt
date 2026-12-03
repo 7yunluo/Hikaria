@@ -46,6 +46,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.data.UserSearchMatcher
+import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.SearchTimeRange
 import im.yunluo7.hikaria.ui.components.BackButton
@@ -65,6 +67,8 @@ internal fun filterLocalSearchMatches(
     query: String,
     senderId: Long?,
     timeRange: SearchTimeRange,
+    remarkByUserId: Map<Long, String> = emptyMap(),
+    memberByUserId: Map<Long, GroupMember> = emptyMap(),
 ): List<Message> {
     val q = query.trim().lowercase()
     val hasLocalFilters = q.isNotEmpty() || timeRange != SearchTimeRange.ALL || senderId != null
@@ -73,7 +77,14 @@ internal fun filterLocalSearchMatches(
     return messages.filter { msg ->
         val matchQ = q.isEmpty() ||
             msg.content.lowercase().contains(q) ||
-            msg.username.lowercase().contains(q)
+            UserSearchMatcher.matchesSenderQuery(
+                senderId = msg.senderId,
+                senderName = msg.username,
+                query = q,
+                remarkByUserId = remarkByUserId,
+                member = memberByUserId[msg.senderId],
+                allowPinyin = false,
+            )
         val matchSender = senderId == null || msg.senderId == senderId
         val matchStart = startTime == null || msg.time >= startTime
         val matchEnd = endTime == null || msg.time <= endTime
@@ -88,6 +99,8 @@ internal fun resolveSearchMatches(
     query: String,
     senderId: Long?,
     timeRange: SearchTimeRange,
+    remarkByUserId: Map<Long, String> = emptyMap(),
+    memberByUserId: Map<Long, GroupMember> = emptyMap(),
 ): List<Message> {
     if (!showSearch) return emptyList()
     if (remoteResults != null) return remoteResults
@@ -96,6 +109,8 @@ internal fun resolveSearchMatches(
         query = query,
         senderId = senderId,
         timeRange = timeRange,
+        remarkByUserId = remarkByUserId,
+        memberByUserId = memberByUserId,
     )
 }
 

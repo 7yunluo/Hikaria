@@ -133,6 +133,8 @@ class ContactAlphabetIndexTest {
         assertTrue(ContactAlphabetIndex.matchesQuery(friend, "linche"))
         assertTrue(ContactAlphabetIndex.matchesQuery(friend, "lc"))
         assertTrue(ContactAlphabetIndex.matchesQuery(friend, "老林"))
+        assertTrue(ContactAlphabetIndex.matchesQuery(friend, "laolin"))
+        assertTrue(ContactAlphabetIndex.matchesQuery(friend, "ll"))
         assertTrue(ContactAlphabetIndex.matchesQuery(friend, "10485"))
         assertTrue(ContactAlphabetIndex.matchesQuery(friend, "zsnc"))
         assertFalse(ContactAlphabetIndex.matchesQuery(friend, "zhangsan"))

@@ -224,4 +224,34 @@ class GroupMentionPolicyTest {
         )
         assertEquals(10, replacedOnForce.size)
     }
+
+    @Test
+    fun filterAndSortMembersMatchesFriendRemarkPinyinAndFormatsSubtitle() {
+        val members = listOf(
+            member(userId = 101L, nickname = "Alice", card = "研发A"),
+            member(userId = 102L, nickname = "Bob", card = "设计B"),
+            member(userId = 103L, nickname = "Charlie", card = "老李"),
+        )
+        val remarks = mapOf(
+            101L to "老李头",
+            102L to "李哥",
+            103L to "老李",
+        )
+
+        val exactAndPrefix = GroupMentionPolicy.filterAndSortMembers(members, "老李", remarks)
+        assertEquals(listOf(103L, 101L), exactAndPrefix.map { it.userId })
+
+        val byPinyin = GroupMentionPolicy.filterAndSortMembers(members, "lgt", mapOf(101L to "李哥头"))
+        assertEquals(listOf(101L), byPinyin.map { it.userId })
+
+        assertEquals(
+            "备注: 老李头 · Alice · 101",
+            GroupMentionPolicy.formatMemberSubtitle(members[0], "老李头"),
+        )
+        // When remark matches card/displayName, do not repeat it as "备注: ..."
+        assertEquals(
+            "Charlie · 103",
+            GroupMentionPolicy.formatMemberSubtitle(members[2], "老李"),
+        )
+    }
 }

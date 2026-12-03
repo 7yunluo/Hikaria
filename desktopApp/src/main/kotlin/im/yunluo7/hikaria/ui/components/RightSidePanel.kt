@@ -66,6 +66,7 @@ import im.yunluo7.hikaria.model.buildQqAvatarUrl
 import im.yunluo7.hikaria.model.resolveSenderBadge
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.protocol.GroupMentionPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
@@ -132,28 +133,13 @@ fun WindowScope.RightSidePanel(
     } else {
         emptyList()
     }
-    val sortedFilteredMembers = remember(members, memberQuery) {
-        val q = memberQuery.trim().lowercase()
-        members
-            .filter { m ->
-                q.isEmpty() ||
-                    m.displayName.lowercase().contains(q) ||
-                    m.nickname.lowercase().contains(q) ||
-                    m.userId.toString().contains(q)
-            }
-            .sortedWith(
-                compareBy<GroupMember>(
-                    {
-                        when (it.role.lowercase()) {
-                            "owner" -> 0
-                            "admin" -> 1
-                            else -> 2
-                        }
-                    },
-                    { -it.lastSentTime },
-                    { it.displayName.lowercase() },
-                ),
-            )
+    val friendRemarks = store.friendRemarksByUserId
+    val sortedFilteredMembers = remember(members, memberQuery, friendRemarks) {
+        GroupMentionPolicy.filterAndSortMembers(
+            members = members,
+            rawQuery = memberQuery,
+            remarkByUserId = friendRemarks,
+        )
     }
 
     val selfUin = store.selfAccount?.uin ?: 0L
@@ -369,7 +355,7 @@ fun WindowScope.RightSidePanel(
                 DesktopSearchField(
                     query = memberQuery,
                     onQueryChange = { memberQuery = it },
-                    placeholder = "搜索成员 / QQ",
+                    placeholder = "搜索成员 / 备注 / QQ",
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(modifier = Modifier.height(6.dp))
@@ -490,14 +476,35 @@ fun WindowScope.RightSidePanel(
                                     isGroup = false,
                                     size = 26.dp,
                                 )
-                                Text(
-                                    text = member.displayName,
-                                    fontSize = 12.sp,
-                                    color = liuli.onGlass,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                val memberRemark = friendRemarks[member.userId]
+                                    ?.takeIf { it.isNotBlank() && it != member.displayName }
+                                if (memberRemark != null) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = member.displayName,
+                                            fontSize = 12.sp,
+                                            color = liuli.onGlass,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "备注: $memberRemark",
+                                            fontSize = 10.sp,
+                                            color = liuli.onGlassSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = member.displayName,
+                                        fontSize = 12.sp,
+                                        color = liuli.onGlass,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                                 if (badge != null) {
                                     val badgeColor = when (badge.kind) {
                                         SenderBadgeKind.OWNER -> Color(0x33F59E0B)

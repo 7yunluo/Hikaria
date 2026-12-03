@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.SenderBadgeKind
@@ -118,6 +119,7 @@ fun GroupManagementDialog(
     var isSubmittingLeave by remember(room.roomId) { mutableStateOf(false) }
     var isTogglingWholeMute by remember(room.roomId) { mutableStateOf(false) }
 
+    val friendRemarks = store.friendRemarksByUserId
     val nowMs = System.currentTimeMillis()
     val adminCount = remember(members) {
         members.count { GroupRoleRank.from(it.role).rank >= GroupRoleRank.ADMIN.rank }
@@ -125,7 +127,7 @@ fun GroupManagementDialog(
     val mutedCount = remember(members, nowMs) {
         members.count { it.isMuted(nowMs) }
     }
-    val filteredMembers = remember(members, query, filterMode, nowMs) {
+    val filteredMembers = remember(members, query, filterMode, nowMs, friendRemarks) {
         val q = query.trim().lowercase()
         members
             .filter { m ->
@@ -135,10 +137,11 @@ fun GroupManagementDialog(
                     MemberFilterMode.MUTED -> m.isMuted(nowMs)
                 }
                 val qMatch = q.isEmpty() ||
-                    m.displayName.lowercase().contains(q) ||
-                    m.nickname.lowercase().contains(q) ||
-                    m.card.lowercase().contains(q) ||
-                    m.userId.toString().contains(q)
+                    UserSearchMatcher.matchesGroupMember(
+                        member = m,
+                        query = q,
+                        remark = friendRemarks[m.userId].orEmpty(),
+                    )
                 modeMatch && qMatch
             }
             .sortedWith(
@@ -270,7 +273,7 @@ fun GroupManagementDialog(
             DesktopSearchField(
                 query = query,
                 onQueryChange = { query = it },
-                placeholder = "搜索成员昵称 / 群名片 / QQ",
+                placeholder = "搜索成员备注 / 群名片 / 昵称 / QQ",
                 modifier = Modifier.weight(1f),
             )
             MemberFilterMode.entries.forEach { mode ->
@@ -445,8 +448,13 @@ fun GroupManagementDialog(
                                         }
                                     }
                                 }
+                                val memberRemark = friendRemarks[member.userId]
+                                    ?.takeIf { it.isNotBlank() && it != member.displayName }
                                 val sub = buildString {
                                     append("QQ ${member.userId}")
+                                    if (memberRemark != null) {
+                                        append(" · 备注 $memberRemark")
+                                    }
                                     if (member.card.isNotBlank() && member.nickname.isNotBlank() && member.card != member.nickname) {
                                         append(" · 昵称 ${member.nickname}")
                                     }

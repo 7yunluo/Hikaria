@@ -880,9 +880,10 @@ fun ChatComposer(
     }
 
     val groupMembers = store.groupMembersByRoom[room.roomId].orEmpty()
-    val filteredMembers = remember(mentionToken, groupMembers) {
+    val friendRemarks = store.friendRemarksByUserId
+    val filteredMembers = remember(mentionToken, groupMembers, friendRemarks) {
         val token = mentionToken ?: return@remember emptyList()
-        GroupMentionPolicy.filterAndSortMembers(groupMembers, token.query)
+        GroupMentionPolicy.filterAndSortMembers(groupMembers, token.query, friendRemarks)
     }
 
     fun insertMentionFromPicker(userId: Long?, displayText: String, isAll: Boolean) {
@@ -1067,7 +1068,10 @@ fun ChatComposer(
                             }
                         }
                         items(filteredMembers, key = { it.userId }) { member ->
-                            val subtitle = GroupMentionPolicy.formatMemberSubtitle(member)
+                            val subtitle = GroupMentionPolicy.formatMemberSubtitle(
+                                member = member,
+                                remark = friendRemarks[member.userId].orEmpty(),
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

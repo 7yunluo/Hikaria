@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.ui.components.ChatAvatar
@@ -72,10 +73,18 @@ fun ChatGroupManagerDialog(
         val allRooms = remember(store.rooms) {
             store.rooms.sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
         }
-        val filteredRooms = remember(allRooms, filterQuery) {
+        val contactsById = store.contactsById
+        val filteredRooms = remember(allRooms, filterQuery, contactsById) {
             val q = filterQuery.trim().lowercase()
             if (q.isEmpty()) allRooms
-            else allRooms.filter { it.roomName.lowercase().contains(q) || it.roomId.toString().contains(q) }
+            else allRooms.filter {
+                UserSearchMatcher.matchesTarget(
+                    roomId = it.roomId,
+                    name = it.roomName,
+                    query = q,
+                    contact = contactsById[it.roomId],
+                )
+            }
         }
 
         DesktopModalDialog(

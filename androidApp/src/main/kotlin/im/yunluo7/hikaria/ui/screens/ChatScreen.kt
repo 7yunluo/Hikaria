@@ -1026,6 +1026,11 @@ fun ChatScreen(
         }
     }
 
+    val friendRemarks = store.friendRemarksByUserId
+    val groupMembers by remember(store, room.roomId) {
+        derivedStateOf(referentialEqualityPolicy()) { store.groupMembersByRoom[room.roomId].orEmpty() }
+    }
+    val groupMembersById = remember(groupMembers) { groupMembers.associateBy { it.userId } }
     val hasAnySearchFilter = searchQuery.isNotBlank() ||
         selectedSearchTimeRange != SearchTimeRange.ALL ||
         searchSenderId != null
@@ -1036,6 +1041,8 @@ fun ChatScreen(
         searchQuery,
         selectedSearchTimeRange,
         searchSenderId,
+        friendRemarks,
+        groupMembersById,
     ) {
         resolveSearchMatches(
             showSearch = showSearch,
@@ -1044,6 +1051,8 @@ fun ChatScreen(
             query = searchQuery,
             senderId = searchSenderId,
             timeRange = selectedSearchTimeRange,
+            remarkByUserId = friendRemarks,
+            memberByUserId = groupMembersById,
         )
     }
     val showSearchList = showSearch &&
@@ -1627,11 +1636,6 @@ fun ChatScreen(
                 }
             }
     }
-
-    val groupMembers by remember(store, room.roomId) {
-        derivedStateOf(referentialEqualityPolicy()) { store.groupMembersByRoom[room.roomId].orEmpty() }
-    }
-    val groupMembersById = remember(groupMembers) { groupMembers.associateBy { it.userId } }
 
     fun handleMessageActionUrl(msg: Message, rawUrl: String) {
         val inlineCmd = MessageFormatter.parseInlineCommandUrl(rawUrl)
@@ -2705,7 +2709,9 @@ fun ChatScreen(
                 }
                 if (showSearch) {
                     val selectedSenderLabel = searchSenderId?.let { uid ->
-                        groupMembers.firstOrNull { it.userId == uid }?.displayName ?: uid.toString()
+                        groupMembers.firstOrNull { it.userId == uid }?.displayName
+                            ?: friendRemarks[uid]
+                            ?: uid.toString()
                     }
                     val selectedTimeRangeLabel = selectedSearchTimeRange
                         .takeIf { it != SearchTimeRange.ALL }
@@ -3234,7 +3240,7 @@ fun ChatScreen(
                         store.loadGroupMembersIfNeeded(room.roomId, forceIfStale = true)
                     }
                 }
-                val mentionCandidates = remember(mentionToken, groupMembers, store.prefsState.disableAtAll) {
+                val mentionCandidates = remember(mentionToken, groupMembers, friendRemarks, store.prefsState.disableAtAll) {
                     val token = mentionToken ?: return@remember emptyList()
                     buildList {
                         val allText = "@全体成员"
@@ -3249,7 +3255,7 @@ fun ChatScreen(
                                 ),
                             )
                         }
-                        GroupMentionPolicy.filterAndSortMembers(groupMembers, token.query)
+                        GroupMentionPolicy.filterAndSortMembers(groupMembers, token.query, friendRemarks)
                             .forEach { member ->
                                 add(
                                     MentionCandidate(
@@ -3259,7 +3265,10 @@ fun ChatScreen(
                                             isAll = false,
                                         ),
                                         displayName = member.displayName,
-                                        subtitle = GroupMentionPolicy.formatMemberSubtitle(member),
+                                        subtitle = GroupMentionPolicy.formatMemberSubtitle(
+                                            member = member,
+                                            remark = friendRemarks[member.userId].orEmpty(),
+                                        ),
                                     ),
                                 )
                             }
@@ -4165,9 +4174,22 @@ fun ChatScreen(
             CenteredDialog(
                 show = true,
                 title = "按群成员筛选",
-                summary = "选择要检索的发言成员",
+                summary = "选择要检索的发言成员（支持备注 / 群名片 / 昵称 / QQ）",
                 onDismissRequest = { showSearchSenderPicker = false },
             ) {
+                var senderPickerQuery by remember(room.roomId, showSearchSenderPicker) { mutableStateOf("") }
+                val filteredPickerMembers = remember(groupMembers, senderPickerQuery, friendRemarks) {
+                    GroupMentionPolicy.filterAndSortMembers(groupMembers, senderPickerQuery, friendRemarks)
+                }
+                TextField(
+                    value = senderPickerQuery,
+                    onValueChange = { senderPickerQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "搜索成员备注 / 群名片 / 昵称 / QQ",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
                 val senderPickerState = rememberLazyListState()
                 LazyColumn(
                     state = senderPickerState,
@@ -4175,33 +4197,38 @@ fun ChatScreen(
                         .heightIn(max = 280.dp)
                         .verticalScrollbar(senderPickerState, compact = true),
                 ) {
-                    item(key = "all_members") {
-                        BasicComponent(
-                            title = "全部成员",
-                            onClick = {
-                                searchSenderId = null
-                                showSearchSenderPicker = false
-                                if (searchQuery.isBlank() && selectedSearchTimeRange == SearchTimeRange.ALL) {
-                                    store.clearRemoteSearch()
-                                } else if (store.remoteSearchResults != null) {
-                                    val (st, et) = selectedSearchTimeRange.computeBounds()
-                                    store.searchMessagesRemote(
-                                        roomId = room.roomId,
-                                        keyword = searchQuery,
-                                        senderId = null,
-                                        startTime = st,
-                                        endTime = et,
-                                        loadMore = false,
-                                    )
-                                }
-                            },
-                        )
-                        GroupDivider()
+                    if (senderPickerQuery.isBlank()) {
+                        item(key = "all_members") {
+                            BasicComponent(
+                                title = "全部成员",
+                                onClick = {
+                                    searchSenderId = null
+                                    showSearchSenderPicker = false
+                                    if (searchQuery.isBlank() && selectedSearchTimeRange == SearchTimeRange.ALL) {
+                                        store.clearRemoteSearch()
+                                    } else if (store.remoteSearchResults != null) {
+                                        val (st, et) = selectedSearchTimeRange.computeBounds()
+                                        store.searchMessagesRemote(
+                                            roomId = room.roomId,
+                                            keyword = searchQuery,
+                                            senderId = null,
+                                            startTime = st,
+                                            endTime = et,
+                                            loadMore = false,
+                                        )
+                                    }
+                                },
+                            )
+                            GroupDivider()
+                        }
                     }
-                    items(groupMembers, key = { it.userId }) { member ->
+                    items(filteredPickerMembers, key = { it.userId }) { member ->
                         BasicComponent(
                             title = member.displayName,
-                            summary = "QQ ${member.userId}",
+                            summary = GroupMentionPolicy.formatMemberSubtitle(
+                                member = member,
+                                remark = friendRemarks[member.userId].orEmpty(),
+                            ),
                             onClick = {
                                 searchSenderId = member.userId
                                 showSearchSenderPicker = false
@@ -4838,100 +4865,127 @@ fun ChatScreen(
                         modifier = Modifier.padding(vertical = 12.dp),
                     )
                 } else {
-                    val memberDialogListState = rememberLazyListState()
-                    LazyColumn(
-                        state = memberDialogListState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 320.dp)
-                            .verticalScrollbar(memberDialogListState, compact = true),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(groupMembers, key = { it.userId }) { member ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                                    .clickable {
-                                        val mentionText = "@${member.displayName}"
-                                        store.updateDraft(room.roomId, "${store.draftFor(room.roomId)}$mentionText ")
-                                        val mention = AtMention(userId = member.userId, text = mentionText)
-                                        if (pendingMentions.none { !it.isAll && it.userId == member.userId }) {
-                                            pendingMentions = pendingMentions + mention
-                                        }
-                                        showGroupMembersDialog = false
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                ChatAvatar(
-                                    id = member.userId,
-                                    name = member.displayName,
-                                    isGroup = false,
-                                    size = 30.dp,
+                    var memberDialogQuery by remember(room.roomId, showGroupMembersDialog) { mutableStateOf("") }
+                    val filteredDialogMembers = remember(groupMembers, memberDialogQuery, friendRemarks) {
+                        GroupMentionPolicy.filterAndSortMembers(groupMembers, memberDialogQuery, friendRemarks)
+                    }
+                    TextField(
+                        value = memberDialogQuery,
+                        onValueChange = { memberDialogQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "搜索成员备注 / 群名片 / 昵称 / QQ",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    if (filteredDialogMembers.isEmpty()) {
+                        Text(
+                            text = "没有匹配的群成员",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            modifier = Modifier.padding(vertical = 16.dp),
+                        )
+                    } else {
+                        val memberDialogListState = rememberLazyListState()
+                        LazyColumn(
+                            state = memberDialogListState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .verticalScrollbar(memberDialogListState, compact = true),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(filteredDialogMembers, key = { it.userId }) { member ->
+                                Row(
                                     modifier = Modifier
-                                        .clip(CircleShape)
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                                         .clickable {
+                                            val mentionText = "@${member.displayName}"
+                                            store.updateDraft(room.roomId, "${store.draftFor(room.roomId)}$mentionText ")
+                                            val mention = AtMention(userId = member.userId, text = mentionText)
+                                            if (pendingMentions.none { !it.isAll && it.userId == member.userId }) {
+                                                pendingMentions = pendingMentions + mention
+                                            }
                                             showGroupMembersDialog = false
-                                            userProfileTarget = UserProfileTarget(
-                                                userId = member.userId,
-                                                nameHint = member.displayName,
-                                                sourceGroupId = room.roomId,
-                                                roleHint = member.role,
-                                                titleHint = member.title,
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ChatAvatar(
+                                        id = member.userId,
+                                        name = member.displayName,
+                                        isGroup = false,
+                                        size = 30.dp,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                showGroupMembersDialog = false
+                                                userProfileTarget = UserProfileTarget(
+                                                    userId = member.userId,
+                                                    nameHint = member.displayName,
+                                                    sourceGroupId = room.roomId,
+                                                    roleHint = member.role,
+                                                    titleHint = member.title,
+                                                )
+                                            },
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        val memberBadge = remember(member.role, member.title) {
+                                            resolveSenderBadge(member.role, member.title)
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (memberBadge != null) {
+                                                SenderBadgePill(badge = memberBadge)
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                            }
+                                            Text(
+                                                text = member.displayName,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MiuixTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
                                             )
-                                        },
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    val memberBadge = remember(member.role, member.title) {
-                                        resolveSenderBadge(member.role, member.title)
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (memberBadge != null) {
-                                            SenderBadgePill(badge = memberBadge)
-                                            Spacer(modifier = Modifier.width(5.dp))
                                         }
                                         Text(
-                                            text = member.displayName,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MiuixTheme.colorScheme.onSurface,
+                                            text = GroupMentionPolicy.formatMemberSubtitle(
+                                                member = member,
+                                                remark = friendRemarks[member.userId].orEmpty(),
+                                            ),
+                                            fontSize = 11.sp,
+                                            color = MiuixTheme.colorScheme.onBackgroundVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                     }
-                                    Text(
-                                        text = member.userId.toString(),
-                                        fontSize = 11.sp,
-                                        color = MiuixTheme.colorScheme.onBackgroundVariant,
-                                    )
-                                }
-                                ComposerActionChip("拍一拍") {
-                                    lastPokeSentAtMs = System.currentTimeMillis()
-                                    store.sendGroupPoke(room.roomId, member.userId)
-                                }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                ComposerActionChip("发言") {
-                                    showGroupMembersDialog = false
-                                    senderHistoryTarget = member.userId to member.displayName
-                                }
-                                val selfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
-                                    ?: store.selfAccount?.uin
-                                    ?: 0L
-                                val selfRole = GroupManagementPolicy.resolveSelfRole(groupMembers, selfUin)
-                                if (GroupManagementPolicy.canManageAnyMemberAction(
-                                        selfRole = selfRole,
-                                        selfUin = selfUin,
-                                        targetUin = member.userId,
-                                        targetRole = GroupRoleRank.from(member.role),
-                                    )
-                                ) {
+                                    ComposerActionChip("拍一拍") {
+                                        lastPokeSentAtMs = System.currentTimeMillis()
+                                        store.sendGroupPoke(room.roomId, member.userId)
+                                    }
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    ComposerActionChip("管理") {
-                                        managingMember = member
+                                    ComposerActionChip("发言") {
+                                        showGroupMembersDialog = false
+                                        senderHistoryTarget = member.userId to member.displayName
+                                    }
+                                    val selfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
+                                        ?: store.selfAccount?.uin
+                                        ?: 0L
+                                    val selfRole = GroupManagementPolicy.resolveSelfRole(groupMembers, selfUin)
+                                    if (GroupManagementPolicy.canManageAnyMemberAction(
+                                            selfRole = selfRole,
+                                            selfUin = selfUin,
+                                            targetUin = member.userId,
+                                            targetRole = GroupRoleRank.from(member.role),
+                                        )
+                                    ) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        ComposerActionChip("管理") {
+                                            managingMember = member
+                                        }
                                     }
                                 }
                             }

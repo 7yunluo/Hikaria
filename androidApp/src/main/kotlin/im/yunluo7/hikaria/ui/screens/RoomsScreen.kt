@@ -73,6 +73,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.UserSearchCandidate
+import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ConnectionState
@@ -183,7 +185,7 @@ fun RoomsScreen(
 ) {
     val notificationMode = store.effectiveNotificationMode
     val notifyPriority = store.prefsState.notifyPriority.coerceIn(1, 5)
-    val rooms = remember(store.rooms, store.selectedFilter, store.roomQuery, store.chatGroups, notificationMode) {
+    val rooms = remember(store.rooms, store.contacts, store.selectedFilter, store.roomQuery, store.chatGroups, notificationMode) {
         store.filteredRooms()
     }
     val assistantRooms = remember(store.rooms, store.selectedFilter, store.roomQuery, notificationMode) {
@@ -217,13 +219,52 @@ fun RoomsScreen(
     var showGroupManager by remember { mutableStateOf(false) }
     var selectedSearchRange by remember { mutableStateOf(SearchTimeRange.ALL) }
     var showSenderFilter by remember { mutableStateOf(false) }
-    var searchSenderQq by remember { mutableStateOf("") }
+    var searchSenderInput by remember { mutableStateOf("") }
+    var selectedSearchSender by remember { mutableStateOf<UserSearchCandidate?>(null) }
     var searchTriggerSeq by remember { mutableIntStateOf(0) }
     var lastImmediateSeq by remember { mutableIntStateOf(0) }
 
+    val allGroupMembers = remember(store.groupMembersByRoom) {
+        store.groupMembersByRoom.values.flatten()
+    }
+    val searchSenderCandidates = remember(
+        searchSenderInput,
+        selectedSearchSender,
+        store.contacts,
+        store.rooms,
+        allGroupMembers,
+    ) {
+        if (searchSenderInput.isBlank() || selectedSearchSender != null) {
+            emptyList()
+        } else {
+            UserSearchMatcher.searchUserCandidates(
+                query = searchSenderInput,
+                contacts = store.contacts,
+                rooms = store.rooms,
+                groupMembers = allGroupMembers,
+                limit = 8,
+            )
+        }
+    }
+    val resolvedSearchSenderId = remember(
+        selectedSearchSender,
+        searchSenderInput,
+        store.contacts,
+        store.rooms,
+        allGroupMembers,
+    ) {
+        selectedSearchSender?.userId ?: UserSearchMatcher.resolveExactOrSingleUserId(
+            input = searchSenderInput,
+            contacts = store.contacts,
+            rooms = store.rooms,
+            groupMembers = allGroupMembers,
+        )
+    }
+
     val isSearchMode = store.roomQuery.isNotBlank() ||
         selectedSearchRange != SearchTimeRange.ALL ||
-        searchSenderQq.isNotBlank()
+        resolvedSearchSenderId != null ||
+        searchSenderInput.isNotBlank()
 
     val connectedSession = store.sessionState as? BridgeSessionState.Connected
     val showQqOfflineBanner = connectedSession != null && !connectedSession.account.online
@@ -287,9 +328,9 @@ fun RoomsScreen(
         }
     }
 
-    LaunchedEffect(store.roomQuery, selectedSearchRange, searchSenderQq, searchTriggerSeq) {
+    LaunchedEffect(store.roomQuery, selectedSearchRange, resolvedSearchSenderId, searchTriggerSeq) {
         val kw = store.roomQuery.trim()
-        val senderId = searchSenderQq.trim().toLongOrNull()?.takeIf { it > 0L }
+        val senderId = resolvedSearchSenderId
         val (startTime, endTime) = selectedSearchRange.computeBounds()
         if (kw.isEmpty() && senderId == null && startTime == null) {
             store.clearGlobalSearch()
@@ -333,9 +374,10 @@ fun RoomsScreen(
                 query = store.roomQuery,
                 onQueryChange = { next ->
                     store.updateRoomQuery(next)
-                    if (next.isEmpty() && (selectedSearchRange != SearchTimeRange.ALL || searchSenderQq.isNotEmpty() || showSenderFilter)) {
+                    if (next.isEmpty() && (selectedSearchRange != SearchTimeRange.ALL || searchSenderInput.isNotEmpty() || selectedSearchSender != null || showSenderFilter)) {
                         selectedSearchRange = SearchTimeRange.ALL
-                        searchSenderQq = ""
+                        searchSenderInput = ""
+                        selectedSearchSender = null
                         showSenderFilter = false
                     }
                 },
@@ -454,18 +496,22 @@ fun RoomsScreen(
                                 onClick = { selectedSearchRange = range },
                             )
                         }
+                        val senderChipLabel = selectedSearchSender?.let { "发信人: ${it.displayName}" }
+                            ?: resolvedSearchSenderId?.let { "发信人: $it" }
+                            ?: "按发信人筛选"
                         FilterChipPill(
-                            label = if (searchSenderQq.isNotBlank()) "发信人: $searchSenderQq" else "按 QQ 筛选",
-                            selected = showSenderFilter || searchSenderQq.isNotBlank(),
+                            label = senderChipLabel,
+                            selected = showSenderFilter || resolvedSearchSenderId != null,
                             onClick = { showSenderFilter = !showSenderFilter },
                         )
-                        if (selectedSearchRange != SearchTimeRange.ALL || searchSenderQq.isNotBlank()) {
+                        if (selectedSearchRange != SearchTimeRange.ALL || searchSenderInput.isNotBlank() || selectedSearchSender != null) {
                             FilterChipPill(
                                 label = "重置筛选",
                                 selected = false,
                                 onClick = {
                                     selectedSearchRange = SearchTimeRange.ALL
-                                    searchSenderQq = ""
+                                    searchSenderInput = ""
+                                    selectedSearchSender = null
                                     showSenderFilter = false
                                 },
                             )
@@ -473,15 +519,69 @@ fun RoomsScreen(
                     }
                     if (showSenderFilter) {
                         TextField(
-                            value = searchSenderQq,
-                            onValueChange = { next -> searchSenderQq = next.filter { it.isDigit() } },
+                            value = searchSenderInput,
+                            onValueChange = { next ->
+                                searchSenderInput = next
+                                selectedSearchSender = null
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 6.dp),
-                            label = "发送人 QQ 号（可选）",
+                            label = "发送人备注 / 昵称 / QQ 号（可选）",
                             useLabelAsPlaceholder = true,
                             singleLine = true,
                         )
+                        if (searchSenderCandidates.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                    .padding(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                searchSenderCandidates.forEach { candidate ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                selectedSearchSender = candidate
+                                                searchSenderInput = candidate.displayName
+                                                searchTriggerSeq++
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        ChatAvatar(
+                                            id = candidate.userId,
+                                            name = candidate.displayName,
+                                            isGroup = false,
+                                            size = 26.dp,
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = candidate.displayName,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MiuixTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = candidate.subtitle,
+                                                fontSize = 11.sp,
+                                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -617,7 +717,7 @@ fun RoomsScreen(
                                         text = if (store.isGlobalSearching) "加载中…" else "加载更多结果",
                                         enabled = !store.isGlobalSearching,
                                         onClick = {
-                                            val senderId = searchSenderQq.trim().toLongOrNull()?.takeIf { it > 0L }
+                                            val senderId = resolvedSearchSenderId
                                             val (startTime, endTime) = selectedSearchRange.computeBounds()
                                             store.searchMessagesGlobal(
                                                 keyword = activeKw,

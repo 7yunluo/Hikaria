@@ -33,7 +33,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.ChatGroup
+import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
@@ -58,6 +60,7 @@ fun ChatGroupManagerDialog(
         ChatGroupEditorDialog(
             initialGroup = editingGroup,
             rooms = store.rooms.sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime }),
+            contacts = store.contacts,
             onSave = { name, includePersonal, selectedRoomIds ->
                 val ok = if (isCreating) {
                     store.createChatGroup(name, includePersonal, selectedRoomIds)
@@ -164,14 +167,29 @@ fun ChatGroupManagerDialog(
 private fun ChatGroupEditorDialog(
     initialGroup: ChatGroup?,
     rooms: List<Room>,
+    contacts: List<ContactItem>,
     onSave: (name: String, includeAllPersonal: Boolean, roomIds: List<Long>) -> Unit,
     onCancel: () -> Unit,
 ) {
     var name by remember(initialGroup) { mutableStateOf(initialGroup?.name.orEmpty()) }
     var includeAllPersonal by remember(initialGroup) { mutableStateOf(initialGroup?.includeAllPersonal == true) }
+    var filterQuery by remember(initialGroup) { mutableStateOf("") }
     val selectedIds = remember(initialGroup) {
         mutableStateListOf<Long>().apply {
             initialGroup?.rooms?.let(::addAll)
+        }
+    }
+    val contactsById = remember(contacts) { UserSearchMatcher.buildContactById(contacts) }
+    val filteredRooms = remember(rooms, filterQuery, contactsById) {
+        val q = filterQuery.trim().lowercase()
+        if (q.isEmpty()) rooms
+        else rooms.filter {
+            UserSearchMatcher.matchesTarget(
+                roomId = it.roomId,
+                name = it.roomName,
+                query = q,
+                contact = contactsById[it.roomId],
+            )
         }
     }
 
@@ -204,6 +222,15 @@ private fun ChatGroupEditorDialog(
             color = MiuixTheme.colorScheme.onBackgroundVariant,
         )
         Spacer(modifier = Modifier.height(6.dp))
+        TextField(
+            value = filterQuery,
+            onValueChange = { filterQuery = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = "筛选会话（备注 / 名称 / 号码）",
+            useLabelAsPlaceholder = true,
+            singleLine = true,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
         val editorRoomsListState = rememberLazyListState()
         LazyColumn(
             state = editorRoomsListState,
@@ -213,7 +240,7 @@ private fun ChatGroupEditorDialog(
                 .verticalScrollbar(editorRoomsListState, compact = true),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(rooms, key = { it.roomId }) { room ->
+            items(filteredRooms, key = { it.roomId }) { room ->
                 val checked = room.roomId in selectedIds
                 Row(
                     modifier = Modifier

@@ -255,6 +255,13 @@ object ContactAlphabetIndex {
                 }
             }
         }
+        val cleanRemark = contact.remark.trim()
+        if (cleanRemark.isNotEmpty() && cleanRemark != contact.name) {
+            val remarkKey = computeSortKey(cleanRemark)
+            if (remarkKey.compactPinyin.contains(compactAsciiQuery) || remarkKey.initials.contains(compactAsciiQuery)) {
+                return true
+            }
+        }
         return false
     }
 

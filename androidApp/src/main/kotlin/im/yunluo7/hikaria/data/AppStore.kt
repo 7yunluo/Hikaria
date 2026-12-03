@@ -166,6 +166,36 @@ class AppStore(
     var contacts by mutableStateOf<List<ContactItem>>(emptyList())
         private set
 
+    private class ContactLookupCache(
+        val source: List<ContactItem>,
+        val remarksByUserId: Map<Long, String>,
+        val contactsById: Map<Long, ContactItem>,
+    )
+
+    @Volatile
+    private var contactLookupCache = ContactLookupCache(emptyList(), emptyMap(), emptyMap())
+
+    private fun resolveContactLookup(): ContactLookupCache {
+        val current = contacts
+        val cached = contactLookupCache
+        if (cached.source === current) return cached
+        val built = ContactLookupCache(
+            source = current,
+            remarksByUserId = UserSearchMatcher.buildRemarkByUserId(current),
+            contactsById = UserSearchMatcher.buildContactById(current),
+        )
+        contactLookupCache = built
+        return built
+    }
+
+    val friendRemarksByUserId: Map<Long, String>
+        get() = resolveContactLookup().remarksByUserId
+
+    val contactsById: Map<Long, ContactItem>
+        get() = resolveContactLookup().contactsById
+
+    fun remarkForUser(userId: Long): String = friendRemarksByUserId[userId].orEmpty()
+
     var selectedTab by mutableStateOf(AppTab.ROOMS)
         private set
 
@@ -2058,6 +2088,7 @@ class AppStore(
         val q = roomQuery.trim().lowercase()
         val group = chatGroups.firstOrNull { it.name == selectedFilter }
         val mode = effectiveNotificationMode
+        val lookup = resolveContactLookup()
         val hideAssistantInFlatList = mode == NotificationMode.QQ_NATIVE &&
             q.isEmpty() &&
             (selectedFilter == "全部" || selectedFilter == "未读")
@@ -2074,9 +2105,12 @@ class AppStore(
                     else -> true
                 }
                 val matchesQuery = q.isEmpty() ||
-                    room.roomName.lowercase().contains(q) ||
-                    room.lastMessage.content.lowercase().contains(q) ||
-                    room.lastMessage.username.lowercase().contains(q)
+                    UserSearchMatcher.matchesRoom(
+                        room = room,
+                        query = q,
+                        contact = lookup.contactsById[room.roomId],
+                        remarkByUserId = lookup.remarksByUserId,
+                    )
                 matchesFilter && matchesQuery
             }
             .sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
@@ -5340,10 +5374,17 @@ class AppStore(
         endTime: Long?,
     ): List<Message> {
         val lower = keyword.lowercase()
+        val remarkMap = friendRemarksByUserId
         return source.filter { msg ->
             val matchKw = lower.isEmpty() ||
                 msg.content.lowercase().contains(lower) ||
-                msg.username.lowercase().contains(lower)
+                UserSearchMatcher.matchesSenderQuery(
+                    senderId = msg.senderId,
+                    senderName = msg.username,
+                    query = lower,
+                    remarkByUserId = remarkMap,
+                    allowPinyin = false,
+                )
             val matchSender = senderId == null || msg.senderId == senderId
             val matchStart = startTime == null || msg.time >= startTime
             val matchEnd = endTime == null || msg.time <= endTime
