@@ -19,18 +19,54 @@ object DesktopAppRestarter {
     private val MAC_APP_BINARY_REGEX = Regex("""^(.+\.app)/Contents/MacOS/.+$""")
     private val SYSTEMD_RUN_CANDIDATES = listOf("/usr/bin/systemd-run", "/bin/systemd-run")
     private val SETSID_CANDIDATES = listOf("/usr/bin/setsid", "/bin/setsid", "/usr/sbin/setsid")
-    private val FORWARDED_SYSTEMD_ENV_KEYS = listOf(
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "NIRI_SOCKET",
-        "XDG_RUNTIME_DIR",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "XDG_CURRENT_DESKTOP",
-        "XDG_SESSION_TYPE",
-        "XDG_SESSION_DESKTOP",
-        "MALLOC_ARENA_MAX",
-        "MALLOC_MMAP_THRESHOLD_",
+    private val POSIX_ENV_NAME_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+    private const val MAX_SYSTEMD_ENV_VALUE_LENGTH = 4096
+    // jpackage / libjli 在进程内注入的内部重入标记；若继承给新进程会跳过 cfg 解析并直接打印 java 用法后退出
+    private val LAUNCHER_INTERNAL_ENV_KEYS = setOf(
+        "_JPACKAGE_LAUNCHER",
+        "_JAVA_VERSION_SET",
+        "_JAVA_SPLASH_FILE",
+        "_JAVA_SPLASH_JAR",
     )
+    private val LAUNCHER_INTERNAL_ENV_PREFIXES = listOf("JAVA_MAIN_CLASS_")
+    private val EXCLUDED_SYSTEMD_ENV_KEYS = LAUNCHER_INTERNAL_ENV_KEYS + setOf(
+        // 一次性启动激活标识，避免新实例复用过期的焦点/启动令牌
+        "XDG_ACTIVATION_TOKEN",
+        "DESKTOP_STARTUP_ID",
+        // systemd 单元实例运行时变量
+        "INVOCATION_ID",
+        "JOURNAL_STREAM",
+        "SYSTEMD_EXEC_PID",
+        "MANAGERPID",
+        "MANAGERPIDFDID",
+        "MEMORY_PRESSURE_WATCH",
+        "MEMORY_PRESSURE_WRITE",
+        "NOTIFY_SOCKET",
+        "WATCHDOG_PID",
+        "WATCHDOG_USEC",
+        "LISTEN_PID",
+        "LISTEN_FDS",
+        "LISTEN_FDNAMES",
+        "MAINPID",
+        "PIDFILE",
+        "CREDENTIALS_DIRECTORY",
+        "RUNTIME_DIRECTORY",
+        "STATE_DIRECTORY",
+        "CACHE_DIRECTORY",
+        "LOGS_DIRECTORY",
+        "CONFIGURATION_DIRECTORY",
+        // shell / 进程级瞬态变量
+        "_",
+        "SHLVL",
+        "OLDPWD",
+        "PWD",
+        // AppImage 临时挂载变量（重启时新进程会重新挂载）
+        "APPIMAGE",
+        "APPDIR",
+        "ARGV0",
+        "OWD",
+    )
+    private val EXCLUDED_SYSTEMD_ENV_PREFIXES = LAUNCHER_INTERNAL_ENV_PREFIXES + listOf("SYSTEMD_INVOCATION_")
     private const val POSIX_WAIT_AND_EXEC_SCRIPT =
         """pid="${'$'}1"; log="${'$'}2"; shift 2; i=0; while [ "${'$'}i" -lt 50 ] && kill -0 "${'$'}pid" 2>/dev/null; do sleep 0.1; i=${'$'}((i + 1)); done; if [ -n "${'$'}log" ]; then printf '[%s] old pid=%s exited (polls=%s), exec:' "${'$'}(date -Iseconds 2>/dev/null || echo now)" "${'$'}pid" "${'$'}i" >> "${'$'}log" 2>/dev/null; printf ' %s' "${'$'}@" >> "${'$'}log" 2>/dev/null; printf '\n' >> "${'$'}log" 2>/dev/null; fi; exec "${'$'}@" </dev/null >/dev/null 2>&1"""
     private const val POSIX_DOUBLE_FORK_SHELL =
@@ -214,6 +250,26 @@ object DesktopAppRestarter {
     private fun escapePowerShellSingleQuoted(value: String): String =
         value.replace("'", "''")
 
+    private fun selectSystemdForwardedEnv(env: Map<String, String>): List<Pair<String, String>> {
+        val staleAppDir = env["APPDIR"]?.takeIf { it.isNotBlank() }
+        return env.entries
+            .asSequence()
+            .filter { (key, value) ->
+                key !in EXCLUDED_SYSTEMD_ENV_KEYS &&
+                    EXCLUDED_SYSTEMD_ENV_PREFIXES.none { key.startsWith(it) } &&
+                    POSIX_ENV_NAME_REGEX.matches(key) &&
+                    value.isNotEmpty() &&
+                    value.length <= MAX_SYSTEMD_ENV_VALUE_LENGTH &&
+                    '\u0000' !in value &&
+                    '\r' !in value &&
+                    '\n' !in value &&
+                    (staleAppDir == null || !value.contains(staleAppDir))
+            }
+            .sortedBy { it.key }
+            .map { it.key to it.value }
+            .toList()
+    }
+
     internal fun buildSystemdRunLauncherCommand(
         systemdRunPath: String,
         command: List<String>,
@@ -230,11 +286,8 @@ object DesktopAppRestarter {
             add("--collect")
             add("--unit=$unitName")
             add("--description=Hikaria Desktop Restart")
-            for (key in FORWARDED_SYSTEMD_ENV_KEYS) {
-                val value = env[key]
-                if (!value.isNullOrEmpty()) {
-                    add("--setenv=$key=$value")
-                }
+            for ((key, value) in selectSystemdForwardedEnv(env)) {
+                add("--setenv=$key=$value")
             }
             add("--")
             add("/bin/sh")
@@ -461,9 +514,14 @@ object DesktopAppRestarter {
         val builder = ProcessBuilder(command)
             .redirectOutput(ProcessBuilder.Redirect.DISCARD)
             .redirectError(ProcessBuilder.Redirect.DISCARD)
+        val childEnv = builder.environment()
+        childEnv.keys.removeAll { key ->
+            key in LAUNCHER_INTERNAL_ENV_KEYS ||
+                LAUNCHER_INTERNAL_ENV_PREFIXES.any { key.startsWith(it) }
+        }
         if (sanitizePosixEnv) {
-            builder.environment().remove("XDG_ACTIVATION_TOKEN")
-            builder.environment().remove("DESKTOP_STARTUP_ID")
+            childEnv.remove("XDG_ACTIVATION_TOKEN")
+            childEnv.remove("DESKTOP_STARTUP_ID")
         }
         val devNull = File("/dev/null")
         if (devNull.exists()) {

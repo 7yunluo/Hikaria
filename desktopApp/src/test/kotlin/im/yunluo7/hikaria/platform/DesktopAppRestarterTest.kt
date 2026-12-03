@@ -177,7 +177,7 @@ class DesktopAppRestarterTest {
     }
 
     @Test
-    fun buildSystemdRunLauncherCommandForwardsSessionEnvAndDropsActivationToken() {
+    fun buildSystemdRunLauncherCommandForwardsSessionAndImeEnvWhileFilteringTransientVars() {
         val cmd = DesktopAppRestarter.buildSystemdRunLauncherCommand(
             systemdRunPath = "/usr/bin/systemd-run",
             command = listOf("/usr/bin/hikaria", "--tray"),
@@ -190,8 +190,35 @@ class DesktopAppRestarterTest {
                 "NIRI_SOCKET" to "/run/user/1000/niri.sock",
                 "XDG_RUNTIME_DIR" to "/run/user/1000",
                 "DBUS_SESSION_BUS_ADDRESS" to "unix:path=/run/user/1000/bus",
+                "XMODIFIERS" to "@im=fcitx",
+                "GTK_IM_MODULE" to "fcitx",
+                "QT_IM_MODULE" to "fcitx",
+                "LC_CTYPE" to "en_US.UTF-8",
+                "LANG" to "zh_CN.UTF-8",
+                "LANGUAGE" to "zh_CN.UTF-8",
+                "XCURSOR_THEME" to "breeze_cursors",
+                "MALLOC_ARENA_MAX" to "2",
                 "XDG_ACTIVATION_TOKEN" to "stale-token",
                 "DESKTOP_STARTUP_ID" to "stale-id",
+                "INVOCATION_ID" to "inv-123",
+                "JOURNAL_STREAM" to "12:15966",
+                "SYSTEMD_EXEC_PID" to "999",
+                "MANAGERPID" to "882",
+                "MANAGERPIDFDID" to "36950",
+                "MEMORY_PRESSURE_WATCH" to "/sys/fs/cgroup/pressure",
+                "MEMORY_PRESSURE_WRITE" to "c29tZQ==",
+                "NOTIFY_SOCKET" to "/run/user/1000/systemd/notify",
+                "LISTEN_FDS" to "1",
+                "SHLVL" to "2",
+                "_" to "/usr/bin/env",
+                "PWD" to "/home/user",
+                "OLDPWD" to "/tmp",
+                "SYSTEMD_INVOCATION_FOO" to "bar",
+                "_JPACKAGE_LAUNCHER" to "6178392876183227065",
+                "_JAVA_VERSION_SET" to "1",
+                "_JAVA_SPLASH_FILE" to "/tmp/splash.png",
+                "_JAVA_SPLASH_JAR" to "/tmp/splash.jar",
+                "JAVA_MAIN_CLASS_1234" to "im.yunluo7.hikaria.MainKt",
             ),
         )
         assertEquals("/usr/bin/systemd-run", cmd[0])
@@ -199,15 +226,84 @@ class DesktopAppRestarterTest {
         assertTrue("--no-block" in cmd)
         assertTrue("--collect" in cmd)
         assertTrue("--unit=hikaria-restart-test" in cmd)
-        assertTrue("--setenv=DISPLAY=:0" in cmd)
-        assertTrue("--setenv=WAYLAND_DISPLAY=wayland-1" in cmd)
-        assertTrue("--setenv=NIRI_SOCKET=/run/user/1000/niri.sock" in cmd)
-        assertTrue(cmd.none { it.contains("XDG_ACTIVATION_TOKEN") || it.contains("DESKTOP_STARTUP_ID") })
+        for (expected in listOf(
+            "--setenv=DISPLAY=:0",
+            "--setenv=WAYLAND_DISPLAY=wayland-1",
+            "--setenv=NIRI_SOCKET=/run/user/1000/niri.sock",
+            "--setenv=XDG_RUNTIME_DIR=/run/user/1000",
+            "--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+            "--setenv=XMODIFIERS=@im=fcitx",
+            "--setenv=GTK_IM_MODULE=fcitx",
+            "--setenv=QT_IM_MODULE=fcitx",
+            "--setenv=LC_CTYPE=en_US.UTF-8",
+            "--setenv=LANG=zh_CN.UTF-8",
+            "--setenv=LANGUAGE=zh_CN.UTF-8",
+            "--setenv=XCURSOR_THEME=breeze_cursors",
+            "--setenv=MALLOC_ARENA_MAX=2",
+        )) {
+            assertTrue("Missing $expected in $cmd", expected in cmd)
+        }
+        val excludedKeys = listOf(
+            "XDG_ACTIVATION_TOKEN",
+            "DESKTOP_STARTUP_ID",
+            "INVOCATION_ID",
+            "JOURNAL_STREAM",
+            "SYSTEMD_EXEC_PID",
+            "MANAGERPID",
+            "MANAGERPIDFDID",
+            "MEMORY_PRESSURE_WATCH",
+            "MEMORY_PRESSURE_WRITE",
+            "NOTIFY_SOCKET",
+            "LISTEN_FDS",
+            "SHLVL",
+            "_",
+            "PWD",
+            "OLDPWD",
+            "SYSTEMD_INVOCATION_FOO",
+            "_JPACKAGE_LAUNCHER",
+            "_JAVA_VERSION_SET",
+            "_JAVA_SPLASH_FILE",
+            "_JAVA_SPLASH_JAR",
+            "JAVA_MAIN_CLASS_1234",
+        )
+        val setenvArgs = cmd.filter { it.startsWith("--setenv=") }
+        for (excluded in excludedKeys) {
+            assertTrue(
+                "Unexpected $excluded forwarded in $setenvArgs",
+                setenvArgs.none { it.startsWith("--setenv=$excluded=") },
+            )
+        }
         val sepIdx = cmd.indexOf("--")
         assertTrue(sepIdx > 0)
         assertEquals(listOf("/bin/sh", "-c"), cmd.subList(sepIdx + 1, sepIdx + 3))
         assertTrue(cmd[sepIdx + 3].contains("kill -0"))
         assertEquals(listOf("_", "4321", "/tmp/last-restart.log", "/usr/bin/hikaria", "--tray"), cmd.subList(sepIdx + 4, cmd.size))
+    }
+
+    @Test
+    fun buildSystemdRunLauncherCommandFiltersAppImageMountAndUnsafeEnvValues() {
+        val cmd = DesktopAppRestarter.buildSystemdRunLauncherCommand(
+            systemdRunPath = "/usr/bin/systemd-run",
+            command = listOf("/home/user/Hikaria.AppImage"),
+            waitPid = 5678L,
+            unitName = "hikaria-restart-sanitize-test",
+            env = mapOf(
+                "APPIMAGE" to "/home/user/Hikaria.AppImage",
+                "APPDIR" to "/tmp/.mount_HikariaXYZ",
+                "ARGV0" to "./Hikaria.AppImage",
+                "OWD" to "/home/user",
+                "LD_LIBRARY_PATH" to "/tmp/.mount_HikariaXYZ/usr/lib:/usr/local/lib",
+                "XMODIFIERS" to "@im=fcitx",
+                "BASH_FUNC_foo%%" to "() { echo hi; }",
+                "EMPTY_VAR" to "",
+                "MULTILINE_VAR" to "line1\nline2",
+                "CR_VAR" to "line1\rline2",
+                "NUL_VAR" to "a\u0000b",
+                "OVERSIZED_VAR" to "x".repeat(5000),
+            ),
+        )
+        val setenvArgs = cmd.filter { it.startsWith("--setenv=") }
+        assertEquals(listOf("--setenv=XMODIFIERS=@im=fcitx"), setenvArgs)
     }
 
     @Test
@@ -279,8 +375,16 @@ class DesktopAppRestarterTest {
 
         val marker = tempFolder.newFile("restart-marker.txt").apply { delete() }
         val logFile = tempFolder.newFile("last-restart.log").apply { delete() }
+        val expectedXmodifiers = System.getenv("XMODIFIERS").orEmpty()
+        val expectedLcCtype = System.getenv("LC_CTYPE").orEmpty()
         val result = DesktopAppRestarter.relaunchDetachedAfterExit(
-            command = listOf("/bin/sh", "-c", "printf ok > \"\$1\"", "_", marker.absolutePath),
+            command = listOf(
+                "/bin/sh",
+                "-c",
+                "printf '%s\n%s\n%s\n' ok \"\${XMODIFIERS:-}\" \"\${LC_CTYPE:-}\" > \"\$1\"",
+                "_",
+                marker.absolutePath,
+            ),
             currentPid = 999_999_999L,
             logFile = logFile,
         )
@@ -291,7 +395,14 @@ class DesktopAppRestarterTest {
             Thread.sleep(25L)
         }
         assertTrue("Detached command did not write marker file in time; log=${logFile.takeIf { it.isFile }?.readText()}", marker.isFile)
-        assertEquals("ok", marker.readText())
+        val lines = marker.readText().lines()
+        assertEquals("ok", lines.getOrNull(0))
+        if (expectedXmodifiers.isNotEmpty()) {
+            assertEquals("Detached process lost XMODIFIERS; log=${logFile.readText()}", expectedXmodifiers, lines.getOrNull(1))
+        }
+        if (expectedLcCtype.isNotEmpty()) {
+            assertEquals("Detached process lost LC_CTYPE; log=${logFile.readText()}", expectedLcCtype, lines.getOrNull(2))
+        }
         assertTrue(logFile.isFile)
     }
 }
