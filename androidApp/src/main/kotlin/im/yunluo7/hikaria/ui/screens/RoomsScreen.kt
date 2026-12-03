@@ -93,6 +93,7 @@ import im.yunluo7.hikaria.ui.components.GlassSearchField
 import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.GroupedListRowContainer
+import im.yunluo7.hikaria.ui.components.NonBlockingPullToRefresh
 import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
@@ -104,7 +105,6 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
@@ -312,7 +312,7 @@ fun RoomsScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-    PullToRefresh(
+    NonBlockingPullToRefresh(
         isRefreshing = store.isRefreshingRooms,
         onRefresh = { store.syncRoomsAndHistory() },
         modifier = Modifier.fillMaxSize(),
