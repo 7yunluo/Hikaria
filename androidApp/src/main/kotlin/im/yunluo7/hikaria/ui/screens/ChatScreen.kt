@@ -554,6 +554,7 @@ fun ChatScreen(
     var avatarMenuAnchor by remember(room.roomId) { mutableStateOf<AvatarMenuAnchor?>(null) }
     var forwardMessage by remember { mutableStateOf<Message?>(null) }
     var pendingMultiForward by remember { mutableStateOf<Pair<List<Message>, Boolean>?>(null) }
+    var pendingScreenshotMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     var multiSelectMode by remember(room.roomId) { mutableStateOf(false) }
     val selectedMessageIds = remember(room.roomId) { mutableStateMapOf<String, Boolean>() }
     var pendingDeleteMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
@@ -3200,6 +3201,12 @@ fun ChatScreen(
                             pendingMultiForward = chosen to true
                         }
                     },
+                    onScreenshot = {
+                        val chosen = allMessages.filter { selectedMessageIds.containsKey(it.id) }
+                        if (chosen.isNotEmpty()) {
+                            pendingScreenshotMessages = chosen
+                        }
+                    },
                     onDelete = {
                         val chosen = allMessages.filter { selectedMessageIds.containsKey(it.id) }
                         if (chosen.isNotEmpty()) {
@@ -4513,6 +4520,23 @@ fun ChatScreen(
                 initialCard = card,
                 store = store,
                 onDismiss = { activeForwardCard = null },
+            )
+        }
+
+        pendingScreenshotMessages?.takeIf { it.isNotEmpty() }?.let { chosen ->
+            ChatScreenshotDialog(
+                messages = chosen,
+                allMessagesById = roomMessagesById,
+                room = room,
+                groupMembersById = groupMembersById,
+                store = store,
+                onDismiss = { exported ->
+                    pendingScreenshotMessages = null
+                    if (exported) {
+                        multiSelectMode = false
+                        selectedMessageIds.clear()
+                    }
+                },
             )
         }
 
@@ -7766,6 +7790,7 @@ private fun MultiSelectBottomBar(
     onCopy: () -> Unit,
     onForward: () -> Unit,
     onMergedForward: () -> Unit,
+    onScreenshot: () -> Unit,
     onDelete: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -7800,6 +7825,9 @@ private fun MultiSelectBottomBar(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
             ) {
+                ComposerActionChip("截图") {
+                    if (selectedCount > 0) onScreenshot()
+                }
                 ComposerActionChip("复制") {
                     if (selectedCount > 0) onCopy()
                 }

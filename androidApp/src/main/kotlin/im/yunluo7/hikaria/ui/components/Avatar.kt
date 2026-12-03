@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableLongState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -31,6 +32,7 @@ import coil3.request.crossfade
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.buildQqAvatarUrl
+import im.yunluo7.hikaria.protocol.ANONYMOUS_SELF_SENDER_ID
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.MaterialSchemes
@@ -71,6 +73,8 @@ private fun cachedAvatarPalette(id: Long, isDark: Boolean): Pair<Color, Color> {
     }
 }
 
+val LocalForceDefaultAvatar = compositionLocalOf { false }
+
 @Composable
 fun ChatAvatar(
     id: Long,
@@ -82,6 +86,22 @@ fun ChatAvatar(
     modifier: Modifier = Modifier,
 ) {
     val chatColors = LocalChatColors.current
+    val forceDefaultAvatar = LocalForceDefaultAvatar.current
+    if (forceDefaultAvatar) {
+        val (bgColor, fgColor) = if (id == ANONYMOUS_SELF_SENDER_ID || id <= 0L) {
+            MiuixTheme.colorScheme.surfaceContainerHigh to MiuixTheme.colorScheme.onSurfaceVariantSummary
+        } else {
+            cachedAvatarPalette(id, chatColors.isDark)
+        }
+        Box(modifier = modifier.size(size)) {
+            DefaultAvatarSilhouette(
+                backgroundColor = bgColor,
+                foregroundColor = fgColor,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        return
+    }
     val (bgColor, fgColor) = cachedAvatarPalette(id, chatColors.isDark)
     val initial = remember(name) { name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?" }
     val context = LocalContext.current

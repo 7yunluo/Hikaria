@@ -831,7 +831,7 @@ object MessageFormatter {
         return editableText to mentions
     }
 
-    private fun isAllMentionToken(rawQq: String): Boolean =
+    internal fun isAllMentionToken(rawQq: String): Boolean =
         rawQq.equals("all", ignoreCase = true) || rawQq == "0" || rawQq == "1"
 
     fun matchesPendingOutgoing(

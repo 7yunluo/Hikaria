@@ -12,4 +12,7 @@
     <cache-path
         name="edited_images"
         path="edited_images/" />
+    <cache-path
+        name="screenshots"
+        path="screenshots/" />
 </paths>
