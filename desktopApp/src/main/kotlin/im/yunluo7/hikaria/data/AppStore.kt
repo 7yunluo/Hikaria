@@ -4966,6 +4966,16 @@ class AppStore(
                 pendingVideoProgress = pendingVideoProgress - pendingId
             }
             throw ce
+        } catch (t: Throwable) {
+            runCatching { stagedFile?.delete() }
+            runCatching { outFileToCleanup?.delete() }
+            onMain {
+                pendingVideoProgress = pendingVideoProgress - pendingId
+                if (pendingOutgoingMeta.containsKey(pendingId)) {
+                    markPendingFailed(roomId, pendingId)
+                    emitToast(t.message ?: "视频发送失败：${meta.fileName}")
+                }
+            }
         }
     }
 

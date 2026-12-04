@@ -101,9 +101,11 @@ import im.yunluo7.hikaria.service.KeepAliveStatus
 import im.yunluo7.hikaria.ui.components.AvatarRefreshState
 import im.yunluo7.hikaria.ui.media.OutgoingImageOptimizer
 import im.yunluo7.hikaria.ui.media.OutgoingVideoOptimizer
+import im.yunluo7.hikaria.ui.media.PreparedOutgoingVideo
 import im.yunluo7.hikaria.ui.media.VideoPosterManager
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -155,6 +157,7 @@ class AppStore(
     val accountId: String = LEGACY_ACCOUNT_ID,
     private val accountPaths: AndroidAccountPaths? = null,
     private val onAccountIdentityChanged: ((accountId: String, uin: Long, nick: String, serverUrl: String) -> Unit)? = null,
+    private val mainDispatcher: ((() -> Unit) -> Unit)? = null,
 ) {
     var prefsState by mutableStateOf(initialPrefsState ?: prefs?.load() ?: AppPreferencesState())
         private set
@@ -552,6 +555,18 @@ class AppStore(
         val fallbackJob: Job,
     )
 
+    internal data class PendingVideoTask(
+        val pendingId: String,
+        val uri: Uri?,
+        val uriString: String,
+        val displayName: String,
+        val mimeType: String,
+        val declaredSize: Long,
+        val width: Int,
+        val height: Int,
+        val durationMs: Long,
+    )
+
     private val pendingCloudHistoryByRoom = mutableMapOf<Long, PendingCloudHistoryFetch>()
     private val activeRoomCloudFetchJobs = mutableMapOf<Long, Job>()
     private var activeHistorySyncJob: Job? = null
@@ -561,6 +576,8 @@ class AppStore(
     private val reactionServerEpochByMessage = mutableMapOf<String, Long>()
     private val reactionServerEpochByRoom = mutableMapOf<Long, Long>()
     internal var messageReactionSender: (suspend (Long, String, String, Int, Boolean) -> Result<Unit>)? = null
+    internal var videoTaskPreparer: (suspend (PendingVideoTask, Boolean, (String, Float) -> Unit) -> Result<PreparedOutgoingVideo>)? = null
+    internal var videoChunkSender: (suspend (Long, String, File, String, Boolean, Int?, Int?, Int?, (Float) -> Unit) -> Result<Unit>)? = null
     private var manuallyDisconnected = false
     private var remoteSearchSessionToken = 0L
     private var globalSearchSessionToken = 0L
@@ -4879,17 +4896,6 @@ class AppStore(
         }
         replyingTo = null
 
-        data class PendingVideoTask(
-            val pendingId: String,
-            val uri: Uri,
-            val displayName: String,
-            val mimeType: String,
-            val declaredSize: Long,
-            val width: Int,
-            val height: Int,
-            val durationMs: Long,
-        )
-
         ioScope.launch {
             val maxAllowedBytes = if (sendOriginal) {
                 OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES
@@ -4951,6 +4957,7 @@ class AppStore(
                     PendingVideoTask(
                         pendingId = pendingId,
                         uri = uri,
+                        uriString = uri.toString(),
                         displayName = effectiveName,
                         mimeType = mimeType,
                         declaredSize = declaredSize,
@@ -4963,89 +4970,145 @@ class AppStore(
 
             if (tasks.isEmpty()) return@launch
 
-            onMain {
-                reattachToLiveTailForOutgoing(roomId)
-                val optimisticMessages = tasks.mapIndexed { idx, task ->
-                    val durationSec = if (task.durationMs > 0L) {
-                        ((task.durationMs + 500L) / 1000L).toInt().coerceAtLeast(1)
-                    } else {
-                        null
-                    }
-                    pendingOutgoingMeta[task.pendingId] = PendingOutgoingPayload.Video(
-                        uri = task.uri,
-                        displayName = task.displayName,
-                        mimeType = task.mimeType,
-                        sendOriginal = sendOriginal,
-                        durationMs = task.durationMs,
-                        width = task.width,
-                        height = task.height,
-                    )
-                    pendingVideoProgress = pendingVideoProgress + (
-                        task.pendingId to ((if (sendOriginal) "准备中" else "待压缩") to 0f)
-                        )
-                    Message(
-                        id = task.pendingId,
-                        roomId = roomId,
-                        senderId = selfAccount?.uin ?: 0L,
-                        username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
-                        content = "",
-                        timestamp = timestamp,
-                        time = now + idx,
-                        isSelf = true,
-                        files = listOf(
-                            MessageFile(
-                                type = task.mimeType,
-                                url = task.uri.toString(),
-                                size = task.declaredSize.takeIf { it > 0L },
-                                name = task.displayName,
-                                durationSec = durationSec,
-                                width = task.width.takeIf { it > 0 },
-                                height = task.height.takeIf { it > 0 },
-                            ),
-                        ),
-                        replyTo = if (idx == 0) replyMsg?.let { ReplyPreview.fromMessage(it) } else null,
-                        sendStatus = SendStatus.SENDING,
-                    )
+            enqueueAndProcessVideoTasks(
+                roomId = roomId,
+                tasks = tasks,
+                replyMsg = replyMsg,
+                trimmedCaption = trimmedCaption,
+                activeMentions = activeMentions,
+                sendOriginal = sendOriginal,
+                selfAccount = selfAccount,
+                now = now,
+                timestamp = timestamp,
+            )
+        }
+    }
+
+    internal fun enqueueAndProcessVideoTasks(
+        roomId: Long,
+        tasks: List<PendingVideoTask>,
+        replyMsg: Message? = null,
+        trimmedCaption: String = "",
+        activeMentions: List<AtMention> = emptyList(),
+        sendOriginal: Boolean = false,
+        selfAccount: OnlineAccountInfo? = (sessionState as? BridgeSessionState.Connected)?.account,
+        now: Long = System.currentTimeMillis(),
+        timestamp: String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now)),
+    ) {
+        if (tasks.isEmpty()) return
+        onMain {
+            reattachToLiveTailForOutgoing(roomId)
+            val optimisticMessages = tasks.mapIndexed { idx, task ->
+                val durationSec = if (task.durationMs > 0L) {
+                    ((task.durationMs + 500L) / 1000L).toInt().coerceAtLeast(1)
+                } else {
+                    null
                 }
-                val current = messagesByRoom[roomId].orEmpty()
-                messagesByRoom = messagesByRoom + (roomId to (current + optimisticMessages))
-                if (trimmedCaption.isNotEmpty()) {
-                    sendMessage(roomId, trimmedCaption, activeMentions)
+                pendingOutgoingMeta[task.pendingId] = PendingOutgoingPayload.Video(
+                    uri = task.uri,
+                    displayName = task.displayName,
+                    mimeType = task.mimeType,
+                    sendOriginal = sendOriginal,
+                    durationMs = task.durationMs,
+                    width = task.width,
+                    height = task.height,
+                )
+                pendingVideoProgress = pendingVideoProgress + (
+                    task.pendingId to ((if (sendOriginal) "准备中" else "待压缩") to 0f)
+                    )
+                Message(
+                    id = task.pendingId,
+                    roomId = roomId,
+                    senderId = selfAccount?.uin ?: 0L,
+                    username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
+                    content = "",
+                    timestamp = timestamp,
+                    time = now + idx,
+                    isSelf = true,
+                    files = listOf(
+                        MessageFile(
+                            type = task.mimeType,
+                            url = task.uriString,
+                            size = task.declaredSize.takeIf { it > 0L },
+                            name = task.displayName,
+                            durationSec = durationSec,
+                            width = task.width.takeIf { it > 0 },
+                            height = task.height.takeIf { it > 0 },
+                        ),
+                    ),
+                    replyTo = if (idx == 0) replyMsg?.let { ReplyPreview.fromMessage(it) } else null,
+                    sendStatus = SendStatus.SENDING,
+                )
+            }
+            val current = messagesByRoom[roomId].orEmpty()
+            messagesByRoom = messagesByRoom + (roomId to (current + optimisticMessages))
+            if (trimmedCaption.isNotEmpty()) {
+                sendMessage(roomId, trimmedCaption, activeMentions)
+            }
+
+            ioScope.launch {
+                for (task in tasks) {
+                    processSingleVideoTask(roomId, task, sendOriginal)
+                }
+            }
+        }
+    }
+
+    private suspend fun processSingleVideoTask(
+        roomId: Long,
+        task: PendingVideoTask,
+        sendOriginal: Boolean,
+    ) {
+        var cleanupTempFiles: List<File> = emptyList()
+        try {
+            if (!pendingOutgoingMeta.containsKey(task.pendingId)) {
+                onMain { pendingVideoProgress = pendingVideoProgress - task.pendingId }
+                return
+            }
+
+            val onStageProgress: (String, Float) -> Unit = { stage, ratio ->
+                onMain {
+                    if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress + (task.pendingId to (stage to ratio.coerceIn(0f, 1f)))
+                    }
                 }
             }
 
-            for (task in tasks) {
-                if (!pendingOutgoingMeta.containsKey(task.pendingId)) {
-                    onMain { pendingVideoProgress = pendingVideoProgress - task.pendingId }
-                    continue
+            val preparer = videoTaskPreparer
+            val preparedRes = if (preparer != null) {
+                preparer(task, sendOriginal, onStageProgress)
+            } else {
+                val ctx = appContext
+                val uri = task.uri
+                if (ctx == null || uri == null) {
+                    Result.failure(IllegalStateException("无法读取系统视频文件"))
+                } else {
+                    OutgoingVideoOptimizer.prepareVideoForUpload(
+                        context = ctx,
+                        uri = uri,
+                        displayName = task.displayName,
+                        rawMime = task.mimeType,
+                        sendOriginal = sendOriginal,
+                        onStageProgress = onStageProgress,
+                    )
                 }
-                val preparedRes = OutgoingVideoOptimizer.prepareVideoForUpload(
-                    context = appCtx,
-                    uri = task.uri,
-                    displayName = task.displayName,
-                    rawMime = task.mimeType,
-                    sendOriginal = sendOriginal,
-                    onStageProgress = { stage, ratio ->
-                        onMain {
-                            if (pendingOutgoingMeta.containsKey(task.pendingId)) {
-                                pendingVideoProgress = pendingVideoProgress + (task.pendingId to (stage to ratio.coerceIn(0f, 1f)))
-                            }
-                        }
-                    },
-                )
-                val prepared = preparedRes.getOrElse { err ->
-                    onMain {
-                        pendingVideoProgress = pendingVideoProgress - task.pendingId
-                        if (pendingOutgoingMeta.containsKey(task.pendingId)) {
-                            markPendingFailed(roomId, task.pendingId)
-                            emitToast(err.message ?: "视频准备失败")
-                        }
-                    }
-                    continue
-                }
+            }
 
-                val pendingCacheKey = "pending_vid:${task.pendingId}"
-                val cachedVideo = mediaCache?.putFile(
+            val prepared = preparedRes.getOrElse { err ->
+                onMain {
+                    pendingVideoProgress = pendingVideoProgress - task.pendingId
+                    if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                        markPendingFailed(roomId, task.pendingId)
+                        emitToast(err.message ?: "视频准备失败")
+                    }
+                }
+                return
+            }
+            cleanupTempFiles = prepared.cleanupTempFiles
+
+            val pendingCacheKey = "pending_vid:${task.pendingId}"
+            val cachedVideo = runCatching {
+                mediaCache?.putFile(
                     cacheKey = pendingCacheKey,
                     roomId = roomId,
                     messageId = task.pendingId,
@@ -5054,7 +5117,9 @@ class AppStore(
                     suggestedName = prepared.fileName,
                     mimeType = prepared.mimeType,
                 )
-                val cachedPoster = prepared.posterFile?.let { pFile ->
+            }.getOrNull()
+            val cachedPoster = prepared.posterFile?.let { pFile ->
+                runCatching {
                     mediaCache?.putFile(
                         cacheKey = MediaCacheKey.videoPosterKeyFor(pendingCacheKey),
                         roomId = roomId,
@@ -5064,81 +5129,106 @@ class AppStore(
                         suggestedName = "poster_${task.pendingId}.jpg",
                         mimeType = "image/jpeg",
                     )
-                }
-                val uploadFile = cachedVideo ?: prepared.file
-                val cachedVideoUrl = cachedVideo?.let { "file://${it.absolutePath}" }
-                if (prepared.width > 0 && prepared.height > 0) {
-                    MediaVisualMetaCache.put(
-                        cacheKey = pendingCacheKey,
-                        url = cachedVideoUrl,
-                        meta = DecodedMediaMeta(
-                            width = prepared.width,
-                            height = prepared.height,
-                            isAnimated = false,
-                            isSticker = false,
-                            durationMs = prepared.durationMs,
-                        ),
-                    )
-                }
-
-                val durationSec = if (prepared.durationMs > 0L) {
-                    ((prepared.durationMs + 500L) / 1000L).toInt().coerceAtLeast(1)
-                } else {
-                    null
-                }
-
-                val nextPayload = PendingOutgoingPayload.Video(
-                    uri = task.uri,
-                    displayName = prepared.fileName,
-                    mimeType = prepared.mimeType,
-                    sendOriginal = sendOriginal,
-                    pendingCacheKey = pendingCacheKey.takeIf { cachedVideo != null },
-                    localFilePath = cachedVideo?.absolutePath,
-                    posterFilePath = cachedPoster?.absolutePath,
-                    durationMs = prepared.durationMs,
-                    width = prepared.width,
-                    height = prepared.height,
+                }.getOrNull()
+            }
+            val uploadFile = cachedVideo ?: prepared.file
+            val cachedVideoUrl = cachedVideo?.let { "file://${it.absolutePath}" }
+            if (prepared.width > 0 && prepared.height > 0) {
+                MediaVisualMetaCache.put(
+                    cacheKey = pendingCacheKey,
+                    url = cachedVideoUrl,
+                    meta = DecodedMediaMeta(
+                        width = prepared.width,
+                        height = prepared.height,
+                        isAnimated = false,
+                        isSticker = false,
+                        durationMs = prepared.durationMs,
+                    ),
                 )
-                val stillPending = pendingOutgoingMeta.computeIfPresent(task.pendingId) { _, _ -> nextPayload } != null
-                onMain {
-                    if (stillPending && pendingOutgoingMeta.containsKey(task.pendingId)) {
-                        val roomMsgs = messagesByRoom[roomId]
-                        if (roomMsgs != null) {
-                            messagesByRoom = messagesByRoom + (
-                                roomId to roomMsgs.map { m ->
-                                    if (m.id == task.pendingId) {
-                                        m.copy(
-                                            files = listOf(
-                                                MessageFile(
-                                                    type = prepared.mimeType,
-                                                    url = cachedVideoUrl ?: task.uri.toString(),
-                                                    size = uploadFile.length().takeIf { it > 0L },
-                                                    name = prepared.fileName,
-                                                    durationSec = durationSec,
-                                                    width = prepared.width.takeIf { it > 0 },
-                                                    height = prepared.height.takeIf { it > 0 },
-                                                ),
+            }
+
+            val durationSec = if (prepared.durationMs > 0L) {
+                ((prepared.durationMs + 500L) / 1000L).toInt().coerceAtLeast(1)
+            } else {
+                null
+            }
+
+            val nextPayload = PendingOutgoingPayload.Video(
+                uri = task.uri,
+                displayName = prepared.fileName,
+                mimeType = prepared.mimeType,
+                sendOriginal = sendOriginal,
+                pendingCacheKey = pendingCacheKey.takeIf { cachedVideo != null },
+                localFilePath = cachedVideo?.absolutePath,
+                posterFilePath = cachedPoster?.absolutePath,
+                durationMs = prepared.durationMs,
+                width = prepared.width,
+                height = prepared.height,
+            )
+            val stillPending = pendingOutgoingMeta.computeIfPresent(task.pendingId) { _, _ -> nextPayload } != null
+            onMain {
+                if (stillPending && pendingOutgoingMeta.containsKey(task.pendingId)) {
+                    val roomMsgs = messagesByRoom[roomId]
+                    if (roomMsgs != null) {
+                        messagesByRoom = messagesByRoom + (
+                            roomId to roomMsgs.map { m ->
+                                if (m.id == task.pendingId) {
+                                    m.copy(
+                                        files = listOf(
+                                            MessageFile(
+                                                type = prepared.mimeType,
+                                                url = cachedVideoUrl ?: task.uriString,
+                                                size = uploadFile.length().takeIf { it > 0L },
+                                                name = prepared.fileName,
+                                                durationSec = durationSec,
+                                                width = prepared.width.takeIf { it > 0 },
+                                                height = prepared.height.takeIf { it > 0 },
                                             ),
-                                        )
-                                    } else {
-                                        m
-                                    }
+                                        ),
+                                    )
+                                } else {
+                                    m
                                 }
-                                )
-                        }
-                        cacheRevision += 1
-                        pendingVideoProgress = pendingVideoProgress + (task.pendingId to ("上传中" to 0f))
-                    } else {
-                        pendingVideoProgress = pendingVideoProgress - task.pendingId
+                            }
+                            )
+                    }
+                    cacheRevision += 1
+                    pendingVideoProgress = pendingVideoProgress + (task.pendingId to ("上传中" to 0f))
+                } else {
+                    pendingVideoProgress = pendingVideoProgress - task.pendingId
+                }
+            }
+            if (!stillPending) {
+                cleanupTempFiles.forEach { runCatching { it.delete() } }
+                cleanupTempFiles = emptyList()
+                return
+            }
+
+            val sendAsNativeVideo = !sendOriginal && prepared.mimeType.equals("video/mp4", ignoreCase = true)
+            val onUploadProgress: (Float) -> Unit = { ratio ->
+                onMain {
+                    if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress + (
+                            task.pendingId to ("上传中" to ratio.coerceIn(0f, 1f))
+                            )
                     }
                 }
-                if (!stillPending) {
-                    prepared.cleanupTempFiles.forEach { runCatching { it.delete() } }
-                    continue
-                }
-
-                val sendAsNativeVideo = !sendOriginal && prepared.mimeType.equals("video/mp4", ignoreCase = true)
-                val uploadRes = try {
+            }
+            val uploadRes = try {
+                val customSender = videoChunkSender
+                if (customSender != null) {
+                    customSender(
+                        roomId,
+                        prepared.fileName,
+                        uploadFile,
+                        prepared.mimeType,
+                        sendAsNativeVideo,
+                        prepared.width.takeIf { it > 0 },
+                        prepared.height.takeIf { it > 0 },
+                        durationSec,
+                        onUploadProgress,
+                    )
+                } else {
                     bridgeClient.sendChunkedFileMessage(
                         roomId = roomId,
                         fileName = prepared.fileName,
@@ -5156,34 +5246,41 @@ class AppStore(
                                 }
                             }
                         },
-                    ) { ratio ->
-                        onMain {
-                            if (pendingOutgoingMeta.containsKey(task.pendingId)) {
-                                pendingVideoProgress = pendingVideoProgress + (
-                                    task.pendingId to ("上传中" to ratio.coerceIn(0f, 1f))
-                                    )
-                            }
-                        }
-                    }
-                } finally {
-                    if (cachedVideo != null) {
-                        prepared.cleanupTempFiles.forEach { runCatching { it.delete() } }
-                    } else {
-                        prepared.cleanupTempFiles
-                            .filter { it.absolutePath != uploadFile.absolutePath }
-                            .forEach { runCatching { it.delete() } }
-                    }
+                        onProgress = onUploadProgress,
+                    )
                 }
+            } finally {
+                if (cachedVideo != null) {
+                    cleanupTempFiles.forEach { runCatching { it.delete() } }
+                } else {
+                    cleanupTempFiles
+                        .filter { it.absolutePath != uploadFile.absolutePath }
+                        .forEach { runCatching { it.delete() } }
+                }
+                cleanupTempFiles = emptyList()
+            }
 
-                onMain {
-                    pendingVideoProgress = pendingVideoProgress - task.pendingId
-                    if (!pendingOutgoingMeta.containsKey(task.pendingId)) return@onMain
-                    uploadRes.onSuccess {
-                        schedulePendingTimeout(roomId, task.pendingId, 45_000L)
-                    }.onFailure { err ->
-                        markPendingFailed(roomId, task.pendingId)
-                        emitToast(err.message ?: "视频上传失败")
-                    }
+            onMain {
+                pendingVideoProgress = pendingVideoProgress - task.pendingId
+                if (!pendingOutgoingMeta.containsKey(task.pendingId)) return@onMain
+                uploadRes.onSuccess {
+                    schedulePendingTimeout(roomId, task.pendingId, 45_000L)
+                }.onFailure { err ->
+                    markPendingFailed(roomId, task.pendingId)
+                    emitToast(err.message ?: "视频上传失败")
+                }
+            }
+        } catch (ce: CancellationException) {
+            cleanupTempFiles.forEach { runCatching { it.delete() } }
+            onMain { pendingVideoProgress = pendingVideoProgress - task.pendingId }
+            throw ce
+        } catch (t: Throwable) {
+            cleanupTempFiles.forEach { runCatching { it.delete() } }
+            onMain {
+                pendingVideoProgress = pendingVideoProgress - task.pendingId
+                if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                    markPendingFailed(roomId, task.pendingId)
+                    emitToast(t.message ?: "视频发送失败")
                 }
             }
         }
@@ -9106,6 +9203,11 @@ class AppStore(
         if (closed) return
         val wrapped = {
             if (!closed) block()
+        }
+        val dispatcher = mainDispatcher
+        if (dispatcher != null) {
+            dispatcher(wrapped)
+            return
         }
         val h = mainHandler
         if (h == null || Looper.myLooper() == Looper.getMainLooper()) {

@@ -2017,4 +2017,41 @@ class AppStoreTest {
         assertFalse(roomId in store.fetchingCloudHistoryRoomIds)
         assertFalse(store.roomHistoryProgressByRoom.containsKey(roomId))
     }
+
+    @Test
+    fun sendVideoFilesMarksPendingFailedWhenUnexpectedExceptionOccurs() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor()
+        val tempFile = Files.createTempFile("hikaria-video-crash-", ".mp4").toFile().apply {
+            writeBytes(ByteArray(2048) { (it % 181).toByte() })
+        }
+        val store = AppStore(mainDispatcher = { block -> mainExecutor.execute(block) })
+        try {
+            val roomId = -98241021L
+            store.bridgeConnectedOverrideForTest = true
+            store.videoChunkSender = { _, _, _, _, _ ->
+                throw RuntimeException("simulated upload crash")
+            }
+
+            store.sendVideoFiles(roomId, listOf(tempFile), sendOriginal = true)
+
+            withTimeout(5_000L) {
+                while (true) {
+                    val state = CompletableDeferred<Pair<Boolean, SendStatus?>>()
+                    mainExecutor.execute {
+                        val pendingMsg = store.messagesFor(roomId).lastOrNull()
+                        state.complete(store.pendingVideoProgress.isEmpty() to pendingMsg?.sendStatus)
+                    }
+                    val (progressEmpty, status) = state.await()
+                    if (progressEmpty && status == SendStatus.FAILED) {
+                        break
+                    }
+                    kotlinx.coroutines.delay(20L)
+                }
+            }
+        } finally {
+            store.close()
+            mainExecutor.shutdownNow()
+            tempFile.delete()
+        }
+    }
 }

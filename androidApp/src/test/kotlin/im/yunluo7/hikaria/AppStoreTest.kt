@@ -27,11 +27,13 @@ import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.ReactionChoice
 import im.yunluo7.hikaria.ui.components.AvatarRefreshState
 import im.yunluo7.hikaria.ui.liquid.formatNavUnreadBadge
+import im.yunluo7.hikaria.ui.media.PreparedOutgoingVideo
 import im.yunluo7.hikaria.ui.screens.RoomListEntry
 import im.yunluo7.hikaria.ui.screens.buildRoomListEntries
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -42,6 +44,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AppStoreTest {
 
@@ -1574,5 +1580,272 @@ class AppStoreTest {
         )
         assertFalse(roomId in store.fetchingCloudHistoryRoomIds)
         assertFalse(store.roomHistoryProgressByRoom.containsKey(roomId))
+    }
+
+    @Test
+    fun sendVideoTasksRunsCompressedUploadWhenMainDispatcherIsAsynchronous() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor()
+        val firstDispatch = AtomicBoolean(true)
+        val tempFile = Files.createTempFile("hikaria-android-video-cmp-", ".mp4").toFile().apply {
+            writeBytes(ByteArray(2048) { (it % 251).toByte() })
+        }
+        val store = AppStore(
+            mainDispatcher = { block ->
+                mainExecutor.execute {
+                    if (firstDispatch.compareAndSet(true, false)) {
+                        Thread.sleep(30L)
+                    }
+                    block()
+                }
+            },
+        )
+        try {
+            val roomId = -98241021L
+            val pendingId = "pending-video-cmp-1"
+            val preparerCalled = CompletableDeferred<Boolean>()
+            val uploadCalled = CompletableDeferred<Triple<String, Long, Boolean>>()
+            val observedProgress = mutableListOf<Float>()
+
+            store.videoTaskPreparer = { task, sendOriginal, onProgress ->
+                onProgress("压缩中", 0.5f)
+                preparerCalled.complete(sendOriginal)
+                Result.success(
+                    PreparedOutgoingVideo(
+                        file = tempFile,
+                        mimeType = "video/mp4",
+                        fileName = task.displayName,
+                        width = 720,
+                        height = 1280,
+                        durationMs = 3_000L,
+                        posterFile = null,
+                        wasCompressed = true,
+                        cleanupTempFiles = emptyList(),
+                    ),
+                )
+            }
+            store.videoChunkSender = { _, fileName, file, _, asVideo, _, _, _, onProgress ->
+                onProgress(0.5f)
+                observedProgress += 0.5f
+                onProgress(1.0f)
+                observedProgress += 1.0f
+                uploadCalled.complete(Triple(fileName, file.length(), asVideo))
+                Result.success(Unit)
+            }
+
+            store.enqueueAndProcessVideoTasks(
+                roomId = roomId,
+                tasks = listOf(
+                    AppStore.PendingVideoTask(
+                        pendingId = pendingId,
+                        uri = null,
+                        uriString = tempFile.toURI().toString(),
+                        displayName = tempFile.name,
+                        mimeType = "video/mp4",
+                        declaredSize = tempFile.length(),
+                        width = 1080,
+                        height = 1920,
+                        durationMs = 3_000L,
+                    ),
+                ),
+                sendOriginal = false,
+            )
+
+            assertFalse(withTimeout(5_000L) { preparerCalled.await() })
+            val callArgs = withTimeout(5_000L) { uploadCalled.await() }
+            assertEquals(tempFile.name, callArgs.first)
+            assertEquals(tempFile.length(), callArgs.second)
+            assertTrue(callArgs.third)
+            assertEquals(listOf(0.5f, 1.0f), observedProgress)
+
+            withTimeout(5_000L) {
+                while (true) {
+                    val state = CompletableDeferred<Pair<Boolean, SendStatus?>>()
+                    mainExecutor.execute {
+                        val msg = store.messagesFor(roomId).firstOrNull { it.id == pendingId }
+                        state.complete(store.pendingVideoProgress.isEmpty() to msg?.sendStatus)
+                    }
+                    val (progressEmpty, status) = state.await()
+                    if (progressEmpty && status != null) {
+                        assertEquals(SendStatus.SENDING, status)
+                        break
+                    }
+                    delay(20L)
+                }
+            }
+        } finally {
+            store.close()
+            mainExecutor.shutdownNow()
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun sendVideoTasksRunsOriginalUploadWhenMainDispatcherIsAsynchronous() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor()
+        val firstDispatch = AtomicBoolean(true)
+        val tempFile = Files.createTempFile("hikaria-android-video-orig-", ".mp4").toFile().apply {
+            writeBytes(ByteArray(2048) { (it % 239).toByte() })
+        }
+        val store = AppStore(
+            mainDispatcher = { block ->
+                mainExecutor.execute {
+                    if (firstDispatch.compareAndSet(true, false)) {
+                        Thread.sleep(30L)
+                    }
+                    block()
+                }
+            },
+        )
+        try {
+            val roomId = -98241021L
+            val pendingId = "pending-video-orig-1"
+            val preparerCalled = CompletableDeferred<Boolean>()
+            val uploadCalled = CompletableDeferred<Triple<String, Long, Boolean>>()
+
+            store.videoTaskPreparer = { task, sendOriginal, onProgress ->
+                onProgress("准备中", 1f)
+                preparerCalled.complete(sendOriginal)
+                Result.success(
+                    PreparedOutgoingVideo(
+                        file = tempFile,
+                        mimeType = "video/mp4",
+                        fileName = task.displayName,
+                        width = 1080,
+                        height = 1920,
+                        durationMs = 3_000L,
+                        posterFile = null,
+                        wasCompressed = false,
+                        cleanupTempFiles = emptyList(),
+                    ),
+                )
+            }
+            store.videoChunkSender = { _, fileName, file, _, asVideo, _, _, _, onProgress ->
+                onProgress(1.0f)
+                uploadCalled.complete(Triple(fileName, file.length(), asVideo))
+                Result.success(Unit)
+            }
+
+            store.enqueueAndProcessVideoTasks(
+                roomId = roomId,
+                tasks = listOf(
+                    AppStore.PendingVideoTask(
+                        pendingId = pendingId,
+                        uri = null,
+                        uriString = tempFile.toURI().toString(),
+                        displayName = tempFile.name,
+                        mimeType = "video/mp4",
+                        declaredSize = tempFile.length(),
+                        width = 1080,
+                        height = 1920,
+                        durationMs = 3_000L,
+                    ),
+                ),
+                sendOriginal = true,
+            )
+
+            assertTrue(withTimeout(5_000L) { preparerCalled.await() })
+            val callArgs = withTimeout(5_000L) { uploadCalled.await() }
+            assertEquals(tempFile.name, callArgs.first)
+            assertEquals(tempFile.length(), callArgs.second)
+            assertFalse(callArgs.third)
+
+            withTimeout(5_000L) {
+                while (true) {
+                    val state = CompletableDeferred<Pair<Boolean, SendStatus?>>()
+                    mainExecutor.execute {
+                        val msg = store.messagesFor(roomId).firstOrNull { it.id == pendingId }
+                        state.complete(store.pendingVideoProgress.isEmpty() to msg?.sendStatus)
+                    }
+                    val (progressEmpty, status) = state.await()
+                    if (progressEmpty && status != null) {
+                        assertEquals(SendStatus.SENDING, status)
+                        break
+                    }
+                    delay(20L)
+                }
+            }
+        } finally {
+            store.close()
+            mainExecutor.shutdownNow()
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun sendVideoTasksMarksPendingFailedWhenUnexpectedExceptionOccurs() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor()
+        val firstDispatch = AtomicBoolean(true)
+        val tempFile = Files.createTempFile("hikaria-android-video-crash-", ".mp4").toFile().apply {
+            writeBytes(ByteArray(2048) { (it % 211).toByte() })
+        }
+        val store = AppStore(
+            mainDispatcher = { block ->
+                mainExecutor.execute {
+                    if (firstDispatch.compareAndSet(true, false)) {
+                        Thread.sleep(30L)
+                    }
+                    block()
+                }
+            },
+        )
+        try {
+            val roomId = -98241021L
+            val pendingId = "pending-video-crash-1"
+            store.videoTaskPreparer = { task, _, _ ->
+                Result.success(
+                    PreparedOutgoingVideo(
+                        file = tempFile,
+                        mimeType = "video/mp4",
+                        fileName = task.displayName,
+                        width = 720,
+                        height = 1280,
+                        durationMs = 3_000L,
+                        posterFile = null,
+                        wasCompressed = true,
+                        cleanupTempFiles = emptyList(),
+                    ),
+                )
+            }
+            store.videoChunkSender = { _, _, _, _, _, _, _, _, _ ->
+                throw RuntimeException("simulated io crash")
+            }
+
+            store.enqueueAndProcessVideoTasks(
+                roomId = roomId,
+                tasks = listOf(
+                    AppStore.PendingVideoTask(
+                        pendingId = pendingId,
+                        uri = null,
+                        uriString = tempFile.toURI().toString(),
+                        displayName = tempFile.name,
+                        mimeType = "video/mp4",
+                        declaredSize = tempFile.length(),
+                        width = 1080,
+                        height = 1920,
+                        durationMs = 3_000L,
+                    ),
+                ),
+                sendOriginal = false,
+            )
+
+            withTimeout(5_000L) {
+                while (true) {
+                    val state = CompletableDeferred<Pair<Boolean, SendStatus?>>()
+                    mainExecutor.execute {
+                        val msg = store.messagesFor(roomId).firstOrNull { it.id == pendingId }
+                        state.complete(store.pendingVideoProgress.isEmpty() to msg?.sendStatus)
+                    }
+                    val (progressEmpty, status) = state.await()
+                    if (progressEmpty && status == SendStatus.FAILED) {
+                        break
+                    }
+                    delay(20L)
+                }
+            }
+        } finally {
+            store.close()
+            mainExecutor.shutdownNow()
+            tempFile.delete()
+        }
     }
 }
