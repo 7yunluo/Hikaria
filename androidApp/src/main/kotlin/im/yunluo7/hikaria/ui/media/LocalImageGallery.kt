@@ -506,6 +506,19 @@ fun computePinchedColumnCount(
     return (safeStart.toFloat() / cumulativeZoom).roundToInt().coerceIn(minColumns, maxColumns)
 }
 
+/** Keeps the half-screen media strip height stable below the half detent and above the floor. */
+fun computePickerVisibleContentHeightPx(
+    sheetHeightPx: Float,
+    halfHeightPx: Float,
+    contentTopInSheetPx: Float,
+    bottomBarHeightPx: Float,
+    minVisibleContentPx: Float,
+): Float {
+    val effectiveSheetHeightPx = sheetHeightPx.coerceAtLeast(halfHeightPx)
+    return (effectiveSheetHeightPx - contentTopInSheetPx - bottomBarHeightPx)
+        .coerceAtLeast(minVisibleContentPx)
+}
+
 fun formatVideoDuration(durationMs: Long): String {
     val totalSec = (durationMs.coerceAtLeast(0L) / 1000L)
     val hours = totalSec / 3600L

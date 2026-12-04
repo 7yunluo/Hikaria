@@ -6,6 +6,7 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.ui.media.LocalGalleryImage
 import im.yunluo7.hikaria.ui.media.PickerSheetDetent
 import im.yunluo7.hikaria.ui.media.buildAlbumsFromImages
+import im.yunluo7.hikaria.ui.media.computePickerVisibleContentHeightPx
 import im.yunluo7.hikaria.ui.media.computePinchedColumnCount
 import im.yunluo7.hikaria.ui.media.computeSwipeUpLiftOffsetPx
 import im.yunluo7.hikaria.ui.media.filterImagesByAlbum
@@ -288,5 +289,71 @@ class LocalImageGalleryTest {
         assertFalse(shouldTriggerSwipeUpSend(liftOffsetPx = -60f, triggerThresholdPx = 140f, velocityYPxPerSec = -200f))
         assertTrue(shouldTriggerSwipeUpSend(liftOffsetPx = -140f, triggerThresholdPx = 140f, velocityYPxPerSec = 0f))
         assertTrue(shouldTriggerSwipeUpSend(liftOffsetPx = -70f, triggerThresholdPx = 140f, velocityYPxPerSec = -1300f))
+    }
+
+    @Test
+    fun computePickerVisibleContentHeightPxStaysStableBelowHalfAndGrowsAboveHalf() {
+        val half = 1000f
+        val top = 160f
+        val bottom = 180f
+        val minContent = 300f
+
+        // Below or at halfHeightPx, content height remains pinned to halfHeightPx - top - bottom
+        val settledHalf = computePickerVisibleContentHeightPx(
+            sheetHeightPx = half,
+            halfHeightPx = half,
+            contentTopInSheetPx = top,
+            bottomBarHeightPx = bottom,
+            minVisibleContentPx = minContent,
+        )
+        assertEquals(660f, settledHalf, 0.01f)
+        assertEquals(
+            settledHalf,
+            computePickerVisibleContentHeightPx(
+                sheetHeightPx = 0f,
+                halfHeightPx = half,
+                contentTopInSheetPx = top,
+                bottomBarHeightPx = bottom,
+                minVisibleContentPx = minContent,
+            ),
+            0.01f,
+        )
+        assertEquals(
+            settledHalf,
+            computePickerVisibleContentHeightPx(
+                sheetHeightPx = 550f,
+                halfHeightPx = half,
+                contentTopInSheetPx = top,
+                bottomBarHeightPx = bottom,
+                minVisibleContentPx = minContent,
+            ),
+            0.01f,
+        )
+
+        // Above halfHeightPx, available content height grows linearly
+        assertEquals(
+            1160f,
+            computePickerVisibleContentHeightPx(
+                sheetHeightPx = 1500f,
+                halfHeightPx = half,
+                contentTopInSheetPx = top,
+                bottomBarHeightPx = bottom,
+                minVisibleContentPx = minContent,
+            ),
+            0.01f,
+        )
+
+        // Clamps to minVisibleContentPx when remaining space is smaller
+        assertEquals(
+            minContent,
+            computePickerVisibleContentHeightPx(
+                sheetHeightPx = 400f,
+                halfHeightPx = 400f,
+                contentTopInSheetPx = top,
+                bottomBarHeightPx = bottom,
+                minVisibleContentPx = minContent,
+            ),
+            0.01f,
+        )
     }
 }

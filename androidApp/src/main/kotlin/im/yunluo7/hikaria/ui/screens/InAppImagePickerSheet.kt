@@ -62,6 +62,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -97,6 +98,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -108,6 +110,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -127,6 +130,7 @@ import im.yunluo7.hikaria.ui.media.PickerSheetDetent
 import im.yunluo7.hikaria.ui.media.SwipeUpSendDefaults
 import im.yunluo7.hikaria.ui.media.buildAlbumsFromImages
 import im.yunluo7.hikaria.ui.media.checkGalleryAccessLevel
+import im.yunluo7.hikaria.ui.media.computePickerVisibleContentHeightPx
 import im.yunluo7.hikaria.ui.media.computePinchedColumnCount
 import im.yunluo7.hikaria.ui.media.computeSwipeUpLiftOffsetPx
 import im.yunluo7.hikaria.ui.media.filterImagesByAlbum
@@ -182,9 +186,7 @@ fun InAppImagePickerSheet(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
-    val touchSlopPx = LocalViewConfiguration.current.touchSlop
     val scope = rememberCoroutineScope()
     val isVideoMode = mediaType == PickerMediaType.VIDEOS
     val isAllMediaMode = mediaType == PickerMediaType.ALL
@@ -311,6 +313,12 @@ fun InAppImagePickerSheet(
             decorFitsSystemWindows = false,
         ),
     ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.setDimAmount(0f)
+        }
+        val density = LocalDensity.current
+        val touchSlopPx = LocalViewConfiguration.current.touchSlop
         var rootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
         var activeSwipeSendDrag by remember { mutableStateOf<ActiveSwipeSendDrag?>(null) }
         var isSwipeFlyOutActive by remember { mutableStateOf(false) }
@@ -543,19 +551,21 @@ fun InAppImagePickerSheet(
                         )
                     }
 
-                    Row(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .height(48.dp)
+                            .padding(horizontal = 8.dp),
                     ) {
                         if (onMinimizeWithSelected != null && selectedItems.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .height(32.dp)
                                     .clip(CircleShape)
                                     .background(MiuixTheme.colorScheme.surfaceContainer)
                                     .clickable { dismissSheet() }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    .padding(horizontal = 12.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -563,10 +573,15 @@ fun InAppImagePickerSheet(
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = MiuixTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         } else {
-                            IconButton(onClick = { dismissSheet() }) {
+                            IconButton(
+                                onClick = { dismissSheet() },
+                                modifier = Modifier.align(Alignment.CenterStart),
+                            ) {
                                 Icon(
                                     imageVector = MiuixIcons.Close,
                                     contentDescription = "关闭",
@@ -577,17 +592,20 @@ fun InAppImagePickerSheet(
                         }
 
                         Box(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 76.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Row(
                                 modifier = Modifier
+                                    .height(34.dp)
                                     .clip(CircleShape)
                                     .background(MiuixTheme.colorScheme.surfaceContainer)
                                     .clickable(enabled = accessLevel != GalleryAccessLevel.DENIED) {
                                         showAlbumSelector = !showAlbumSelector
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -597,6 +615,7 @@ fun InAppImagePickerSheet(
                                     color = MiuixTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                                 if (accessLevel != GalleryAccessLevel.DENIED) {
                                     Spacer(modifier = Modifier.width(4.dp))
@@ -604,6 +623,8 @@ fun InAppImagePickerSheet(
                                         text = if (showAlbumSelector) "▴" else "▾",
                                         fontSize = 12.sp,
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
@@ -611,12 +632,14 @@ fun InAppImagePickerSheet(
 
                         Box(
                             modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .height(32.dp)
                                 .clip(CircleShape)
                                 .background(MiuixTheme.colorScheme.surfaceContainer)
                                 .clickable {
                                     snapTo(if (isExpanded) PickerSheetDetent.HALF else PickerSheetDetent.FULL)
                                 }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -624,6 +647,8 @@ fun InAppImagePickerSheet(
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MiuixTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -663,8 +688,24 @@ fun InAppImagePickerSheet(
 
                 // Content body: permission empty state, album overlay, half-screen single-row list, or full-screen pinch-zoom vertical grid
                 val minVisibleContentPx = with(density) { 120.dp.toPx() }
-                val visibleContentHeightPx = (sheetHeightPx.value - contentTopInSheetPx - bottomBarHeightPx)
-                    .coerceAtLeast(minVisibleContentPx)
+                val estimatedHeaderHeightDp = if (accessLevel == GalleryAccessLevel.LIMITED) 102.dp else 66.dp
+                val effectiveContentTopPx = if (contentTopInSheetPx > 0f) {
+                    contentTopInSheetPx
+                } else {
+                    with(density) { estimatedHeaderHeightDp.toPx() }
+                }
+                val effectiveBottomBarPx = if (bottomBarHeightPx > 0) {
+                    bottomBarHeightPx.toFloat()
+                } else {
+                    with(density) { 57.dp.toPx() } + navBarBottomPx
+                }
+                val visibleContentHeightPx = computePickerVisibleContentHeightPx(
+                    sheetHeightPx = sheetHeightPx.value,
+                    halfHeightPx = halfHeightPx,
+                    contentTopInSheetPx = effectiveContentTopPx,
+                    bottomBarHeightPx = effectiveBottomBarPx,
+                    minVisibleContentPx = minVisibleContentPx,
+                )
                 val visibleContentHeightDp = with(density) { visibleContentHeightPx.toDp() }
                 val takePhotoHandler = if (mediaType != PickerMediaType.VIDEOS && selectedBucketId == null) {
                     onTakePhoto?.let { handler ->
@@ -1259,76 +1300,91 @@ fun InAppImagePickerSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .height(56.dp)
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(
-                                if (originalChecked) {
-                                    MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                } else {
-                                    MiuixTheme.colorScheme.surfaceContainer
-                                },
-                            )
-                            .clickable(onClick = onToggleOriginal)
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .size(16.dp)
+                                .height(34.dp)
                                 .clip(CircleShape)
-                                .border(
-                                    width = 1.5.dp,
-                                    color = if (originalChecked) {
-                                        MiuixTheme.colorScheme.primary
-                                    } else {
-                                        MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                    },
-                                    shape = CircleShape,
-                                )
                                 .background(
-                                    if (originalChecked) MiuixTheme.colorScheme.primary else Color.Transparent,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (originalChecked) {
-                                Text(
-                                    text = "✓",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MiuixTheme.colorScheme.onPrimary,
+                                    if (originalChecked) {
+                                        MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    } else {
+                                        MiuixTheme.colorScheme.surfaceContainer
+                                    },
                                 )
+                                .clickable(onClick = onToggleOriginal)
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        width = 1.5.dp,
+                                        color = if (originalChecked) {
+                                            MiuixTheme.colorScheme.primary
+                                        } else {
+                                            MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                        },
+                                        shape = CircleShape,
+                                    )
+                                    .background(
+                                        if (originalChecked) MiuixTheme.colorScheme.primary else Color.Transparent,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (originalChecked) {
+                                    Text(
+                                        text = "✓",
+                                        fontSize = 10.sp,
+                                        lineHeight = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MiuixTheme.colorScheme.onPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        val sizeSuffix = if (originalChecked && originalBytes > 0L) {
-                            " · ${formatStorageSize(originalBytes)}"
-                        } else {
-                            ""
-                        }
-                        Text(
-                            text = "$originalLabel$sizeSuffix",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (originalChecked) {
-                                MiuixTheme.colorScheme.primary
+                            Spacer(modifier = Modifier.width(6.dp))
+                            val sizeSuffix = if (originalChecked && originalBytes > 0L) {
+                                " · ${formatStorageSize(originalBytes)}"
                             } else {
-                                MiuixTheme.colorScheme.onSurface
-                            },
-                        )
+                                ""
+                            }
+                            Text(
+                                text = "$originalLabel$sizeSuffix",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (originalChecked) {
+                                    MiuixTheme.colorScheme.primary
+                                } else {
+                                    MiuixTheme.colorScheme.onSurface
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
+
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (showPreviewAndEdit && onEditSelected != null && hasImagesSelected) {
                             Box(
                                 modifier = Modifier
+                                    .height(36.dp)
                                     .clip(CircleShape)
                                     .background(MiuixTheme.colorScheme.surfaceContainer)
                                     .clickable {
@@ -1338,14 +1394,16 @@ fun InAppImagePickerSheet(
                                             sendOriginalVideos,
                                         )
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    .padding(horizontal = 12.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = "编辑",
-                                    fontSize = 13.5.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = MiuixTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -1353,6 +1411,7 @@ fun InAppImagePickerSheet(
                         if (showPreviewAndEdit && onPreviewSelected != null && selectedItems.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
+                                    .height(36.dp)
                                     .clip(CircleShape)
                                     .background(MiuixTheme.colorScheme.surfaceContainer)
                                     .clickable {
@@ -1362,14 +1421,16 @@ fun InAppImagePickerSheet(
                                             sendOriginalVideos,
                                         )
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    .padding(horizontal = 12.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = "预览",
-                                    fontSize = 13.5.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = MiuixTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -1377,6 +1438,7 @@ fun InAppImagePickerSheet(
                         val sendEnabled = selectedItems.isNotEmpty()
                         Box(
                             modifier = Modifier
+                                .height(36.dp)
                                 .clip(CircleShape)
                                 .background(
                                     if (sendEnabled) {
@@ -1392,7 +1454,7 @@ fun InAppImagePickerSheet(
                                         sendOriginalVideos,
                                     )
                                 }
-                                .padding(horizontal = 18.dp, vertical = 9.dp),
+                                .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -1401,13 +1463,15 @@ fun InAppImagePickerSheet(
                                 } else {
                                     confirmButtonLabel
                                 },
-                                fontSize = 14.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (sendEnabled) {
                                     MiuixTheme.colorScheme.onPrimary
                                 } else {
                                     MiuixTheme.colorScheme.onSurfaceVariantSummary
                                 },
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -1679,8 +1743,11 @@ private fun GalleryImageTile(
                     Text(
                         text = selectionNumber.toString(),
                         fontSize = if (columnCount <= 6) 11.5.sp else 8.5.sp,
+                        lineHeight = if (columnCount <= 6) 12.sp else 9.sp,
                         fontWeight = FontWeight.Bold,
                         color = MiuixTheme.colorScheme.onPrimary,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
