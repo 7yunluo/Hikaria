@@ -1393,8 +1393,10 @@ fun MainScreen(store: AppStore) {
             currentRoomId = store.selectedRoomId ?: 0L,
             rooms = store.rooms,
             contacts = store.contacts,
-            onSelectTarget = { targetId, targetName ->
-                store.dispatchPendingShareToRoom(context, targetId, targetName)
+            title = "发送给…",
+            confirmLabel = "发送",
+            onConfirmTargets = { targets ->
+                store.dispatchPendingShareToRooms(context, targets)
             },
             onDismiss = { store.updatePendingShare(null) },
         )

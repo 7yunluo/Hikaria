@@ -178,6 +178,98 @@ object MessageFormatter {
         return current
     }
 
+    fun stripAtMarkupWithOrderShift(
+        raw: String,
+        orders: List<Int?>,
+    ): Pair<String, List<Int?>> {
+        if (raw.isEmpty()) return "" to orders
+        val shifted = orders.toMutableList()
+
+        fun applyRegex(input: String, regex: Regex, transform: (MatchResult) -> String): String {
+            var current = input
+            while (true) {
+                val match = regex.find(current) ?: break
+                val start = match.range.first
+                val replacedLength = match.range.last - start + 1
+                val replacement = transform(match)
+                val replacementLength = replacement.length
+                val end = start + replacedLength
+                val delta = replacementLength - replacedLength
+                for (i in shifted.indices) {
+                    val ord = shifted[i] ?: continue
+                    if (ord >= end) {
+                        shifted[i] = (ord + delta).coerceAtLeast(0)
+                    } else if (ord > start) {
+                        shifted[i] = start + replacementLength
+                    }
+                }
+                current = current.substring(0, start) + replacement + current.substring(end)
+            }
+            return current
+        }
+
+        var working = raw
+        if (working.contains("IcalinguaAt", ignoreCase = true)) {
+            working = applyRegex(working, LEGACY_AT_REGEX) { match ->
+                val decoded = runCatching { URLDecoder.decode(match.groupValues[2], "UTF-8") }
+                    .getOrDefault(match.groupValues[2])
+                normalizeAtDisplay(decoded)
+            }
+        }
+        if (working.contains("IcaAt", ignoreCase = true)) {
+            working = applyRegex(working, ICA_AT_REGEX) { match ->
+                normalizeAtDisplay(decodeXmlEntities(match.groupValues[2]))
+            }
+        }
+        return working to shifted.toList()
+    }
+
+    fun stripAtMarkupToPlainText(raw: String): String =
+        stripAtMarkupWithOrderShift(raw, emptyList()).first
+
+    fun normalizeForwardJsonCode(rawCode: String): String {
+        val trimmed = rawCode.trim()
+        if (!trimmed.startsWith("{")) return rawCode
+        val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return rawCode
+        if (obj.optString("app") != "com.tencent.multimsg") return trimmed
+        val existingExtra = obj.opt("extra")
+        if (existingExtra !is String || existingExtra.isBlank()) {
+            val detail = obj.optJSONObject("meta")?.optJSONObject("detail")
+            val resId = detail?.optString("resid", "").orEmpty().trim()
+            val uniseq = detail?.optString("uniseq", "").orEmpty().trim()
+            if (resId.isNotEmpty() && uniseq.isNotEmpty()) {
+                obj.put("extra", JSONObject().put("tsum", 1).put("filename", uniseq).toString())
+                return obj.toString()
+            }
+        }
+        return trimmed
+    }
+
+    fun formatForwardDialogPreview(
+        message: Message,
+        plainText: String,
+        maxLength: Int = 60,
+    ): String {
+        val clean = plainText.trim()
+        if (clean.isNotBlank()) return clean.take(maxLength)
+        val video = message.files.firstOrNull { it.isVideo }
+        if (video != null) {
+            val name = video.name?.trim().orEmpty()
+            return if (name.isNotEmpty()) "[视频] $name".take(maxLength) else "[视频]"
+        }
+        if (message.files.any { it.isAudio }) return "[语音]"
+        val imageFiles = message.files.filter { it.isImage }
+        if (imageFiles.isNotEmpty()) {
+            return if (imageFiles.all { MessageVisualClassifier.isDeclaredSticker(it) }) "[表情]" else "[图片]"
+        }
+        val otherFile = message.files.firstOrNull()
+        if (otherFile != null) {
+            val name = otherFile.name?.trim().orEmpty()
+            return if (name.isNotEmpty()) "[文件] $name".take(maxLength) else "[文件]"
+        }
+        return "[消息]"
+    }
+
     fun parseForwardCard(content: String, code: String?): ForwardCardInfo? {
         if (code.isNullOrBlank() &&
             !content.contains("[Forward:") &&

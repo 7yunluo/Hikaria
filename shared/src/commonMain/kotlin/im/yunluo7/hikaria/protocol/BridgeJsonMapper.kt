@@ -8,6 +8,7 @@ import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ContactItem
+import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.GfsEntry
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.GroupProfile
@@ -647,6 +648,195 @@ object BridgeJsonMapper {
         }
     }
 
+    private val FORWARD_PLACEHOLDER_TEXTS = setOf(
+        "[视频]",
+        "[video]",
+        "[文件]",
+        "[file]",
+        "[语音]",
+        "[audio]",
+        "[图片]",
+        "[image]",
+        "[表情]",
+        "[sticker]",
+    )
+
+    data class ForwardMediaItem(
+        val type: String,
+        val url: String = "",
+        val b64: String? = null,
+        val fid: String? = null,
+        val order: Int? = null,
+    )
+
+    data class ForwardMessagePlan(
+        val cardCode: String? = null,
+        val cardMessageType: String? = null,
+        val forwardCardFallback: ForwardCardInfo? = null,
+        val textContent: String = "",
+        val images: List<MessageFile> = emptyList(),
+        val imageOrders: List<Int?> = emptyList(),
+        val isSticker: Boolean = false,
+        val audios: List<MessageFile> = emptyList(),
+        val videos: List<MessageFile> = emptyList(),
+        val documents: List<MessageFile> = emptyList(),
+    ) {
+        val hasAnyContent: Boolean
+            get() = !cardCode.isNullOrBlank() ||
+                forwardCardFallback != null ||
+                textContent.isNotEmpty() ||
+                images.isNotEmpty() ||
+                audios.isNotEmpty() ||
+                videos.isNotEmpty() ||
+                documents.isNotEmpty()
+
+        fun requiresAsyncPreparation(serverBaseUrl: String): Boolean {
+            if (forwardCardFallback != null || videos.isNotEmpty() || documents.isNotEmpty()) {
+                return true
+            }
+            if (images.any { img ->
+                    val resolved = resolveBridgeAssetUrl(img.url, serverBaseUrl, img.type)
+                    resolved.isBlank() ||
+                        resolved.startsWith("file://", ignoreCase = true) ||
+                        resolved.startsWith("content://", ignoreCase = true)
+                }
+            ) {
+                return true
+            }
+            if (audios.any { audio ->
+                    val resolved = resolveBridgeAssetUrl(audio.url, serverBaseUrl, audio.type)
+                    val hasHttp = resolved.startsWith("http://", ignoreCase = true) ||
+                        resolved.startsWith("https://", ignoreCase = true)
+                    audio.fid.isNullOrBlank() || !hasHttp
+                }
+            ) {
+                return true
+            }
+            return false
+        }
+    }
+
+    private fun stripForwardTextAndShiftOrders(
+        rawContent: String,
+        isMarkdown: Boolean,
+        orders: List<Int?>,
+    ): Pair<String, List<Int?>> {
+        if (rawContent.isEmpty()) return "" to orders
+        var working = if (isMarkdown) MessageMarkdownParser.stripMetadataLines(rawContent) else rawContent
+        if ("[Forward:" in working || "[NestedForward:" in working) {
+            working = MessageFormatter.stripForwardMarkers(working)
+        }
+        val (atStripped, afterAtOrders) = MessageFormatter.stripAtMarkupWithOrderShift(working, orders)
+        val firstNonWs = atStripped.indexOfFirst { !it.isWhitespace() }
+        if (firstNonWs < 0) return "" to List(afterAtOrders.size) { null }
+        val lastNonWs = atStripped.indexOfLast { !it.isWhitespace() }
+        val trimmed = atStripped.substring(firstNonWs, lastNonWs + 1)
+        val shiftedOrders = afterAtOrders.map { ord ->
+            ord?.let { (it - firstNonWs).coerceIn(0, trimmed.length) }
+        }
+        return trimmed to shiftedOrders
+    }
+
+    fun planForwardMessage(message: Message): ForwardMessagePlan {
+        if (message.deleted || message.system) return ForwardMessagePlan()
+        val rawCode = message.code?.trim().orEmpty()
+        if (rawCode.isNotEmpty()) {
+            val isJson = runCatching { JSONObject(rawCode) }.isSuccess
+            return if (isJson) {
+                ForwardMessagePlan(
+                    cardCode = MessageFormatter.normalizeForwardJsonCode(rawCode),
+                    cardMessageType = "json",
+                )
+            } else {
+                ForwardMessagePlan(
+                    cardCode = rawCode,
+                    cardMessageType = "xml",
+                )
+            }
+        }
+        val forwardCard = MessageFormatter.parseForwardCard(message.content, message.code)
+        if (forwardCard != null) {
+            return ForwardMessagePlan(forwardCardFallback = forwardCard)
+        }
+
+        val images = message.files.filter { it.isImage }
+        val audios = message.files.filter { it.isAudio }
+        val videos = message.files.filter { it.isVideo }
+        val documents = message.files.filter { !it.isImage && !it.isAudio && !it.isVideo }
+
+        val (sanitizedText, shiftedOrders) = stripForwardTextAndShiftOrders(
+            rawContent = message.content,
+            isMarkdown = message.isMarkdown,
+            orders = images.map { it.order },
+        )
+        val trimmedLower = sanitizedText.trim().lowercase()
+        val isPlaceholderOnly = message.files.isNotEmpty() && (
+            trimmedLower in FORWARD_PLACEHOLDER_TEXTS ||
+                (images.isEmpty() && documents.isNotEmpty() && documents.any {
+                    it.name?.trim()?.equals(sanitizedText.trim(), ignoreCase = true) == true
+                })
+            )
+        val effectiveText = when {
+            isPlaceholderOnly -> ""
+            sanitizedText.isNotBlank() -> sanitizedText
+            message.files.isEmpty() -> MessageFormatter.toPlainPreviewText(
+                message.content,
+                message.code,
+                isMarkdown = message.isMarkdown,
+            ).trim()
+            else -> ""
+        }
+        val effectiveOrders = if (effectiveText.isEmpty()) List(shiftedOrders.size) { null } else shiftedOrders
+        val isSticker = effectiveText.isEmpty() &&
+            images.isNotEmpty() &&
+            audios.isEmpty() &&
+            videos.isEmpty() &&
+            documents.isEmpty() &&
+            images.all { MessageVisualClassifier.isDeclaredSticker(it) }
+
+        return ForwardMessagePlan(
+            textContent = effectiveText,
+            images = images,
+            imageOrders = effectiveOrders,
+            isSticker = isSticker,
+            audios = audios,
+            videos = videos,
+            documents = documents,
+        )
+    }
+
+    fun buildForwardCopyPayload(
+        roomId: Long,
+        content: String,
+        mediaItems: List<ForwardMediaItem> = emptyList(),
+        sticker: Boolean = false,
+        messageType: String? = null,
+    ): JSONObject = JSONObject().apply {
+        put("roomId", roomId)
+        put("content", content)
+        put("at", JSONArray())
+        if (!messageType.isNullOrBlank()) {
+            put("messageType", messageType)
+            return@apply
+        }
+        if (sticker) put("sticker", true)
+        if (mediaItems.isNotEmpty()) {
+            val mediaArr = JSONArray()
+            for (item in mediaItems) {
+                mediaArr.put(
+                    JSONObject().apply {
+                        put("type", item.type)
+                        if (item.url.isNotBlank()) put("url", item.url)
+                        if (!item.b64.isNullOrBlank()) put("b64", item.b64)
+                        if (!item.fid.isNullOrBlank()) put("fid", item.fid)
+                        item.order?.let { put("order", it) }
+                    },
+                )
+            }
+            put("media", mediaArr)
+        }
+    }
+
     fun canRepeatMessage(message: Message): Boolean {
         if (message.deleted || message.system) return false
         if (!message.code.isNullOrBlank()) return true
@@ -798,78 +988,220 @@ object BridgeJsonMapper {
     }
 
     private val FAKE_FACE_REGEX = Regex("""\[Face:\s*(\d+)\]""")
+    private val FAKE_QLOTTIE_FULL_REGEX = Regex("""^\[QLottie:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+))?]$""")
 
-    fun buildFakeMessagesArray(messages: List<Message>): JSONArray {
+    private fun appendTextAndFaceSegments(segs: JSONArray, text: String) {
+        if (text.isEmpty()) return
+        var cursor = 0
+        for (match in FAKE_FACE_REGEX.findAll(text)) {
+            if (match.range.first > cursor) {
+                val chunk = text.substring(cursor, match.range.first)
+                if (chunk.isNotEmpty()) {
+                    segs.put(
+                        JSONObject().apply {
+                            put("type", "text")
+                            put("data", JSONObject().apply { put("text", chunk) })
+                        },
+                    )
+                }
+            }
+            val faceId = match.groupValues.getOrNull(1)?.toIntOrNull()
+            if (faceId != null) {
+                segs.put(
+                    JSONObject().apply {
+                        put("type", "face")
+                        put("data", JSONObject().apply { put("id", faceId) })
+                    },
+                )
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < text.length) {
+            val tail = text.substring(cursor)
+            if (tail.isNotEmpty()) {
+                segs.put(
+                    JSONObject().apply {
+                        put("type", "text")
+                        put("data", JSONObject().apply { put("text", tail) })
+                    },
+                )
+            }
+        }
+    }
+
+    private fun resolveFakeImageRef(
+        rawUrl: String,
+        resolvedLocalImageDataUris: Map<String, String>,
+    ): String? {
+        val trimmed = rawUrl.trim()
+        val dataUri = when {
+            trimmed.startsWith("data:", ignoreCase = true) -> trimmed
+            else -> resolvedLocalImageDataUris[rawUrl] ?: resolvedLocalImageDataUris[trimmed]
+        }
+        if (!dataUri.isNullOrBlank()) {
+            val idx = dataUri.indexOf("base64,", ignoreCase = true)
+            if (idx >= 0) {
+                return "base64://" + dataUri.substring(idx + 7)
+            }
+        }
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        return null
+    }
+
+    private fun appendFakeImageSegment(
+        segs: JSONArray,
+        file: MessageFile,
+        resolvedLocalImageDataUris: Map<String, String>,
+    ) {
+        val imageRef = resolveFakeImageRef(file.url, resolvedLocalImageDataUris)
+        if (imageRef != null) {
+            segs.put(
+                JSONObject().apply {
+                    put("type", "image")
+                    put(
+                        "data",
+                        JSONObject().apply {
+                            put("file", imageRef)
+                            put("type", "image")
+                        },
+                    )
+                },
+            )
+        } else {
+            segs.put(
+                JSONObject().apply {
+                    put("type", "text")
+                    put("data", JSONObject().apply { put("text", "[图片]") })
+                },
+            )
+        }
+    }
+
+    fun buildFakeMessagesArray(
+        messages: List<Message>,
+        resolvedLocalImageDataUris: Map<String, String> = emptyMap(),
+    ): JSONArray {
         val sorted = messages.sortedBy { it.time }
         return JSONArray().apply {
             for (msg in sorted) {
                 val segs = JSONArray()
-                val stripped = MessageFormatter.stripForwardMarkers(msg.content)
-                if (stripped.isNotBlank()) {
-                    var cursor = 0
-                    for (match in FAKE_FACE_REGEX.findAll(stripped)) {
-                        if (match.range.first > cursor) {
-                            val chunk = stripped.substring(cursor, match.range.first)
-                            if (chunk.isNotEmpty()) {
-                                segs.put(
-                                    JSONObject().apply {
-                                        put("type", "text")
-                                        put("data", JSONObject().apply { put("text", chunk) })
-                                    },
-                                )
-                            }
-                        }
-                        val faceId = match.groupValues.getOrNull(1)?.toIntOrNull()
-                        if (faceId != null) {
-                            segs.put(
-                                JSONObject().apply {
-                                    put("type", "face")
-                                    put("data", JSONObject().apply { put("id", faceId) })
-                                },
-                            )
-                        }
-                        cursor = match.range.last + 1
-                    }
-                    if (cursor < stripped.length) {
-                        val tail = stripped.substring(cursor)
-                        if (tail.isNotEmpty()) {
-                            segs.put(
-                                JSONObject().apply {
-                                    put("type", "text")
-                                    put("data", JSONObject().apply { put("text", tail) })
-                                },
-                            )
-                        }
-                    }
-                }
-                for (file in msg.files) {
-                    if (file.isImage && file.url.isNotBlank()) {
+                val rawCode = msg.code?.trim().orEmpty()
+                if (rawCode.isNotEmpty()) {
+                    val isJson = runCatching { JSONObject(rawCode) }.isSuccess
+                    if (isJson) {
                         segs.put(
                             JSONObject().apply {
-                                put("type", "image")
+                                put("type", "json")
                                 put(
                                     "data",
                                     JSONObject().apply {
-                                        put("file", file.url)
-                                        put("type", "image")
+                                        put("data", MessageFormatter.normalizeForwardJsonCode(rawCode))
                                     },
                                 )
                             },
                         )
-                    } else if (segs.length() == 0) {
+                    } else {
                         segs.put(
                             JSONObject().apply {
-                                put("type", "text")
-                                put("data", JSONObject().apply { put("text", "[附件]") })
+                                put("type", "xml")
+                                put("data", JSONObject().apply { put("data", rawCode) })
                             },
                         )
                     }
+                } else {
+                    val qLottieMatch = FAKE_QLOTTIE_FULL_REGEX.matchEntire(msg.content.trim())
+                    if (qLottieMatch != null) {
+                        val packId = qLottieMatch.groupValues[1].toIntOrNull()
+                        val faceId = qLottieMatch.groupValues[2].toIntOrNull()
+                        val resultId = qLottieMatch.groupValues.getOrNull(3)?.toIntOrNull()
+                        if (packId != null && faceId != null) {
+                            segs.put(
+                                JSONObject().apply {
+                                    put("type", "face")
+                                    put(
+                                        "data",
+                                        JSONObject().apply {
+                                            put("id", faceId)
+                                            put("qlottie", packId.toString())
+                                            if (resultId != null) {
+                                                put("extra", JSONObject().put("lottieType", 2).put("resultId", resultId).toString())
+                                            }
+                                        },
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    if (segs.length() == 0) {
+                        val plan = planForwardMessage(msg)
+                        val text = plan.textContent
+                        val hasOrderedImages = text.isNotEmpty() &&
+                            plan.images.isNotEmpty() &&
+                            plan.imageOrders.size == plan.images.size &&
+                            plan.imageOrders.all { it != null && it >= 0 }
+                        if (hasOrderedImages) {
+                            val ordered = plan.images.mapIndexed { idx, file ->
+                                Triple(idx, (plan.imageOrders[idx] ?: 0).coerceIn(0, text.length), file)
+                            }.sortedWith(compareBy<Triple<Int, Int, MessageFile>> { it.second }.thenBy { it.first })
+                            var cursor = 0
+                            for ((_, order, file) in ordered) {
+                                if (order > cursor) {
+                                    appendTextAndFaceSegments(segs, text.substring(cursor, order))
+                                }
+                                appendFakeImageSegment(segs, file, resolvedLocalImageDataUris)
+                                cursor = order
+                            }
+                            if (cursor < text.length) {
+                                appendTextAndFaceSegments(segs, text.substring(cursor))
+                            }
+                        } else {
+                            if (text.isNotEmpty()) {
+                                appendTextAndFaceSegments(segs, text)
+                            }
+                            for (file in plan.images) {
+                                appendFakeImageSegment(segs, file, resolvedLocalImageDataUris)
+                            }
+                        }
+                        for (video in plan.videos) {
+                            val label = video.name?.trim()?.takeIf { it.isNotEmpty() }?.let { "[视频] $it" } ?: "[视频]"
+                            segs.put(
+                                JSONObject().apply {
+                                    put("type", "text")
+                                    put("data", JSONObject().apply { put("text", label) })
+                                },
+                            )
+                        }
+                        for (audio in plan.audios) {
+                            val label = audio.durationSec?.takeIf { it > 0 }?.let { "[语音 ${it}″]" } ?: "[语音]"
+                            segs.put(
+                                JSONObject().apply {
+                                    put("type", "text")
+                                    put("data", JSONObject().apply { put("text", label) })
+                                },
+                            )
+                        }
+                        for (doc in plan.documents) {
+                            val label = doc.name?.trim()?.takeIf { it.isNotEmpty() }?.let { "[文件] $it" } ?: "[文件]"
+                            segs.put(
+                                JSONObject().apply {
+                                    put("type", "text")
+                                    put("data", JSONObject().apply { put("text", label) })
+                                },
+                            )
+                        }
+                    }
                 }
                 if (segs.length() == 0) {
+                    val fallback = MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown)
+                        .ifBlank { "[消息]" }
                     segs.put(
                         JSONObject().apply {
                             put("type", "text")
-                            put("data", JSONObject().apply { put("text", MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown)) })
+                            put("data", JSONObject().apply { put("text", fallback) })
                         },
                     )
                 }

@@ -997,6 +997,39 @@ class BridgeClient(
         return Result.success(Unit)
     }
 
+    suspend fun uploadFileForForward(
+        fileName: String,
+        file: File,
+        onProgress: (Float) -> Unit = {},
+    ): Result<String> = uploadFileToBridge(fileName, file, onProgress, null)
+
+    fun emitUploadedFileMessage(
+        targetRoomId: Long,
+        fileHash: String,
+        fileName: String,
+        fileSize: Long,
+        mimeType: String = "application/octet-stream",
+        asVideo: Boolean = false,
+        videoWidth: Int? = null,
+        videoHeight: Int? = null,
+        videoDurationSec: Int? = null,
+    ): Boolean {
+        val s = socket?.takeIf { it.connected() } ?: return false
+        val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
+        val payload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = targetRoomId,
+            content = "",
+            uploadedFile = Triple(fileHash, effectiveMime, fileSize),
+            uploadedFileName = fileName,
+            asVideo = asVideo,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+            videoDurationSec = videoDurationSec,
+        )
+        s.emit("sendMessage", payload)
+        return true
+    }
+
     private suspend fun uploadBytesToBridge(
         fileName: String,
         fileBytes: ByteArray,
@@ -1782,19 +1815,35 @@ class BridgeClient(
     fun sendForwardCopy(
         targetRoomId: Long,
         content: String,
-        mediaUrls: List<Pair<String, String>> = emptyList(),
+        mediaItems: List<BridgeJsonMapper.ForwardMediaItem>,
+        sticker: Boolean = false,
+        messageType: String? = null,
     ): Boolean {
         val s = socket?.takeIf { it.connected() } ?: return false
-        val payload = BridgeJsonMapper.buildSendMessagePayload(
+        val payload = BridgeJsonMapper.buildForwardCopyPayload(
             roomId = targetRoomId,
             content = content,
-            replyTo = null,
-            mediaUrls = mediaUrls,
-            sticker = false,
+            mediaItems = mediaItems,
+            sticker = sticker,
+            messageType = messageType,
         )
         s.emit("sendMessage", payload)
         return true
     }
+
+    fun sendForwardCopy(
+        targetRoomId: Long,
+        content: String,
+        mediaUrls: List<Pair<String, String>> = emptyList(),
+    ): Boolean = sendForwardCopy(
+        targetRoomId = targetRoomId,
+        content = content,
+        mediaItems = mediaUrls.map { (url, type) ->
+            BridgeJsonMapper.ForwardMediaItem(type = type, url = url)
+        },
+        sticker = false,
+        messageType = null,
+    )
 
     fun sendPlusOneMessage(roomId: Long, message: Message): Boolean {
         val s = socket?.takeIf { it.connected() } ?: return false
@@ -1848,9 +1897,10 @@ class BridgeClient(
         isTargetDm: Boolean,
         originGroupId: Long?,
         targetRoomId: Long,
+        resolvedLocalImageDataUris: Map<String, String> = emptyMap(),
     ): Boolean {
         val s = socket?.takeIf { it.connected() } ?: return false
-        val fakes = BridgeJsonMapper.buildFakeMessagesArray(messages)
+        val fakes = BridgeJsonMapper.buildFakeMessagesArray(messages, resolvedLocalImageDataUris)
         s.emit("makeForward", fakes, isTargetDm, originGroupId ?: JSONObject.NULL, targetRoomId)
         return true
     }

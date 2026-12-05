@@ -4446,17 +4446,20 @@ fun ChatScreen(
                     else -> "[逐条转发] 共 ${chosen.size} 条消息"
                 },
                 files = if (merged || chosen.size > 1) emptyList() else chosen.first().files,
+                code = if (merged || chosen.size > 1) null else chosen.first().code,
             )
             ForwardTargetDialog(
                 message = summaryMsg,
                 currentRoomId = room.roomId,
                 rooms = store.rooms,
                 contacts = store.contacts,
-                onSelectTarget = { targetId, targetName ->
+                title = if (merged) "合并转发给…" else "转发给…",
+                confirmLabel = if (merged) "合并转发" else "转发",
+                onConfirmTargets = { targets ->
                     val ok = when {
-                        merged -> store.forwardMessagesMerged(chosen, room.roomId, targetId, targetName)
-                        chosen.size == 1 -> store.forwardMessageToRoom(chosen.first(), targetId, targetName)
-                        else -> store.forwardMessagesIndividually(chosen, targetId, targetName)
+                        merged -> store.forwardMessagesMergedToRooms(chosen, room.roomId, targets)
+                        chosen.size == 1 -> store.forwardMessageToRooms(chosen.first(), targets)
+                        else -> store.forwardMessagesIndividuallyToRooms(chosen, targets)
                     }
                     if (ok) {
                         multiSelectMode = false
@@ -4529,8 +4532,8 @@ fun ChatScreen(
                 currentRoomId = room.roomId,
                 rooms = store.rooms,
                 contacts = store.contacts,
-                onSelectTarget = { targetId, targetName ->
-                    store.forwardMessageToRoom(msg, targetId, targetName)
+                onConfirmTargets = { targets ->
+                    store.forwardMessageToRooms(msg, targets)
                     forwardMessage = null
                 },
                 onDismiss = { forwardMessage = null },

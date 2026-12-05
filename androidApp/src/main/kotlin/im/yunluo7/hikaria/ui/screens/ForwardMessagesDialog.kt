@@ -852,8 +852,8 @@ fun ForwardMessagesDialog(
                 currentRoomId = msg.roomId,
                 rooms = store.rooms,
                 contacts = store.contacts,
-                onSelectTarget = { targetId, targetName ->
-                    store.forwardMessageToRoom(msg, targetId, targetName)
+                onConfirmTargets = { targets ->
+                    store.forwardMessageToRooms(msg, targets)
                     forwardMessage = null
                 },
                 onDismiss = { forwardMessage = null },

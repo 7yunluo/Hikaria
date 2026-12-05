@@ -272,6 +272,38 @@ class AppStoreTest {
     }
 
     @Test
+    fun multiTargetForwardGuardsAndTargetProvisioningWork() {
+        val store = createSeededStore()
+        val groupRoomId = -98241021L
+        val dmRoomId = 104857601L
+        val newTargetId = 200012345L
+        val messages = store.messagesFor(groupRoomId).filterNot { it.system }
+        val sample = messages.last()
+
+        assertFalse(store.forwardMessageToRooms(sample, emptyList()))
+        assertFalse(store.forwardMessagesIndividuallyToRooms(messages.takeLast(2), emptyList()))
+        assertFalse(store.forwardMessagesMergedToRooms(messages.takeLast(2), groupRoomId, emptyList()))
+
+        store.openRoom(groupRoomId)
+        assertFalse(
+            store.forwardMessageToRooms(
+                sample,
+                listOf(dmRoomId to "私聊对象", newTargetId to "新转发联系人", dmRoomId to "重复目标"),
+            ),
+        )
+        assertTrue(store.rooms.any { it.roomId == newTargetId && it.roomName == "新转发联系人" })
+        assertEquals(groupRoomId, store.selectedRoomId)
+
+        assertFalse(
+            store.forwardMessagesMergedToRooms(
+                messages.takeLast(2),
+                groupRoomId,
+                listOf(dmRoomId to "私聊对象", newTargetId to "新转发联系人"),
+            ),
+        )
+    }
+
+    @Test
     fun openRoomCapturesGroupEntryMentionBeforeMarkReadAndIgnoresPrivateChats() {
         val store = createSeededStore()
         val groupRoomId = -98241021L

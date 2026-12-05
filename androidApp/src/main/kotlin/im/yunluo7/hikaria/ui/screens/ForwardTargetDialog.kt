@@ -13,19 +13,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,9 +47,13 @@ import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private data class ForwardTargetItem(
@@ -60,10 +69,19 @@ fun ForwardTargetDialog(
     currentRoomId: Long,
     rooms: List<Room>,
     contacts: List<ContactItem>,
-    onSelectTarget: (roomId: Long, roomName: String) -> Unit,
+    title: String = "转发给…",
+    confirmLabel: String = "转发",
+    onConfirmTargets: (List<Pair<Long, String>>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    val selectedTargets = remember { mutableStateListOf<ForwardTargetItem>() }
+    val selectedIds = selectedTargets.map { it.roomId }.toSet()
+
+    fun toggleTarget(target: ForwardTargetItem) {
+        val idx = selectedTargets.indexOfFirst { it.roomId == target.roomId }
+        if (idx >= 0) selectedTargets.removeAt(idx) else selectedTargets.add(target)
+    }
 
     val targets = remember(rooms, contacts, currentRoomId) {
         val seen = HashSet<Long>()
@@ -111,21 +129,17 @@ fun ForwardTargetDialog(
     }
 
     val textOptions = LocalChatTextDisplayOptions.current
-    val previewText = remember(message.id, message.content, message.files, message.isMarkdown, textOptions) {
+    val previewText = remember(message.id, message.content, message.files, message.code, message.isMarkdown, textOptions) {
         val plain = MessageTextPostProcessor.processPlainPreviewText(
             MessageFormatter.toPlainPreviewText(message.content, message.code, isMarkdown = message.isMarkdown),
             textOptions,
         ).trim()
-        when {
-            plain.isNotBlank() -> plain.take(60)
-            message.files.any { it.isImage } -> "[图片]"
-            else -> "[消息]"
-        }
+        MessageFormatter.formatForwardDialogPreview(message, plain, maxLength = 60)
     }
 
     CenteredDialog(
         show = true,
-        title = "转发给…",
+        title = title,
         summary = previewText,
         onDismissRequest = onDismiss,
     ) {
@@ -137,6 +151,61 @@ fun ForwardTargetDialog(
             useLabelAsPlaceholder = true,
             singleLine = true,
         )
+        if (selectedTargets.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(selectedTargets, key = { it.roomId }) { picked ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .clickable { selectedTargets.removeAll { it.roomId == picked.roomId } }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        ChatAvatar(
+                            id = picked.roomId,
+                            name = picked.name,
+                            isGroup = picked.isGroup,
+                            size = 18.dp,
+                        )
+                        Text(
+                            text = picked.name,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 110.dp),
+                        )
+                        Icon(
+                            imageVector = MiuixIcons.Close,
+                            contentDescription = "移除 ${picked.name}",
+                            tint = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+                if (selectedTargets.size > 1) {
+                    item(key = "clear_all_targets") {
+                        Text(
+                            text = "清空",
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { selectedTargets.clear() }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(10.dp))
         if (filtered.isEmpty()) {
             Text(
@@ -151,20 +220,29 @@ fun ForwardTargetDialog(
                 state = targetListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp)
+                    .heightIn(max = 300.dp)
                     .verticalScrollbar(targetListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(filtered, key = { it.roomId }) { target ->
+                    val checked = target.roomId in selectedIds
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                            .clickable { onSelectTarget(target.roomId, target.name) }
+                            .background(
+                                if (checked) MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else MiuixTheme.colorScheme.surfaceContainerHigh,
+                            )
+                            .clickable { toggleTarget(target) }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Checkbox(
+                            state = if (checked) ToggleableState.On else ToggleableState.Off,
+                            onClick = { toggleTarget(target) },
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         ChatAvatar(
                             id = target.roomId,
                             name = target.name,
@@ -192,12 +270,35 @@ fun ForwardTargetDialog(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selectedTargets.isNotEmpty()) {
+                Text(
+                    text = "已选 ${selectedTargets.size} 个",
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
             TextButton(
                 text = "取消",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
                 onClick = onDismiss,
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            TextButton(
+                text = if (selectedTargets.isEmpty()) confirmLabel else "$confirmLabel (${selectedTargets.size})",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                enabled = selectedTargets.isNotEmpty(),
+                onClick = {
+                    if (selectedTargets.isNotEmpty()) {
+                        onConfirmTargets(selectedTargets.map { it.roomId to it.name })
+                    }
+                },
             )
         }
     }

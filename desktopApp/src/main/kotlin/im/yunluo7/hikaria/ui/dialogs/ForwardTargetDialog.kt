@@ -14,24 +14,30 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import im.yunluo7.hikaria.data.ContactAlphabetIndex
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.ContactAlphabetIndex
 import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.MessageFormatter
@@ -41,9 +47,14 @@ import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Close
 
 data class ForwardTargetRequest(
     val messages: List<Message>,
@@ -68,6 +79,13 @@ fun ForwardTargetDialog(
     val liuli = LocalLiuliPalette.current
     var query by remember { mutableStateOf("") }
     var mergedMode by remember(messages, initialMerged) { mutableStateOf(initialMerged) }
+    val selectedTargets = remember { mutableStateListOf<ForwardTargetEntry>() }
+    val selectedIds = selectedTargets.map { it.roomId }.toSet()
+
+    fun toggleTarget(target: ForwardTargetEntry) {
+        val idx = selectedTargets.indexOfFirst { it.roomId == target.roomId }
+        if (idx >= 0) selectedTargets.removeAt(idx) else selectedTargets.add(target)
+    }
 
     val allTargets = remember(store.rooms, store.contacts, sourceRoomId) {
         val seen = HashSet<Long>()
@@ -122,13 +140,11 @@ fun ForwardTargetDialog(
     val summaryText = remember(messages, mergedMode, textOptions) {
         if (messages.size == 1 && !mergedMode) {
             val m = messages.first()
-            MessageTextPostProcessor.processPlainPreviewText(
+            val plain = MessageTextPostProcessor.processPlainPreviewText(
                 MessageFormatter.toPlainPreviewText(m.content, m.code, m.isMarkdown),
                 textOptions,
-            )
-                .trim()
-                .ifBlank { "[消息]" }
-                .take(64)
+            ).trim()
+            MessageFormatter.formatForwardDialogPreview(m, plain, maxLength = 64)
         } else if (mergedMode) {
             "合并转发 ${messages.size} 条消息"
         } else {
@@ -136,12 +152,45 @@ fun ForwardTargetDialog(
         }
     }
 
+    val confirmLabel = if (mergedMode) "合并转发" else "转发"
+
     DesktopModalDialog(
         title = if (mergedMode) "合并转发给…" else "转发给…",
         subtitle = summaryText,
         onDismiss = onDismiss,
         width = 480.dp,
-        maxHeight = 600.dp,
+        maxHeight = 620.dp,
+        footer = {
+            if (selectedTargets.isNotEmpty()) {
+                Text(
+                    text = "已选 ${selectedTargets.size} 个会话",
+                    fontSize = 12.sp,
+                    color = liuli.onGlassSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+            TextButton(text = "取消", onClick = onDismiss)
+            Spacer(modifier = Modifier.width(8.dp))
+            TextButton(
+                text = if (selectedTargets.isEmpty()) confirmLabel else "$confirmLabel (${selectedTargets.size})",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                enabled = selectedTargets.isNotEmpty(),
+                onClick = {
+                    val targetPairs = selectedTargets.map { it.roomId to it.name }
+                    if (targetPairs.isEmpty()) return@TextButton
+                    if (mergedMode) {
+                        store.forwardMessagesMergedToRooms(messages, sourceRoomId, targetPairs)
+                    } else if (messages.size == 1) {
+                        store.forwardMessageToRooms(messages.first(), targetPairs)
+                    } else {
+                        store.forwardMessagesIndividuallyToRooms(messages, targetPairs)
+                    }
+                    onDismiss()
+                },
+            )
+        },
     ) {
         DesktopSearchField(
             query = query,
@@ -176,6 +225,62 @@ fun ForwardTargetDialog(
             }
         }
 
+        if (selectedTargets.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(selectedTargets, key = { it.roomId }) { picked ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(liuli.selectedContainer)
+                            .clickable { selectedTargets.removeAll { it.roomId == picked.roomId } }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        ChatAvatar(
+                            id = picked.roomId,
+                            name = picked.name,
+                            isGroup = picked.isGroup,
+                            size = 18.dp,
+                        )
+                        Text(
+                            text = picked.name,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = liuli.onSelectedContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 120.dp),
+                        )
+                        Icon(
+                            imageVector = MiuixIcons.Close,
+                            contentDescription = "移除 ${picked.name}",
+                            tint = liuli.onSelectedContainer,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+                if (selectedTargets.size > 1) {
+                    item(key = "clear_all_targets") {
+                        Text(
+                            text = "清空",
+                            fontSize = 12.sp,
+                            color = liuli.onGlassSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { selectedTargets.clear() }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(10.dp))
 
         if (filtered.isEmpty()) {
@@ -187,51 +292,46 @@ fun ForwardTargetDialog(
             }
         } else {
             val targetListState = rememberLazyListState()
-            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp)) {
                 LazyColumn(
                     state = targetListState,
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                items(filtered, key = { it.roomId }) { target ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(liuli.surfaceCardSubtle)
-                            .clickable {
-                                if (mergedMode) {
-                                    store.forwardMessagesMerged(messages, sourceRoomId, target.roomId, target.name)
-                                } else if (messages.size == 1) {
-                                    store.forwardMessageToRoom(messages.first(), target.roomId, target.name)
-                                } else {
-                                    store.forwardMessagesIndividually(messages, target.roomId, target.name)
-                                }
-                                onDismiss()
+                    items(filtered, key = { it.roomId }) { target ->
+                        val checked = target.roomId in selectedIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (checked) liuli.selectedContainer else liuli.surfaceCardSubtle)
+                                .clickable { toggleTarget(target) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Checkbox(
+                                state = if (checked) ToggleableState.On else ToggleableState.Off,
+                                onClick = { toggleTarget(target) },
+                            )
+                            ChatAvatar(id = target.roomId, name = target.name, isGroup = target.isGroup, size = 34.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = target.name,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (checked) liuli.onSelectedContainer else liuli.onGlass,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = target.subtitle,
+                                    fontSize = 11.sp,
+                                    color = if (checked) liuli.onSelectedContainer.copy(alpha = 0.8f) else liuli.onGlassSecondary,
+                                )
                             }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ChatAvatar(id = target.roomId, name = target.name, isGroup = target.isGroup, size = 34.dp)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = target.name,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = liuli.onGlass,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = target.subtitle,
-                                fontSize = 11.sp,
-                                color = liuli.onGlassSecondary,
-                            )
                         }
-                        Text(text = "发送", fontSize = 12.sp, color = liuli.brand)
                     }
-                }
                 }
                 DesktopVerticalScrollbarOverlay(listState = targetListState)
             }

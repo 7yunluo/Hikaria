@@ -132,6 +132,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.net.Proxy
 import java.text.SimpleDateFormat
+import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -3609,73 +3610,582 @@ class AppStore(
         job.start()
     }
 
-    private fun sendSingleForwardCopy(
-        message: Message,
-        targetRoomId: Long,
-    ): Boolean? {
-        val imageUrls = message.files.filter { it.isImage && it.url.isNotBlank() }.map { it.url to it.type }
-        val stripped = MessageFormatter.stripForwardMarkers(message.content).trim()
-        val content = stripped.ifBlank {
-            if (imageUrls.isEmpty()) MessageFormatter.toPlainPreviewText(message.content, message.code, isMarkdown = message.isMarkdown).trim() else ""
+    private fun resolveForwardTargets(targets: List<Pair<Long, String>>): List<Pair<Long, String>> {
+        if (targets.isEmpty()) return emptyList()
+        val seen = HashSet<Long>(targets.size)
+        return buildList(targets.size) {
+            for ((roomId, name) in targets) {
+                if (seen.add(roomId)) {
+                    add(roomId to ensureTargetRoomExists(roomId, name))
+                }
+            }
         }
-        if (content.isEmpty() && imageUrls.isEmpty()) {
-            return null
-        }
-        return bridgeClient.sendForwardCopy(targetRoomId, content, imageUrls)
     }
+
+    private fun formatForwardTargetLabel(resolvedTargets: List<Pair<Long, String>>): String =
+        if (resolvedTargets.size == 1) resolvedTargets.first().second else "${resolvedTargets.size} 个会话"
+
+    private fun isHttpAssetUrl(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
+    private fun sendForwardPlanSync(
+        plan: BridgeJsonMapper.ForwardMessagePlan,
+        resolvedTargets: List<Pair<Long, String>>,
+    ): Boolean {
+        val cardCode = plan.cardCode
+        if (!cardCode.isNullOrBlank()) {
+            var anyOk = false
+            for ((targetId, _) in resolvedTargets) {
+                if (bridgeClient.sendForwardCopy(targetId, cardCode, emptyList(), messageType = plan.cardMessageType)) {
+                    anyOk = true
+                }
+            }
+            return anyOk
+        }
+        if (plan.audios.isNotEmpty()) {
+            var anyOk = false
+            for (audio in plan.audios) {
+                val resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(audio.url, currentBridgeBaseUrl, audio.type)
+                val audioFid = audio.fid?.takeIf { it.isNotBlank() }
+                val mediaItem = BridgeJsonMapper.ForwardMediaItem(
+                    type = audio.type.ifBlank { "audio/silk" },
+                    url = resolvedUrl,
+                    fid = audioFid,
+                )
+                for ((targetId, _) in resolvedTargets) {
+                    if (bridgeClient.sendForwardCopy(targetId, "", listOf(mediaItem))) {
+                        anyOk = true
+                    }
+                }
+            }
+            if (plan.textContent.isNotEmpty()) {
+                for ((targetId, _) in resolvedTargets) {
+                    if (bridgeClient.sendForwardCopy(targetId, plan.textContent, mediaItems = emptyList())) {
+                        anyOk = true
+                    }
+                }
+            }
+            return anyOk
+        }
+        val mediaItems = plan.images.mapIndexed { idx, img ->
+            val resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(img.url, currentBridgeBaseUrl, img.type)
+            BridgeJsonMapper.ForwardMediaItem(
+                type = img.type,
+                url = resolvedUrl,
+                order = plan.imageOrders.getOrNull(idx),
+            )
+        }
+        var anyOk = false
+        for ((targetId, _) in resolvedTargets) {
+            if (bridgeClient.sendForwardCopy(targetId, plan.textContent, mediaItems, sticker = plan.isSticker)) {
+                anyOk = true
+            }
+        }
+        return anyOk
+    }
+
+    private suspend fun readLocalOrCachedImageDataUri(
+        roomId: Long,
+        messageId: String,
+        img: MessageFile,
+    ): String? {
+        val resolved = BridgeJsonMapper.resolveBridgeAssetUrl(img.url, currentBridgeBaseUrl, img.type)
+        if (resolved.startsWith("data:", ignoreCase = true)) return resolved
+        val mime = img.type.ifBlank { "image/jpeg" }
+        val maxBytes = OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES.toLong()
+        val bytes: ByteArray? = withContext(Dispatchers.IO) {
+            when {
+                resolved.startsWith("file://", ignoreCase = true) -> {
+                    val path = DesktopPlatform.fileUriToPath(resolved) ?: resolved.removePrefix("file://")
+                    val localFile = File(path)
+                    if (localFile.exists() && localFile.isFile && localFile.length() in 1L..maxBytes) {
+                        runCatching { localFile.readBytes() }.getOrNull()
+                    } else {
+                        null
+                    }
+                }
+                else -> {
+                    val mediaMgr = mediaCache
+                    val key = MediaCacheKey.forMessageFile(roomId, messageId, img)
+                    val cached = mediaMgr?.getCachedOriginalFile(key, resolved, touchAccess = true)
+                    if (cached != null && cached.exists() && cached.isFile && cached.length() in 1L..maxBytes) {
+                        runCatching { cached.readBytes() }.getOrNull()
+                    } else {
+                        null
+                    }
+                }
+            }
+        }
+        if (bytes == null || bytes.isEmpty()) return null
+        return "data:$mime;base64," + Base64.getEncoder().encodeToString(bytes)
+    }
+
+    private suspend fun resolveLocalImageDataUrisForForward(messages: List<Message>): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        for (msg in messages) {
+            for (file in msg.files) {
+                if (!file.isImage) continue
+                val url = file.url
+                if (url.isBlank() || result.containsKey(url)) continue
+                val resolved = BridgeJsonMapper.resolveBridgeAssetUrl(url, currentBridgeBaseUrl, file.type)
+                if (resolved.startsWith("file://", ignoreCase = true)) {
+                    val dataUri = readLocalOrCachedImageDataUri(msg.roomId, msg.id, file)
+                    if (!dataUri.isNullOrBlank()) {
+                        result[url] = dataUri
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private suspend fun resolveForwardImageItem(
+        msg: Message,
+        img: MessageFile,
+        order: Int?,
+    ): BridgeJsonMapper.ForwardMediaItem? {
+        val resolved = BridgeJsonMapper.resolveBridgeAssetUrl(img.url, currentBridgeBaseUrl, img.type)
+        if (isHttpAssetUrl(resolved)) {
+            return BridgeJsonMapper.ForwardMediaItem(type = img.type, url = resolved, order = order)
+        }
+        val dataUri = readLocalOrCachedImageDataUri(msg.roomId, msg.id, img)
+        if (!dataUri.isNullOrBlank()) {
+            return BridgeJsonMapper.ForwardMediaItem(type = img.type, b64 = dataUri, order = order)
+        }
+        if (msg.id.isNotBlank() && !msg.id.startsWith("pending-")) {
+            val freshUrl = bridgeClient.fetchMsgNewUrl(msg.id).getOrNull()?.takeIf { isHttpAssetUrl(it) }
+            if (freshUrl != null) {
+                return BridgeJsonMapper.ForwardMediaItem(type = img.type, url = freshUrl, order = order)
+            }
+        }
+        return null
+    }
+
+    private suspend fun resolveForwardAudioItem(
+        msg: Message,
+        audio: MessageFile,
+    ): BridgeJsonMapper.ForwardMediaItem? {
+        val resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(audio.url, currentBridgeBaseUrl, audio.type)
+        val httpUrl = resolvedUrl.takeIf { isHttpAssetUrl(it) }.orEmpty()
+        val fid = audio.fid?.takeIf { it.isNotBlank() }
+        var cachedFile = ensureVoiceFileCached(msg.roomId, msg.id, audio)
+        if (cachedFile == null && httpUrl.isBlank() && msg.id.isNotBlank() && !msg.id.startsWith("pending-")) {
+            val freshUrl = bridgeClient.fetchMsgNewUrl(msg.id).getOrNull()?.takeIf { isHttpAssetUrl(it) }
+            if (freshUrl != null) {
+                cachedFile = ensureVoiceFileCached(msg.roomId, msg.id, audio.copy(url = freshUrl))
+            }
+        }
+        val mime = audio.type.ifBlank { "audio/silk" }
+        val dataUri = cachedFile?.takeIf {
+            it.exists() && it.isFile && it.length() in 1L..OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES.toLong()
+        }?.let { localFile ->
+            val bytes = withContext(Dispatchers.IO) { runCatching { localFile.readBytes() }.getOrNull() }
+            if (bytes != null && bytes.isNotEmpty()) {
+                "data:$mime;base64," + Base64.getEncoder().encodeToString(bytes)
+            } else {
+                null
+            }
+        }
+        if (dataUri == null && fid == null && httpUrl.isBlank()) return null
+        return BridgeJsonMapper.ForwardMediaItem(
+            type = mime,
+            url = httpUrl,
+            b64 = dataUri,
+            fid = fid,
+        )
+    }
+
+    private suspend fun resolveFreshRemoteAttachmentUrl(
+        msg: Message,
+        file: MessageFile,
+    ): String? {
+        val fid = file.fid?.takeIf { it.isNotBlank() }
+        val canByMsgId = msg.id.isNotBlank() && !msg.id.startsWith("pending-")
+        return if (file.isVideo) {
+            (if (canByMsgId) bridgeClient.fetchMsgNewUrl(msg.id).getOrNull()?.takeIf { isHttpAssetUrl(it) } else null)
+                ?: if (fid != null && !fid.startsWith("protobuf://", ignoreCase = true)) {
+                    when {
+                        msg.roomId < 0L -> bridgeClient.fetchGroupFileUrl(-msg.roomId, fid).getOrNull()
+                        msg.roomId > 0L -> bridgeClient.fetchPrivateFileUrl(fid).getOrNull()
+                        else -> null
+                    }?.takeIf { isHttpAssetUrl(it) }
+                        ?: bridgeClient.fetchNtPicUrl(fid, if (msg.roomId > 0L) "1406" else "1407").getOrNull()
+                            ?.takeIf { isHttpAssetUrl(it) }
+                } else {
+                    null
+                }
+        } else {
+            when {
+                msg.roomId < 0L && fid != null -> bridgeClient.fetchGroupFileUrl(-msg.roomId, fid).getOrNull()
+                msg.roomId > 0L && fid != null -> bridgeClient.fetchPrivateFileUrl(fid).getOrNull()
+                else -> null
+            }?.takeIf { isHttpAssetUrl(it) }
+                ?: if (canByMsgId) bridgeClient.fetchMsgNewUrl(msg.id).getOrNull()?.takeIf { isHttpAssetUrl(it) } else null
+        }
+    }
+
+    private fun downloadUrlToTempFile(url: String, fileNameHint: String): Result<File> = runCatching {
+        val dir = paths?.cacheDir?.let { File(it, "forward_tmp") }
+            ?: File(System.getProperty("java.io.tmpdir"), "hikaria_forward_tmp")
+        dir.mkdirs()
+        val safeName = fileNameHint.replace(Regex("""[^A-Za-z0-9._-]"""), "_").takeLast(64).ifBlank { "media.bin" }
+        val tempFile = File.createTempFile("fwd_", "_$safeName", dir)
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", MediaCacheManager.BROWSER_USER_AGENT)
+            .build()
+        sharedStickerHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                tempFile.delete()
+                throw IllegalStateException("下载失败 (HTTP ${resp.code})")
+            }
+            val body = resp.body ?: run {
+                tempFile.delete()
+                throw IllegalStateException("下载响应体为空")
+            }
+            body.byteStream().use { input ->
+                tempFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+        }
+        if (tempFile.length() <= 0L) {
+            tempFile.delete()
+            throw IllegalStateException("下载的文件为空")
+        }
+        tempFile
+    }
+
+    private suspend fun withPreparedForwardAttachmentFile(
+        msg: Message,
+        file: MessageFile,
+        block: suspend (File) -> Result<Int>,
+    ): Result<Int> {
+        val resolvedInitial = BridgeJsonMapper.resolveBridgeAssetUrl(file.url, currentBridgeBaseUrl, file.type)
+        if (resolvedInitial.startsWith("file://", ignoreCase = true)) {
+            val path = DesktopPlatform.fileUriToPath(resolvedInitial) ?: resolvedInitial.removePrefix("file://")
+            val localFile = File(path)
+            if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
+                return block(localFile)
+            }
+        }
+
+        val mediaMgr = mediaCache
+        val primaryKey = MediaCacheKey.forMessageFile(msg.roomId, msg.id, file)
+        val cached = withContext(Dispatchers.IO) {
+            mediaMgr?.getCachedOriginalFile(primaryKey, resolvedInitial, touchAccess = true)
+                ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+                ?: if (resolvedInitial != file.url) {
+                    mediaMgr?.getCachedFile(
+                        MediaCacheKey.forMessageFile(msg.roomId, msg.id, file.copy(url = resolvedInitial)),
+                        touchAccess = true,
+                    )?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+                } else {
+                    null
+                }
+        }
+        if (cached != null) {
+            return block(cached)
+        }
+
+        val initialHttpUrl = resolvedInitial.takeIf { isHttpAssetUrl(it) }
+        val resolvedUrl = initialHttpUrl ?: resolveFreshRemoteAttachmentUrl(msg, file)
+            ?: return Result.failure(
+                IllegalStateException(if (file.isVideo) "暂无可用的视频下载链接" else "暂无可用的文件下载链接"),
+            )
+
+        val category = if (file.isVideo) MediaCacheCategory.VIDEOS else MediaCacheCategory.FILES
+        val suggestedName = file.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (file.isVideo) "video_${System.currentTimeMillis()}.mp4" else "file_${System.currentTimeMillis()}"
+        if (mediaMgr != null) {
+            var activeUrl = resolvedUrl
+            var activeKey = MediaCacheKey.forMessageFile(
+                msg.roomId,
+                msg.id,
+                if (activeUrl != file.url) file.copy(url = activeUrl) else file,
+            )
+            var dlRes = mediaMgr.downloadAndCache(
+                cacheKey = activeKey,
+                roomId = msg.roomId,
+                messageId = msg.id,
+                category = category,
+                url = activeUrl,
+                suggestedName = suggestedName,
+                mimeType = file.type,
+            )
+            if (dlRes.isFailure && initialHttpUrl != null) {
+                val refreshed = resolveFreshRemoteAttachmentUrl(msg, file)
+                if (!refreshed.isNullOrBlank() && refreshed != activeUrl) {
+                    activeUrl = refreshed
+                    val fileIdx = msg.files.indexOfFirst { it == file }.takeIf { it >= 0 }
+                    onMain { applyRenewedUrlToMessage(msg.roomId, msg.id, refreshed, fileIdx) }
+                    activeKey = MediaCacheKey.forMessageFile(msg.roomId, msg.id, file.copy(url = refreshed))
+                    dlRes = mediaMgr.downloadAndCache(
+                        cacheKey = activeKey,
+                        roomId = msg.roomId,
+                        messageId = msg.id,
+                        category = category,
+                        url = refreshed,
+                        suggestedName = suggestedName,
+                        mimeType = file.type,
+                    )
+                }
+            }
+            val downloaded = dlRes.getOrElse { return Result.failure(it) }
+            onMain { cacheRevision += 1 }
+            return block(downloaded)
+        }
+
+        var tempRes = withContext(Dispatchers.IO) { downloadUrlToTempFile(resolvedUrl, suggestedName) }
+        if (tempRes.isFailure && initialHttpUrl != null) {
+            val refreshed = resolveFreshRemoteAttachmentUrl(msg, file)
+            if (!refreshed.isNullOrBlank() && refreshed != resolvedUrl) {
+                tempRes = withContext(Dispatchers.IO) { downloadUrlToTempFile(refreshed, suggestedName) }
+            }
+        }
+        val tempFile = tempRes.getOrElse { return Result.failure(it) }
+        return try {
+            block(tempFile)
+        } finally {
+            withContext(Dispatchers.IO) { tempFile.delete() }
+        }
+    }
+
+    private suspend fun forwardAttachmentFileToRooms(
+        msg: Message,
+        file: MessageFile,
+        resolvedTargets: List<Pair<Long, String>>,
+    ): Result<Int> = withPreparedForwardAttachmentFile(msg, file) { localFile ->
+        val rawName = file.name?.trim().orEmpty()
+        val fileName = when {
+            rawName.isNotEmpty() -> if (file.isVideo && '.' !in rawName) "$rawName.mp4" else rawName
+            file.isVideo -> "video_${System.currentTimeMillis()}.mp4"
+            else -> localFile.name.ifBlank { "file_${System.currentTimeMillis()}" }
+        }
+        val mimeType = file.type.trim().ifBlank {
+            if (file.isVideo) "video/mp4" else "application/octet-stream"
+        }
+        val fileHash = bridgeClient.uploadFileForForward(fileName, localFile).getOrElse {
+            return@withPreparedForwardAttachmentFile Result.failure(it)
+        }
+        var sentTargets = 0
+        for ((targetRoomId, _) in resolvedTargets) {
+            val ok = bridgeClient.emitUploadedFileMessage(
+                targetRoomId = targetRoomId,
+                fileHash = fileHash,
+                fileName = fileName,
+                fileSize = localFile.length(),
+                mimeType = mimeType,
+                asVideo = file.isVideo,
+                videoWidth = file.width,
+                videoHeight = file.height,
+                videoDurationSec = file.durationSec,
+            )
+            if (ok) sentTargets += 1
+        }
+        if (sentTargets > 0) {
+            Result.success(sentTargets)
+        } else {
+            Result.failure(IllegalStateException("Bridge 连接已断开，发送失败"))
+        }
+    }
+
+    private suspend fun forwardPlanAsyncToRooms(
+        msg: Message,
+        plan: BridgeJsonMapper.ForwardMessagePlan,
+        resolvedTargets: List<Pair<Long, String>>,
+    ): Result<Boolean> {
+        val cardCode = plan.cardCode
+        if (!cardCode.isNullOrBlank()) {
+            var anyOk = false
+            for ((targetId, _) in resolvedTargets) {
+                if (bridgeClient.sendForwardCopy(targetId, cardCode, emptyList(), messageType = plan.cardMessageType)) {
+                    anyOk = true
+                }
+            }
+            return Result.success(anyOk)
+        }
+
+        val forwardCard = plan.forwardCardFallback
+        if (forwardCard != null) {
+            var fetched = bridgeClient.fetchForwardMessages(forwardCard.resId, forwardCard.fileName)
+            val needsFallback = (fetched.isFailure || MessageFormatter.isForwardErrorResult(fetched.getOrNull().orEmpty())) &&
+                forwardCard.fallbackResId.isNotBlank() &&
+                forwardCard.fallbackResId != forwardCard.resId
+            if (needsFallback) {
+                fetched = bridgeClient.fetchForwardMessages(forwardCard.fallbackResId, "MultiMsg")
+            }
+            val forwardMsgs = fetched.getOrNull()?.takeIf {
+                it.isNotEmpty() && !MessageFormatter.isForwardErrorResult(it)
+            } ?: return Result.failure(fetched.exceptionOrNull() ?: IllegalStateException("合并转发消息加载失败"))
+            val localImageMap = resolveLocalImageDataUrisForForward(forwardMsgs)
+            val originGroupId = if (msg.roomId < 0L) -msg.roomId else null
+            var anyOk = false
+            for ((targetId, _) in resolvedTargets) {
+                val ok = bridgeClient.makeForward(
+                    messages = forwardMsgs,
+                    isTargetDm = targetId > 0L,
+                    originGroupId = originGroupId,
+                    targetRoomId = targetId,
+                    resolvedLocalImageDataUris = localImageMap,
+                )
+                if (ok) anyOk = true
+            }
+            return Result.success(anyOk)
+        }
+
+        var anySent = false
+        var lastError: Throwable? = null
+
+        if (plan.images.isNotEmpty()) {
+            val resolvedMedia = buildList {
+                plan.images.forEachIndexed { idx, img ->
+                    val item = resolveForwardImageItem(msg, img, plan.imageOrders.getOrNull(idx))
+                    if (item != null) add(item)
+                }
+            }
+            if (resolvedMedia.isNotEmpty() || plan.textContent.isNotEmpty()) {
+                for ((targetId, _) in resolvedTargets) {
+                    if (bridgeClient.sendForwardCopy(
+                            targetRoomId = targetId,
+                            content = plan.textContent,
+                            mediaItems = resolvedMedia,
+                            sticker = plan.isSticker && resolvedMedia.isNotEmpty(),
+                        )
+                    ) {
+                        anySent = true
+                    }
+                }
+            } else {
+                lastError = IllegalStateException("图片加载失败，无法转发")
+            }
+        }
+
+        for (audio in plan.audios) {
+            val audioItem = resolveForwardAudioItem(msg, audio)
+            if (audioItem != null) {
+                for ((targetId, _) in resolvedTargets) {
+                    if (bridgeClient.sendForwardCopy(targetId, "", listOf(audioItem))) {
+                        anySent = true
+                    }
+                }
+            } else {
+                lastError = IllegalStateException("语音读取失败，无法转发")
+            }
+        }
+
+        for (video in plan.videos) {
+            forwardAttachmentFileToRooms(msg, video, resolvedTargets)
+                .onSuccess { anySent = true }
+                .onFailure { lastError = it }
+        }
+
+        for (doc in plan.documents) {
+            forwardAttachmentFileToRooms(msg, doc, resolvedTargets)
+                .onSuccess { anySent = true }
+                .onFailure { lastError = it }
+        }
+
+        if (plan.images.isEmpty() && plan.textContent.isNotEmpty()) {
+            for ((targetId, _) in resolvedTargets) {
+                if (bridgeClient.sendForwardCopy(targetId, plan.textContent, mediaItems = emptyList())) {
+                    anySent = true
+                }
+            }
+        }
+
+        return if (anySent) {
+            Result.success(true)
+        } else {
+            Result.failure(lastError ?: IllegalStateException("转发失败"))
+        }
+    }
+
+    fun forwardMessageToRooms(
+        message: Message,
+        targets: List<Pair<Long, String>>,
+    ): Boolean = forwardMessagesIndividuallyToRooms(listOf(message), targets)
 
     fun forwardMessageToRoom(
         message: Message,
         targetRoomId: Long,
         targetRoomName: String? = null,
-    ): Boolean {
-        val resolvedName = ensureTargetRoomExists(targetRoomId, targetRoomName)
-        if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法转发消息")
-            return false
-        }
-        val sent = sendSingleForwardCopy(message, targetRoomId)
-        if (sent == null) {
-            emitToast("该消息暂无可转发的内容")
-            return false
-        }
-        emitToast(if (sent) "已转发至 $resolvedName" else "转发失败")
-        return sent
-    }
+    ): Boolean = forwardMessageToRooms(message, listOf(targetRoomId to targetRoomName.orEmpty()))
 
-    fun forwardMessagesIndividually(
+    fun forwardMessagesIndividuallyToRooms(
         messages: List<Message>,
-        targetRoomId: Long,
-        targetRoomName: String? = null,
+        targets: List<Pair<Long, String>>,
     ): Boolean {
         val sorted = messages.filterNot { it.system || it.deleted }.sortedBy { it.time }
         if (sorted.isEmpty()) {
             emitToast("请选择要转发的消息")
             return false
         }
-        val resolvedName = ensureTargetRoomExists(targetRoomId, targetRoomName)
+        val resolvedTargets = resolveForwardTargets(targets)
+        if (resolvedTargets.isEmpty()) {
+            emitToast("请选择转发目标")
+            return false
+        }
         if (!bridgeClient.isConnected) {
             emitToast("Bridge 未连接，无法转发消息")
             return false
         }
-        var sentCount = 0
-        var attemptedCount = 0
-        sorted.forEach { msg ->
-            val result = sendSingleForwardCopy(msg, targetRoomId)
-            if (result != null) {
-                attemptedCount += 1
-                if (result) sentCount += 1
+        val planned = sorted.mapNotNull { msg ->
+            val plan = BridgeJsonMapper.planForwardMessage(msg)
+            if (plan.hasAnyContent) msg to plan else null
+        }
+        if (planned.isEmpty()) {
+            emitToast(if (sorted.size == 1) "该消息暂无可转发的内容" else "所选消息暂无可转发的内容")
+            return false
+        }
+        val targetLabel = formatForwardTargetLabel(resolvedTargets)
+        val needsAsync = planned.any { (_, plan) -> plan.requiresAsyncPreparation(currentBridgeBaseUrl) }
+        if (!needsAsync) {
+            var sentCount = 0
+            for ((_, plan) in planned) {
+                if (sendForwardPlanSync(plan, resolvedTargets)) {
+                    sentCount += 1
+                }
+            }
+            when {
+                sentCount == sorted.size && sentCount == 1 -> emitToast("已转发至 $targetLabel")
+                sentCount == sorted.size -> emitToast("已逐条转发 $sentCount 条消息至 $targetLabel")
+                sentCount > 0 -> emitToast("已逐条转发 $sentCount/${sorted.size} 条消息至 $targetLabel")
+                else -> emitToast("转发失败")
+            }
+            return sentCount > 0
+        }
+
+        val hasHeavyAttachment = planned.any { (_, p) -> p.videos.isNotEmpty() || p.documents.isNotEmpty() }
+        emitToast(if (hasHeavyAttachment) "正在准备转发媒体或文件…" else "正在准备转发消息…")
+        ioScope.launch {
+            var sentCount = 0
+            var lastErrorMsg: String? = null
+            for ((msg, plan) in planned) {
+                val res = forwardPlanAsyncToRooms(msg, plan, resolvedTargets)
+                if (res.getOrDefault(false)) {
+                    sentCount += 1
+                } else {
+                    lastErrorMsg = res.exceptionOrNull()?.message
+                }
+            }
+            onMain {
+                when {
+                    sentCount == sorted.size && sentCount == 1 -> emitToast("已转发至 $targetLabel")
+                    sentCount == sorted.size -> emitToast("已逐条转发 $sentCount 条消息至 $targetLabel")
+                    sentCount > 0 -> emitToast("已逐条转发 $sentCount/${sorted.size} 条消息至 $targetLabel")
+                    else -> emitToast(lastErrorMsg?.takeIf { it.isNotBlank() } ?: "转发失败")
+                }
             }
         }
-        when {
-            attemptedCount == 0 -> emitToast("所选消息暂无可转发的内容")
-            sentCount == sorted.size && sentCount == 1 -> emitToast("已转发至 $resolvedName")
-            sentCount == sorted.size -> emitToast("已逐条转发 $sentCount 条消息至 $resolvedName")
-            sentCount > 0 -> emitToast("已逐条转发 $sentCount/${sorted.size} 条消息至 $resolvedName")
-            else -> emitToast("转发失败")
-        }
-        return sentCount > 0
+        return true
     }
+
+    fun forwardMessagesIndividually(
+        messages: List<Message>,
+        targetRoomId: Long,
+        targetRoomName: String? = null,
+    ): Boolean = forwardMessagesIndividuallyToRooms(messages, listOf(targetRoomId to targetRoomName.orEmpty()))
 
     fun dismissRoomUnreadBanner(roomId: Long) {
         if (roomEntryUnreadByRoom.containsKey(roomId)) {
@@ -3762,32 +4272,87 @@ class AppStore(
         }
     }
 
-    fun forwardMessagesMerged(
+    fun forwardMessagesMergedToRooms(
         messages: List<Message>,
         originRoomId: Long,
-        targetRoomId: Long,
-        targetRoomName: String? = null,
+        targets: List<Pair<Long, String>>,
     ): Boolean {
         val sorted = messages.filterNot { it.system || it.deleted }.sortedBy { it.time }
         if (sorted.isEmpty()) {
             emitToast("请选择要合并转发的消息")
             return false
         }
-        val resolvedName = ensureTargetRoomExists(targetRoomId, targetRoomName)
+        val resolvedTargets = resolveForwardTargets(targets)
+        if (resolvedTargets.isEmpty()) {
+            emitToast("请选择转发目标")
+            return false
+        }
         if (!bridgeClient.isConnected) {
             emitToast("Bridge 未连接，无法合并转发")
             return false
         }
         val originGroupId = if (originRoomId < 0L) -originRoomId else null
-        val ok = bridgeClient.makeForward(
-            messages = sorted,
-            isTargetDm = targetRoomId > 0L,
-            originGroupId = originGroupId,
-            targetRoomId = targetRoomId,
+        val targetLabel = formatForwardTargetLabel(resolvedTargets)
+        val hasLocalImages = sorted.any { msg ->
+            msg.files.any { f ->
+                if (!f.isImage) return@any false
+                val resolved = BridgeJsonMapper.resolveBridgeAssetUrl(f.url, currentBridgeBaseUrl, f.type)
+                resolved.startsWith("file://", ignoreCase = true)
+            }
+        }
+        if (hasLocalImages) {
+            emitToast("正在准备合并转发…")
+            ioScope.launch {
+                val localImageMap = resolveLocalImageDataUrisForForward(sorted)
+                var sentTargets = 0
+                for ((targetRoomId, _) in resolvedTargets) {
+                    val ok = bridgeClient.makeForward(
+                        messages = sorted,
+                        isTargetDm = targetRoomId > 0L,
+                        originGroupId = originGroupId,
+                        targetRoomId = targetRoomId,
+                        resolvedLocalImageDataUris = localImageMap,
+                    )
+                    if (ok) sentTargets += 1
+                }
+                onMain {
+                    emitToast(
+                        when {
+                            sentTargets == resolvedTargets.size -> "已合并转发至 $targetLabel"
+                            sentTargets > 0 -> "已合并转发至 $sentTargets/${resolvedTargets.size} 个会话"
+                            else -> "合并转发失败"
+                        },
+                    )
+                }
+            }
+            return true
+        }
+        var sentTargets = 0
+        for ((targetRoomId, _) in resolvedTargets) {
+            val ok = bridgeClient.makeForward(
+                messages = sorted,
+                isTargetDm = targetRoomId > 0L,
+                originGroupId = originGroupId,
+                targetRoomId = targetRoomId,
+            )
+            if (ok) sentTargets += 1
+        }
+        emitToast(
+            when {
+                sentTargets == resolvedTargets.size -> "已合并转发至 $targetLabel"
+                sentTargets > 0 -> "已合并转发至 $sentTargets/${resolvedTargets.size} 个会话"
+                else -> "合并转发失败"
+            },
         )
-        emitToast(if (ok) "已合并转发至 $resolvedName" else "合并转发失败")
-        return ok
+        return sentTargets > 0
     }
+
+    fun forwardMessagesMerged(
+        messages: List<Message>,
+        originRoomId: Long,
+        targetRoomId: Long,
+        targetRoomName: String? = null,
+    ): Boolean = forwardMessagesMergedToRooms(messages, originRoomId, listOf(targetRoomId to targetRoomName.orEmpty()))
 
     suspend fun fetchRoomImageMessages(roomId: Long, offset: Int = 0): Result<List<Message>> {
         if (!bridgeClient.isConnected) {
