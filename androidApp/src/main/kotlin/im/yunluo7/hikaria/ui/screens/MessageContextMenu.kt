@@ -73,7 +73,6 @@ import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
-import im.yunluo7.hikaria.protocol.CloudHistoryPolicy
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.MessageEssenceState
@@ -102,8 +101,6 @@ import top.yukonga.miuix.kmp.icon.extended.Favorites
 import top.yukonga.miuix.kmp.icon.extended.Filter
 import top.yukonga.miuix.kmp.icon.extended.Forward
 import top.yukonga.miuix.kmp.icon.extended.Info
-import top.yukonga.miuix.kmp.icon.extended.Messages
-import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Reply
 import top.yukonga.miuix.kmp.icon.extended.SelectAll
 import top.yukonga.miuix.kmp.icon.extended.Undo
@@ -185,10 +182,8 @@ internal fun MessageContextMenu(
     onSaveToLocalStickers: ((Message) -> Unit)? = null,
     onForward: (Message) -> Unit,
     onMultiSelect: (Message) -> Unit,
-    onMarkUnreadFrom: (Message) -> Unit,
     onFilterBySender: (Message) -> Unit,
     onViewCardSource: ((Message) -> Unit)? = null,
-    onFetchHistoryFrom: ((Message) -> Unit)? = null,
     onSetEssence: ((Message, Boolean) -> Unit)? = null,
     onRecall: (Message) -> Unit,
     onDelete: ((Message) -> Unit)? = null,
@@ -682,11 +677,6 @@ internal fun MessageContextMenu(
                                         label = "多选",
                                         onClick = { if (anchor != null) onMultiSelect(msg) },
                                     )
-                                    MessageMenuRow(
-                                        icon = MiuixIcons.Messages,
-                                        label = "从此条标为未读",
-                                        onClick = { if (anchor != null) onMarkUnreadFrom(msg) },
-                                    )
                                 }
                             } else if (!readOnlyMode) {
                                 MessageMenuRow(
@@ -737,13 +727,6 @@ internal fun MessageContextMenu(
                                     icon = MiuixIcons.Info,
                                     label = "查看卡片源码",
                                     onClick = { if (anchor != null) onViewCardSource(msg) },
-                                )
-                            }
-                            if (!readOnlyMode && !msg.deleted && onFetchHistoryFrom != null && CloudHistoryPolicy.isValidCloudAnchorMessageId(msg.id)) {
-                                MessageMenuRow(
-                                    icon = MiuixIcons.Refresh,
-                                    label = "补拉云端历史",
-                                    onClick = { if (anchor != null) onFetchHistoryFrom(msg) },
                                 )
                             }
                             val canDeleteMsg = !readOnlyMode && !isPending && onDelete != null

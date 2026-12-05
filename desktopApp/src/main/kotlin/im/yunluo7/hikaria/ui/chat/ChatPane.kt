@@ -88,6 +88,8 @@ import androidx.compose.ui.window.WindowScope
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.data.MentionJumpDirection
+import im.yunluo7.hikaria.data.MentionJumpTracker
 import im.yunluo7.hikaria.data.MessageWindowReducer
 import im.yunluo7.hikaria.data.RoomMessageWindow
 import im.yunluo7.hikaria.model.ForwardCardInfo
@@ -182,6 +184,7 @@ private data class DesktopViewportTick(
     val total: Int,
     val roomReady: Boolean,
     val isProgrammatic: Boolean,
+    val hasMoreNewer: Boolean,
     val shouldLoadOlder: Boolean,
     val shouldLoadNewer: Boolean,
 )
@@ -354,6 +357,11 @@ fun WindowScope.ChatPane(
     val listState = remember(room.roomId) { LazyListState() }
     val jumpNavigator = remember(room.roomId) { ChatJumpNavigator() }
     val unreadTracker = remember(room.roomId) { UnreadAboveTracker() }
+    val mentionTracker = remember(room.roomId) { MentionJumpTracker() }
+    var jumpStateVersion by remember(room.roomId) { mutableIntStateOf(0) }
+    var unreadTrackerVersion by remember(room.roomId) { mutableIntStateOf(0) }
+    var mentionTrackerVersion by remember(room.roomId) { mutableIntStateOf(0) }
+    var isJumpingToMention by remember(room.roomId) { mutableStateOf(false) }
 
     var highlightedMessageId by remember(room.roomId) { mutableStateOf<String?>(null) }
     var selectionMode by remember(room.roomId) { mutableStateOf(false) }
@@ -492,6 +500,9 @@ fun WindowScope.ChatPane(
 
     // 同步未读条横幅状态
     val entryUnread = store.roomEntryUnreadByRoom[room.roomId]
+    val entryMention = store.roomEntryMentionByRoom[room.roomId]
+    val deferredMentions = store.deferredMentionsByRoom[room.roomId].orEmpty()
+    val selfUin = store.selfAccount?.uin ?: 0L
     LaunchedEffect(
         room.roomId,
         entryUnread,
@@ -514,6 +525,55 @@ fun WindowScope.ChatPane(
             )
         } else {
             unreadTracker.clear()
+        }
+        unreadTrackerVersion++
+    }
+
+    LaunchedEffect(
+        room.roomId,
+        entryMention,
+        entryUnread,
+        messages,
+        readyRoomId,
+        windowState.isInitialLoading,
+        windowState.hasMoreNewer,
+        isProgrammaticScrolling,
+        selfUin,
+    ) {
+        val allowBaseline = readyRoomId == room.roomId &&
+            !windowState.isInitialLoading &&
+            !windowState.hasMoreNewer &&
+            !isProgrammaticScrolling &&
+            messages.isNotEmpty()
+        mentionTracker.configureEntry(
+            seed = entryMention,
+            unreadAnchorMsgId = entryUnread?.second,
+            displayedMessages = messages,
+            selfUin = selfUin,
+            allowCaptureBaseline = allowBaseline,
+        )
+        mentionTracker.syncDisplayedMessages(messages)
+        if (readyRoomId == room.roomId &&
+            !windowState.isInitialLoading &&
+            !windowState.isJumping &&
+            !isProgrammaticScrolling &&
+            !isNavigatingJump &&
+            !isJumpingToMention &&
+            messages.isNotEmpty() &&
+            oldestVisibleChronoIndex >= 0 &&
+            newestVisibleChronoIndex >= oldestVisibleChronoIndex
+        ) {
+            mentionTracker.onViewportUpdated(messages, oldestVisibleChronoIndex, newestVisibleChronoIndex)
+            if (!mentionTracker.hasPending && entryMention != null) {
+                store.dismissRoomEntryMention(room.roomId)
+            }
+        }
+        mentionTrackerVersion++
+    }
+
+    LaunchedEffect(room.roomId, deferredMentions) {
+        if (deferredMentions.isNotEmpty() && mentionTracker.syncDeferredIncomingMentions(deferredMentions)) {
+            mentionTrackerVersion++
         }
     }
 
@@ -566,7 +626,10 @@ fun WindowScope.ChatPane(
     // 新消息到来时（处于底部或自己发送）保持在最底部
     var previousTailId by remember(room.roomId) { mutableStateOf<String?>(null) }
     var wasDetachedWindow by remember(room.roomId) { mutableStateOf(false) }
+    var knownMessageIds by remember(room.roomId) { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(room.roomId, messages.lastOrNull()?.id, windowState.hasMoreNewer) {
+        val currentIds = messages.mapTo(HashSet(messages.size)) { it.id }
+        val newlyAdded = if (knownMessageIds.isEmpty()) emptyList() else messages.filter { it.id !in knownMessageIds }
         val newTail = messages.lastOrNull()
         val tailId = newTail?.id
         if (tailId != null && tailId != previousTailId) {
@@ -596,10 +659,16 @@ fun WindowScope.ChatPane(
                         }
                     }
                 } else {
-                    jumpNavigator.onIncomingMessages(listOf(newTail), isAtBottom = false)
+                    val incoming = newlyAdded.ifEmpty { listOf(newTail) }
+                    jumpNavigator.onIncomingMessages(incoming, isAtBottom = false)
+                    jumpStateVersion++
+                    if (mentionTracker.onIncomingMessages(incoming, isAtBottom = false, selfUin = store.selfAccount?.uin ?: 0L)) {
+                        mentionTrackerVersion++
+                    }
                 }
             }
         }
+        knownMessageIds = currentIds
         wasDetachedWindow = windowState.hasMoreNewer
     }
 
@@ -667,6 +736,7 @@ fun WindowScope.ChatPane(
                     total = msgs.size,
                     roomReady = roomReady,
                     isProgrammatic = programmatic,
+                    hasMoreNewer = win.hasMoreNewer,
                     shouldLoadOlder = ChatListScrollMath.shouldPrefetchOlder(
                         roomReady = roomReady,
                         isProgrammaticScrolling = programmatic,
@@ -709,11 +779,38 @@ fun WindowScope.ChatPane(
                     }
                 }
 
+                val beforeUnread = jumpNavigator.unreadBelowCount
+                val hadJump = jumpNavigator.hasJumpBack
                 if (t.newestVis >= 0) {
                     jumpNavigator.onViewportAdvanced(msgs, t.newestVis)
                 }
+                if (!t.isProgrammatic && t.atBottom && !t.hasMoreNewer && jumpNavigator.hasJumpBack) {
+                    jumpNavigator.clearJumpStack()
+                }
+                if (jumpNavigator.unreadBelowCount != beforeUnread || jumpNavigator.hasJumpBack != hadJump) {
+                    jumpStateVersion++
+                }
                 if (t.oldestVis >= 0) {
-                    unreadTracker.onViewportUpdated(msgs, t.oldestVis)
+                    val prevUnread = unreadTracker.peekRemaining(msgs, t.oldestVis)
+                    val nextUnread = unreadTracker.onViewportUpdated(msgs, t.oldestVis)
+                    if (nextUnread != prevUnread || nextUnread <= 0) {
+                        unreadTrackerVersion++
+                    }
+                    if (t.roomReady && !t.isProgrammatic && !t.hasMoreNewer && nextUnread <= 0 &&
+                        store.roomEntryUnreadByRoom.containsKey(room.roomId)
+                    ) {
+                        store.dismissRoomUnreadBanner(room.roomId)
+                    }
+                }
+                if (t.roomReady && !t.isProgrammatic && !isNavigatingJump && !isJumpingToMention &&
+                    t.oldestVis >= 0 && t.newestVis >= 0
+                ) {
+                    if (mentionTracker.onViewportUpdated(msgs, t.oldestVis, t.newestVis)) {
+                        mentionTrackerVersion++
+                        if (!mentionTracker.hasPending && store.roomEntryMentionByRoom.containsKey(room.roomId)) {
+                            store.dismissRoomEntryMention(room.roomId)
+                        }
+                    }
                 }
                 if (t.shouldLoadOlder) {
                     store.loadOlderMessages(
@@ -745,6 +842,7 @@ fun WindowScope.ChatPane(
                 wasAtBottom = isAtBottom,
             ),
         )
+        jumpStateVersion++
         val reqSeq = ++jumpRequestSeq
         val token = ++activeScrollToken
         activeScrollJob?.cancel()
@@ -774,6 +872,7 @@ fun WindowScope.ChatPane(
 
     fun jumpBackOrBottom() {
         val origin = jumpNavigator.popOrigin()
+        jumpStateVersion++
         val reqSeq = ++jumpRequestSeq
         val token = ++activeScrollToken
         activeScrollJob?.cancel()
@@ -816,6 +915,68 @@ fun WindowScope.ChatPane(
                     isProgrammaticScrolling = false
                     isNavigatingJump = false
                 }
+            }
+        }
+    }
+
+    fun jumpToNextMention() {
+        if (isNavigatingJump || isJumpingToMention) return
+        val target = mentionTracker.peekNextTarget() ?: return
+        val anchorIdx = when {
+            newestVisibleChronoIndex >= 0 -> newestVisibleChronoIndex.coerceIn(0, (messages.size - 1).coerceAtLeast(0))
+            oldestVisibleChronoIndex >= 0 -> oldestVisibleChronoIndex.coerceIn(0, (messages.size - 1).coerceAtLeast(0))
+            else -> 0
+        }
+        val preOrigin = ChatJumpOrigin(
+            anchorMessageId = messages.getOrNull(anchorIdx)?.id,
+            firstVisibleIndex = listState.firstVisibleItemIndex,
+            firstVisibleOffset = listState.firstVisibleItemScrollOffset,
+            wasAtBottom = isAtBottom,
+        )
+        val reqSeq = ++jumpRequestSeq
+        val token = ++activeScrollToken
+        activeScrollJob?.cancel()
+        isJumpingToMention = true
+        isNavigatingJump = true
+        isProgrammaticScrolling = true
+        activeScrollJob = scope.launch {
+            try {
+                val currentMsgs = store.messagesFor(room.roomId)
+                val localMatch = currentMsgs.firstOrNull { MessageIdMatcher.isEquivalent(it.id, target.messageId) }
+                if (localMatch != null) {
+                    jumpNavigator.pushOrigin(preOrigin)
+                    jumpStateVersion++
+                    mentionTracker.markConsumed(target.messageId)
+                    mentionTrackerVersion++
+                    if (!mentionTracker.hasPending) {
+                        store.dismissRoomEntryMention(room.roomId)
+                    }
+                    scrollToTargetAfterWindowUpdate(localMatch.id, waitForFrame = false)
+                } else if (store.loadMessagesAround(room.roomId, target.messageId)) {
+                    if (jumpRequestSeq == reqSeq) {
+                        jumpNavigator.pushOrigin(preOrigin)
+                        jumpStateVersion++
+                        mentionTracker.markConsumed(target.messageId)
+                        mentionTrackerVersion++
+                        if (!mentionTracker.hasPending) {
+                            store.dismissRoomEntryMention(room.roomId)
+                        }
+                        scrollToTargetAfterWindowUpdate(target.messageId, waitForFrame = true)
+                    }
+                } else {
+                    mentionTracker.markConsumed(target.messageId)
+                    mentionTrackerVersion++
+                    if (!mentionTracker.hasPending) {
+                        store.dismissRoomEntryMention(room.roomId)
+                    }
+                    store.emitLocalToast("未找到目标@消息")
+                }
+            } finally {
+                if (activeScrollToken == token) {
+                    isProgrammaticScrolling = false
+                    isNavigatingJump = false
+                }
+                isJumpingToMention = false
             }
         }
     }
@@ -1288,40 +1449,118 @@ fun WindowScope.ChatPane(
                     )
                 }
 
-                // 顶部未读定位横幅
-                val remainingUnread = unreadTracker.peekRemaining(
-                    messages,
-                    if (oldestVisibleChronoIndex >= 0) oldestVisibleChronoIndex else 0,
-                )
+                // 顶部未读定位横幅与 @提及 跳转横幅
+                val remainingUnread = unreadTrackerVersion.let {
+                    unreadTracker.peekRemaining(
+                        messages,
+                        if (oldestVisibleChronoIndex >= 0) oldestVisibleChronoIndex else 0,
+                    )
+                }
                 val unreadBannerText = unreadTracker.formatBannerText(remainingUnread)
-                if (unreadBannerText != null) {
-                    GlassPanel(
-                        role = GlassPanelRole.CAPSULE,
-                        elevated = true,
-                        shape = RoundedCornerShape(12.dp),
+                val mentionDirection = mentionTrackerVersion.let {
+                    mentionTracker.resolveDirection(
+                        displayedMessages = messages,
+                        firstVisibleMessageIndex = oldestVisibleChronoIndex,
+                        lastVisibleMessageIndex = newestVisibleChronoIndex,
+                        hasMoreNewer = windowState.hasMoreNewer,
+                    )
+                }
+                val mentionBannerText = if (room.isGroup) {
+                    mentionTracker.formatBannerText(
+                        direction = mentionDirection,
+                        isLoading = isJumpingToMention,
+                    )
+                } else {
+                    null
+                }
+                if (unreadBannerText != null || mentionBannerText != null) {
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(top = topOverlayHeightDp + 10.dp, end = 16.dp)
-                            .clickable {
-                                unreadTracker.resolveTargetMessageId(messages)?.let { tid ->
-                                    jumpToMessage(tid)
-                                }
-                                unreadTracker.dismiss()
-                                store.dismissRoomUnreadBanner(room.roomId)
-                            },
+                            .padding(top = topOverlayHeightDp + 10.dp, end = 16.dp),
                     ) {
-                        Text(
-                            text = unreadBannerText,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = liuli.brand,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+                        if (unreadBannerText != null) {
+                            GlassPanel(
+                                role = GlassPanelRole.CAPSULE,
+                                elevated = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.clickable {
+                                    unreadTracker.resolveTargetMessageId(messages)?.let { tid ->
+                                        jumpToMessage(tid)
+                                    }
+                                    unreadTracker.dismiss()
+                                    unreadTrackerVersion++
+                                    store.dismissRoomUnreadBanner(room.roomId)
+                                },
+                            ) {
+                                Text(
+                                    text = unreadBannerText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = liuli.brand,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+
+                        if (mentionBannerText != null) {
+                            val mentionAccentColor = if (mentionTracker.hasAnyDirectMe) {
+                                liuli.mentionAtMeFg
+                            } else {
+                                liuli.brand
+                            }
+                            GlassPanel(
+                                role = GlassPanelRole.CAPSULE,
+                                elevated = true,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(
+                                        start = 12.dp,
+                                        end = if (isJumpingToMention) 12.dp else 6.dp,
+                                        top = 5.dp,
+                                        bottom = 5.dp,
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = mentionBannerText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = mentionAccentColor,
+                                        modifier = Modifier.clickable(enabled = !isJumpingToMention) {
+                                            jumpToNextMention()
+                                        },
+                                    )
+                                    if (!isJumpingToMention) {
+                                        Text(
+                                            text = "×",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = liuli.onGlassSecondary,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    mentionTracker.dismissAll()
+                                                    mentionTrackerVersion++
+                                                    store.dismissRoomEntryMention(room.roomId)
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
                 // 右下角回底 / 返回跳转浮钮
-                val badgeText = jumpNavigator.formatBadgeText(windowState.deferredIncomingCount)
+                val badgeText = jumpStateVersion.let {
+                    jumpNavigator.formatBadgeText(windowState.deferredIncomingCount)
+                }
                 if (!isAtBottom || jumpNavigator.hasJumpBack || windowState.hasMoreNewer) {
                     GlassPanel(
                         role = GlassPanelRole.CAPSULE,
@@ -1338,7 +1577,11 @@ fun WindowScope.ChatPane(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Text(
-                                text = if (jumpNavigator.hasJumpBack) "↩ 返回" else "↓ 回到底部",
+                                text = when {
+                                    jumpNavigator.jumpDepth > 1 -> "↩ 返回 (${jumpNavigator.jumpDepth})"
+                                    jumpNavigator.hasJumpBack -> "↩ 返回"
+                                    else -> "↓ 回到底部"
+                                },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = liuli.onGlass,
@@ -1983,10 +2226,6 @@ fun WindowScope.ChatPane(
                 selectionMode = true
                 if (msg.id !in selectedIds) selectedIds.add(msg.id)
             },
-            onMarkUnreadFrom = { msg ->
-                menuAnchor = null
-                store.markMessageUnreadFrom(room.roomId, msg.id)
-            },
             onFilterBySender = { msg ->
                 menuAnchor = null
                 senderHistoryTarget = msg.senderId to msg.username
@@ -1994,14 +2233,6 @@ fun WindowScope.ChatPane(
             onViewCardSource = { msg ->
                 menuAnchor = null
                 viewingCardSource = msg.code
-            },
-            onFetchHistoryFrom = { msg ->
-                menuAnchor = null
-                store.fetchRoomCloudHistory(
-                    roomId = room.roomId,
-                    mode = CloudHistoryFetchMode.FROM_MESSAGE,
-                    anchorMessageId = msg.id,
-                )
             },
             onRecall = { msg ->
                 menuAnchor = null

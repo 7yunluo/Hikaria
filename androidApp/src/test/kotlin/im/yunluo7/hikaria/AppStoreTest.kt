@@ -268,6 +268,35 @@ class AppStoreTest {
     }
 
     @Test
+    fun openRoomCapturesGroupEntryMentionBeforeMarkReadAndIgnoresPrivateChats() {
+        val store = createSeededStore()
+        val groupRoomId = -98241021L
+        val dmRoomId = 104857601L
+        val seededRooms = store.rooms.map { room ->
+            when (room.roomId) {
+                groupRoomId -> room.copy(unreadCount = 5, mention = MentionType.ME, atMessageId = "at-target-1")
+                dmRoomId -> room.copy(unreadCount = 2, mention = MentionType.ME, atMessageId = "pm-at-ignored")
+                else -> room
+            }
+        }
+        store.seedStateForTest(rooms = seededRooms)
+
+        store.openRoom(groupRoomId)
+        val capturedGroup = store.roomEntryMentionByRoom[groupRoomId]
+        assertEquals(MentionType.ME, capturedGroup?.mentionType)
+        assertEquals("at-target-1", capturedGroup?.atMessageId)
+        assertEquals(5, capturedGroup?.priorUnreadCount)
+        assertEquals(MentionType.NONE, store.rooms.first { it.roomId == groupRoomId }.mention)
+        assertNull(store.rooms.first { it.roomId == groupRoomId }.atMessageId)
+
+        store.dismissRoomEntryMention(groupRoomId)
+        assertNull(store.roomEntryMentionByRoom[groupRoomId])
+
+        store.openRoom(dmRoomId)
+        assertNull(store.roomEntryMentionByRoom[dmRoomId])
+    }
+
+    @Test
     fun remarkIgnoreUnignoreAndLeaveGroupWork() {
         val store = createSeededStore()
         val dmRoomId = 104857601L

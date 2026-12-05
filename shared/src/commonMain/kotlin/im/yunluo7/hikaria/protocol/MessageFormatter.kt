@@ -6,6 +6,7 @@ package im.yunluo7.hikaria.protocol
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.InlineCommandAction
+import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.RichCardInfo
 import org.json.JSONObject
@@ -833,6 +834,33 @@ object MessageFormatter {
 
     internal fun isAllMentionToken(rawQq: String): Boolean =
         rawQq.equals("all", ignoreCase = true) || rawQq == "0" || rawQq == "1"
+
+    fun detectMentionType(content: String, selfUin: Long): MentionType {
+        if (content.isEmpty()) return MentionType.NONE
+        val hasIcaAt = content.contains("IcaAt", ignoreCase = true)
+        val hasLegacyAt = content.contains("IcalinguaAt", ignoreCase = true)
+        if (!hasIcaAt && !hasLegacyAt) return MentionType.NONE
+
+        val normalized = if (hasLegacyAt) {
+            LEGACY_AT_REGEX.replace(content) { match ->
+                "<IcaAt qq=${match.groupValues[1]}>${encodeXmlEntities(match.groupValues[2])}</IcaAt>"
+            }
+        } else {
+            content
+        }
+
+        var sawAll = false
+        for (match in ICA_AT_REGEX.findAll(normalized)) {
+            val rawQq = match.groupValues[1]
+            if (selfUin > 0L && rawQq.toLongOrNull() == selfUin) {
+                return MentionType.ME
+            }
+            if (isAllMentionToken(rawQq)) {
+                sawAll = true
+            }
+        }
+        return if (sawAll) MentionType.ALL else MentionType.NONE
+    }
 
     fun matchesPendingOutgoing(
         pendingContent: String,

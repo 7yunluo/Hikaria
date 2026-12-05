@@ -74,7 +74,6 @@ import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
-import im.yunluo7.hikaria.protocol.CloudHistoryPolicy
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.MessageEssenceState
@@ -112,7 +111,6 @@ import top.yukonga.miuix.kmp.icon.extended.Filter
 import top.yukonga.miuix.kmp.icon.extended.Folder
 import top.yukonga.miuix.kmp.icon.extended.Forward
 import top.yukonga.miuix.kmp.icon.extended.Info
-import top.yukonga.miuix.kmp.icon.extended.Messages
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Reply
 import top.yukonga.miuix.kmp.icon.extended.SelectAll
@@ -448,10 +446,8 @@ internal fun DesktopMessageContextMenu(
     isVideoCached: (Message) -> Boolean = { false },
     onForward: (Message) -> Unit,
     onMultiSelect: (Message) -> Unit,
-    onMarkUnreadFrom: (Message) -> Unit,
     onFilterBySender: (Message) -> Unit,
     onViewCardSource: (Message) -> Unit,
-    onFetchHistoryFrom: (Message) -> Unit,
     onRecall: (Message) -> Unit,
     onDelete: (Message) -> Unit = {},
     onSetEssence: (Message, Boolean) -> Unit = { _, _ -> },
@@ -1153,13 +1149,6 @@ internal fun DesktopMessageContextMenu(
                                     hoverBg = liuli.hoverOverlay,
                                     onClick = { if (anchor != null) onMultiSelect(msg) },
                                 )
-                                DesktopContextMenuRow(
-                                    icon = MiuixIcons.Messages,
-                                    label = "从此条标为未读",
-                                    textColor = liuli.onGlass,
-                                    hoverBg = liuli.hoverOverlay,
-                                    onClick = { if (anchor != null) onMarkUnreadFrom(msg) },
-                                )
                             }
                         } else if (!readOnlyMode) {
                             DesktopContextMenuRow(
@@ -1224,15 +1213,6 @@ internal fun DesktopMessageContextMenu(
                                 textColor = liuli.onGlass,
                                 hoverBg = liuli.hoverOverlay,
                                 onClick = { if (anchor != null) onViewCardSource(msg) },
-                            )
-                        }
-                        if (!readOnlyMode && !msg.deleted && CloudHistoryPolicy.isValidCloudAnchorMessageId(msg.id)) {
-                            DesktopContextMenuRow(
-                                icon = MiuixIcons.Refresh,
-                                label = "补拉云端历史",
-                                textColor = liuli.onGlass,
-                                hoverBg = liuli.hoverOverlay,
-                                onClick = { if (anchor != null) onFetchHistoryFrom(msg) },
                             )
                         }
                         val canDeleteMsg = !readOnlyMode && pendingActions.isEmpty()

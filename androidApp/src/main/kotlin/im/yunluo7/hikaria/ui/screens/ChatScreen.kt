@@ -187,6 +187,8 @@ import im.yunluo7.hikaria.data.LocalStickerPack
 import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.data.MentionJumpDirection
+import im.yunluo7.hikaria.data.MentionJumpTracker
 import im.yunluo7.hikaria.data.MessageWindowReducer
 import im.yunluo7.hikaria.data.RecentStickerEntry
 import im.yunluo7.hikaria.data.deleteLastComposerToken
@@ -1104,6 +1106,10 @@ fun ChatScreen(
     val unreadTrackerVersionState = remember(room.roomId) { mutableIntStateOf(0) }
     var unreadTrackerVersion by unreadTrackerVersionState
     var isJumpingToUnread by remember(room.roomId) { mutableStateOf(false) }
+    val mentionTracker = remember(room.roomId) { MentionJumpTracker() }
+    val mentionTrackerVersionState = remember(room.roomId) { mutableIntStateOf(0) }
+    var mentionTrackerVersion by mentionTrackerVersionState
+    var isJumpingToMention by remember(room.roomId) { mutableStateOf(false) }
 
     fun captureJumpOrigin(originMessageId: String? = null): ChatJumpOrigin {
         val remoteActive = isRemoteSearchModeState.value
@@ -1505,6 +1511,9 @@ fun ChatScreen(
                 } else if (newlyAdded.isNotEmpty()) {
                     jumpNavigator.onIncomingMessages(newlyAdded, isAtBottom = false)
                     jumpStateVersion++
+                    if (mentionTracker.onIncomingMessages(newlyAdded, isAtBottom = false, selfUin = store.selfAccount?.uin ?: 0L)) {
+                        mentionTrackerVersion++
+                    }
                 }
             }
             knownMessageIds = currentIds
@@ -1567,6 +1576,71 @@ fun ChatScreen(
             )
         }
         unreadTrackerVersion++
+    }
+
+    val entryMention by remember(store, room.roomId) { derivedStateOf { store.roomEntryMentionByRoom[room.roomId] } }
+    val entryMentionState = rememberUpdatedState(entryMention)
+    val deferredMentions by remember(store, room.roomId) {
+        derivedStateOf { store.deferredMentionsByRoom[room.roomId].orEmpty() }
+    }
+    val selfUin = store.selfAccount?.uin ?: 0L
+    val mentionTrackingReady by remember(
+        room.roomId,
+        scrolledRoomId,
+        windowState.isInitialLoading,
+        windowState.isJumping,
+        isProgrammaticScrolling,
+        activeJumpLoads,
+        pendingScrollMessageId,
+        isSearchActive,
+        isRemoteSearchMode,
+        displayedMessages,
+    ) {
+        derivedStateOf {
+            !isSearchActive &&
+                !isRemoteSearchMode &&
+                scrolledRoomId == room.roomId &&
+                !windowState.isInitialLoading &&
+                !windowState.isJumping &&
+                !isProgrammaticScrolling &&
+                activeJumpLoads == 0 &&
+                pendingScrollMessageId == null &&
+                displayedMessages.isNotEmpty()
+        }
+    }
+    val mentionTrackingReadyState = rememberUpdatedState(mentionTrackingReady)
+
+    LaunchedEffect(entryMention, entryUnread, displayedMessages, unreadTrackingReady, mentionTrackingReady, selfUin) {
+        mentionTracker.configureEntry(
+            seed = entryMention,
+            unreadAnchorMsgId = entryUnread?.second,
+            displayedMessages = displayedMessages,
+            selfUin = selfUin,
+            allowCaptureBaseline = unreadTrackingReady,
+        )
+        mentionTracker.syncDisplayedMessages(displayedMessages)
+        if (mentionTrackingReady &&
+            !isJumpingToMention &&
+            displayedMessages.isNotEmpty() &&
+            listState.layoutInfo.visibleItemsInfo.isNotEmpty()
+        ) {
+            val curBottomOff = if (isSearchActiveState.value) 0 else bottomOffset
+            val oldestVis = computeOldestVisibleChronoIndex(listState, displayedMessages.size, curBottomOff)
+            val newestVis = computeNewestVisibleChronoIndex(listState, displayedMessages.size, curBottomOff)
+            if (oldestVis >= 0 && newestVis >= oldestVis) {
+                mentionTracker.onViewportUpdated(displayedMessages, oldestVis, newestVis)
+                if (!mentionTracker.hasPending && entryMention != null) {
+                    store.dismissRoomEntryMention(room.roomId)
+                }
+            }
+        }
+        mentionTrackerVersion++
+    }
+
+    LaunchedEffect(deferredMentions) {
+        if (deferredMentions.isNotEmpty() && mentionTracker.syncDeferredIncomingMentions(deferredMentions)) {
+            mentionTrackerVersion++
+        }
     }
 
     LaunchedEffect(room.roomId, isSearchActive, isRemoteSearchMode) {
@@ -1653,6 +1727,15 @@ fun ChatScreen(
                     }
                     if (nextRemaining <= 0) {
                         store.dismissRoomUnreadBanner(room.roomId)
+                    }
+                }
+
+                if (mentionTrackingReadyState.value && !isJumpingToMention && t.oldestVis >= 0 && t.newestVis >= 0) {
+                    if (mentionTracker.onViewportUpdated(msgs, t.oldestVis, t.newestVis)) {
+                        mentionTrackerVersion++
+                        if (!mentionTracker.hasPending && entryMentionState.value != null) {
+                            store.dismissRoomEntryMention(room.roomId)
+                        }
                     }
                 }
             }
@@ -2669,70 +2752,135 @@ fun ChatScreen(
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
-                ChatUnreadAboveBannerOverlay(
-                    listState = listState,
-                    displayedMessagesState = displayedMessagesState,
-                    bottomOffset = bottomOffset,
-                    entryUnread = entryUnread,
-                    unreadTracker = unreadTracker,
-                    unreadTrackerVersionState = unreadTrackerVersionState,
-                    unreadTrackingReady = unreadTrackingReady,
-                    isJumpingToUnread = isJumpingToUnread,
-                    enabled = !isSearchActive && !isRemoteSearchMode && !multiSelectMode,
-                    onClick = {
-                        val currentUnread = entryUnreadState.value ?: return@ChatUnreadAboveBannerOverlay
-                        val preOrigin = captureJumpOrigin()
-                        scope.launch {
-                            val (unreadNum, targetMsgId) = currentUnread
-                            isJumpingToUnread = true
-                            try {
-                                val curMsgs = displayedMessagesState.value
-                                var resolvedId = targetMsgId?.takeIf { it.isNotBlank() }
-                                    ?: unreadTracker.currentTargetMessageId
-                                if (resolvedId.isNullOrBlank() && unreadNum > curMsgs.size) {
-                                    resolvedId = store.resolveUnreadTargetMessageId(room.roomId, unreadNum)
-                                }
-                                if (resolvedId.isNullOrBlank()) {
-                                    resolvedId = unreadTracker.resolveTargetMessageId(curMsgs)
-                                }
-                                if (!resolvedId.isNullOrBlank()) {
-                                    val existsLocally = curMsgs.any { MessageIdMatcher.isEquivalent(it.id, resolvedId) }
-                                    val dismissUnreadAndPushOrigin = {
-                                        jumpNavigator.pushOrigin(preOrigin)
-                                        jumpStateVersion++
-                                        unreadTracker.dismiss()
-                                        unreadTrackerVersion++
-                                        store.dismissRoomUnreadBanner(room.roomId)
-                                    }
-                                    if (existsLocally) {
-                                        jumpRequestSeq++
-                                        dismissUnreadAndPushOrigin()
-                                        scrollToMessageById(resolvedId, animated = true)
-                                    } else {
-                                        loadAroundAndScheduleScroll(
-                                            targetId = resolvedId,
-                                            beforeSchedule = dismissUnreadAndPushOrigin,
-                                            onFailure = {
-                                                val fallbackIdx = (unreadTracker.resolveAnchorIndex(curMsgs) ?: 0)
-                                                    .coerceIn(0, curMsgs.lastIndex.coerceAtLeast(0))
-                                                val fallbackId = curMsgs.getOrNull(fallbackIdx)?.id
-                                                if (!fallbackId.isNullOrBlank()) {
-                                                    dismissUnreadAndPushOrigin()
-                                                    scrollToMessageById(fallbackId, animated = true)
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                            } finally {
-                                isJumpingToUnread = false
-                            }
-                        }
-                    },
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = listTopPadding + 4.dp, end = 12.dp),
-                )
+                ) {
+                    ChatUnreadAboveBannerOverlay(
+                        listState = listState,
+                        displayedMessagesState = displayedMessagesState,
+                        bottomOffset = bottomOffset,
+                        entryUnread = entryUnread,
+                        unreadTracker = unreadTracker,
+                        unreadTrackerVersionState = unreadTrackerVersionState,
+                        unreadTrackingReady = unreadTrackingReady,
+                        isJumpingToUnread = isJumpingToUnread,
+                        enabled = !isSearchActive && !isRemoteSearchMode && !multiSelectMode,
+                        onClick = {
+                            val currentUnread = entryUnreadState.value ?: return@ChatUnreadAboveBannerOverlay
+                            val preOrigin = captureJumpOrigin()
+                            scope.launch {
+                                val (unreadNum, targetMsgId) = currentUnread
+                                isJumpingToUnread = true
+                                try {
+                                    val curMsgs = displayedMessagesState.value
+                                    var resolvedId = targetMsgId?.takeIf { it.isNotBlank() }
+                                        ?: unreadTracker.currentTargetMessageId
+                                    if (resolvedId.isNullOrBlank() && unreadNum > curMsgs.size) {
+                                        resolvedId = store.resolveUnreadTargetMessageId(room.roomId, unreadNum)
+                                    }
+                                    if (resolvedId.isNullOrBlank()) {
+                                        resolvedId = unreadTracker.resolveTargetMessageId(curMsgs)
+                                    }
+                                    if (!resolvedId.isNullOrBlank()) {
+                                        val existsLocally = curMsgs.any { MessageIdMatcher.isEquivalent(it.id, resolvedId) }
+                                        val dismissUnreadAndPushOrigin = {
+                                            jumpNavigator.pushOrigin(preOrigin)
+                                            jumpStateVersion++
+                                            unreadTracker.dismiss()
+                                            unreadTrackerVersion++
+                                            store.dismissRoomUnreadBanner(room.roomId)
+                                        }
+                                        if (existsLocally) {
+                                            jumpRequestSeq++
+                                            dismissUnreadAndPushOrigin()
+                                            scrollToMessageById(resolvedId, animated = true)
+                                        } else {
+                                            loadAroundAndScheduleScroll(
+                                                targetId = resolvedId,
+                                                beforeSchedule = dismissUnreadAndPushOrigin,
+                                                onFailure = {
+                                                    val fallbackIdx = (unreadTracker.resolveAnchorIndex(curMsgs) ?: 0)
+                                                        .coerceIn(0, curMsgs.lastIndex.coerceAtLeast(0))
+                                                    val fallbackId = curMsgs.getOrNull(fallbackIdx)?.id
+                                                    if (!fallbackId.isNullOrBlank()) {
+                                                        dismissUnreadAndPushOrigin()
+                                                        scrollToMessageById(fallbackId, animated = true)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                } finally {
+                                    isJumpingToUnread = false
+                                }
+                            }
+                        },
+                        modifier = Modifier,
+                    )
+
+                    ChatMentionJumpBannerOverlay(
+                        listState = listState,
+                        displayedMessagesState = displayedMessagesState,
+                        bottomOffset = bottomOffset,
+                        hasMoreNewer = windowState.hasMoreNewer,
+                        mentionTracker = mentionTracker,
+                        mentionTrackerVersionState = mentionTrackerVersionState,
+                        isJumpingToMention = isJumpingToMention,
+                        enabled = room.isGroup && !isSearchActive && !isRemoteSearchMode && !multiSelectMode,
+                        onClick = {
+                            val target = mentionTracker.peekNextTarget() ?: return@ChatMentionJumpBannerOverlay
+                            if (isJumpingToMention) return@ChatMentionJumpBannerOverlay
+                            val preOrigin = captureJumpOrigin()
+                            val targetId = target.messageId
+                            val curMsgs = displayedMessagesState.value
+                            val localMatch = curMsgs.firstOrNull { MessageIdMatcher.isEquivalent(it.id, targetId) }
+                            val consumeAndPushOrigin: () -> Unit = {
+                                jumpNavigator.pushOrigin(preOrigin)
+                                jumpStateVersion++
+                                mentionTracker.markConsumed(targetId)
+                                mentionTrackerVersion++
+                                if (!mentionTracker.hasPending) {
+                                    store.dismissRoomEntryMention(room.roomId)
+                                }
+                            }
+                            if (localMatch != null) {
+                                jumpRequestSeq++
+                                consumeAndPushOrigin()
+                                scrollToMessageById(localMatch.id, animated = true)
+                            } else {
+                                scope.launch {
+                                    isJumpingToMention = true
+                                    try {
+                                        loadAroundAndScheduleScroll(
+                                            targetId = targetId,
+                                            beforeSchedule = consumeAndPushOrigin,
+                                            onFailure = {
+                                                mentionTracker.markConsumed(targetId)
+                                                mentionTrackerVersion++
+                                                if (!mentionTracker.hasPending) {
+                                                    store.dismissRoomEntryMention(room.roomId)
+                                                }
+                                                Toast.makeText(context, "未找到目标@消息", Toast.LENGTH_SHORT).show()
+                                            },
+                                        )
+                                    } finally {
+                                        isJumpingToMention = false
+                                    }
+                                }
+                            }
+                        },
+                        onLongPress = {
+                            mentionTracker.dismissAll()
+                            mentionTrackerVersion++
+                            store.dismissRoomEntryMention(room.roomId)
+                        },
+                        modifier = Modifier,
+                    )
+                }
                 }
             }
 
@@ -3860,24 +4008,12 @@ fun ChatScreen(
                 selectedMessageIds[msg.id] = true
                 menuAnchor = null
             },
-            onMarkUnreadFrom = { msg ->
-                store.markMessageUnreadFrom(room.roomId, msg.id)
-                menuAnchor = null
-            },
             onFilterBySender = { msg ->
                 senderHistoryTarget = msg.senderId to msg.username
                 menuAnchor = null
             },
             onViewCardSource = { msg ->
                 viewingCardSource = msg.code
-                menuAnchor = null
-            },
-            onFetchHistoryFrom = { msg ->
-                store.fetchRoomCloudHistory(
-                    roomId = room.roomId,
-                    mode = CloudHistoryFetchMode.FROM_MESSAGE,
-                    anchorMessageId = msg.id,
-                )
                 menuAnchor = null
             },
             onSetEssence = { msg, isSet ->
@@ -8249,6 +8385,92 @@ private fun ChatUnreadAboveBannerOverlay(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MiuixTheme.colorScheme.onPrimary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatMentionJumpBannerOverlay(
+    listState: LazyListState,
+    displayedMessagesState: State<List<Message>>,
+    bottomOffset: Int,
+    hasMoreNewer: Boolean,
+    mentionTracker: MentionJumpTracker,
+    mentionTrackerVersionState: State<Int>,
+    isJumpingToMention: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val mentionTrackerVersion = mentionTrackerVersionState.value
+    val direction by remember(
+        listState,
+        mentionTracker,
+        mentionTrackerVersion,
+        bottomOffset,
+        hasMoreNewer,
+        enabled,
+    ) {
+        derivedStateOf {
+            if (!enabled) {
+                MentionJumpDirection.ABOVE
+            } else {
+                val msgs = displayedMessagesState.value
+                val oldestVis = computeOldestVisibleChronoIndex(listState, msgs.size, bottomOffset)
+                val newestVis = computeNewestVisibleChronoIndex(listState, msgs.size, bottomOffset)
+                mentionTracker.resolveDirection(
+                    displayedMessages = msgs,
+                    firstVisibleMessageIndex = oldestVis,
+                    lastVisibleMessageIndex = newestVis,
+                    hasMoreNewer = hasMoreNewer,
+                )
+            }
+        }
+    }
+    val bannerText = if (!enabled) {
+        null
+    } else {
+        mentionTracker.formatBannerText(
+            direction = direction,
+            isLoading = isJumpingToMention,
+        )
+    }
+    val showBanner = bannerText != null && enabled
+    var lastBannerText by remember(mentionTracker) { mutableStateOf("") }
+    if (!bannerText.isNullOrEmpty()) {
+        lastBannerText = bannerText
+    }
+    val hasDirectMe = mentionTracker.hasAnyDirectMe
+    val chatColors = LocalChatColors.current
+    val containerColor = if (hasDirectMe) chatColors.mentionAccent else MiuixTheme.colorScheme.primary
+    val contentColor = if (hasDirectMe) Color.White else MiuixTheme.colorScheme.onPrimary
+
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showBanner && lastBannerText.isNotEmpty(),
+        enter = fadeIn() + slideInVertically { -it / 2 },
+        exit = fadeOut() + slideOutVertically { -it / 2 },
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(containerColor)
+                .combinedClickable(
+                    enabled = !isJumpingToMention,
+                    onClick = onClick,
+                    onLongClick = onLongPress,
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = lastBannerText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = contentColor,
                 maxLines = 1,
             )
         }

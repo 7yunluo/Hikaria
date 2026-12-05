@@ -457,13 +457,11 @@ fun ForwardMessagesDialog(
                     onOpenForwardTargets(listOf(msg))
                 },
                 onMultiSelect = { menuAnchor = null },
-                onMarkUnreadFrom = { menuAnchor = null },
                 onFilterBySender = { menuAnchor = null },
                 onViewCardSource = { msg ->
                     menuAnchor = null
                     viewingCardSource = msg.code
                 },
-                onFetchHistoryFrom = { menuAnchor = null },
                 onRecall = { menuAnchor = null },
                 onRetryPending = { menuAnchor = null },
                 onDeletePending = { menuAnchor = null },

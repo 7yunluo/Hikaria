@@ -390,6 +390,14 @@ class AppStore(
     var roomEntryUnreadByRoom by mutableStateOf<Map<Long, Pair<Int, String?>>>(emptyMap())
         private set
 
+    var roomEntryMentionByRoom by mutableStateOf<Map<Long, RoomEntryMentionSeed>>(emptyMap())
+        private set
+
+    var deferredMentionsByRoom by mutableStateOf<Map<Long, List<PendingMentionItem>>>(emptyMap())
+        private set
+
+    private var roomEntryMentionSeq: Long = 0L
+
     var pendingShare by mutableStateOf<PendingSharePayload?>(null)
         private set
 
@@ -964,6 +972,7 @@ class AppStore(
                             if (!message.isSelf && !message.system && !message.deleted) {
                                 updateWindow(roomId) { it.copy(deferredIncomingCount = it.deferredIncomingCount + 1) }
                             }
+                            recordDeferredMentionIfNeeded(roomId, message)
                         }
                         persistRoomMessages(roomId, listOf(message))
                     } else if (isNewInWindow) {
@@ -1090,6 +1099,7 @@ class AppStore(
                     }
                     applyDeletedToBufferedMessages(deferredIncomingByRoom, messageId)
                     applyDeletedToCachedTail(liveTailCacheByRoom, messageId)
+                    removeDeferredMentionById(messageId)
                     touchedMessages.forEach { (rid, msg) ->
                         bumpReactionMessageEpoch(rid, messageId)
                         persistRoomMessages(rid, listOf(msg))
@@ -1634,6 +1644,7 @@ class AppStore(
         if (!hasJumpForThisRoom && windowStateFor(roomId).hasMoreNewer) {
             val restoredTail = liveTailCacheByRoom.remove(roomId).orEmpty()
             val deferred = deferredIncomingByRoom.remove(roomId).orEmpty()
+            clearDeferredMentions(roomId)
             if (restoredTail.isNotEmpty() || deferred.isNotEmpty()) {
                 val merged = MessageWindowReducer.sortAndDedupe(restoredTail + deferred)
                 messagesByRoom = messagesByRoom + (roomId to merged)
@@ -1650,7 +1661,23 @@ class AppStore(
                 )
             }
         }
-        val priorUnread = rooms.firstOrNull { it.roomId == roomId }?.unreadCount ?: 0
+        val priorRoom = rooms.firstOrNull { it.roomId == roomId }
+        val priorUnread = priorRoom?.unreadCount ?: 0
+        if (priorRoom != null &&
+            priorRoom.isGroup &&
+            (priorRoom.effectiveMention != MentionType.NONE || !priorRoom.atMessageId.isNullOrBlank() || priorUnread > 0)
+        ) {
+            roomEntryMentionByRoom = roomEntryMentionByRoom + (
+                roomId to RoomEntryMentionSeed(
+                    mentionType = priorRoom.effectiveMention,
+                    atMessageId = priorRoom.atMessageId?.takeIf { it.isNotBlank() },
+                    priorUnreadCount = priorUnread,
+                    sessionToken = ++roomEntryMentionSeq,
+                )
+            )
+        } else {
+            roomEntryMentionByRoom = roomEntryMentionByRoom - roomId
+        }
         if (priorUnread > 0) {
             roomEntryUnreadByRoom = roomEntryUnreadByRoom + (roomId to (priorUnread to null))
             if (bridgeClient.isConnected) {
@@ -1768,6 +1795,20 @@ class AppStore(
         if (foreground) {
             selectedRoomId?.let { id ->
                 notificationHook?.onCancelRoomNotification(id, accountId)
+                val activeRoom = rooms.firstOrNull { it.roomId == id }
+                if (activeRoom != null &&
+                    activeRoom.isGroup &&
+                    (activeRoom.effectiveMention != MentionType.NONE || !activeRoom.atMessageId.isNullOrBlank())
+                ) {
+                    roomEntryMentionByRoom = roomEntryMentionByRoom + (
+                        id to RoomEntryMentionSeed(
+                            mentionType = activeRoom.effectiveMention,
+                            atMessageId = activeRoom.atMessageId?.takeIf { it.isNotBlank() },
+                            priorUnreadCount = activeRoom.unreadCount,
+                            sessionToken = ++roomEntryMentionSeq,
+                        )
+                    )
+                }
                 markRoomRead(id)
                 if (!windowStateFor(id).hasMoreNewer && bridgeClient.isConnected) {
                     messagesByRoom[id]?.lastOrNull { !it.id.startsWith("pending-") && it.id.isNotBlank() }?.let { last ->
@@ -1951,6 +1992,7 @@ class AppStore(
         if (!win.hasMoreNewer) return
         val cachedTail = liveTailCacheByRoom.remove(roomId).orEmpty()
         val deferred = deferredIncomingByRoom.remove(roomId).orEmpty()
+        clearDeferredMentions(roomId)
         val restored = MessageWindowReducer.sortAndDedupe(cachedTail + deferred)
         if (restored.isNotEmpty()) {
             messagesByRoom = messagesByRoom + (roomId to restored)
@@ -2045,6 +2087,7 @@ class AppStore(
                     if (!res.hasMoreNewer) {
                         deferredIncomingByRoom.remove(roomId)
                         liveTailCacheByRoom.remove(roomId)
+                        clearDeferredMentions(roomId)
                     }
                     updateWindow(roomId) {
                         it.copy(
@@ -2115,6 +2158,7 @@ class AppStore(
                 res.onSuccess { fetched ->
                     val deferred = deferredIncomingByRoom.remove(roomId).orEmpty()
                     val cachedTail = liveTailCacheByRoom.remove(roomId).orEmpty()
+                    clearDeferredMentions(roomId)
                     val merged = if (fetched.isNotEmpty()) {
                         val base = mergeFetchedInitialMessages(roomId, cachedTail, fetched)
                         MessageWindowReducer.sortAndDedupe(base + deferred)
@@ -2144,6 +2188,7 @@ class AppStore(
                 }.onFailure { err ->
                     val deferred = deferredIncomingByRoom.remove(roomId).orEmpty()
                     val cachedTail = liveTailCacheByRoom.remove(roomId).orEmpty()
+                    clearDeferredMentions(roomId)
                     val fallback = MessageWindowReducer.sortAndDedupe(cachedTail + deferred)
                     if (fallback.isNotEmpty()) {
                         messagesByRoom = messagesByRoom + (roomId to fallback)
@@ -2176,6 +2221,7 @@ class AppStore(
             }
             val deferred = deferredIncomingByRoom.remove(roomId).orEmpty()
             val cachedTail = liveTailCacheByRoom.remove(roomId).orEmpty()
+            clearDeferredMentions(roomId)
             val merged = MessageWindowReducer.sortAndDedupe(
                 (if (cachedTail.isNotEmpty()) cachedTail else localRecent) + deferred,
             )
@@ -2269,6 +2315,7 @@ class AppStore(
                     val merged = mergeFetchedInitialMessages(roomId, existing, fetched)
                     deferredIncomingByRoom.remove(roomId)
                     liveTailCacheByRoom.remove(roomId)
+                    clearDeferredMentions(roomId)
                     messagesByRoom = messagesByRoom + (roomId to merged)
                     reconcileRoomPreviewFromMessages(roomId, merged)
                     persistRoomMessages(roomId, fetched)
@@ -2436,6 +2483,7 @@ class AppStore(
                     if (reachedTail) {
                         deferredIncomingByRoom.remove(roomId)
                         liveTailCacheByRoom.remove(roomId)
+                        clearDeferredMentions(roomId)
                     }
                     updateWindow(roomId) {
                         it.copy(
@@ -2661,6 +2709,7 @@ class AppStore(
             }
         }
         if (newlyRecalled) {
+            removeDeferredMentionById(messageId, roomId)
             notificationHook?.onRecalledMessage(messageId)
         }
     }
@@ -2693,6 +2742,7 @@ class AppStore(
                 }
             deferredIncomingByRoom.remove(roomId)
             liveTailCacheByRoom.remove(roomId)
+            clearDeferredMentions(roomId)
             val existingReal = messagesByRoom[roomId].orEmpty().filterNot { it.id.startsWith("pending-") }
             val merged = if (existingReal.size > normalized.size) {
                 MessageWindowReducer.sortAndDedupe(existingReal + normalized)
@@ -3630,6 +3680,57 @@ class AppStore(
     fun dismissRoomUnreadBanner(roomId: Long) {
         if (roomEntryUnreadByRoom.containsKey(roomId)) {
             roomEntryUnreadByRoom = roomEntryUnreadByRoom - roomId
+        }
+    }
+
+    fun dismissRoomEntryMention(roomId: Long) {
+        if (roomEntryMentionByRoom.containsKey(roomId)) {
+            roomEntryMentionByRoom = roomEntryMentionByRoom - roomId
+        }
+    }
+
+    private fun clearDeferredMentions(roomId: Long) {
+        if (deferredMentionsByRoom.containsKey(roomId)) {
+            deferredMentionsByRoom = deferredMentionsByRoom - roomId
+        }
+    }
+
+    private fun recordDeferredMentionIfNeeded(roomId: Long, message: Message) {
+        val detected = MessageMentionDetector.detectForUser(message, selfAccount?.uin ?: 0L)
+        if (detected == MentionType.NONE) return
+        val existing = deferredMentionsByRoom[roomId].orEmpty()
+        if (existing.any { MessageIdMatcher.isEquivalent(it.messageId, message.id) }) return
+        val item = PendingMentionItem(
+            messageId = message.id,
+            mentionType = detected,
+            time = message.time,
+            fromNewerIncoming = true,
+        )
+        deferredMentionsByRoom = deferredMentionsByRoom + (roomId to (existing + item))
+    }
+
+    private fun removeDeferredMentionById(messageId: String, roomId: Long? = null) {
+        if (messageId.isBlank() || deferredMentionsByRoom.isEmpty()) return
+        val next = LinkedHashMap<Long, List<PendingMentionItem>>(deferredMentionsByRoom.size)
+        var changed = false
+        for ((rid, list) in deferredMentionsByRoom) {
+            if (roomId != null && rid != roomId) {
+                next[rid] = list
+                continue
+            }
+            val filtered = list.filterNot {
+                MessageIdMatcher.isEquivalent(it.messageId, messageId) ||
+                    MessageIdMatcher.isDuplicateMessageId(it.messageId, messageId)
+            }
+            if (filtered.size != list.size) {
+                changed = true
+                if (filtered.isNotEmpty()) next[rid] = filtered
+            } else {
+                next[rid] = list
+            }
+        }
+        if (changed) {
+            deferredMentionsByRoom = next
         }
     }
 
@@ -5806,6 +5907,9 @@ class AppStore(
 
         if (anyMapChanged) {
             messagesByRoom = nextMap
+        }
+        targetIds.forEach { targetId ->
+            removeDeferredMentionById(targetId, if (roomId != 0L) roomId else null)
         }
         if (roomsChanged) {
             rooms = updatedRoomsList

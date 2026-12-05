@@ -729,13 +729,11 @@ fun ForwardMessagesDialog(
                     menuAnchor = null
                 },
                 onMultiSelect = { menuAnchor = null },
-                onMarkUnreadFrom = { menuAnchor = null },
                 onFilterBySender = { menuAnchor = null },
                 onViewCardSource = { msg ->
                     viewingCardSource = msg.code
                     menuAnchor = null
                 },
-                onFetchHistoryFrom = null,
                 onSetEssence = null,
                 onRecall = { menuAnchor = null },
             )
