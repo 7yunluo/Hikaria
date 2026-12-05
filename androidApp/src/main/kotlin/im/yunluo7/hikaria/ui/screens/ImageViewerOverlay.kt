@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.ui.screens
 
 import android.graphics.drawable.Animatable as PlatformAnimatable
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -15,6 +16,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -43,6 +45,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -62,6 +65,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -75,6 +80,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -100,15 +106,25 @@ import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
+import im.yunluo7.hikaria.ui.media.AndroidTiledImageSession
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.OriginalImageFileInfo
+import im.yunluo7.hikaria.ui.media.computeViewerZoomPolicy
+import im.yunluo7.hikaria.ui.media.computeVisibleTiles
+import im.yunluo7.hikaria.ui.media.inspectOriginalImageFile
+import im.yunluo7.hikaria.ui.media.shouldUseTiledDetail
 import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
@@ -118,13 +134,14 @@ import top.yukonga.miuix.kmp.icon.extended.Favorites
 import top.yukonga.miuix.kmp.icon.extended.GridView
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.Recent
+import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private const val DOUBLE_TAP_ZOOM_SCALE = 3.0f
+private const val BASE_DOUBLE_TAP_ZOOM_SCALE = 3.0f
 private const val MIN_PINCH_SCALE = 0.75f
-private const val MAX_PINCH_SCALE = 4.5f
-private const val MAX_SETTLED_SCALE = 4.0f
+private const val BASE_MAX_SETTLED_SCALE = 4.0f
 private const val MIN_DRAG_DISMISS_ALPHA = 0.35f
 private const val DISMISS_FLING_VELOCITY_THRESHOLD = 900f
 
@@ -415,6 +432,7 @@ private fun BaseMediaViewer(
     var loadedOriginalKeys by remember(items) { mutableStateOf<Set<String>>(emptySet()) }
     var loadingOriginalKey by remember { mutableStateOf<String?>(null) }
     var loadingOriginalProgress by remember { mutableStateOf<Float?>(null) }
+    var nativeSizeByKey by remember(items) { mutableStateOf<Map<String, IntSize>>(emptyMap()) }
 
     fun itemCacheKey(item: GalleryImageItem): String =
         MediaCacheKey.forMessageFile(item.message.roomId, item.message.id, item.file)
@@ -563,6 +581,7 @@ private fun BaseMediaViewer(
                     },
             ) { page ->
                 val item = items.getOrNull(page) ?: return@HorizontalPager
+                val pageKey = itemCacheKey(item)
                 ZoomableGalleryImage(
                     item = item,
                     stagePadding = stagePadding,
@@ -573,6 +592,11 @@ private fun BaseMediaViewer(
                     isPagerScrolling = pagerState.isScrollInProgress,
                     isDismissing = isDismissing,
                     verticalDragOffsetY = { verticalDragOffsetY.value },
+                    onNativeSizeResolved = { resolvedSize ->
+                        if (resolvedSize.width > 0 && resolvedSize.height > 0) {
+                            nativeSizeByKey = nativeSizeByKey + (pageKey to resolvedSize)
+                        }
+                    },
                     onScaleChanged = { newScale ->
                         if (pagerState.currentPage == page) {
                             activeScale = newScale
@@ -716,11 +740,14 @@ private fun BaseMediaViewer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    val currentKey = itemCacheKey(currentItem)
                     val showSeconds = LocalShowMessageSeconds.current
-                    val dims = if (currentItem.file.width != null && currentItem.file.height != null) {
-                        "${currentItem.file.width} × ${currentItem.file.height}"
-                    } else {
-                        MessageFormatter.formatMessageTimestamp(currentItem.message, showSeconds)
+                    val resolvedNative = nativeSizeByKey[currentKey]
+                    val dims = when {
+                        resolvedNative != null -> "${resolvedNative.width} × ${resolvedNative.height}"
+                        currentItem.file.width != null && currentItem.file.height != null ->
+                            "${currentItem.file.width} × ${currentItem.file.height}"
+                        else -> MessageFormatter.formatMessageTimestamp(currentItem.message, showSeconds)
                     }
                     Text(
                         text = dims,
@@ -733,7 +760,6 @@ private fun BaseMediaViewer(
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val currentKey = itemCacheKey(currentItem)
                         val currentOriginalReady = isOriginalReadyFor(currentItem)
                         if (allowOnDemandOriginal && !currentOriginalReady && currentItem.file.url.isNotBlank()) {
                             val isLoadingOriginal = loadingOriginalKey == currentKey
@@ -772,9 +798,9 @@ private fun BaseMediaViewer(
                                                 },
                                             )
                                             if (res.isSuccess) {
-                                                SingletonImageLoader.get(context).memoryCache?.remove(
-                                                    MemoryCache.Key(MediaCacheKey.thumbnailKeyFor(currentKey)),
-                                                )
+                                                val memCache = SingletonImageLoader.get(context).memoryCache
+                                                memCache?.remove(MemoryCache.Key(MediaCacheKey.thumbnailKeyFor(currentKey)))
+                                                memCache?.remove(MemoryCache.Key(currentKey))
                                                 loadedOriginalKeys = loadedOriginalKeys + currentKey
                                             } else {
                                                 Toast.makeText(context, "加载原图失败", Toast.LENGTH_SHORT).show()
@@ -810,6 +836,7 @@ private fun ZoomableGalleryImage(
     isPagerScrolling: Boolean,
     isDismissing: Boolean,
     verticalDragOffsetY: () -> Float,
+    onNativeSizeResolved: (IntSize) -> Unit = {},
     onScaleChanged: (Float) -> Unit,
     onTapDismiss: () -> Unit,
     onToggleChrome: () -> Unit,
@@ -824,10 +851,12 @@ private fun ZoomableGalleryImage(
     }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val stagePaddingPx = with(density) { stagePadding.toPx() }
     val verticalLockThresholdPx = with(density) { 18.dp.toPx() }
 
     val currentIsPagerScrolling by rememberUpdatedState(isPagerScrolling)
     val currentIsDismissing by rememberUpdatedState(isDismissing)
+    val currentOnNativeSizeResolved by rememberUpdatedState(onNativeSizeResolved)
     val currentOnTapDismiss by rememberUpdatedState(onTapDismiss)
     val currentOnToggleChrome by rememberUpdatedState(onToggleChrome)
     val currentOnVerticalDragStart by rememberUpdatedState(onVerticalDragStart)
@@ -835,12 +864,14 @@ private fun ZoomableGalleryImage(
     val currentOnVerticalDragEnd by rememberUpdatedState(onVerticalDragEnd)
     val currentOnVerticalDragCancel by rememberUpdatedState(onVerticalDragCancel)
 
-    val scaleAnim = remember(cacheKey, file.url) { Animatable(1f) }
-    val offsetAnim = remember(cacheKey, file.url) { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val scaleAnim = remember(cacheKey) { Animatable(1f) }
+    val offsetAnim = remember(cacheKey) { Animatable(Offset.Zero, Offset.VectorConverter) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    var imageSize by remember(cacheKey, file.url) {
-        mutableStateOf(IntSize(file.width ?: 0, file.height ?: 0))
-    }
+    var baseBitmapSize by remember(cacheKey) { mutableStateOf(IntSize.Zero) }
+    var nativeImageInfo by remember(cacheKey) { mutableStateOf<OriginalImageFileInfo?>(null) }
+    var baseLoadedNonce by remember(cacheKey) { mutableIntStateOf(0) }
+    var tiledSession by remember(cacheKey) { mutableStateOf<AndroidTiledImageSession?>(null) }
+    var tileRevision by remember(cacheKey) { mutableIntStateOf(0) }
     var loadFailed by remember(cacheKey, file.url) { mutableStateOf(false) }
     var isLoading by remember(cacheKey, file.url) { mutableStateOf(false) }
     var manualRetryNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
@@ -860,14 +891,29 @@ private fun ZoomableGalleryImage(
         remember { mutableStateOf<Float?>(null) }
     }
 
+    val effectiveImageSize = nativeImageInfo?.let { IntSize(it.nativeWidth, it.nativeHeight) }
+        ?: baseBitmapSize.takeIf { it.width > 0 && it.height > 0 }
+        ?: IntSize(file.width ?: 0, file.height ?: 0)
+
+    fun currentZoomPolicy() = computeViewerZoomPolicy(
+        stageWidth = (containerSize.width.toFloat() - 2f * stagePaddingPx).coerceAtLeast(0f),
+        stageHeight = (containerSize.height.toFloat() - 2f * stagePaddingPx).coerceAtLeast(0f),
+        imageWidth = effectiveImageSize.width.toFloat(),
+        imageHeight = effectiveImageSize.height.toFloat(),
+        baseDoubleTapScale = BASE_DOUBLE_TAP_ZOOM_SCALE,
+        baseMaxScale = BASE_MAX_SETTLED_SCALE,
+    )
+
     fun currentPanBounds(forScale: Float): Pair<Float, Float> {
         val cw = containerSize.width.toFloat()
         val ch = containerSize.height.toFloat()
+        val stageW = (cw - 2f * stagePaddingPx).coerceAtLeast(0f)
+        val stageH = (ch - 2f * stagePaddingPx).coerceAtLeast(0f)
         val (fittedW, fittedH) = computeFittedImageSize(
-            containerWidth = cw,
-            containerHeight = ch,
-            imageWidth = imageSize.width.toFloat(),
-            imageHeight = imageSize.height.toFloat(),
+            containerWidth = stageW,
+            containerHeight = stageH,
+            imageWidth = effectiveImageSize.width.toFloat(),
+            imageHeight = effectiveImageSize.height.toFloat(),
         )
         return computePanBounds(
             containerWidth = cw,
@@ -876,6 +922,127 @@ private fun ZoomableGalleryImage(
             fittedHeight = fittedH,
             scale = forScale,
         )
+    }
+
+    DisposableEffect(cacheKey) {
+        onDispose {
+            tiledSession?.close()
+            tiledSession = null
+        }
+    }
+
+    LaunchedEffect(cacheKey, file.url, allowOnDemandOriginal, isOriginalReady, baseLoadedNonce) {
+        if (!allowOnDemandOriginal || !isOriginalReady) {
+            nativeImageInfo = null
+            return@LaunchedEffect
+        }
+        val resolved = withContext(Dispatchers.IO) {
+            val localFile = when {
+                file.url.startsWith("file://", ignoreCase = true) ->
+                    Uri.parse(file.url).path?.let(::File)?.takeIf {
+                        it.exists() && it.isFile && it.length() > 0L
+                    } ?: mediaCache?.getCachedOriginalFile(cacheKey, file.url, touchAccess = false)
+                else -> mediaCache?.getCachedOriginalFile(cacheKey, file.url, touchAccess = false)
+            }
+            localFile?.let(::inspectOriginalImageFile)
+        }
+        nativeImageInfo = resolved
+        if (resolved != null && resolved.nativeWidth > 0 && resolved.nativeHeight > 0) {
+            currentOnNativeSizeResolved(IntSize(resolved.nativeWidth, resolved.nativeHeight))
+            val existingMeta = MediaVisualMetaCache.get(cacheKey, file.url)
+            if (existingMeta != null &&
+                (existingMeta.width != resolved.nativeWidth || existingMeta.height != resolved.nativeHeight)
+            ) {
+                MediaVisualMetaCache.put(
+                    cacheKey = cacheKey,
+                    url = file.url,
+                    meta = existingMeta.copy(
+                        width = resolved.nativeWidth,
+                        height = resolved.nativeHeight,
+                    ),
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(isCurrentPage, allowOnDemandOriginal, isOriginalReady, nativeImageInfo) {
+        val info = nativeImageInfo
+        if (!isCurrentPage || !allowOnDemandOriginal || !isOriginalReady || info == null || info.isAnimated) {
+            tiledSession?.close()
+            tiledSession = null
+            return@LaunchedEffect
+        }
+        val sessionRef = AtomicReference<AndroidTiledImageSession?>(null)
+        try {
+            val session = withContext(Dispatchers.IO) {
+                AndroidTiledImageSession.open(info)?.also { sessionRef.set(it) }
+            }
+            tiledSession = session
+            tileRevision += 1
+            if (session != null) {
+                awaitCancellation()
+            }
+        } finally {
+            val active = sessionRef.getAndSet(null)
+            if (tiledSession === active) {
+                tiledSession = null
+            }
+            active?.close()
+        }
+    }
+
+    LaunchedEffect(tiledSession, containerSize, stagePaddingPx, baseBitmapSize) {
+        val session = tiledSession ?: return@LaunchedEffect
+        val cw = containerSize.width.toFloat()
+        val ch = containerSize.height.toFloat()
+        val stageW = (cw - 2f * stagePaddingPx).coerceAtLeast(0f)
+        val stageH = (ch - 2f * stagePaddingPx).coerceAtLeast(0f)
+        if (cw <= 0f || ch <= 0f || stageW <= 0f || stageH <= 0f) return@LaunchedEffect
+
+        snapshotFlow {
+            Triple(scaleAnim.value, offsetAnim.value, verticalDragOffsetY())
+        }.collectLatest { (currentScale, currentOffset, dragY) ->
+            val (fittedW, fittedH) = computeFittedImageSize(
+                containerWidth = stageW,
+                containerHeight = stageH,
+                imageWidth = session.nativeWidth.toFloat(),
+                imageHeight = session.nativeHeight.toFloat(),
+            )
+            val renderedW = fittedW * currentScale
+            val renderedH = fittedH * currentScale
+            if (!shouldUseTiledDetail(
+                    renderedWidth = renderedW,
+                    renderedHeight = renderedH,
+                    baseBitmapWidth = baseBitmapSize.width,
+                    baseBitmapHeight = baseBitmapSize.height,
+                    nativeWidth = session.nativeWidth,
+                    nativeHeight = session.nativeHeight,
+                )
+            ) {
+                return@collectLatest
+            }
+            val visibleTiles = computeVisibleTiles(
+                viewportWidth = cw,
+                viewportHeight = ch,
+                stageWidth = stageW,
+                stageHeight = stageH,
+                imageWidth = session.nativeWidth,
+                imageHeight = session.nativeHeight,
+                scale = currentScale,
+                offsetX = currentOffset.x,
+                offsetY = currentOffset.y + dragY,
+            )
+            for (spec in visibleTiles) {
+                if (!session.hasCachedTile(spec.key)) {
+                    val decoded = withContext(Dispatchers.IO) {
+                        session.decodeTile(spec)
+                    }
+                    if (decoded != null) {
+                        tileRevision += 1
+                    }
+                }
+            }
+        }
     }
 
     LaunchedEffect(isCurrentPage) {
@@ -900,7 +1067,7 @@ private fun ZoomableGalleryImage(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { containerSize = it }
-            .pointerInput(cacheKey, file.url) {
+            .pointerInput(cacheKey) {
                 detectTapGestures(
                     onTap = {
                         if (currentIsDismissing) return@detectTapGestures
@@ -931,7 +1098,7 @@ private fun ZoomableGalleryImage(
                                     }
                                 }
                             } else {
-                                val targetScale = DOUBLE_TAP_ZOOM_SCALE
+                                val targetScale = currentZoomPolicy().doubleTapScale
                                 val (maxX, maxY) = currentPanBounds(targetScale)
                                 val (targetX, targetY) = computeDoubleTapTargetOffset(
                                     tapX = tapOffset.x,
@@ -964,7 +1131,7 @@ private fun ZoomableGalleryImage(
                     },
                 )
             }
-            .pointerInput(cacheKey, file.url) {
+            .pointerInput(cacheKey) {
                 val touchSlop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1005,7 +1172,8 @@ private fun ZoomableGalleryImage(
                             val panChange = event.calculatePan()
                             val centroid = event.calculateCentroid(useCurrent = true)
                             val oldScale = gestureScale
-                            val nextScale = (oldScale * zoomChange).coerceIn(MIN_PINCH_SCALE, MAX_PINCH_SCALE)
+                            val maxPinch = currentZoomPolicy().maxPinchScale
+                            val nextScale = (oldScale * zoomChange).coerceIn(MIN_PINCH_SCALE, maxPinch)
                             val (maxX, maxY) = currentPanBounds(nextScale)
                             val (nextX, nextY) = computePinchTargetOffset(
                                 centroidX = centroid.x,
@@ -1105,7 +1273,8 @@ private fun ZoomableGalleryImage(
                                     }
                                 }
                             } else {
-                                val targetScale = gestureScale.coerceIn(1f, MAX_SETTLED_SCALE)
+                                val maxSettled = currentZoomPolicy().maxSettledScale
+                                val targetScale = gestureScale.coerceIn(1f, maxSettled)
                                 val (maxX, maxY) = currentPanBounds(targetScale)
                                 val targetOffset = Offset(
                                     x = gestureOffset.x.coerceIn(-maxX, maxX),
@@ -1177,6 +1346,7 @@ private fun ZoomableGalleryImage(
                         if (allowOnDemandOriginal && isOriginalReady) {
                             size(2560, 2560)
                             scale(Scale.FIT)
+                            memoryCacheKeyExtra("orig", "1")
                         }
                         if (manualRetryNonce > 0) {
                             memoryCacheKeyExtra("retry", manualRetryNonce.toString())
@@ -1188,25 +1358,37 @@ private fun ZoomableGalleryImage(
                 model = requestModel,
                 contentDescription = file.name ?: "图片",
                 contentScale = ContentScale.Fit,
+                filterQuality = FilterQuality.Medium,
                 onLoading = { isLoading = true },
                 onSuccess = { state ->
                     isLoading = false
                     val img = state.result.image
                     val isAnim = (img as? DrawableImage)?.drawable is PlatformAnimatable
                     if (img.width > 0 && img.height > 0) {
-                        imageSize = IntSize(img.width, img.height)
+                        baseBitmapSize = IntSize(img.width, img.height)
+                    } else {
+                        val intrinsic = state.painter.intrinsicSize
+                        if (intrinsic.width > 0f && intrinsic.height > 0f) {
+                            baseBitmapSize = IntSize(intrinsic.width.toInt(), intrinsic.height.toInt())
+                        }
+                    }
+                    baseLoadedNonce += 1
+                    val nativeInfo = nativeImageInfo
+                    val metaWidth = nativeInfo?.nativeWidth ?: img.width
+                    val metaHeight = nativeInfo?.nativeHeight ?: img.height
+                    if (metaWidth > 0 && metaHeight > 0) {
                         val existingMeta = MediaVisualMetaCache.get(cacheKey, file.url)
                         val mergedAnim = existingMeta?.isAnimated == true || isAnim
                         val mergedSticker = existingMeta?.isSticker == true ||
                             MessageVisualClassifier.classifyMessageFile(
                                 file = file,
-                                decodedWidth = img.width,
-                                decodedHeight = img.height,
+                                decodedWidth = metaWidth,
+                                decodedHeight = metaHeight,
                                 isAnimated = mergedAnim,
                             ) == ImageVisualKind.STICKER
                         if (existingMeta == null ||
-                            existingMeta.width != img.width ||
-                            existingMeta.height != img.height ||
+                            existingMeta.width != metaWidth ||
+                            existingMeta.height != metaHeight ||
                             existingMeta.isAnimated != mergedAnim ||
                             existingMeta.isSticker != mergedSticker
                         ) {
@@ -1214,18 +1396,13 @@ private fun ZoomableGalleryImage(
                                 cacheKey = cacheKey,
                                 url = file.url,
                                 meta = DecodedMediaMeta(
-                                    width = img.width,
-                                    height = img.height,
+                                    width = metaWidth,
+                                    height = metaHeight,
                                     isAnimated = mergedAnim,
                                     isSticker = mergedSticker,
                                     durationMs = existingMeta?.durationMs ?: 0L,
                                 ),
                             )
-                        }
-                    } else {
-                        val intrinsic = state.painter.intrinsicSize
-                        if (intrinsic.width > 0f && intrinsic.height > 0f) {
-                            imageSize = IntSize(intrinsic.width.toInt(), intrinsic.height.toInt())
                         }
                     }
                 },
@@ -1245,6 +1422,76 @@ private fun ZoomableGalleryImage(
                         translationY = currentOffset.y + if (isCurrentPage) verticalDragOffsetY() else 0f
                     },
             )
+            val activeSession = tiledSession
+            if (activeSession != null) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    @Suppress("UNUSED_EXPRESSION")
+                    tileRevision
+                    val currentScale = scaleAnim.value
+                    val currentOffset = offsetAnim.value
+                    val dragY = if (isCurrentPage) verticalDragOffsetY() else 0f
+                    val cw = size.width
+                    val ch = size.height
+                    val stageW = (cw - 2f * stagePaddingPx).coerceAtLeast(0f)
+                    val stageH = (ch - 2f * stagePaddingPx).coerceAtLeast(0f)
+                    val (fittedW, fittedH) = computeFittedImageSize(
+                        containerWidth = stageW,
+                        containerHeight = stageH,
+                        imageWidth = activeSession.nativeWidth.toFloat(),
+                        imageHeight = activeSession.nativeHeight.toFloat(),
+                    )
+                    val renderedW = fittedW * currentScale
+                    val renderedH = fittedH * currentScale
+                    if (!shouldUseTiledDetail(
+                            renderedWidth = renderedW,
+                            renderedHeight = renderedH,
+                            baseBitmapWidth = baseBitmapSize.width,
+                            baseBitmapHeight = baseBitmapSize.height,
+                            nativeWidth = activeSession.nativeWidth,
+                            nativeHeight = activeSession.nativeHeight,
+                        )
+                    ) {
+                        return@Canvas
+                    }
+                    val visibleTiles = computeVisibleTiles(
+                        viewportWidth = cw,
+                        viewportHeight = ch,
+                        stageWidth = stageW,
+                        stageHeight = stageH,
+                        imageWidth = activeSession.nativeWidth,
+                        imageHeight = activeSession.nativeHeight,
+                        scale = currentScale,
+                        offsetX = currentOffset.x,
+                        offsetY = currentOffset.y + dragY,
+                    )
+                    val scaleToScreenX = renderedW / activeSession.nativeWidth.toFloat()
+                    val scaleToScreenY = renderedH / activeSession.nativeHeight.toFloat()
+                    withTransform({
+                        translate(
+                            left = cw / 2f + currentOffset.x,
+                            top = ch / 2f + currentOffset.y + dragY,
+                        )
+                    }) {
+                        for (spec in visibleTiles) {
+                            val tileBmp = activeSession.getCachedTile(spec.key) ?: continue
+                            val dstLeft = ((spec.srcLeft * scaleToScreenX) - renderedW / 2f).roundToInt()
+                            val dstTop = ((spec.srcTop * scaleToScreenY) - renderedH / 2f).roundToInt()
+                            val dstRight = ((spec.srcRight * scaleToScreenX) - renderedW / 2f).roundToInt()
+                            val dstBottom = ((spec.srcBottom * scaleToScreenY) - renderedH / 2f).roundToInt()
+                            val dstW = (dstRight - dstLeft).coerceAtLeast(1)
+                            val dstH = (dstBottom - dstTop).coerceAtLeast(1)
+                            drawImage(
+                                image = tileBmp,
+                                srcOffset = IntOffset.Zero,
+                                srcSize = IntSize(tileBmp.width, tileBmp.height),
+                                dstOffset = IntOffset(dstLeft, dstTop),
+                                dstSize = IntSize(dstW, dstH),
+                                filterQuality = FilterQuality.Medium,
+                            )
+                        }
+                    }
+                }
+            }
             if (isLoading) {
                 MediaLoadingSpinner(
                     progress = downloadProgress,

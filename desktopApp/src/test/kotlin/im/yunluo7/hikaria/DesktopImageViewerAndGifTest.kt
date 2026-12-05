@@ -16,6 +16,9 @@ import im.yunluo7.hikaria.ui.chat.shouldAbortVerticalDismissDrag
 import im.yunluo7.hikaria.ui.chat.shouldDismissOnVerticalDragRelease
 import im.yunluo7.hikaria.ui.chat.shouldLockVerticalDismissDrag
 import im.yunluo7.hikaria.ui.media.ByteBudgetLruCache
+import im.yunluo7.hikaria.ui.media.DesktopTiledImageSession
+import im.yunluo7.hikaria.ui.media.TileKey
+import im.yunluo7.hikaria.ui.media.VisibleTileSpec
 import im.yunluo7.hikaria.ui.media.buildDecodedMediaCacheKey
 import im.yunluo7.hikaria.ui.media.computeDownsampledSize
 import im.yunluo7.hikaria.ui.media.decodeAnimatedFramesIfNeeded
@@ -23,6 +26,8 @@ import im.yunluo7.hikaria.ui.media.decodeStaticOrFirstFrame
 import im.yunluo7.hikaria.ui.media.detectImageExtension
 import im.yunluo7.hikaria.ui.media.resolveLocalMediaFile
 import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Paint
+import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Surface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -490,6 +495,77 @@ class DesktopImageViewerAndGifTest {
             assertNull(resolveLocalMediaFile("file://${emptyFile.absolutePath}"))
             assertNull(resolveLocalMediaFile("file://${missingFile.absolutePath}"))
             assertNull(resolveLocalMediaFile("https://example.com/a.png"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun desktopTiledImageSessionExtractsSharpTilesFromLongImageAndSkipsAnimated() {
+        val tempDir = createTempDirectory("hikaria-tiled-image-test").toFile()
+        try {
+            val pngBytes = Surface.makeRasterN32Premul(1080, 6000).use { surface ->
+                Paint().use { paint ->
+                    paint.color = 0xFFFF0000.toInt()
+                    surface.canvas.drawRect(Rect.makeXYWH(0f, 0f, 1080f, 2000f), paint)
+                    paint.color = 0xFF00FF00.toInt()
+                    surface.canvas.drawRect(Rect.makeXYWH(0f, 2000f, 1080f, 2000f), paint)
+                    paint.color = 0xFF0000FF.toInt()
+                    surface.canvas.drawRect(Rect.makeXYWH(0f, 4000f, 1080f, 2000f), paint)
+                }
+                surface.makeImageSnapshot().use { it.encodeToData(EncodedImageFormat.PNG)!!.bytes }
+            }
+            val pngFile = File(tempDir, "long.png").apply { writeBytes(pngBytes) }
+
+            val session = DesktopTiledImageSession.open(pngFile)
+            assertNotNull(session)
+            session!!
+            try {
+                assertEquals(1080, session.nativeWidth)
+                assertEquals(6000, session.nativeHeight)
+
+                val topSpec = VisibleTileSpec(TileKey(1, 0, 0), 0, 0, 512, 512)
+                val topTile = session.decodeTile(topSpec)
+                assertNotNull(topTile)
+                assertEquals(512, topTile!!.width)
+                assertEquals(512, topTile.height)
+                val topPx = IntArray(1)
+                topTile.readPixels(buffer = topPx, startX = 256, startY = 256, width = 1, height = 1)
+                assertEquals(0xFFFF0000.toInt(), topPx[0])
+                assertTrue(session.hasCachedTile(topSpec.key))
+                assertNotNull(session.getCachedTile(topSpec.key))
+
+                val midSpec = VisibleTileSpec(TileKey(1, 1, 4), 512, 2048, 1024, 2560)
+                val midTile = session.decodeTile(midSpec)
+                assertNotNull(midTile)
+                assertEquals(512, midTile!!.width)
+                assertEquals(512, midTile.height)
+                val midPx = IntArray(1)
+                midTile.readPixels(buffer = midPx, startX = 256, startY = 256, width = 1, height = 1)
+                assertEquals(0xFF00FF00.toInt(), midPx[0])
+
+                val botSpec = VisibleTileSpec(TileKey(2, 0, 4), 0, 4096, 1024, 5120)
+                val botTile = session.decodeTile(botSpec)
+                assertNotNull(botTile)
+                assertEquals(512, botTile!!.width)
+                assertEquals(512, botTile.height)
+                val botPx = IntArray(1)
+                botTile.readPixels(buffer = botPx, startX = 256, startY = 256, width = 1, height = 1)
+                assertEquals(0xFF0000FF.toInt(), botPx[0])
+            } finally {
+                session.close()
+            }
+
+            // Animated GIF must not open a tiled session
+            val gifHex =
+                "47494638396102000200800000FF00000000FF21FF0B4E45545343415045322E300301000000" +
+                    "21F90404050000002C000000000200020000020314820400" +
+                    "21F90404080000002C00000000020002000002031C8604003B"
+            val gifBytes = ByteArray(gifHex.length / 2) { i ->
+                gifHex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+            val gifFile = File(tempDir, "anim.gif").apply { writeBytes(gifBytes) }
+            assertNull(DesktopTiledImageSession.open(gifFile))
         } finally {
             tempDir.deleteRecursively()
         }

@@ -1015,6 +1015,7 @@ fun CachedMediaImage(
             bitmap = activeStatic.bitmap,
             contentDescription = contentDescription,
             contentScale = contentScale,
+            filterQuality = FilterQuality.Medium,
             modifier = modifier,
         )
     } else if (mediaCache == null && url.isNotBlank() && imageLoader != null && !url.startsWith("data:", ignoreCase = true)) {

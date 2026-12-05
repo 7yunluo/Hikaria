@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria
 
+import im.yunluo7.hikaria.ui.media.computeViewerZoomPolicy
 import im.yunluo7.hikaria.ui.screens.clampSeekTargetMs
 import im.yunluo7.hikaria.ui.screens.computeDoubleTapTargetOffset
 import im.yunluo7.hikaria.ui.screens.computeDragDismissBackgroundAlpha
@@ -206,6 +207,23 @@ class ImageViewerGestureTest {
         )
         assertEquals(-180f, px, 0.01f)
         assertEquals(-10f, py, 0.01f)
+    }
+
+    @Test
+    fun adaptiveZoomPolicyPairsWithPanBoundsForLongScreenshots() {
+        val policy = computeViewerZoomPolicy(
+            stageWidth = 1080f,
+            stageHeight = 2400f,
+            imageWidth = 1080f,
+            imageHeight = 12000f,
+        )
+        assertEquals(5.0f, policy.doubleTapScale, 0.01f)
+        assertEquals(12.5f, policy.maxSettledScale, 0.01f)
+
+        val (fittedW, fittedH) = computeFittedImageSize(1080f, 2400f, 1080f, 12000f)
+        val (maxPanX, maxPanY) = computePanBounds(1080f, 2400f, fittedW, fittedH, scale = policy.doubleTapScale)
+        assertEquals(0f, maxPanX, 0.01f)
+        assertEquals(4800f, maxPanY, 0.01f)
     }
 
     @Test

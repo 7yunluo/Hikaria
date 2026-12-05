@@ -12,6 +12,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +36,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -44,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -52,6 +55,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -71,6 +76,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,14 +91,22 @@ import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.DesktopTiledImageSession
 import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
+import im.yunluo7.hikaria.ui.media.ViewerZoomPolicy
+import im.yunluo7.hikaria.ui.media.computeDownsampledSize
+import im.yunluo7.hikaria.ui.media.computeViewerZoomPolicy
+import im.yunluo7.hikaria.ui.media.computeVisibleTiles
 import im.yunluo7.hikaria.ui.media.detectImageExtension
 import im.yunluo7.hikaria.ui.media.resolveLocalMediaFile
+import im.yunluo7.hikaria.ui.media.shouldUseTiledDetail
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
@@ -107,12 +121,14 @@ import top.yukonga.miuix.kmp.icon.extended.Favorites
 import top.yukonga.miuix.kmp.icon.extended.GridView
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.RotateLeft
+import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private const val DOUBLE_TAP_ZOOM_SCALE = 3.0f
+private const val BASE_DOUBLE_TAP_ZOOM_SCALE = 3.0f
 private const val MIN_VIEWER_SCALE = 0.75f
-private const val MAX_VIEWER_SCALE = 4.0f
+private const val BASE_MAX_VIEWER_SCALE = 4.0f
 private const val MIN_DRAG_DISMISS_ALPHA = 0.35f
 private const val DISMISS_FLING_VELOCITY_THRESHOLD = 900f
 private val VIEWER_STAGE_PADDING_H = 36.dp
@@ -861,8 +877,30 @@ private fun ZoomableDesktopImagePage(
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var imageSize by remember(url) { mutableStateOf(IntSize.Zero) }
+    var isAnimatedPage by remember(url) { mutableStateOf(false) }
+    var decodedNonce by remember(url) { mutableIntStateOf(0) }
+    var originalFile by remember(url) { mutableStateOf<File?>(null) }
+    var tiledSession by remember(url) { mutableStateOf<DesktopTiledImageSession?>(null) }
+    var tileRevision by remember(url) { mutableIntStateOf(0) }
     val scaleAnim = remember(url) { Animatable(1f) }
     val offsetAnim = remember(url) { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val mediaCache = LocalMediaCache.current
+
+    fun currentZoomPolicy(): ViewerZoomPolicy {
+        val cw = containerSize.width.toFloat()
+        val ch = containerSize.height.toFloat()
+        val stageW = (cw - 2f * stagePadHPx).coerceAtLeast(0f)
+        val stageH = (ch - 2f * stagePadVPx).coerceAtLeast(0f)
+        return computeViewerZoomPolicy(
+            stageWidth = stageW,
+            stageHeight = stageH,
+            imageWidth = imageSize.width.toFloat(),
+            imageHeight = imageSize.height.toFloat(),
+            rotationDeg = currentRotationDeg,
+            baseDoubleTapScale = BASE_DOUBLE_TAP_ZOOM_SCALE,
+            baseMaxScale = BASE_MAX_VIEWER_SCALE,
+        )
+    }
 
     fun currentPanBounds(scale: Float): Pair<Float, Float> {
         val cw = containerSize.width.toFloat()
@@ -876,10 +914,120 @@ private fun ZoomableDesktopImagePage(
             imageWidth = imageSize.width.toFloat(),
             imageHeight = imageSize.height.toFloat(),
         )
-        val normalizedQuarterTurns = (((rotationDeg / 90f).roundToInt() % 2) + 2) % 2
+        val normalizedQuarterTurns = (((currentRotationDeg / 90f).roundToInt() % 2) + 2) % 2
         val visualFittedW = if (normalizedQuarterTurns == 1) fh else fw
         val visualFittedH = if (normalizedQuarterTurns == 1) fw else fh
         return computePanBounds(cw, ch, visualFittedW, visualFittedH, scale)
+    }
+
+    DisposableEffect(url) {
+        onDispose {
+            tiledSession?.close()
+            tiledSession = null
+        }
+    }
+
+    LaunchedEffect(url, isOriginalReady, isAnimatedPage, decodedNonce) {
+        if (!isOriginalReady || isAnimatedPage) {
+            originalFile = null
+            return@LaunchedEffect
+        }
+        val resolved = withContext(Dispatchers.IO) {
+            resolveLocalMediaFile(url)
+                ?: mediaCache?.getCachedOriginalFile(MediaCacheKey.forUrl(url), url, touchAccess = false)
+        }
+        originalFile = resolved
+    }
+
+    LaunchedEffect(isCurrentPage, isOriginalReady, isAnimatedPage, originalFile) {
+        val file = originalFile
+        if (!isCurrentPage || !isOriginalReady || isAnimatedPage || file == null) {
+            tiledSession?.close()
+            tiledSession = null
+            return@LaunchedEffect
+        }
+        val sessionRef = AtomicReference<DesktopTiledImageSession?>(null)
+        try {
+            val session = withContext(Dispatchers.IO) {
+                DesktopTiledImageSession.open(file)?.also { sessionRef.set(it) }
+            }
+            tiledSession = session
+            tileRevision += 1
+            if (session != null) {
+                awaitCancellation()
+            }
+        } finally {
+            val active = sessionRef.getAndSet(null)
+            if (tiledSession === active) {
+                tiledSession = null
+            }
+            active?.close()
+        }
+    }
+
+    val baseMaxDimensionPx = if (isOriginalReady) 2560 else 1280
+    val baseBitmapSize = remember(imageSize, baseMaxDimensionPx) {
+        if (imageSize.width > 0 && imageSize.height > 0) {
+            val (bw, bh) = computeDownsampledSize(imageSize.width, imageSize.height, baseMaxDimensionPx)
+            IntSize(bw, bh)
+        } else {
+            IntSize.Zero
+        }
+    }
+
+    LaunchedEffect(tiledSession, containerSize, imageSize, rotationDeg, baseBitmapSize) {
+        val session = tiledSession ?: return@LaunchedEffect
+        val cw = containerSize.width.toFloat()
+        val ch = containerSize.height.toFloat()
+        val stageW = (cw - 2f * stagePadHPx).coerceAtLeast(0f)
+        val stageH = (ch - 2f * stagePadVPx).coerceAtLeast(0f)
+        if (cw <= 0f || ch <= 0f || stageW <= 0f || stageH <= 0f) return@LaunchedEffect
+
+        snapshotFlow {
+            Triple(scaleAnim.value, offsetAnim.value, verticalDragOffsetY())
+        }.collectLatest { (currentScale, currentOffset, dragY) ->
+            val (fittedW, fittedH) = computeFittedImageSize(
+                containerWidth = stageW,
+                containerHeight = stageH,
+                imageWidth = session.nativeWidth.toFloat(),
+                imageHeight = session.nativeHeight.toFloat(),
+            )
+            val renderedW = fittedW * currentScale
+            val renderedH = fittedH * currentScale
+            if (!shouldUseTiledDetail(
+                    renderedWidth = renderedW,
+                    renderedHeight = renderedH,
+                    baseBitmapWidth = baseBitmapSize.width,
+                    baseBitmapHeight = baseBitmapSize.height,
+                    nativeWidth = session.nativeWidth,
+                    nativeHeight = session.nativeHeight,
+                )
+            ) {
+                return@collectLatest
+            }
+            val visibleTiles = computeVisibleTiles(
+                viewportWidth = cw,
+                viewportHeight = ch,
+                stageWidth = stageW,
+                stageHeight = stageH,
+                imageWidth = session.nativeWidth,
+                imageHeight = session.nativeHeight,
+                scale = currentScale,
+                offsetX = currentOffset.x,
+                offsetY = currentOffset.y + dragY,
+                rotationDeg = rotationDeg,
+            )
+            for (spec in visibleTiles) {
+                if (!session.hasCachedTile(spec.key)) {
+                    val decoded = withContext(Dispatchers.Default) {
+                        session.decodeTile(spec)
+                    }
+                    if (decoded != null) {
+                        tileRevision += 1
+                    }
+                }
+            }
+        }
     }
 
     LaunchedEffect(scaleAnim.value) {
@@ -904,7 +1052,9 @@ private fun ZoomableDesktopImagePage(
 
     LaunchedEffect(zoomCommandSeq) {
         if (zoomCommandSeq > 0 && zoomCommandDelta != 0f) {
-            val nextScale = (scaleAnim.value + zoomCommandDelta).coerceIn(MIN_VIEWER_SCALE, MAX_VIEWER_SCALE)
+            val maxScale = currentZoomPolicy().maxSettledScale
+            val factor = if (zoomCommandDelta > 0f) 1.25f else 1f / 1.25f
+            val nextScale = (scaleAnim.value * factor).coerceIn(MIN_VIEWER_SCALE, maxScale)
             val (maxX, maxY) = currentPanBounds(nextScale)
             val nextOffset = if (nextScale <= 1.02f) {
                 Offset.Zero
@@ -931,7 +1081,8 @@ private fun ZoomableDesktopImagePage(
                 if (dy == 0f) return@onPointerEvent
                 val factor = if (dy < 0f) 1.15f else 1f / 1.15f
                 val oldScale = scaleAnim.value
-                val nextScale = (oldScale * factor).coerceIn(MIN_VIEWER_SCALE, MAX_VIEWER_SCALE)
+                val maxScale = currentZoomPolicy().maxSettledScale
+                val nextScale = (oldScale * factor).coerceIn(MIN_VIEWER_SCALE, maxScale)
                 val (maxX, maxY) = currentPanBounds(nextScale)
                 val (tx, ty) = if (nextScale <= 1.02f) {
                     0f to 0f
@@ -1007,7 +1158,7 @@ private fun ZoomableDesktopImagePage(
                                     rotationDeg = currentRotationDeg,
                                 )
                                 if (!insideImage) return@launch
-                                val targetScale = DOUBLE_TAP_ZOOM_SCALE
+                                val targetScale = currentZoomPolicy().doubleTapScale
                                 val (maxX, maxY) = currentPanBounds(targetScale)
                                 val (targetX, targetY) = computeDoubleTapTargetOffset(
                                     tapX = tapOffset.x,
@@ -1116,7 +1267,6 @@ private fun ZoomableDesktopImagePage(
             .padding(horizontal = VIEWER_STAGE_PADDING_H, vertical = VIEWER_STAGE_PADDING_V),
         contentAlignment = Alignment.Center,
     ) {
-        val mediaCache = LocalMediaCache.current
         val (pageMime, pageFileName) = remember(url, mediaCache, isOriginalReady) {
             resolveViewerUrlMediaMeta(url, mediaCache)
         }
@@ -1131,10 +1281,12 @@ private fun ZoomableDesktopImagePage(
             preferThumbnail = !isOriginalReady,
             contentScale = ContentScale.Fit,
             animated = true,
-            maxDimensionPx = if (isOriginalReady) 2560 else 1280,
+            maxDimensionPx = baseMaxDimensionPx,
             spinnerSize = 48.dp,
             onDecoded = { w, h, anim ->
                 imageSize = IntSize(w, h)
+                isAnimatedPage = anim
+                decodedNonce += 1
                 onDecoded(w, h, anim)
             },
             modifier = Modifier
@@ -1147,6 +1299,80 @@ private fun ZoomableDesktopImagePage(
                     rotationZ = rotationDeg
                 },
         )
+        val activeSession = tiledSession
+        if (activeSession != null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                @Suppress("UNUSED_EXPRESSION")
+                tileRevision
+                val currentScale = scaleAnim.value
+                val currentOffset = offsetAnim.value
+                val dragY = if (isCurrentPage) verticalDragOffsetY() else 0f
+                val stageW = size.width
+                val stageH = size.height
+                val cw = stageW + 2f * stagePadHPx
+                val ch = stageH + 2f * stagePadVPx
+                val (fittedW, fittedH) = computeFittedImageSize(
+                    containerWidth = stageW,
+                    containerHeight = stageH,
+                    imageWidth = activeSession.nativeWidth.toFloat(),
+                    imageHeight = activeSession.nativeHeight.toFloat(),
+                )
+                val renderedW = fittedW * currentScale
+                val renderedH = fittedH * currentScale
+                if (!shouldUseTiledDetail(
+                        renderedWidth = renderedW,
+                        renderedHeight = renderedH,
+                        baseBitmapWidth = baseBitmapSize.width,
+                        baseBitmapHeight = baseBitmapSize.height,
+                        nativeWidth = activeSession.nativeWidth,
+                        nativeHeight = activeSession.nativeHeight,
+                    )
+                ) {
+                    return@Canvas
+                }
+                val visibleTiles = computeVisibleTiles(
+                    viewportWidth = cw,
+                    viewportHeight = ch,
+                    stageWidth = stageW,
+                    stageHeight = stageH,
+                    imageWidth = activeSession.nativeWidth,
+                    imageHeight = activeSession.nativeHeight,
+                    scale = currentScale,
+                    offsetX = currentOffset.x,
+                    offsetY = currentOffset.y + dragY,
+                    rotationDeg = rotationDeg,
+                )
+                val scaleToScreenX = renderedW / activeSession.nativeWidth.toFloat()
+                val scaleToScreenY = renderedH / activeSession.nativeHeight.toFloat()
+                withTransform({
+                    translate(
+                        left = stageW / 2f + currentOffset.x,
+                        top = stageH / 2f + currentOffset.y + dragY,
+                    )
+                    if (rotationDeg != 0f) {
+                        rotate(degrees = rotationDeg, pivot = Offset.Zero)
+                    }
+                }) {
+                    for (spec in visibleTiles) {
+                        val tileBmp = activeSession.getCachedTile(spec.key) ?: continue
+                        val dstLeft = ((spec.srcLeft * scaleToScreenX) - renderedW / 2f).roundToInt()
+                        val dstTop = ((spec.srcTop * scaleToScreenY) - renderedH / 2f).roundToInt()
+                        val dstRight = ((spec.srcRight * scaleToScreenX) - renderedW / 2f).roundToInt()
+                        val dstBottom = ((spec.srcBottom * scaleToScreenY) - renderedH / 2f).roundToInt()
+                        val dstW = (dstRight - dstLeft).coerceAtLeast(1)
+                        val dstH = (dstBottom - dstTop).coerceAtLeast(1)
+                        drawImage(
+                            image = tileBmp,
+                            srcOffset = IntOffset.Zero,
+                            srcSize = IntSize(tileBmp.width, tileBmp.height),
+                            dstOffset = IntOffset(dstLeft, dstTop),
+                            dstSize = IntSize(dstW, dstH),
+                            filterQuality = FilterQuality.Medium,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
