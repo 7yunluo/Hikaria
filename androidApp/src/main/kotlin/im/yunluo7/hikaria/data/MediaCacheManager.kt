@@ -692,18 +692,23 @@ class MediaCacheManager(
                     onMediaUrlRefreshed?.invoke(roomId, messageId, url, baseOriginalUrl)
                 }
                 if (result.isFailure) {
+                    val fallbackOriginalUrl = if (QqImageUrlPolicy.supportsThumbnailVariant(effectiveOriginalUrl)) {
+                        QqImageUrlPolicy.toOriginalUrl(effectiveOriginalUrl)
+                    } else {
+                        effectiveOriginalUrl
+                    }
                     result = executeDownload(
                         cacheKey = cacheKey,
                         roomId = roomId,
                         messageId = messageId,
                         category = category,
-                        url = effectiveOriginalUrl,
+                        url = fallbackOriginalUrl,
                         suggestedName = suggestedName,
                         mimeType = mimeType,
                         listeners = listeners,
                     )
-                    if (result.isSuccess && effectiveOriginalUrl != url) {
-                        onMediaUrlRefreshed?.invoke(roomId, messageId, url, effectiveOriginalUrl)
+                    if (result.isSuccess && fallbackOriginalUrl != url) {
+                        onMediaUrlRefreshed?.invoke(roomId, messageId, url, fallbackOriginalUrl)
                     }
                 }
                 result
