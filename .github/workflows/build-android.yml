@@ -52,20 +52,18 @@ jobs:
       - name: Assemble Debug & Release APKs
         run: ./gradlew :androidApp:assembleDebug :androidApp:assembleRelease --no-daemon --console=plain
 
-      - name: Stage versioned release APKs
+      - name: Stage versioned release APK
         run: |
           VERSION="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' androidApp/build.gradle.kts | head -n 1)"
           VERSION="${VERSION:-0.2.0}"
+          rm -rf androidApp/build/release-assets
           mkdir -p androidApp/build/release-assets
-          for abi in arm64-v8a armeabi-v7a x86_64 x86 universal; do
-            src="androidApp/build/outputs/apk/release/androidApp-${abi}-release.apk"
-            if [[ -f "$src" ]]; then
-              cp "$src" "androidApp/build/release-assets/Hikaria-${VERSION}-android-${abi}.apk"
-            fi
-          done
+          src="androidApp/build/outputs/apk/release/androidApp-release.apk"
+          test -f "$src"
+          cp "$src" "androidApp/build/release-assets/Hikaria-${VERSION}-android-universal.apk"
           ls -lh androidApp/build/release-assets/
 
-      - name: Upload Android Debug APKs
+      - name: Upload Android Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: Debug-Android-APKs
@@ -73,7 +71,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Upload Android Release APKs
+      - name: Upload Android Release APK
         uses: actions/upload-artifact@v4
         with:
           name: Hikaria-Android-Release
