@@ -29,5 +29,20 @@ class ChatTextPreferencesTest {
             "说点什么…",
             defaults.copy(composerPlaceholder = "说点什么…").effectiveComposerPlaceholder,
         )
+        assertFalse(defaults.customMessageSummaryEnabled)
+        assertEquals("", defaults.customMessageSummary)
+        assertEquals(null, defaults.effectiveCustomMessageSummary)
+        assertEquals(
+            null,
+            defaults.copy(customMessageSummaryEnabled = false, customMessageSummary = "[外显]").effectiveCustomMessageSummary,
+        )
+        assertEquals(
+            null,
+            defaults.copy(customMessageSummaryEnabled = true, customMessageSummary = "   ").effectiveCustomMessageSummary,
+        )
+        assertEquals(
+            "[外显]",
+            defaults.copy(customMessageSummaryEnabled = true, customMessageSummary = " [外显] ").effectiveCustomMessageSummary,
+        )
     }
 }

@@ -646,6 +646,26 @@ class NotificationAndKeepAliveTest {
             ),
         )
         assertEquals("[新消息]", emptyMsg.summaryText)
+
+        val customSummaryImage = BridgeNotificationManager.extractNotificationMessageContent(
+            Message(
+                id = "m-custom-sum",
+                roomId = -1L,
+                senderId = 10L,
+                username = "Alice",
+                content = "",
+                timestamp = "12:05",
+                time = 6000L,
+                files = listOf(
+                    MessageFile(
+                        type = "image/jpeg",
+                        url = "https://example.com/cat.jpg",
+                        summary = "我是小猫",
+                    ),
+                ),
+            ),
+        )
+        assertEquals("我是小猫", customSummaryImage.summaryText)
     }
 
     @Test

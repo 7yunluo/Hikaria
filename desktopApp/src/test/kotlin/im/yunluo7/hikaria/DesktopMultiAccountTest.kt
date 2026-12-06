@@ -73,6 +73,8 @@ class DesktopMultiAccountTest {
                 bridgeConfig = BridgeConfig(serverUrl = "https://legacy.example", privateKey = "a".repeat(64)),
                 antiRecallEnabled = true,
                 blockedWords = listOf("spoiler"),
+                customMessageSummaryEnabled = true,
+                customMessageSummary = "[主账号外显]",
                 playedVoiceIds = setOf("v1"),
                 roomChatWallpapers = mapOf(
                     100L to ChatWallpaper(type = ChatWallpaperType.SOLID, primaryColor = 0xFF112233.toInt()),
@@ -89,6 +91,8 @@ class DesktopMultiAccountTest {
         assertEquals("", altInitial.bridgeConfig.privateKey)
         assertFalse(altInitial.antiRecallEnabled)
         assertTrue(altInitial.blockedWords.isEmpty())
+        assertFalse(altInitial.customMessageSummaryEnabled)
+        assertEquals("", altInitial.customMessageSummary)
         assertTrue(altInitial.playedVoiceIds.isEmpty())
         assertTrue(altInitial.roomChatWallpapers.isEmpty())
 
@@ -108,6 +112,8 @@ class DesktopMultiAccountTest {
         assertEquals("a".repeat(64), legacyReloaded.bridgeConfig.privateKey)
         assertTrue(legacyReloaded.antiRecallEnabled)
         assertEquals(listOf("spoiler"), legacyReloaded.blockedWords)
+        assertTrue(legacyReloaded.customMessageSummaryEnabled)
+        assertEquals("[主账号外显]", legacyReloaded.customMessageSummary)
         assertEquals(setOf("v1"), legacyReloaded.playedVoiceIds)
         assertEquals(1, legacyReloaded.roomChatWallpapers.size)
 

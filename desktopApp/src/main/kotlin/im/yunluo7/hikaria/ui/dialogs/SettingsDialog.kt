@@ -86,6 +86,7 @@ import im.yunluo7.hikaria.platform.DetectedDisplayScale
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemManager
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemState
 import im.yunluo7.hikaria.platform.snapUiScale
+import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.Ed25519Auth
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
@@ -2445,6 +2446,53 @@ private fun FeatureSettingsTab(store: AppStore) {
             checked = prefs.removeGroupEmotes,
             onCheckedChange = store::setRemoveGroupEmotes,
         )
+        SettingsGroupDivider()
+        SettingsSwitchRow(
+            title = "自定义消息外显",
+            summary = "开启后，发送的图片与表情将以自定义文案作为对方会话列表与通知外显（留空则使用默认）",
+            icon = MiuixIcons.Messages,
+            checked = prefs.customMessageSummaryEnabled,
+            onCheckedChange = store::setCustomMessageSummaryEnabled,
+        )
+        if (prefs.customMessageSummaryEnabled) {
+            SettingsGroupDivider()
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(text = "外显文案", fontSize = 13.sp, color = liuli.onGlass)
+                    if (prefs.customMessageSummary.isNotEmpty()) {
+                        Text(
+                            text = "清空",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = liuli.brand,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { store.setCustomMessageSummary("") }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = "图片与表情共用，留空则沿用 QQ 默认外显（[图片] / [动画表情]）",
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                )
+                DesktopCompactTextField(
+                    value = prefs.customMessageSummary,
+                    onValueChange = {
+                        store.setCustomMessageSummary(
+                            it.take(BridgeJsonMapper.MAX_CUSTOM_MESSAGE_SUMMARY_LENGTH),
+                        )
+                    },
+                    placeholder = "例如：[图片] 或 自定义外显",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
     }
 
     SettingsSectionGroup(

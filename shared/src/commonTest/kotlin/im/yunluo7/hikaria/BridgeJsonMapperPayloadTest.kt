@@ -4,7 +4,12 @@
 package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
+import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
+import im.yunluo7.hikaria.protocol.RoomPreviewReconciler
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -98,5 +103,112 @@ class BridgeJsonMapperPayloadTest {
         assertEquals(2, stamps.size)
         assertEquals("https://example.com/1.png", stamps[0].url)
         assertEquals("https://example.com/2.png", stamps[1].url)
+    }
+
+    @Test
+    fun buildPayloadsAttachCustomImageSummaryOnlyToImagesAndSanitize() {
+        val rawSummary = "[自定义外显]\r\n${"x".repeat(80)}"
+        val expectedSummary = BridgeJsonMapper.sanitizeCustomMessageSummary(rawSummary).trim()
+        assertEquals(BridgeJsonMapper.MAX_CUSTOM_MESSAGE_SUMMARY_LENGTH, expectedSummary.length)
+
+        val imgPayload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = -100L,
+            content = "",
+            mediaBase64 = listOf("data:image/png;base64,AA==" to "image/png"),
+            sticker = true,
+            imageSummary = rawSummary,
+        )
+        assertEquals(expectedSummary, imgPayload.getString("imageSummary"))
+        assertEquals(expectedSummary, imgPayload.getJSONArray("media").getJSONObject(0).getString("summary"))
+
+        val audioPayload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = -100L,
+            content = "",
+            mediaBase64 = listOf("data:audio/wav;base64,AA==" to "audio/wav"),
+            imageSummary = "[外显]",
+        )
+        assertFalse(audioPayload.has("imageSummary"))
+        assertFalse(audioPayload.getJSONArray("media").getJSONObject(0).has("summary"))
+
+        val blankPayload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = -100L,
+            content = "",
+            mediaUrls = listOf("https://example.com/1.png" to "image/png"),
+            imageSummary = "   \n  ",
+        )
+        assertFalse(blankPayload.has("imageSummary"))
+        assertFalse(blankPayload.getJSONArray("media").getJSONObject(0).has("summary"))
+
+        val fwdImage = BridgeJsonMapper.buildForwardCopyPayload(
+            roomId = -200L,
+            content = "",
+            mediaItems = listOf(BridgeJsonMapper.ForwardMediaItem(type = "image/jpeg", url = "https://example.com/a.jpg")),
+            imageSummary = " [转发外显] ",
+        )
+        assertEquals("[转发外显]", fwdImage.getString("imageSummary"))
+        assertEquals("[转发外显]", fwdImage.getJSONArray("media").getJSONObject(0).getString("summary"))
+
+        val fwdCard = BridgeJsonMapper.buildForwardCopyPayload(
+            roomId = -200L,
+            content = "{\"app\":\"com.example\"}",
+            messageType = "json",
+            imageSummary = "[转发外显]",
+        )
+        assertFalse(fwdCard.has("imageSummary"))
+
+        val plusOneImg = Message(
+            id = "m1",
+            roomId = -300L,
+            senderId = 10L,
+            username = "Alice",
+            content = "",
+            timestamp = "12:00",
+            time = 1000L,
+            files = listOf(MessageFile(type = "image/png", url = "https://example.com/s.png", isFace = true)),
+        )
+        val plusOnePayload = BridgeJsonMapper.buildPlusOnePayload(-300L, plusOneImg, imageSummary = "[复读外显]")
+        assertEquals("[复读外显]", plusOnePayload.getString("imageSummary"))
+        assertEquals("[复读外显]", plusOnePayload.getJSONArray("media").getJSONObject(0).getString("summary"))
+    }
+
+    @Test
+    fun parseMessageFileAndPreviewFormattersPreserveCustomSummary() {
+        val rawMsg = JSONObject(
+            """
+            {
+              "_id": "m-sum-1",
+              "senderId": 12345,
+              "username": "Alice",
+              "content": "",
+              "timestamp": "23:00:00",
+              "time": 1796569200000,
+              "files": [
+                {"type": "image/jpeg", "url": "https://example.com/cat.jpg", "summary": "我是小猫", "isFace": false}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val msg = BridgeJsonMapper.parseMessage(
+            obj = rawMsg,
+            fallbackRoomId = -100L,
+            selfUin = 1L,
+            serverBaseUrl = "http://127.0.0.1:6789",
+        )
+        assertEquals("我是小猫", msg.files[0].summary)
+        assertEquals("我是小猫", RoomPreviewReconciler.formatMessagePreview(msg))
+        assertEquals("我是小猫", MessageFormatter.formatForwardDialogPreview(msg, ""))
+
+        val replyCustom = ReplyPreviewFormatter.resolve(ReplyPreview.fromMessage(msg))
+        assertEquals("我是小猫", replyCustom.text)
+
+        val defaultTagReply = ReplyPreviewFormatter.resolve(
+            ReplyPreview(
+                messageId = "m-sum-2",
+                username = "Bob",
+                content = "",
+                files = listOf(MessageFile(type = "image/jpeg", url = "https://example.com/a.jpg", summary = "[图片]")),
+            ),
+        )
+        assertEquals("图片", defaultTagReply.text)
     }
 }

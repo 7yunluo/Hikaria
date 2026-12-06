@@ -8,6 +8,7 @@ import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.InlineCommandAction
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.RichCardInfo
 import org.json.JSONObject
 import java.net.URI
@@ -245,6 +246,18 @@ object MessageFormatter {
         return trimmed
     }
 
+    fun formatImageFilePreview(file: MessageFile): String {
+        val custom = file.summary?.trim()?.takeIf { it.isNotEmpty() }
+        if (custom != null) return custom
+        return if (MessageVisualClassifier.isDeclaredSticker(file)) "[表情]" else "[图片]"
+    }
+
+    fun formatImageFilesPreview(imageFiles: List<MessageFile>): String {
+        val custom = imageFiles.firstOrNull { !it.summary.isNullOrBlank() }?.summary?.trim()
+        if (!custom.isNullOrEmpty()) return custom
+        return if (imageFiles.all { MessageVisualClassifier.isDeclaredSticker(it) }) "[表情]" else "[图片]"
+    }
+
     fun formatForwardDialogPreview(
         message: Message,
         plainText: String,
@@ -260,7 +273,7 @@ object MessageFormatter {
         if (message.files.any { it.isAudio }) return "[语音]"
         val imageFiles = message.files.filter { it.isImage }
         if (imageFiles.isNotEmpty()) {
-            return if (imageFiles.all { MessageVisualClassifier.isDeclaredSticker(it) }) "[表情]" else "[图片]"
+            return formatImageFilesPreview(imageFiles).take(maxLength)
         }
         val otherFile = message.files.firstOrNull()
         if (otherFile != null) {

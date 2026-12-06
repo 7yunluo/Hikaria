@@ -355,6 +355,7 @@ object LocalCacheCodec {
         file.width?.let { put("width", it) }
         file.height?.let { put("height", it) }
         put("isFace", file.isFace)
+        file.summary?.takeIf { it.isNotBlank() }?.let { put("summary", it) }
         if (file.waveform.isNotEmpty()) {
             put("waveform", JSONArray().apply { file.waveform.forEach { put(it) } })
         }
@@ -378,6 +379,7 @@ object LocalCacheCodec {
             width = if (f.has("width") && !f.isNull("width")) f.optInt("width") else null,
             height = if (f.has("height") && !f.isNull("height")) f.optInt("height") else null,
             isFace = f.optBoolean("isFace", false),
+            summary = f.optString("summary", "").takeIf { it.isNotBlank() },
             waveform = waveform,
         )
     }

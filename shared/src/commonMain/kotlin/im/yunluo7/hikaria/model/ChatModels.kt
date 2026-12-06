@@ -392,6 +392,7 @@ data class MessageFile(
     val width: Int? = null,
     val height: Int? = null,
     val isFace: Boolean = false,
+    val summary: String? = null,
     val waveform: List<Int> = emptyList(),
 ) {
     val isImage: Boolean get() = type.startsWith("image/")

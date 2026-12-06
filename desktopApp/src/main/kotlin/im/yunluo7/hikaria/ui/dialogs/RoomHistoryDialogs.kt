@@ -417,7 +417,9 @@ fun DesktopSenderMessagesDialog(
                         .trim()
                         .ifBlank {
                             when {
-                                msg.files.any { it.isImage } -> "[图片]"
+                                msg.files.any { it.isImage } -> MessageFormatter.formatImageFilesPreview(
+                                    msg.files.filter { it.isImage },
+                                )
                                 msg.files.any { it.isAudio } -> "[语音]"
                                 msg.files.isNotEmpty() -> "[文件]"
                                 else -> "[消息]"

@@ -148,6 +148,17 @@ class SettingsAndWallpaperTest {
         store.setRoomChatWallpaper(101L, roomWp)
         store.setGlobalChatWallpaper(globalWp, clearRoomOverrides = true)
         assertTrue(store.prefsState.roomChatWallpapers.isEmpty())
+
+        assertFalse(store.prefsState.customMessageSummaryEnabled)
+        assertEquals("", store.prefsState.customMessageSummary)
+        assertNull(store.prefsState.effectiveCustomMessageSummary)
+        store.setCustomMessageSummaryEnabled(true)
+        store.setCustomMessageSummary("  [自定义]\r\n${"a".repeat(80)}  ")
+        assertTrue(store.prefsState.customMessageSummaryEnabled)
+        assertEquals(60, store.prefsState.customMessageSummary.length)
+        assertEquals(store.prefsState.customMessageSummary.trim(), store.prefsState.effectiveCustomMessageSummary)
+        store.setCustomMessageSummaryEnabled(false)
+        assertNull(store.prefsState.effectiveCustomMessageSummary)
     }
 
     @Test

@@ -701,6 +701,7 @@ class BridgeClient(
         replyTo: Message?,
         atMentions: List<AtMention> = emptyList(),
         sticker: Boolean = false,
+        imageSummary: String? = null,
     ): Result<Unit> = sendMediaViaHttp(
         roomId = roomId,
         bytes = imageBytes,
@@ -709,6 +710,7 @@ class BridgeClient(
         replyTo = replyTo,
         atMentions = atMentions,
         sticker = sticker,
+        imageSummary = imageSummary,
         tooLargeMessage = if (sticker) "表情过大，无法发送" else "图片过大，无法发送",
         timeoutMessage = if (sticker) "获取表情上传 Token 超时" else "获取图片上传 Token 超时",
     )
@@ -726,6 +728,7 @@ class BridgeClient(
         replyTo = replyTo,
         atMentions = emptyList(),
         sticker = false,
+        imageSummary = null,
         tooLargeMessage = "语音过大，无法发送",
         timeoutMessage = "获取语音上传 Token 超时",
     )
@@ -738,6 +741,7 @@ class BridgeClient(
         replyTo: Message?,
         atMentions: List<AtMention>,
         sticker: Boolean = false,
+        imageSummary: String? = null,
         tooLargeMessage: String,
         timeoutMessage: String,
     ): Result<Unit> {
@@ -769,6 +773,7 @@ class BridgeClient(
                     } else {
                         null
                     },
+                    imageSummary = imageSummary,
                 )
                 val request = Request.Builder()
                     .url("${baseUrl.trimEnd('/')}/api/$token/sendMessage")
@@ -1419,7 +1424,12 @@ class BridgeClient(
         return BridgeJsonMapper.parseEmoticonSearchPage(resp)
     }
 
-    fun sendStickerMessage(roomId: Long, stickerUrl: String, replyTo: Message?): Boolean {
+    fun sendStickerMessage(
+        roomId: Long,
+        stickerUrl: String,
+        replyTo: Message?,
+        imageSummary: String? = null,
+    ): Boolean {
         val s = socket?.takeIf { it.connected() } ?: return false
         val inferredMime = QqImageUrlPolicy.inferImageMimeFromUrl(stickerUrl, fallback = "image/png")
         val payload = BridgeJsonMapper.buildSendMessagePayload(
@@ -1428,6 +1438,7 @@ class BridgeClient(
             replyTo = replyTo,
             mediaUrls = listOf(stickerUrl to inferredMime),
             sticker = true,
+            imageSummary = imageSummary,
         )
         s.emit("sendMessage", payload)
         return true
@@ -1818,6 +1829,7 @@ class BridgeClient(
         mediaItems: List<BridgeJsonMapper.ForwardMediaItem>,
         sticker: Boolean = false,
         messageType: String? = null,
+        imageSummary: String? = null,
     ): Boolean {
         val s = socket?.takeIf { it.connected() } ?: return false
         val payload = BridgeJsonMapper.buildForwardCopyPayload(
@@ -1826,6 +1838,7 @@ class BridgeClient(
             mediaItems = mediaItems,
             sticker = sticker,
             messageType = messageType,
+            imageSummary = imageSummary,
         )
         s.emit("sendMessage", payload)
         return true
@@ -1835,6 +1848,7 @@ class BridgeClient(
         targetRoomId: Long,
         content: String,
         mediaUrls: List<Pair<String, String>> = emptyList(),
+        imageSummary: String? = null,
     ): Boolean = sendForwardCopy(
         targetRoomId = targetRoomId,
         content = content,
@@ -1843,11 +1857,16 @@ class BridgeClient(
         },
         sticker = false,
         messageType = null,
+        imageSummary = imageSummary,
     )
 
-    fun sendPlusOneMessage(roomId: Long, message: Message): Boolean {
+    fun sendPlusOneMessage(
+        roomId: Long,
+        message: Message,
+        imageSummary: String? = null,
+    ): Boolean {
         val s = socket?.takeIf { it.connected() } ?: return false
-        val payload = BridgeJsonMapper.buildPlusOnePayload(roomId, message)
+        val payload = BridgeJsonMapper.buildPlusOnePayload(roomId, message, imageSummary = imageSummary)
         s.emit("sendMessage", payload)
         return true
     }

@@ -73,6 +73,7 @@ import im.yunluo7.hikaria.data.MIN_UI_SCALE
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ConnectionState
 import im.yunluo7.hikaria.model.NotificationMode
+import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.Ed25519Auth
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
@@ -1537,6 +1538,61 @@ fun FeatureSettingsScreen(
                     checked = prefs.removeGroupEmotes,
                     onCheckedChange = store::setRemoveGroupEmotes,
                 )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "自定义消息外显",
+                    summary = "开启后，发送的图片与表情将以自定义文案作为对方会话列表与通知外显（留空则使用默认）",
+                    startAction = { SettingIcon(MiuixIcons.Messages) },
+                    checked = prefs.customMessageSummaryEnabled,
+                    onCheckedChange = store::setCustomMessageSummaryEnabled,
+                )
+                if (prefs.customMessageSummaryEnabled) {
+                    GroupDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "外显文案",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "图片与表情共用，留空则沿用 QQ 默认外显（[图片] / [动画表情]）",
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                )
+                            }
+                            if (prefs.customMessageSummary.isNotEmpty()) {
+                                TextButton(
+                                    text = "清空",
+                                    onClick = { store.setCustomMessageSummary("") },
+                                )
+                            }
+                        }
+                        TextField(
+                            value = prefs.customMessageSummary,
+                            onValueChange = {
+                                store.setCustomMessageSummary(
+                                    it.take(BridgeJsonMapper.MAX_CUSTOM_MESSAGE_SUMMARY_LENGTH),
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = "例如：[图片] 或 自定义外显",
+                            useLabelAsPlaceholder = true,
+                            singleLine = true,
+                        )
+                    }
+                }
             }
         }
 

@@ -181,6 +181,8 @@ object AccountScopedPreferenceKeys {
         "recent_reaction_keys",
         "bridge_sticker_sync",
         "blocked_words",
+        "custom_message_summary_enabled",
+        "custom_message_summary",
         "cache_last_cleanup_ms",
     )
 

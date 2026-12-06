@@ -530,7 +530,9 @@ class DesktopNotificationService(
         )
             .ifBlank {
                 when {
-                    message.files.any { it.isImage } -> "[图片]"
+                    message.files.any { it.isImage } -> MessageFormatter.formatImageFilesPreview(
+                        message.files.filter { it.isImage },
+                    )
                     message.files.any { it.isAudio } -> "[语音]"
                     message.files.any { it.isVideo } -> "[视频]"
                     message.files.isNotEmpty() -> "[文件]"

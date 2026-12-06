@@ -448,6 +448,7 @@ object BridgeJsonMapper {
                 if (matchedExisting != null) {
                     file.copy(
                         isFace = file.isFace || matchedExisting.isFace,
+                        summary = file.summary?.takeIf { it.isNotBlank() } ?: matchedExisting.summary,
                         durationSec = file.durationSec ?: matchedExisting.durationSec,
                         waveform = file.waveform.ifEmpty { matchedExisting.waveform },
                     )
@@ -557,6 +558,17 @@ object BridgeJsonMapper {
         return "$ticket,$randstr"
     }
 
+    const val MAX_CUSTOM_MESSAGE_SUMMARY_LENGTH = 60
+
+    fun sanitizeCustomMessageSummary(raw: String): String =
+        raw.replace("\r", "").replace("\n", "").take(MAX_CUSTOM_MESSAGE_SUMMARY_LENGTH)
+
+    private fun normalizeEffectiveImageSummary(raw: String?): String? =
+        raw?.let(::sanitizeCustomMessageSummary)?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun isAudioMime(mimeType: String): Boolean =
+        mimeType.startsWith("audio/", ignoreCase = true)
+
     fun buildSendMessagePayload(
         roomId: Long,
         content: String,
@@ -572,6 +584,7 @@ object BridgeJsonMapper {
         videoWidth: Int? = null,
         videoHeight: Int? = null,
         videoDurationSec: Int? = null,
+        imageSummary: String? = null,
     ): JSONObject = JSONObject().apply {
         put("roomId", roomId)
         put("content", content)
@@ -601,25 +614,36 @@ object BridgeJsonMapper {
                 },
             )
         }
+        val cleanImageSummary = normalizeEffectiveImageSummary(imageSummary)
         if (mediaBase64.isNotEmpty() || mediaUrls.isNotEmpty()) {
+            var hasImageMedia = false
             val mediaArr = JSONArray()
             for ((dataUri, mimeType) in mediaBase64) {
+                val attachSummary = cleanImageSummary != null && !isAudioMime(mimeType)
+                if (attachSummary) hasImageMedia = true
                 mediaArr.put(
                     JSONObject().apply {
                         put("b64", dataUri)
                         put("type", mimeType)
+                        if (attachSummary) put("summary", cleanImageSummary)
                     },
                 )
             }
             for ((url, mimeType) in mediaUrls) {
+                val attachSummary = cleanImageSummary != null && !isAudioMime(mimeType)
+                if (attachSummary) hasImageMedia = true
                 mediaArr.put(
                     JSONObject().apply {
                         put("url", url)
                         put("type", mimeType)
+                        if (attachSummary) put("summary", cleanImageSummary)
                     },
                 )
             }
             put("media", mediaArr)
+            if (hasImageMedia && cleanImageSummary != null) {
+                put("imageSummary", cleanImageSummary)
+            }
         }
         if (uploadedFile != null) {
             val (hash, mimeType, size) = uploadedFile
@@ -811,6 +835,7 @@ object BridgeJsonMapper {
         mediaItems: List<ForwardMediaItem> = emptyList(),
         sticker: Boolean = false,
         messageType: String? = null,
+        imageSummary: String? = null,
     ): JSONObject = JSONObject().apply {
         put("roomId", roomId)
         put("content", content)
@@ -820,9 +845,13 @@ object BridgeJsonMapper {
             return@apply
         }
         if (sticker) put("sticker", true)
+        val cleanImageSummary = normalizeEffectiveImageSummary(imageSummary)
         if (mediaItems.isNotEmpty()) {
+            var hasImageMedia = false
             val mediaArr = JSONArray()
             for (item in mediaItems) {
+                val attachSummary = cleanImageSummary != null && !isAudioMime(item.type)
+                if (attachSummary) hasImageMedia = true
                 mediaArr.put(
                     JSONObject().apply {
                         put("type", item.type)
@@ -830,10 +859,14 @@ object BridgeJsonMapper {
                         if (!item.b64.isNullOrBlank()) put("b64", item.b64)
                         if (!item.fid.isNullOrBlank()) put("fid", item.fid)
                         item.order?.let { put("order", it) }
+                        if (attachSummary) put("summary", cleanImageSummary)
                     },
                 )
             }
             put("media", mediaArr)
+            if (hasImageMedia && cleanImageSummary != null) {
+                put("imageSummary", cleanImageSummary)
+            }
         }
     }
 
@@ -846,7 +879,11 @@ object BridgeJsonMapper {
         return false
     }
 
-    fun buildPlusOnePayload(roomId: Long, message: Message): JSONObject = JSONObject().apply {
+    fun buildPlusOnePayload(
+        roomId: Long,
+        message: Message,
+        imageSummary: String? = null,
+    ): JSONObject = JSONObject().apply {
         val cleanCode = message.code?.trim().orEmpty()
         val useCardMode = cleanCode.isNotEmpty()
         put("roomId", roomId)
@@ -884,6 +921,7 @@ object BridgeJsonMapper {
                 },
             )
         } else if (images.isNotEmpty()) {
+            val cleanImageSummary = normalizeEffectiveImageSummary(imageSummary)
             put(
                 "media",
                 JSONArray().apply {
@@ -893,11 +931,15 @@ object BridgeJsonMapper {
                                 put("url", img.url)
                                 put("type", img.type)
                                 img.order?.let { put("order", it) }
+                                if (cleanImageSummary != null) put("summary", cleanImageSummary)
                             },
                         )
                     }
                 },
             )
+            if (cleanImageSummary != null) {
+                put("imageSummary", cleanImageSummary)
+            }
             if (message.content.isBlank() && images.all { MessageVisualClassifier.isDeclaredSticker(it) }) {
                 put("sticker", true)
             }
@@ -927,6 +969,7 @@ object BridgeJsonMapper {
                     file.width?.let { put("width", it) }
                     file.height?.let { put("height", it) }
                     if (file.isFace) put("isFace", true)
+                    file.summary?.takeIf { it.isNotBlank() }?.let { put("summary", it) }
                 },
             )
         }
@@ -1412,6 +1455,10 @@ object BridgeJsonMapper {
             fileObj.optTruthyBoolean("asface", false) ||
             fileObj.optCleanString("sub_type").equals("sticker", ignoreCase = true) ||
             fileObj.optInt("sub_type", 0) == 1
+        val summary = (fileObj.optNullableString("summary") ?: fileObj.optNullableString("prompt"))
+            ?.let(::sanitizeCustomMessageSummary)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
         return MessageFile(
             type = mimeType,
             url = resolvedUrl,
@@ -1427,6 +1474,7 @@ object BridgeJsonMapper {
             width = if (fileObj.has("width") && !fileObj.isNull("width")) fileObj.optInt("width") else null,
             height = if (fileObj.has("height") && !fileObj.isNull("height")) fileObj.optInt("height") else null,
             isFace = isFace,
+            summary = summary,
         )
     }
 

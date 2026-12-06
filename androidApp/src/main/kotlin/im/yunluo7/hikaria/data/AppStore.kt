@@ -965,6 +965,7 @@ class AppStore(
                     val isNewInTail = cachedTail.none { MessageIdMatcher.isDuplicateMessageId(it.id, message.id) }
                     val isNew = if (curWin.hasMoreNewer) (isNewInDeferred && isNewInTail) else isNewInWindow
 
+                    var displayMsg = message
                     if (curWin.hasMoreNewer) {
                         if (isNewInDeferred && isNewInTail) {
                             val buf = deferredIncomingByRoom.getOrPut(roomId) { mutableListOf() }
@@ -973,19 +974,21 @@ class AppStore(
                                 buf.removeAt(0)
                             }
                             if (liveTailCacheByRoom.containsKey(roomId)) {
-                                liveTailCacheByRoom[roomId] = reconcileIncomingMessage(
+                                val nextTail = reconcileIncomingMessage(
                                     roomId = roomId,
                                     existing = cachedTail,
                                     message = message,
                                     knownNotInExisting = isNewInTail,
                                 )
+                                liveTailCacheByRoom[roomId] = nextTail
+                                displayMsg = nextTail.firstOrNull { it.id == message.id } ?: message
                             }
                             if (!message.isSelf && !message.system && !message.deleted) {
                                 updateWindow(roomId) { it.copy(deferredIncomingCount = it.deferredIncomingCount + 1) }
                             }
                             recordDeferredMentionIfNeeded(roomId, message)
                         }
-                        persistRoomMessages(roomId, listOf(message))
+                        persistRoomMessages(roomId, listOf(displayMsg))
                     } else if (isNewInWindow) {
                         val nextList = trimLiveRoomMessages(
                             roomId = roomId,
@@ -998,12 +1001,14 @@ class AppStore(
                         )
                         messagesByRoom = messagesByRoom + (roomId to nextList)
                         val persisted = nextList.firstOrNull { it.id == message.id } ?: message
+                        displayMsg = persisted
                         persistRoomMessages(roomId, listOf(persisted))
                     } else if (existingMatch.id != message.id) {
                         if (MessageWindowReducer.chooseCanonicalDuplicate(existingMatch, message) === message) {
                             val nextList = trimLiveRoomMessages(roomId, MessageWindowReducer.sortAndDedupe(existing + message))
                             messagesByRoom = messagesByRoom + (roomId to nextList)
                             val persisted = nextList.firstOrNull { it.id == message.id } ?: message
+                            displayMsg = persisted
                             persistRoomMessages(roomId, listOf(persisted))
                         }
                     }
@@ -1012,12 +1017,12 @@ class AppStore(
                         val roomIdx = rooms.indexOfFirst { it.roomId == roomId }
                         if (roomIdx >= 0) {
                             val currentRoom = rooms[roomIdx]
-                            if (message.time >= currentRoom.utime) {
-                                val preview = MessageFormatter.toPlainPreviewText(message.content, message.code, isMarkdown = message.isMarkdown)
+                            if (displayMsg.time >= currentRoom.utime) {
+                                val preview = MessageFormatter.toPlainPreviewText(displayMsg.content, displayMsg.code, isMarkdown = displayMsg.isMarkdown)
                                     .ifBlank {
-                                        val first = message.files.firstOrNull()
+                                        val first = displayMsg.files.firstOrNull()
                                         when {
-                                            first?.isImage == true -> if (MessageVisualClassifier.isDeclaredSticker(first)) "[表情]" else "[图片]"
+                                            first?.isImage == true -> MessageFormatter.formatImageFilesPreview(displayMsg.files.filter { it.isImage })
                                             first?.isVideo == true -> "[视频]"
                                             first?.isAudio == true -> "[语音]"
                                             first != null -> "[文件] ${first.name.orEmpty()}".trim()
@@ -1025,16 +1030,16 @@ class AppStore(
                                         }
                                     }
                                 val nextRoom = currentRoom.copy(
-                                    utime = maxOf(currentRoom.utime, message.time),
+                                    utime = maxOf(currentRoom.utime, displayMsg.time),
                                     lastMessage = currentRoom.lastMessage.copy(
                                         content = preview,
-                                        timestamp = message.timestamp.take(5).ifBlank { currentRoom.lastMessage.timestamp },
+                                        timestamp = displayMsg.timestamp.take(5).ifBlank { currentRoom.lastMessage.timestamp },
                                         username = when {
-                                            message.system -> ""
-                                            message.isSelf -> "您"
-                                            else -> MessageFormatter.localizeLastMessageUsername(message.username)
+                                            displayMsg.system -> ""
+                                            displayMsg.isSelf -> "您"
+                                            else -> MessageFormatter.localizeLastMessageUsername(displayMsg.username)
                                         },
-                                        userId = message.senderId.takeIf { it != 0L },
+                                        userId = displayMsg.senderId.takeIf { it != 0L },
                                     ),
                                 )
                                 val updatedRooms = rooms.toMutableList().apply { set(roomIdx, nextRoom) }
@@ -3363,6 +3368,7 @@ class AppStore(
                 ?: cachedMeta?.height
             val enrichedFile = realFile.copy(
                 isFace = mergedIsFace,
+                summary = realFile.summary?.takeIf { it.isNotBlank() } ?: pendingFile?.summary?.takeIf { it.isNotBlank() },
                 width = mergedWidth,
                 height = mergedHeight,
             )
@@ -3580,6 +3586,7 @@ class AppStore(
                         replyTo = replyMsg,
                         atMentions = meta.mentions,
                         sticker = meta.asSticker,
+                        imageSummary = prefsState.effectiveCustomMessageSummary,
                     )
                     onMain {
                         res.onSuccess {
@@ -3594,7 +3601,12 @@ class AppStore(
             is PendingOutgoingPayload.Sticker -> {
                 updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
                 ioScope.launch {
-                    val sentOk = bridgeClient.sendStickerMessage(roomId, meta.stickerUrl, replyMsg)
+                    val sentOk = bridgeClient.sendStickerMessage(
+                        roomId = roomId,
+                        stickerUrl = meta.stickerUrl,
+                        replyTo = replyMsg,
+                        imageSummary = prefsState.effectiveCustomMessageSummary,
+                    )
                     onMain {
                         if (sentOk) {
                             schedulePendingTimeout(roomId, pendingId)
@@ -3637,7 +3649,11 @@ class AppStore(
             is PendingOutgoingPayload.Repeat -> {
                 updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
                 ioScope.launch {
-                    val sentOk = bridgeClient.sendPlusOneMessage(roomId, meta.sourceMessage)
+                    val sentOk = bridgeClient.sendPlusOneMessage(
+                        roomId = roomId,
+                        message = meta.sourceMessage,
+                        imageSummary = prefsState.effectiveCustomMessageSummary,
+                    )
                     onMain {
                         if (sentOk) {
                             schedulePendingTimeout(roomId, pendingId)
@@ -4005,7 +4021,14 @@ class AppStore(
         }
         var anyOk = false
         for ((targetId, _) in resolvedTargets) {
-            if (bridgeClient.sendForwardCopy(targetId, plan.textContent, mediaItems, sticker = plan.isSticker)) {
+            if (bridgeClient.sendForwardCopy(
+                    targetRoomId = targetId,
+                    content = plan.textContent,
+                    mediaItems = mediaItems,
+                    sticker = plan.isSticker,
+                    imageSummary = prefsState.effectiveCustomMessageSummary,
+                )
+            ) {
                 anyOk = true
             }
         }
@@ -4426,6 +4449,7 @@ class AppStore(
                             content = plan.textContent,
                             mediaItems = resolvedMedia,
                             sticker = plan.isSticker && resolvedMedia.isNotEmpty(),
+                            imageSummary = prefsState.effectiveCustomMessageSummary,
                         )
                     ) {
                         anySent = true
@@ -4849,7 +4873,15 @@ class AppStore(
                         ""
                     }
                     for ((targetRoomId, _) in resolvedTargets) {
-                        bridgeClient.sendImageMessage(targetRoomId, bytes, item.mimeType, caption, null, emptyList())
+                        bridgeClient.sendImageMessage(
+                            roomId = targetRoomId,
+                            imageBytes = bytes,
+                            mimeType = item.mimeType,
+                            caption = caption,
+                            replyTo = null,
+                            atMentions = emptyList(),
+                            imageSummary = prefsState.effectiveCustomMessageSummary,
+                        )
                             .onFailure { err -> onMain { emitToast(err.message ?: "分享图片发送失败") } }
                     }
                 } else {
@@ -4981,6 +5013,7 @@ class AppStore(
                                 url = uri.toString(),
                                 width = bounds?.first,
                                 height = bounds?.second,
+                                summary = prefsState.effectiveCustomMessageSummary,
                             ),
                         ),
                         replyTo = replyPreview,
@@ -5081,6 +5114,7 @@ class AppStore(
                                                             url = cachedUrl ?: task.uri.toString(),
                                                             width = prepared.width ?: m.files.firstOrNull()?.width,
                                                             height = prepared.height ?: m.files.firstOrNull()?.height,
+                                                            summary = prefsState.effectiveCustomMessageSummary,
                                                         ),
                                                     ),
                                                 )
@@ -5099,6 +5133,7 @@ class AppStore(
                             caption = task.caption,
                             replyTo = task.replyMsg,
                             atMentions = task.mentions,
+                            imageSummary = prefsState.effectiveCustomMessageSummary,
                         )
                         onMain {
                             if (!pendingOutgoingMeta.containsKey(task.pendingId)) return@onMain
@@ -5153,6 +5188,7 @@ class AppStore(
                 MessageFile(
                     type = mimeType.ifBlank { if (asSticker) "image/png" else "image/jpeg" },
                     isFace = asSticker,
+                    summary = prefsState.effectiveCustomMessageSummary,
                 ),
             ),
             replyTo = replyPreview,
@@ -5228,6 +5264,7 @@ class AppStore(
                                                 width = outW,
                                                 height = outH,
                                                 isFace = asSticker,
+                                                summary = prefsState.effectiveCustomMessageSummary,
                                             ),
                                         ),
                                     )
@@ -5247,6 +5284,7 @@ class AppStore(
                 replyTo = replyMsg,
                 atMentions = activeMentions,
                 sticker = asSticker,
+                imageSummary = prefsState.effectiveCustomMessageSummary,
             )
             onMain {
                 result.onSuccess {
@@ -6914,7 +6952,7 @@ class AppStore(
             } else {
                 val first = message.files.firstOrNull()
                 when {
-                    first?.isImage == true -> "[图片]"
+                    first?.isImage == true -> MessageFormatter.formatImageFilesPreview(message.files.filter { it.isImage })
                     first?.isVideo == true -> "[视频]"
                     first?.isAudio == true -> "[语音]"
                     first != null -> "[文件] ${first.name.orEmpty()}".trim()
@@ -6947,6 +6985,12 @@ class AppStore(
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = "pending-${nextMessageSeq.incrementAndGet()}"
+        val customSummary = prefsState.effectiveCustomMessageSummary
+        val pendingFiles = if (customSummary != null) {
+            message.files.map { f -> if (f.isImage) f.copy(summary = customSummary) else f }
+        } else {
+            message.files
+        }
         val pendingMsg = Message(
             id = pendingId,
             roomId = roomId,
@@ -6956,7 +7000,7 @@ class AppStore(
             timestamp = timestamp,
             time = now,
             isSelf = true,
-            files = message.files,
+            files = pendingFiles,
             replyTo = message.replyTo,
             code = message.code,
             sendStatus = SendStatus.SENDING,
@@ -6967,7 +7011,11 @@ class AppStore(
         messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
 
         ioScope.launch {
-            val ok = bridgeClient.sendPlusOneMessage(roomId, message)
+            val ok = bridgeClient.sendPlusOneMessage(
+                roomId = roomId,
+                message = message,
+                imageSummary = prefsState.effectiveCustomMessageSummary,
+            )
             onMain {
                 if (ok) {
                     schedulePendingTimeout(roomId, pendingId)
@@ -7630,6 +7678,12 @@ class AppStore(
     }
     fun setPanguEnabled(enabled: Boolean) = updatePrefs { it.copy(panguEnabled = enabled) }
     fun setAnimatedEmojiEnabled(enabled: Boolean) = updatePrefs { it.copy(animatedEmojiEnabled = enabled) }
+    fun setCustomMessageSummaryEnabled(enabled: Boolean) = updatePrefs {
+        it.copy(customMessageSummaryEnabled = enabled)
+    }
+    fun setCustomMessageSummary(text: String) = updatePrefs {
+        it.copy(customMessageSummary = BridgeJsonMapper.sanitizeCustomMessageSummary(text))
+    }
     fun addBlockedWord(rawWord: String): Boolean {
         val clean = rawWord.replace("\r", "").replace("\n", "").trim()
         if (clean.isEmpty()) return false
@@ -7965,6 +8019,7 @@ class AppStore(
                     width = cachedMeta?.width,
                     height = cachedMeta?.height,
                     isFace = true,
+                    summary = prefsState.effectiveCustomMessageSummary,
                 ),
             ),
             replyTo = replyPreview,
@@ -7977,7 +8032,12 @@ class AppStore(
         replyingTo = null
 
         ioScope.launch {
-            val sentOk = bridgeClient.sendStickerMessage(roomId, stickerUrl, replyMsg)
+            val sentOk = bridgeClient.sendStickerMessage(
+                roomId = roomId,
+                stickerUrl = stickerUrl,
+                replyTo = replyMsg,
+                imageSummary = prefsState.effectiveCustomMessageSummary,
+            )
             onMain {
                 if (sentOk) {
                     schedulePendingTimeout(roomId, pendingId)

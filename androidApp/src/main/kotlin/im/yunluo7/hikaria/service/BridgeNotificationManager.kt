@@ -1214,7 +1214,7 @@ object BridgeNotificationManager {
         runCatching {
             context.grantUriPermission("com.android.systemui", contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val fallbackLabel = if (MessageVisualClassifier.isDeclaredSticker(file)) "[表情]" else "[图片]"
+        val fallbackLabel = MessageFormatter.formatImageFilePreview(file)
         return NotifiedImageAttachment(
             contentUri = contentUri.toString(),
             mimeType = mimeType,
@@ -1344,7 +1344,7 @@ object BridgeNotificationManager {
             .take(MAX_IMAGES_PER_MESSAGE)
 
         if (imageFiles.isNotEmpty()) {
-            val imageTag = if (imageFiles.all { MessageVisualClassifier.isDeclaredSticker(it) }) "[表情]" else "[图片]"
+            val imageTag = MessageFormatter.formatImageFilesPreview(imageFiles)
             val imageCountTag = if (imageFiles.size > 1) "$imageTag ×${imageFiles.size}" else imageTag
             val cleanCaption = trailingImagePlaceholderRegex.replace(plainText, "").trim()
             return if (cleanCaption.isNotEmpty()) {
@@ -1368,7 +1368,7 @@ object BridgeNotificationManager {
             val firstFile = filteredFiles.firstOrNull()
             when {
                 firstFile == null -> "[新消息]"
-                firstFile.isImage -> if (MessageVisualClassifier.isDeclaredSticker(firstFile)) "[表情]" else "[图片]"
+                firstFile.isImage -> MessageFormatter.formatImageFilePreview(firstFile)
                 firstFile.isAudio -> "[语音]"
                 firstFile.isVideo -> "[视频]"
                 else -> "[文件] ${firstFile.name.orEmpty()}".trim()

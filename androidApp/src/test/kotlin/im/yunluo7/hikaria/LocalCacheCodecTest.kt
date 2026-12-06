@@ -128,6 +128,7 @@ class LocalCacheCodecTest {
                         width = 640,
                         height = 480,
                         isFace = true,
+                        summary = "我是小猫",
                     ),
                 ),
                 code = """{"app":"com.tencent.structmsg"}""",

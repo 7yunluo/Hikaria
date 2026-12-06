@@ -21,7 +21,7 @@ object RoomPreviewReconciler {
         if (textPreview.isNotBlank()) return textPreview
         val first = message.files.firstOrNull() ?: return ""
         return when {
-            first.isImage -> if (MessageVisualClassifier.isDeclaredSticker(first)) "[表情]" else "[图片]"
+            first.isImage -> MessageFormatter.formatImageFilesPreview(message.files.filter { it.isImage })
             first.isVideo -> "[视频]"
             first.isAudio -> "[语音]"
             else -> {

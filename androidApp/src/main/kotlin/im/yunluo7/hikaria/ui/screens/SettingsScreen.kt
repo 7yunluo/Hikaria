@@ -151,6 +151,9 @@ fun SettingsScreen(
     }
     val featureSummary = buildString {
         append(if (prefs.antiRecallEnabled) "防撤回已开启" else "防撤回已关闭")
+        if (prefs.effectiveCustomMessageSummary != null) {
+            append(" · 自定义外显")
+        }
         if (store.ignoredChats.isNotEmpty()) {
             append(" · ${store.ignoredChats.size} 个忽略会话")
         }

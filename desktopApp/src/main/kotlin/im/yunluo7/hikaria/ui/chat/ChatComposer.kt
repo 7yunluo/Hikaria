@@ -1155,7 +1155,12 @@ fun ChatComposer(
                                 ),
                                 textOptions,
                             ).ifBlank {
-                                if (target.files.any { it.isImage }) "[图片]" else target.content
+                                val imageFiles = target.files.filter { it.isImage }
+                                if (imageFiles.isNotEmpty()) {
+                                    MessageFormatter.formatImageFilesPreview(imageFiles)
+                                } else {
+                                    target.content
+                                }
                             }
                         }
                         Row(

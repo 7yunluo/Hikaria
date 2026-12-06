@@ -81,8 +81,11 @@ object ReplyPreviewFormatter {
             if (imageFiles.isNotEmpty()) {
                 val isSticker = effectiveFiles.all { it.isImage && MessageVisualClassifier.isDeclaredSticker(it) }
                 val firstImage = imageFiles.first()
+                val customSummary = imageFiles.firstOrNull { !it.summary.isNullOrBlank() }?.summary?.trim()
+                    ?.takeIf { it != "[图片]" && it != "[表情]" && it != "[动画表情]" }
                 val text = when {
                     plainText.isNotEmpty() -> plainText
+                    customSummary != null -> if (imageFiles.size > 1) "$customSummary ×${imageFiles.size}" else customSummary
                     isSticker -> "表情"
                     imageFiles.size > 1 -> "图片 ×${imageFiles.size}"
                     else -> "图片"

@@ -82,6 +82,9 @@ class DesktopStorageTest {
         assertEquals("输入消息…", initial.effectiveComposerPlaceholder)
         assertFalse(initial.panguEnabled)
         assertTrue(initial.blockedWords.isEmpty())
+        assertFalse(initial.customMessageSummaryEnabled)
+        assertEquals("", initial.customMessageSummary)
+        assertNull(initial.effectiveCustomMessageSummary)
         assertEquals(VideoPlaybackMode.INTERNAL, initial.videoPlaybackMode)
 
         // Out-of-range values are clamped on save & load
@@ -103,6 +106,8 @@ class DesktopStorageTest {
                 composerPlaceholder = "说点什么…\n换行",
                 panguEnabled = true,
                 blockedWords = listOf(" 可惜 ", "可惜", "", "违禁词\n"),
+                customMessageSummaryEnabled = true,
+                customMessageSummary = "  [外显]\n${"x".repeat(80)}  ",
             ),
         )
         val loaded = prefs.load()
@@ -121,6 +126,9 @@ class DesktopStorageTest {
         assertEquals("说点什么…换行", loaded.effectiveComposerPlaceholder)
         assertTrue(loaded.panguEnabled)
         assertEquals(listOf("可惜", "违禁词"), loaded.blockedWords)
+        assertTrue(loaded.customMessageSummaryEnabled)
+        assertEquals(60, loaded.customMessageSummary.length)
+        assertEquals(loaded.customMessageSummary.trim(), loaded.effectiveCustomMessageSummary)
 
         // Legacy JSON without follow_system_ui_scale infers default vs custom scale
         prefsFile.writeText("""{"ui_scale": 1.0}""")

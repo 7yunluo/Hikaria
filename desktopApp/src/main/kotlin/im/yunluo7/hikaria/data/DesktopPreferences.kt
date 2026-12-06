@@ -6,6 +6,7 @@ package im.yunluo7.hikaria.data
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.NotificationMode
+import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.theme.ColorSource
@@ -122,9 +123,18 @@ data class AppPreferencesState(
     val panguEnabled: Boolean = false,
     val blockedWords: List<String> = emptyList(),
     val animatedEmojiEnabled: Boolean = true,
+    val customMessageSummaryEnabled: Boolean = false,
+    val customMessageSummary: String = "",
 ) {
     val effectiveComposerPlaceholder: String
         get() = composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
+
+    val effectiveCustomMessageSummary: String?
+        get() = if (customMessageSummaryEnabled) {
+            customMessageSummary.trim().takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
 
     val chatTextDisplayOptions: ChatTextDisplayOptions
         get() = ChatTextDisplayOptions(
@@ -247,6 +257,10 @@ class DesktopPreferences(
                 panguEnabled = obj.optBoolean(KEY_PANGU_ENABLED, false),
                 blockedWords = decodeBlockedWords(obj.optJSONArray(KEY_BLOCKED_WORDS)),
                 animatedEmojiEnabled = obj.optBoolean(KEY_ANIMATED_EMOJI_ENABLED, true),
+                customMessageSummaryEnabled = obj.optBoolean(KEY_CUSTOM_MESSAGE_SUMMARY_ENABLED, false),
+                customMessageSummary = BridgeJsonMapper.sanitizeCustomMessageSummary(
+                    obj.optString(KEY_CUSTOM_MESSAGE_SUMMARY, ""),
+                ),
             )
         }.getOrElse { AppPreferencesState() }
     }
@@ -368,6 +382,8 @@ class DesktopPreferences(
         put(KEY_PANGU_ENABLED, state.panguEnabled)
         put(KEY_BLOCKED_WORDS, encodeBlockedWords(state.blockedWords))
         put(KEY_ANIMATED_EMOJI_ENABLED, state.animatedEmojiEnabled)
+        put(KEY_CUSTOM_MESSAGE_SUMMARY_ENABLED, state.customMessageSummaryEnabled)
+        put(KEY_CUSTOM_MESSAGE_SUMMARY, BridgeJsonMapper.sanitizeCustomMessageSummary(state.customMessageSummary))
     }
 
     private fun normalizeVoiceSpeed(speed: Float): Float = when {
@@ -524,5 +540,7 @@ class DesktopPreferences(
         private const val KEY_PANGU_ENABLED = "pangu_enabled"
         private const val KEY_BLOCKED_WORDS = "blocked_words"
         private const val KEY_ANIMATED_EMOJI_ENABLED = "animated_emoji_enabled"
+        private const val KEY_CUSTOM_MESSAGE_SUMMARY_ENABLED = "custom_message_summary_enabled"
+        private const val KEY_CUSTOM_MESSAGE_SUMMARY = "custom_message_summary"
     }
 }
