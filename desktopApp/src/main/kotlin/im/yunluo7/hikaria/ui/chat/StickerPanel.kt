@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -875,6 +876,8 @@ fun StickerPanel(
                                     requireUnconsumed = false,
                                     pass = PointerEventPass.Initial,
                                 )
+                                // 触控事件交由 LazyRow 原生 Scrollable 处理（支持惯性滑行）
+                                if (down.type != PointerType.Mouse) return@awaitEachGesture
                                 var totalDx = 0f
                                 var dragging = false
                                 var prevX = down.position.x

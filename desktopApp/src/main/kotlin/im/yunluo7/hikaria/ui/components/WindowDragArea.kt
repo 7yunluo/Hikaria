@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.window.WindowScope
@@ -20,6 +21,7 @@ import java.awt.Frame
 import java.awt.MouseInfo
 import java.awt.Point
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal fun windowDragThresholdPx(hasClickAction: Boolean): Int = if (hasClickAction) 5 else 3
 
@@ -87,21 +89,44 @@ fun WindowScope.HikariaWindowDragArea(
         modifier = modifier.pointerInput(window) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = true)
-                if (!currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
+                val isTouch = down.type == PointerType.Touch
+                if (!isTouch && !currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
                 down.consume()
 
+                val awtScaleX = (window.graphicsConfiguration?.defaultTransform?.scaleX ?: 1.0)
+                    .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+                val awtScaleY = (window.graphicsConfiguration?.defaultTransform?.scaleY ?: 1.0)
+                    .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+
+                fun resolveTouchScreenPoint(localX: Float, localY: Float): Point {
+                    val loc = window.location
+                    return Point(
+                        loc.x + (localX / awtScaleX).roundToInt(),
+                        loc.y + (localY / awtScaleY).roundToInt(),
+                    )
+                }
+
                 val hasClickAction = currentOnClick != null
-                val thresholdPx = windowDragThresholdPx(hasClickAction = hasClickAction)
-                var downScreen = MouseInfo.getPointerInfo()?.location ?: return@awaitEachGesture
+                val thresholdPx = if (isTouch) {
+                    maxOf(windowDragThresholdPx(hasClickAction = hasClickAction), 8)
+                } else {
+                    windowDragThresholdPx(hasClickAction = hasClickAction)
+                }
+                var downScreen = if (isTouch) {
+                    resolveTouchScreenPoint(down.position.x, down.position.y)
+                } else {
+                    MouseInfo.getPointerInfo()?.location ?: return@awaitEachGesture
+                }
                 var winStart = window.location
                 var dragStarted = false
 
                 while (true) {
                     val event = awaitPointerEvent()
+                    val trackedChange = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
                     val anyPressed = event.changes.any { it.pressed }
                     if (!anyPressed) {
                         if (hasClickAction) {
-                            val releasePos = event.changes.firstOrNull()?.position
+                            val releasePos = trackedChange?.position
                             if (shouldTriggerWindowDragClick(
                                     dragStarted = dragStarted,
                                     releaseX = releasePos?.x,
@@ -134,7 +159,12 @@ fun WindowScope.HikariaWindowDragArea(
                         break
                     }
 
-                    val curScreen = MouseInfo.getPointerInfo()?.location ?: continue
+                    val curScreen = if (isTouch) {
+                        val pos = trackedChange?.position ?: continue
+                        resolveTouchScreenPoint(pos.x, pos.y)
+                    } else {
+                        MouseInfo.getPointerInfo()?.location ?: continue
+                    }
                     val dx = curScreen.x - downScreen.x
                     val dy = curScreen.y - downScreen.y
                     if (!dragStarted && isWindowDragThresholdReached(dx, dy, thresholdPx = thresholdPx)) {

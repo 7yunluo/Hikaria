@@ -111,6 +111,7 @@ import im.yunluo7.hikaria.platform.DesktopExternalDropCodec
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.ExternalDropHintKind
 import im.yunluo7.hikaria.platform.DesktopAppRestarter
+import im.yunluo7.hikaria.platform.DesktopTouchBridge
 import im.yunluo7.hikaria.platform.DesktopTrayMenuBuilder
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.platform.DesktopVoicePlayer
@@ -276,6 +277,7 @@ private fun MenuScope.renderTrayMenuNodes(
 fun main() {
     MacOsAppLifecycle.configurePreLaunchSystemProperties()
     LinuxSkikoFrameLimiterGuard.install()
+    DesktopTouchBridge.install()
     DesktopAppRestarter.preload()
     application {
         val basePaths = remember { DesktopPaths.default().apply { ensureDirectories() } }
@@ -1074,7 +1076,11 @@ fun main() {
             DisposableEffect(window) {
                 awtWindowRef = window
                 LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
-                SwingUtilities.invokeLater { LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window) }
+                DesktopTouchBridge.attachToWindow(window)
+                SwingUtilities.invokeLater {
+                    LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
+                    DesktopTouchBridge.attachToWindow(window)
+                }
                 window.minimumSize = Dimension(820, 560)
                 fun syncMonitorHint() {
                     val gc = window.graphicsConfiguration ?: return
