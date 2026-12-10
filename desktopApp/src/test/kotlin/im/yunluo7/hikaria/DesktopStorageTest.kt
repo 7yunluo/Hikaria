@@ -94,6 +94,8 @@ class DesktopStorageTest {
                 bridgeConfig = BridgeConfig(
                     serverUrl = "https://bridge.example.com",
                     privateKey = "a".repeat(64),
+                    extraServerUrls = listOf("https://backup.example.com", "https://slow.example.com"),
+                    pinnedServerUrl = "https://backup.example.com",
                 ),
                 uiScale = 3.5f,
                 followSystemUiScale = false,
@@ -114,6 +116,12 @@ class DesktopStorageTest {
         assertEquals(ThemeMode.DARK, loaded.themeMode)
         assertEquals("https://bridge.example.com", loaded.bridgeConfig.serverUrl)
         assertEquals("a".repeat(64), loaded.bridgeConfig.privateKey)
+        assertEquals(
+            listOf("https://bridge.example.com", "https://backup.example.com", "https://slow.example.com"),
+            loaded.bridgeConfig.serverUrls,
+        )
+        assertEquals("https://backup.example.com", loaded.bridgeConfig.pinnedServerUrl)
+        assertFalse(loaded.bridgeConfig.autoSelectEndpoint)
         assertEquals(2.0f, loaded.uiScale, 0.001f)
         assertFalse(loaded.followSystemUiScale)
         assertEquals(22f, loaded.chatFontSizeSp, 0.001f)
@@ -134,6 +142,8 @@ class DesktopStorageTest {
         prefsFile.writeText("""{"ui_scale": 1.0}""")
         val legacyDefault = prefs.load()
         assertTrue(legacyDefault.followSystemUiScale)
+        assertEquals(listOf(BridgeConfig.DEFAULT_BRIDGE_URL), legacyDefault.bridgeConfig.serverUrls)
+        assertTrue(legacyDefault.bridgeConfig.autoSelectEndpoint)
 
         prefsFile.writeText("""{"ui_scale": 1.75}""")
         val legacyCustom = prefs.load()

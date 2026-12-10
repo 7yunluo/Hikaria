@@ -206,7 +206,7 @@ fun MainScreen(store: AppStore) {
     LaunchedEffect(Unit) {
         val cfg = store.prefsState.bridgeConfig
         if (cfg.serverUrl.isNotBlank() && Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)) {
-            withLocalNetwork(cfg.serverUrl) {
+            withLocalNetwork(cfg.serverUrls) {
                 store.connectIfConfigured()
             }
         }
@@ -221,7 +221,7 @@ fun MainScreen(store: AppStore) {
             store.prefsState.notificationsEnabled &&
             !store.prefsState.hasPromptedNotificationPermission &&
             !KeepAliveHelper.hasPostNotificationRuntimePermission(context) &&
-            !needsLocalNetworkPermission(context, cfg.serverUrl)
+            !cfg.serverUrls.any { needsLocalNetworkPermission(context, it) }
         ) {
             store.markNotificationPermissionPrompted()
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -233,25 +233,25 @@ fun MainScreen(store: AppStore) {
         }
     }
     val onStatusPillClick: () -> Unit = {
-        val serverUrl = store.prefsState.bridgeConfig.serverUrl
+        val serverUrls = store.prefsState.bridgeConfig.serverUrls
         when (val session = store.sessionState) {
             is BridgeSessionState.NeedSetup -> store.openLoginDialog()
             is BridgeSessionState.Connected -> {
                 if (!session.account.online) {
                     store.reLoginQq()
                 } else {
-                    withLocalNetwork(serverUrl) {
+                    withLocalNetwork(serverUrls) {
                         scope.launch { store.testBridgeConnection() }
                     }
                 }
             }
             else -> {
                 if (Ed25519Auth.isValidPrivateKeyHex(store.prefsState.bridgeConfig.privateKey)) {
-                    withLocalNetwork(serverUrl) {
+                    withLocalNetwork(serverUrls) {
                         store.connectBridge()
                     }
                 } else {
-                    withLocalNetwork(serverUrl) {
+                    withLocalNetwork(serverUrls) {
                         scope.launch { store.testBridgeConnection() }
                     }
                 }

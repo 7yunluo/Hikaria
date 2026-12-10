@@ -142,6 +142,8 @@ class AppPreferences(
             serverUrl = accountPrefs.getString(KEY_SERVER_URL, BridgeConfig.DEFAULT_BRIDGE_URL)
                 ?.takeIf { it.isNotBlank() } ?: BridgeConfig.DEFAULT_BRIDGE_URL,
             privateKey = accountPrefs.getString(KEY_PRIVATE_KEY, "") ?: "",
+            extraServerUrls = BridgeEndpointPolicy.decodeUrls(accountPrefs.getString(KEY_SERVER_URLS, null)),
+            pinnedServerUrl = accountPrefs.getString(KEY_PINNED_SERVER_URL, "") ?: "",
         ),
         keepMediaPeriod = KeepMediaPeriod.fromId(globalPrefs.getString(KEY_KEEP_MEDIA, KeepMediaPeriod.ONE_MONTH.id)),
         maxCacheSize = CacheSizeLimit.fromId(globalPrefs.getString(KEY_MAX_CACHE_SIZE, CacheSizeLimit.GB_1.id)),
@@ -220,6 +222,8 @@ class AppPreferences(
             .putBoolean(KEY_REMOVE_GROUP_EMOTES, state.removeGroupEmotes)
             .putBoolean(KEY_NOTIFY_SYSTEM_REQUESTS, state.notifySystemRequests)
             .putString(KEY_SERVER_URL, state.bridgeConfig.serverUrl)
+            .putString(KEY_SERVER_URLS, BridgeEndpointPolicy.encodeUrls(state.bridgeConfig.extraServerUrls))
+            .putString(KEY_PINNED_SERVER_URL, state.bridgeConfig.pinnedServerUrl)
             .putString(KEY_PRIVATE_KEY, state.bridgeConfig.privateKey)
             .putLong(KEY_LAST_CACHE_CLEANUP_MS, state.lastCacheCleanupMs)
             .putBoolean(KEY_ANTI_RECALL_ENABLED, state.antiRecallEnabled)
@@ -337,6 +341,8 @@ class AppPreferences(
         private const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
         private const val KEY_HAS_PROMPTED_NOTIF_PERM = "has_prompted_notif_perm"
         private const val KEY_SERVER_URL = "bridge_server_url"
+        private const val KEY_SERVER_URLS = "bridge_server_urls"
+        private const val KEY_PINNED_SERVER_URL = "bridge_pinned_server_url"
         private const val KEY_PRIVATE_KEY = "bridge_private_key"
         private const val KEY_KEEP_MEDIA = "cache_keep_media"
         private const val KEY_MAX_CACHE_SIZE = "cache_max_size"

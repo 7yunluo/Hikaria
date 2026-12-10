@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.BridgeEndpointPolicy
 import im.yunluo7.hikaria.data.CacheSizeLimit
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
@@ -138,11 +139,13 @@ import top.yukonga.miuix.kmp.basic.TextButtonColors
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Add
 import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.CloudFill
 import top.yukonga.miuix.kmp.icon.extended.ContactsCircle
 import top.yukonga.miuix.kmp.icon.extended.File
 import top.yukonga.miuix.kmp.icon.extended.Image
+import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Messages
 import top.yukonga.miuix.kmp.icon.extended.Send
@@ -407,21 +410,21 @@ private fun BridgeSettingsTab(
     val scope = rememberCoroutineScope()
     val prefs = store.prefsState
 
-    var serverUrl by remember(prefs.bridgeConfig.serverUrl) { mutableStateOf(prefs.bridgeConfig.serverUrl) }
+    var urlInputs by remember(prefs.bridgeConfig.serverUrls) {
+        mutableStateOf(prefs.bridgeConfig.serverUrls)
+    }
+    var pinnedInput by remember(prefs.bridgeConfig.pinnedServerUrl) {
+        mutableStateOf(prefs.bridgeConfig.pinnedServerUrl)
+    }
     var privateKey by remember(prefs.bridgeConfig.privateKey) { mutableStateOf(prefs.bridgeConfig.privateKey) }
     var showKey by remember { mutableStateOf(false) }
+    var endpointError by remember { mutableStateOf<String?>(null) }
 
     val derivedPub = remember(privateKey) {
         if (Ed25519Auth.isValidPrivateKeyHex(privateKey)) Ed25519Auth.derivePublicKeyHex(privateKey) else ""
     }
 
     SettingsSectionGroup("连接配置") {
-        DesktopCompactTextField(
-            value = serverUrl,
-            onValueChange = { serverUrl = it },
-            placeholder = "Bridge 地址 (http/https)",
-            modifier = Modifier.fillMaxWidth(),
-        )
         DesktopCompactTextField(
             value = privateKey,
             onValueChange = { privateKey = it },
@@ -445,17 +448,109 @@ private fun BridgeSettingsTab(
                     .padding(vertical = 2.dp),
             )
         }
+        SettingsLabelRow("连接地址")
+        DesktopEndpointChoiceRow(
+            label = "自动（延迟最低）",
+            detail = "",
+            selected = pinnedInput.isBlank(),
+            onClick = { pinnedInput = "" },
+        )
+        urlInputs.forEachIndexed { index, url ->
+            val clean = url.trim()
+            val latency = store.endpointLatencies[clean]
+            val detail = when {
+                clean.isEmpty() -> ""
+                latency != null -> "${latency}ms"
+                clean in store.endpointUnreachable -> "不可达"
+                store.isProbingEndpoints -> "测速中…"
+                else -> "未测速"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DesktopCompactTextField(
+                    value = url,
+                    onValueChange = { next ->
+                        urlInputs = urlInputs.toMutableList().apply { set(index, next) }
+                        endpointError = null
+                    },
+                    placeholder = "Bridge 地址 (http/https)",
+                    modifier = Modifier.weight(1f),
+                )
+                if (urlInputs.size > 1) {
+                    Icon(
+                        imageVector = MiuixIcons.Delete,
+                        contentDescription = "删除地址",
+                        tint = liuli.onGlassSecondary,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                urlInputs = urlInputs.filterIndexed { i, _ -> i != index }
+                                if (pinnedInput == clean) pinnedInput = ""
+                            }
+                            .padding(5.dp),
+                    )
+                }
+            }
+            DesktopEndpointChoiceRow(
+                label = if (pinnedInput == clean) "已指定此地址" else "指定此地址",
+                detail = detail,
+                selected = pinnedInput == clean,
+                onClick = { pinnedInput = if (pinnedInput == clean) "" else clean },
+            )
+        }
+        if (urlInputs.size < BridgeEndpointPolicy.MAX_ENDPOINTS) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        urlInputs = urlInputs + ""
+                        endpointError = null
+                    }
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Add,
+                    contentDescription = "添加地址",
+                    tint = liuli.brand,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(text = "添加地址", fontSize = 12.sp, color = liuli.brand)
+            }
+        }
+        if (endpointError != null) {
+            Text(
+                text = endpointError.orEmpty(),
+                fontSize = 12.sp,
+                color = Color(0xFFE53935),
+            )
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SettingsActionBtn(if (showKey) "隐藏私钥" else "显示私钥") { showKey = !showKey }
+            SettingsActionBtn("测速", enabled = !store.isProbingEndpoints) {
+                scope.launch { store.probeBridgeEndpoints(urlInputs) }
+            }
             SettingsActionBtn("测试连通性") {
-                store.updateBridgeConfig(serverUrl, privateKey, autoConnect = false)
-                scope.launch { store.testBridgeConnection() }
+                if (commitBridgeEndpoints(store, urlInputs, pinnedInput, privateKey)) {
+                    scope.launch { store.testBridgeConnection() }
+                } else {
+                    endpointError = "请至少填写一个 Bridge 地址"
+                }
             }
             SettingsActionBtn("保存并连接", primary = true) {
-                store.updateBridgeConfig(serverUrl, privateKey, autoConnect = true)
+                if (commitBridgeEndpoints(store, urlInputs, pinnedInput, privateKey, autoConnect = true)) {
+                    endpointError = null
+                } else {
+                    endpointError = "请至少填写一个 Bridge 地址"
+                }
             }
         }
 
@@ -467,6 +562,42 @@ private fun BridgeSettingsTab(
         }
         if (connStatusText != null) {
             Text(text = connStatusText, fontSize = 12.sp, color = liuli.brand)
+        }
+    }
+
+    val endpointCandidates = prefs.bridgeConfig.serverUrls
+    if (endpointCandidates.size > 1) {
+        SettingsSectionGroup("连接地址") {
+            val pinned = prefs.bridgeConfig.pinnedServerUrl
+            val automatic = pinned.isBlank()
+            DesktopEndpointSwitchRow(
+                title = "自动（延迟最低）",
+                detail = if (automatic && store.activeEndpoint.isNotBlank()) {
+                    "当前连接 ${store.activeEndpoint}"
+                } else {
+                    "连不通时自动顺延到下一个地址"
+                },
+                actionLabel = if (automatic) "已选择" else "点击选择",
+                selected = automatic,
+                onClick = { store.selectBridgeEndpoint("") },
+            )
+            endpointCandidates.forEach { url ->
+                SettingsGroupDivider()
+                val latency = store.endpointLatencies[url]
+                val stateText = when {
+                    latency != null -> "${latency}ms"
+                    url in store.endpointUnreachable -> "不可达"
+                    store.isProbingEndpoints -> "测速中…"
+                    else -> "未测速"
+                }
+                DesktopEndpointSwitchRow(
+                    title = url,
+                    detail = if (url == store.activeEndpoint) "当前连接地址 · $stateText" else stateText,
+                    actionLabel = if (pinned == url) "已指定" else "点击指定",
+                    selected = pinned == url,
+                    onClick = { store.selectBridgeEndpoint(if (pinned == url) "" else url) },
+                )
+            }
         }
     }
 
@@ -2861,6 +2992,95 @@ private fun <T> SegmentedPillRow(
                 )
             }
         }
+    }
+}
+
+/** 提交地址列表；地址全部为空时返回 false。 */
+private fun commitBridgeEndpoints(
+    store: AppStore,
+    urlInputs: List<String>,
+    pinnedInput: String,
+    privateKey: String,
+    autoConnect: Boolean = false,
+): Boolean {
+    val cleanUrls = urlInputs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (cleanUrls.isEmpty()) return false
+    store.updateBridgeEndpoints(
+        serverUrls = cleanUrls,
+        pinnedServerUrl = pinnedInput.trim().takeIf { it in cleanUrls }.orEmpty(),
+        privateKey = privateKey,
+        autoConnect = autoConnect,
+    )
+    return true
+}
+
+@Composable
+private fun DesktopEndpointChoiceRow(
+    label: String,
+    detail: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = detail,
+            fontSize = 12.sp,
+            color = liuli.onGlassSecondary,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) liuli.brand else liuli.onGlassSecondary,
+        )
+    }
+}
+
+/** 设置页里的地址即时切换行。 */
+@Composable
+private fun DesktopEndpointSwitchRow(
+    title: String,
+    detail: String,
+    actionLabel: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                color = liuli.onGlass,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(text = detail, fontSize = 11.sp, color = liuli.onGlassSecondary)
+        }
+        Text(
+            text = actionLabel,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) liuli.brand else liuli.onGlassSecondary,
+        )
     }
 }
 

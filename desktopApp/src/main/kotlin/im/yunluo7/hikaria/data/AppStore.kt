@@ -16,6 +16,7 @@ import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ConnectionState
+import im.yunluo7.hikaria.data.BridgeEndpointPolicy
 import im.yunluo7.hikaria.data.ContactAlphabetIndex
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.DeviceVerifyChallenge
@@ -228,6 +229,18 @@ class AppStore(
         private set
 
     var connectionState by mutableStateOf<ConnectionState>(ConnectionState.Idle)
+        private set
+
+    var endpointLatencies by mutableStateOf<Map<String, Long>>(emptyMap())
+        private set
+
+    var endpointUnreachable by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    var isProbingEndpoints by mutableStateOf(false)
+        private set
+
+    var activeEndpoint by mutableStateOf("")
         private set
 
     var sessionState by mutableStateOf<BridgeSessionState>(BridgeSessionState.Disconnected)
@@ -465,7 +478,7 @@ class AppStore(
 
     val currentBridgeBaseUrl: String
         get() = bridgeClient.currentBaseUrl.ifBlank {
-            prefsState.bridgeConfig.serverUrl.trim().trimEnd('/')
+            activeEndpoint.ifBlank { prefsState.bridgeConfig.serverUrl }.trim().trimEnd('/')
         }
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -587,6 +600,10 @@ class AppStore(
     internal var bridgeConnectedOverrideForTest: Boolean? = null
     internal var videoChunkSender: (suspend (Long, String, File, String, (Float) -> Unit) -> Result<Unit>)? = null
     private var manuallyDisconnected = false
+    private var endpointConnectJob: Job? = null
+    private var endpointProbeSeq = 0
+    private var fallbackEndpoints: List<String> = emptyList()
+    private var socketConnectedInAttempt = false
     private var remoteSearchSessionToken = 0L
     private var globalSearchSessionToken = 0L
     private val pendingSessionToken = UUID.randomUUID().toString().replace("-", "").take(12)
@@ -771,6 +788,14 @@ class AppStore(
                     syncForegroundService()
                 }
 
+                override fun onSocketConnected() = onMain {
+                    socketConnectedInAttempt = true
+                    fallbackEndpoints = emptyList()
+                    if (activeEndpoint.isNotBlank()) {
+                        endpointUnreachable = endpointUnreachable - activeEndpoint
+                    }
+                }
+
                 override fun onAuthenticating(protocolVersion: String) = onMain {
                     sessionState = BridgeSessionState.Authenticating(protocolVersion)
                 }
@@ -894,7 +919,7 @@ class AppStore(
                         accountId,
                         account.uin,
                         account.nick,
-                        prefsState.bridgeConfig.serverUrl,
+                        activeEndpoint.ifBlank { prefsState.bridgeConfig.serverUrl },
                     )
                     connectionState = ConnectionState.Reachable(0L, "已登录 ${account.nick} (${account.uin})")
                     syncForegroundService()
@@ -1225,6 +1250,13 @@ class AppStore(
                         sessionState = BridgeSessionState.Connecting
                         syncForegroundService()
                     }
+                    if (attempt >= FALLBACK_RECONNECT_ATTEMPTS) {
+                        if (fallbackEndpoints.isNotEmpty()) {
+                            tryNextEndpoint()
+                        } else {
+                            restartEndpointSelection()
+                        }
+                    }
                 }
 
                 override fun onAuthFailed(reason: String) = onMain {
@@ -1237,6 +1269,9 @@ class AppStore(
                     if (sessionState !is BridgeSessionState.AuthFailed) {
                         sessionState = BridgeSessionState.Error(reason)
                         syncForegroundService()
+                    }
+                    if (!socketConnectedInAttempt) {
+                        tryNextEndpoint()
                     }
                 }
 
@@ -1421,12 +1456,104 @@ class AppStore(
             return
         }
         manuallyDisconnected = false
-        bridgeClient.connect(cfg.serverUrl, cfg.privateKey)
+        endpointConnectJob?.cancel()
+        val endpoints = cfg.serverUrls
+        if (endpoints.size <= 1) {
+            fallbackEndpoints = emptyList()
+            isProbingEndpoints = false
+            startEndpointConnect(endpoints.first())
+            syncForegroundService()
+            return
+        }
+        bridgeClient.disconnect()
+        sessionState = BridgeSessionState.Connecting
+        isProbingEndpoints = true
         syncForegroundService()
+        val seq = ++endpointProbeSeq
+        endpointConnectJob = ioScope.launch {
+            val ordered = probeEndpoints(endpoints)
+            onMain {
+                if (seq == endpointProbeSeq) isProbingEndpoints = false
+                if (manuallyDisconnected) return@onMain
+                fallbackEndpoints = ordered.drop(1)
+                startEndpointConnect(ordered.firstOrNull() ?: return@onMain)
+                syncForegroundService()
+            }
+        }
+    }
+
+    private fun startEndpointConnect(url: String) {
+        socketConnectedInAttempt = false
+        activeEndpoint = url
+        bridgeClient.connect(url, prefsState.bridgeConfig.privateKey)
+    }
+
+    /** 当前地址连不通时切到下一个候选地址。 */
+    private fun tryNextEndpoint() {
+        if (manuallyDisconnected || closed) return
+        val next = fallbackEndpoints.firstOrNull() ?: return
+        fallbackEndpoints = fallbackEndpoints.drop(1)
+        if (activeEndpoint.isNotBlank()) {
+            endpointUnreachable = endpointUnreachable + activeEndpoint
+        }
+        startEndpointConnect(next)
+        syncForegroundService()
+    }
+
+    /** 候选地址都试过一轮后重新测速挑选。 */
+    private fun restartEndpointSelection() {
+        if (manuallyDisconnected || closed) return
+        if (prefsState.bridgeConfig.serverUrls.size <= 1) return
+        connectBridge()
+    }
+
+    /** 探测候选地址并返回连接顺序。 */
+    private suspend fun probeEndpoints(endpoints: List<String>): List<String> {
+        val pinned = prefsState.bridgeConfig.pinnedServerUrl
+        val results = healthClient.pingAll(endpoints)
+        val latencies = results.filterValues { it.ok }.mapValues { it.value.latencyMs }
+        val unreachable = results.filterValues { !it.ok }.keys
+        onMain {
+            endpointLatencies = latencies
+            endpointUnreachable = unreachable
+        }
+        return BridgeEndpointPolicy.order(endpoints, latencies, unreachable, pinned)
+    }
+
+    /** 探测全部候选地址的延迟。 */
+    suspend fun probeBridgeEndpoints(urls: List<String> = prefsState.bridgeConfig.serverUrls) {
+        if (isProbingEndpoints) return
+        val endpoints = urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (endpoints.isEmpty()) return
+        isProbingEndpoints = true
+        val seq = ++endpointProbeSeq
+        try {
+            probeEndpoints(endpoints)
+        } finally {
+            onMain { if (seq == endpointProbeSeq) isProbingEndpoints = false }
+        }
+    }
+
+    /** 手动指定连接地址；传空串表示恢复自动挑选。 */
+    fun selectBridgeEndpoint(url: String) {
+        val cfg = prefsState.bridgeConfig
+        val pinned = url.trim().takeIf { it.isNotEmpty() && it in cfg.serverUrls }.orEmpty()
+        if (pinned == cfg.pinnedServerUrl) return
+        updatePrefs { it.copy(bridgeConfig = it.bridgeConfig.copy(pinnedServerUrl = pinned)) }
+        val canConnect = !manuallyDisconnected &&
+            sessionState !is BridgeSessionState.AuthFailed &&
+            Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)
+        if (canConnect) {
+            connectBridge()
+        }
     }
 
     fun disconnectBridge() {
         manuallyDisconnected = true
+        endpointConnectJob?.cancel()
+        endpointConnectJob = null
+        fallbackEndpoints = emptyList()
+        activeEndpoint = ""
         cachedCookiesByDomain.clear()
         groupMembersRefreshedAtMs.clear()
         groupMembersLoadingRooms.clear()
@@ -8367,22 +8494,33 @@ class AppStore(
         pendingNotifyByRoom.clear()
     }
 
-    fun updateBridgeConfig(serverUrl: String, privateKey: String, autoConnect: Boolean = true) {
-        val cleanUrl = serverUrl.trim().ifEmpty { BridgeConfig.DEFAULT_BRIDGE_URL }
+    fun updateBridgeEndpoints(
+        serverUrls: List<String>,
+        pinnedServerUrl: String,
+        privateKey: String,
+        autoConnect: Boolean = true,
+    ) {
+        val cleanUrls = serverUrls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .ifEmpty { listOf(BridgeConfig.DEFAULT_BRIDGE_URL) }
+        val cleanPinned = pinnedServerUrl.trim().takeIf { it in cleanUrls }.orEmpty()
         val cleanKey = privateKey.trim()
         updatePrefs {
             it.copy(
                 bridgeConfig = BridgeConfig(
-                    serverUrl = cleanUrl,
+                    serverUrl = cleanUrls.first(),
                     privateKey = cleanKey,
+                    extraServerUrls = cleanUrls.drop(1),
+                    pinnedServerUrl = cleanPinned,
                 ),
             )
         }
+        endpointLatencies = endpointLatencies.filterKeys { it in cleanUrls }
+        endpointUnreachable = endpointUnreachable.filterTo(mutableSetOf()) { it in cleanUrls }
         onAccountIdentityChanged?.invoke(
             accountId,
             selfAccount?.uin ?: 0L,
             selfAccount?.nick.orEmpty(),
-            cleanUrl,
+            cleanUrls.first(),
         )
         connectionState = ConnectionState.Idle
         if (!Ed25519Auth.isValidPrivateKeyHex(cleanKey)) {
@@ -8394,11 +8532,23 @@ class AppStore(
 
     suspend fun testBridgeConnection() {
         connectionState = ConnectionState.Testing
-        val result = healthClient.ping(prefsState.bridgeConfig.serverUrl)
-        connectionState = if (result.ok) {
-            ConnectionState.Reachable(result.latencyMs, result.message)
-        } else {
-            ConnectionState.Unreachable(result.message)
+        val endpoints = prefsState.bridgeConfig.serverUrls
+        val results = healthClient.pingAll(endpoints)
+        val latencies = results.filterValues { it.ok }.mapValues { it.value.latencyMs }
+        val unreachable = results.filterValues { !it.ok }.keys
+        endpointLatencies = latencies
+        endpointUnreachable = unreachable
+        val ordered = BridgeEndpointPolicy.order(
+            endpoints,
+            latencies,
+            unreachable,
+            prefsState.bridgeConfig.pinnedServerUrl,
+        )
+        val best = ordered.firstOrNull()?.let { results[it] }
+        connectionState = when {
+            best == null -> ConnectionState.Unreachable("没有可用的 Bridge 地址")
+            best.ok -> ConnectionState.Reachable(best.latencyMs, best.message)
+            else -> ConnectionState.Unreachable(best.message)
         }
     }
 
@@ -9329,7 +9479,7 @@ class AppStore(
             return Result.failure(it)
         }
         val gfsClient = GfsClient()
-        val conn = gfsClient.connect(prefsState.bridgeConfig.serverUrl, token)
+        val conn = gfsClient.connect(currentBridgeBaseUrl, token)
         return if (conn.isSuccess) {
             Result.success(gfsClient)
         } else {
@@ -9843,6 +9993,7 @@ class AppStore(
         const val BACKGROUND_ROOM_TRIM_THRESHOLD = 100
         const val BACKGROUND_ROOM_KEEP_MESSAGES = 80
         const val ACTIVE_LIVE_TAIL_TRIM_THRESHOLD = 400
+        const val FALLBACK_RECONNECT_ATTEMPTS = 3
     }
 }
 

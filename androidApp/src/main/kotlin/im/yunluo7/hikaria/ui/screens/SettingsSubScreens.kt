@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,9 +28,11 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -60,6 +64,7 @@ import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.BridgeEndpointPolicy
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
 import im.yunluo7.hikaria.data.DEFAULT_CHAT_FONT_SIZE_SP
@@ -595,6 +600,7 @@ fun BridgeSettingsScreen(
         Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bridge", Toast.LENGTH_SHORT).show()
     }
     var showServerDialog by remember { mutableStateOf(false) }
+    val endpointCandidates = prefs.bridgeConfig.serverUrls
 
     SettingsSubPageScaffold(
         title = "Bridge 服务端",
@@ -604,9 +610,15 @@ fun BridgeSettingsScreen(
         item(key = "bridge_connection") {
             SectionGroup(title = "连接配置") {
                 val keyStatus = if (prefs.bridgeConfig.privateKey.isBlank()) "未配置私钥" else "已配置 Ed25519 私钥"
+                val endpointUrls = prefs.bridgeConfig.serverUrls
+                val endpointSummary = if (endpointUrls.size <= 1) {
+                    endpointUrls.first()
+                } else {
+                    "${endpointUrls.first()} 等 ${endpointUrls.size} 个地址"
+                }
                 ArrowPreference(
                     title = "服务器地址与私钥",
-                    summary = "${prefs.bridgeConfig.serverUrl} · $keyStatus",
+                    summary = "$endpointSummary · $keyStatus",
                     startAction = { SettingIcon(MiuixIcons.CloudFill) },
                     onClick = { showServerDialog = true },
                 )
@@ -626,7 +638,7 @@ fun BridgeSettingsScreen(
                 }
                 val sessionSummary = when (val s = store.sessionState) {
                     BridgeSessionState.Disconnected -> "使用 Socket.IO v4 + Ed25519 接入实时会话与消息"
-                    BridgeSessionState.Connecting -> prefs.bridgeConfig.serverUrl
+                    BridgeSessionState.Connecting -> store.activeEndpoint.ifBlank { prefs.bridgeConfig.serverUrl }
                     is BridgeSessionState.Authenticating -> "Bridge 协议 ${s.protocolVersion}"
                     is BridgeSessionState.NeedSetup -> "Bridge 认证已通过，需要在服务器登录 QQ"
                     is BridgeSessionState.Connected -> "协议 ${s.protocolVersion} · 点击可断开实时连接"
@@ -651,7 +663,7 @@ fun BridgeSettingsScreen(
                             is BridgeSessionState.Connected -> store.disconnectBridge()
                             is BridgeSessionState.NeedSetup -> store.openLoginDialog()
                             BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> Unit
-                            else -> withLocalNetwork(prefs.bridgeConfig.serverUrl) { store.connectBridge() }
+                            else -> withLocalNetwork(prefs.bridgeConfig.serverUrls) { store.connectBridge() }
                         }
                     },
                 )
@@ -681,7 +693,7 @@ fun BridgeSettingsScreen(
                 GroupDivider()
                 val connSummary = when (val state = store.connectionState) {
                     ConnectionState.Idle -> "点击请求 /ping 检测服务端 HTTP 连通性"
-                    ConnectionState.Testing -> "正在连接 ${prefs.bridgeConfig.serverUrl}/ping …"
+                    ConnectionState.Testing -> "正在探测 ${prefs.bridgeConfig.serverUrls.size} 个地址的 /ping …"
                     is ConnectionState.Reachable -> state.detail
                     is ConnectionState.Unreachable -> "连接失败: ${state.error}"
                 }
@@ -700,12 +712,50 @@ fun BridgeSettingsScreen(
                     },
                     onClick = {
                         if (store.connectionState != ConnectionState.Testing) {
-                            withLocalNetwork(prefs.bridgeConfig.serverUrl) {
+                            withLocalNetwork(prefs.bridgeConfig.serverUrls) {
                                 scope.launch { store.testBridgeConnection() }
                             }
                         }
                     },
                 )
+            }
+        }
+
+        if (endpointCandidates.size > 1) {
+            item(key = "bridge_endpoint_switch") {
+                SectionGroup(title = "连接地址") {
+                    val pinned = prefs.bridgeConfig.pinnedServerUrl
+                    val automatic = pinned.isBlank()
+                    BasicComponent(
+                        title = "自动（延迟最低）",
+                        summary = if (automatic && store.activeEndpoint.isNotBlank()) {
+                            "当前连接 ${store.activeEndpoint}"
+                        } else {
+                            "连不通时自动顺延到下一个地址"
+                        },
+                        endActions = { ValueText(if (automatic) "已选择" else "点击选择") },
+                        onClick = { withLocalNetwork(endpointCandidates) { store.selectBridgeEndpoint("") } },
+                    )
+                    endpointCandidates.forEach { url ->
+                        GroupDivider()
+                        val latency = store.endpointLatencies[url]
+                        val stateText = when {
+                            latency != null -> "${latency}ms"
+                            url in store.endpointUnreachable -> "不可达"
+                            store.isProbingEndpoints -> "测速中…"
+                            else -> "未测速"
+                        }
+                        BasicComponent(
+                            title = url,
+                            summary = if (url == store.activeEndpoint) "当前连接地址 · $stateText" else stateText,
+                            endActions = { ValueText(if (pinned == url) "已指定" else "点击指定") },
+                            onClick = {
+                                val target = if (pinned == url) "" else url
+                                withLocalNetwork(endpointCandidates) { store.selectBridgeEndpoint(target) }
+                            },
+                        )
+                    }
+                }
             }
         }
 
@@ -734,7 +784,7 @@ fun BridgeSettingsScreen(
                         },
                         onClick = {
                             if (!store.isSyncingStickers) {
-                                withLocalNetwork(prefs.bridgeConfig.serverUrl) {
+                                withLocalNetwork(prefs.bridgeConfig.serverUrls) {
                                     store.syncLocalStickersWithBridge(manual = true)
                                 }
                             }
@@ -746,23 +796,48 @@ fun BridgeSettingsScreen(
     }
 
     if (showServerDialog) {
-        var urlInput by remember { mutableStateOf(prefs.bridgeConfig.serverUrl) }
-        var keyInput by remember { mutableStateOf(prefs.bridgeConfig.privateKey) }
-        CenteredDialog(
-            show = true,
-            title = "配置 Bridge 服务端",
-            summary = "填入 icalingua-bridge-oicq 地址与 Ed25519 私钥（64 位 hex）",
-            onDismissRequest = { showServerDialog = false },
+        BridgeServerDialog(
+            store = store,
+            onDismiss = { showServerDialog = false },
+            onSave = { urls, pinned, key ->
+                store.updateBridgeEndpoints(urls, pinned, key, autoConnect = false)
+                showServerDialog = false
+                if (Ed25519Auth.isValidPrivateKeyHex(key)) {
+                    withLocalNetwork(urls) { store.connectBridge() }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BridgeServerDialog(
+    store: AppStore,
+    onDismiss: () -> Unit,
+    onSave: (urls: List<String>, pinnedUrl: String, privateKey: String) -> Unit,
+) {
+    val prefs = store.prefsState
+    val scope = rememberCoroutineScope()
+    var urlInputs by remember { mutableStateOf(prefs.bridgeConfig.serverUrls) }
+    var pinnedInput by remember { mutableStateOf(prefs.bridgeConfig.pinnedServerUrl) }
+    var keyInput by remember { mutableStateOf(prefs.bridgeConfig.privateKey) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        store.probeBridgeEndpoints(urlInputs)
+    }
+
+    CenteredDialog(
+        show = true,
+        title = "配置 Bridge 服务端",
+        summary = "可添加多个使用同一私钥的 Bridge 地址，自动连接延迟最低的地址",
+        onDismissRequest = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
         ) {
-            TextField(
-                value = urlInput,
-                onValueChange = { urlInput = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "服务器地址 (如 http://127.0.0.1:6789)",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
-            )
-            Spacer(modifier = Modifier.height(10.dp))
             TextField(
                 value = keyInput,
                 onValueChange = { keyInput = it },
@@ -771,25 +846,170 @@ fun BridgeSettingsScreen(
                 useLabelAsPlaceholder = true,
                 singleLine = true,
             )
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(text = "取消", onClick = { showServerDialog = false })
-                TextButton(
-                    text = "保存",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        store.updateBridgeConfig(urlInput, keyInput, autoConnect = false)
-                        showServerDialog = false
-                        if (Ed25519Auth.isValidPrivateKeyHex(keyInput)) {
-                            withLocalNetwork(urlInput) { store.connectBridge() }
-                        }
-                    },
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "连接地址",
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            EndpointChoiceRow(
+                label = "自动（延迟最低）",
+                detail = "",
+                selected = pinnedInput.isBlank(),
+                onClick = { pinnedInput = "" },
+            )
+            urlInputs.forEachIndexed { index, url ->
+                val clean = url.trim()
+                val latency = store.endpointLatencies[clean]
+                val detail = when {
+                    clean.isEmpty() -> ""
+                    latency != null -> "${latency}ms"
+                    clean in store.endpointUnreachable -> "不可达"
+                    store.isProbingEndpoints -> "测速中…"
+                    else -> "未测速"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextField(
+                        value = url,
+                        onValueChange = { next ->
+                            urlInputs = urlInputs.toMutableList().apply { set(index, next) }
+                            errorText = null
+                        },
+                        modifier = Modifier.weight(1f),
+                        label = "Bridge 地址 (如 http://127.0.0.1:6789)",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                    )
+                    if (urlInputs.size > 1) {
+                        Icon(
+                            imageVector = MiuixIcons.Close,
+                            contentDescription = "删除地址",
+                            tint = MiuixTheme.colorScheme.onBackgroundVariant,
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    urlInputs = urlInputs.filterIndexed { i, _ -> i != index }
+                                    if (pinnedInput == clean) pinnedInput = ""
+                                },
+                        )
+                    }
+                }
+                EndpointChoiceRow(
+                    label = if (pinnedInput == clean) "已指定此地址" else "指定此地址",
+                    detail = detail,
+                    selected = pinnedInput == clean,
+                    onClick = { pinnedInput = if (pinnedInput == clean) "" else clean },
                 )
             }
+            if (urlInputs.size < BridgeEndpointPolicy.MAX_ENDPOINTS) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            urlInputs = urlInputs + ""
+                            errorText = null
+                        }
+                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = MiuixIcons.Add,
+                        contentDescription = "添加地址",
+                        tint = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "添加地址",
+                        fontSize = 13.sp,
+                        color = MiuixTheme.colorScheme.primary,
+                    )
+                }
+            }
         }
+        if (errorText != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = errorText.orEmpty(),
+                fontSize = 12.sp,
+                color = Color(0xFFE53935),
+            )
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(text = "取消", onClick = onDismiss)
+            TextButton(
+                text = if (store.isProbingEndpoints) "测速中…" else "测速",
+                enabled = !store.isProbingEndpoints,
+                onClick = { scope.launch { store.probeBridgeEndpoints(urlInputs) } },
+            )
+            TextButton(
+                text = "保存",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = {
+                    val cleanUrls = urlInputs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                    if (cleanUrls.isEmpty()) {
+                        errorText = "请至少填写一个 Bridge 地址"
+                        return@TextButton
+                    }
+                    onSave(
+                        cleanUrls,
+                        pinnedInput.trim().takeIf { it in cleanUrls }.orEmpty(),
+                        keyInput.trim(),
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EndpointChoiceRow(
+    label: String,
+    detail: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = detail,
+            fontSize = 12.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                imageVector = MiuixIcons.Ok,
+                contentDescription = "当前选择",
+                tint = MiuixTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            color = MiuixTheme.colorScheme.primary,
+        )
     }
 }
 

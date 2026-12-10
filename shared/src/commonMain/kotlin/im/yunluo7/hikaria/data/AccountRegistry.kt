@@ -168,6 +168,8 @@ object AccountRegistryCodec {
 object AccountScopedPreferenceKeys {
     val KEYS: Set<String> = setOf(
         "bridge_server_url",
+        "bridge_server_urls",
+        "bridge_pinned_server_url",
         "bridge_private_key",
         "notification_mode",
         "notify_priority",

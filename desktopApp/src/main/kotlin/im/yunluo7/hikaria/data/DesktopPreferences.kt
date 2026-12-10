@@ -202,6 +202,10 @@ class DesktopPreferences(
                 bridgeConfig = BridgeConfig(
                     serverUrl = serverUrl,
                     privateKey = privateKey,
+                    extraServerUrls = BridgeEndpointPolicy.decodeUrls(
+                        obj.opt(KEY_SERVER_URLS)?.toString(),
+                    ),
+                    pinnedServerUrl = obj.optString(KEY_PINNED_SERVER_URL, ""),
                 ),
                 keepMediaPeriod = KeepMediaPeriod.fromId(obj.optString(KEY_KEEP_MEDIA, KeepMediaPeriod.ONE_MONTH.id)),
                 maxCacheSize = CacheSizeLimit.fromId(obj.optString(KEY_MAX_CACHE_SIZE, CacheSizeLimit.GB_1.id)),
@@ -341,6 +345,8 @@ class DesktopPreferences(
         put(KEY_AUTO_START_ON_BOOT, state.autoStartOnBoot)
         put(KEY_HAS_PROMPTED_NOTIF_PERM, state.hasPromptedNotificationPermission)
         put(KEY_SERVER_URL, state.bridgeConfig.serverUrl)
+        put(KEY_SERVER_URLS, BridgeEndpointPolicy.encodeUrls(state.bridgeConfig.extraServerUrls))
+        put(KEY_PINNED_SERVER_URL, state.bridgeConfig.pinnedServerUrl)
         put(KEY_PRIVATE_KEY, state.bridgeConfig.privateKey)
         put(KEY_KEEP_MEDIA, state.keepMediaPeriod.id)
         put(KEY_MAX_CACHE_SIZE, state.maxCacheSize.id)
@@ -501,6 +507,8 @@ class DesktopPreferences(
         private const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
         private const val KEY_HAS_PROMPTED_NOTIF_PERM = "has_prompted_notif_perm"
         private const val KEY_SERVER_URL = "bridge_server_url"
+        private const val KEY_SERVER_URLS = "bridge_server_urls"
+        private const val KEY_PINNED_SERVER_URL = "bridge_pinned_server_url"
         private const val KEY_PRIVATE_KEY = "bridge_private_key"
         private const val KEY_KEEP_MEDIA = "cache_keep_media"
         private const val KEY_MAX_CACHE_SIZE = "cache_max_size"

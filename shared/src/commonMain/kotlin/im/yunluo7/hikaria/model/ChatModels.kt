@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.model
 
 import androidx.compose.runtime.Immutable
+import im.yunluo7.hikaria.data.BridgeEndpointPolicy
 
 enum class MentionType {
     NONE,
@@ -698,7 +699,23 @@ data class FileUploadProgress(
 data class BridgeConfig(
     val serverUrl: String = DEFAULT_BRIDGE_URL,
     val privateKey: String = "",
+    val extraServerUrls: List<String> = emptyList(),
+    val pinnedServerUrl: String = "",
 ) {
+    /** 全部候选 Bridge 地址，排在最前的是主地址。 */
+    val serverUrls: List<String>
+        get() {
+            val all = (listOf(serverUrl) + extraServerUrls)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            return all.ifEmpty { listOf(DEFAULT_BRIDGE_URL) }.take(BridgeEndpointPolicy.MAX_ENDPOINTS)
+        }
+
+    /** 是否按延迟自动挑选地址。 */
+    val autoSelectEndpoint: Boolean
+        get() = pinnedServerUrl.trim() !in serverUrls
+
     companion object {
         const val DEFAULT_BRIDGE_URL = "http://127.0.0.1:6789"
         const val PROTOCOL_VERSION = "2.26.10"

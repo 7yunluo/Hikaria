@@ -4,6 +4,9 @@
 package im.yunluo7.hikaria.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -64,6 +67,15 @@ class BridgeHealthClient(
                 message = error.message ?: error.javaClass.simpleName,
             )
         }
+    }
+
+    /** 并发探测全部候选地址，返回每个地址的 /ping 结果。 */
+    suspend fun pingAll(rawServerUrls: List<String>): Map<String, BridgePingResult> = coroutineScope {
+        val targets = rawServerUrls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        targets
+            .map { raw -> async { raw to ping(raw) } }
+            .awaitAll()
+            .toMap()
     }
 
     companion object {

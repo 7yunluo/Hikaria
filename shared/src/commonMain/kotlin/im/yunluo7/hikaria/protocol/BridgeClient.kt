@@ -62,6 +62,7 @@ data class HandleRequestAck(
 
 interface BridgeCallbacks {
     fun onConnecting()
+    fun onSocketConnected() = Unit
     fun onAuthenticating(protocolVersion: String)
     fun onNeedSetup(savedForm: BridgeLoginForm)
     fun onQrCodeReceived(dataUri: String)
@@ -273,6 +274,11 @@ class BridgeClient(
         }
         reconnectAttemptListener = attemptListener
         s.io()?.on(Manager.EVENT_RECONNECT_ATTEMPT, attemptListener)
+
+        s.on(Socket.EVENT_CONNECT) {
+            if (socket !== s) return@on
+            callbacks.onSocketConnected()
+        }
 
         s.on(Socket.EVENT_CONNECT_ERROR) { args ->
             if (socket !== s) return@on

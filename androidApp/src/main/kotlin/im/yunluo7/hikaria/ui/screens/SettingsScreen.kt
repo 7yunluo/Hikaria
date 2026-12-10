@@ -321,7 +321,11 @@ fun SettingsScreen(
                 GroupDivider()
                 ArrowPreference(
                     title = "Bridge 服务端",
-                    summary = prefs.bridgeConfig.serverUrl,
+                    summary = if (prefs.bridgeConfig.serverUrls.size <= 1) {
+                        prefs.bridgeConfig.serverUrl
+                    } else {
+                        "${prefs.bridgeConfig.serverUrl} 等 ${prefs.bridgeConfig.serverUrls.size} 个地址"
+                    },
                     startAction = {
                         SettingsCategoryBadge(
                             icon = MiuixIcons.CloudFill,

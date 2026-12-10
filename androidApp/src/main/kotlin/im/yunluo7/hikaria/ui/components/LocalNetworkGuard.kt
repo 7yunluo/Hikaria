@@ -28,7 +28,7 @@ fun needsLocalNetworkPermission(context: Context, serverUrl: String): Boolean {
 @Composable
 fun rememberLocalNetworkAction(
     onDenied: () -> Unit,
-): (serverUrl: String, action: () -> Unit) -> Unit {
+): (serverUrls: List<String>, action: () -> Unit) -> Unit {
     val context = LocalContext.current
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val launcher = rememberLauncherForActivityResult(
@@ -43,8 +43,8 @@ fun rememberLocalNetworkAction(
         }
     }
     return remember(context, launcher, onDenied) {
-        { serverUrl, action ->
-            if (needsLocalNetworkPermission(context, serverUrl)) {
+        { serverUrls, action ->
+            if (serverUrls.any { needsLocalNetworkPermission(context, it) }) {
                 pendingAction = action
                 launcher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
             } else {
