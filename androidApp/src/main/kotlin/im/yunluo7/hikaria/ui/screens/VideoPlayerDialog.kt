@@ -22,12 +22,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -104,8 +104,10 @@ import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.data.formatStorageSize
+import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.VideoPosterManager
 import im.yunluo7.hikaria.ui.media.saveVideoFileToGallery
@@ -122,6 +124,7 @@ import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Close
+import top.yukonga.miuix.kmp.icon.extended.Forward
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 import kotlin.math.abs
@@ -140,6 +143,15 @@ internal fun nextVideoPlaybackSpeed(current: Float): Float {
     return VIDEO_SPEED_OPTIONS[nextIdx]
 }
 
+/**
+ * Builds a message carrying only the video being played, for forwarding.
+ */
+internal fun buildVideoForwardMessage(message: Message, file: MessageFile, videoUrl: String): Message =
+    buildSingleMediaForwardMessage(
+        message = message,
+        file = if (file.url.isBlank()) file.copy(url = videoUrl) else file,
+    )
+
 internal fun formatVideoSpeedLabel(speed: Float): String = when {
     abs(speed - 0.5f) < 0.05f -> "0.5x"
     abs(speed - 1.25f) < 0.05f -> "1.25x"
@@ -148,7 +160,7 @@ internal fun formatVideoSpeedLabel(speed: Float): String = when {
     else -> "1x"
 }
 
-@OptIn(UnstableApi::class, ExperimentalLayoutApi::class)
+@OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayerDialog(
     title: String,
@@ -158,6 +170,7 @@ fun VideoPlayerDialog(
     file: MessageFile? = null,
     mediaCache: MediaCacheManager? = null,
     onRefreshUrl: (() -> Unit)? = null,
+    onForward: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -435,6 +448,7 @@ fun VideoPlayerDialog(
     fun dismissWithAnimation(
         dragDirectionY: Float? = null,
         velocityY: Float = 0f,
+        afterDismiss: (() -> Unit)? = null,
     ) {
         if (isDismissing) return
         isDismissing = true
@@ -470,6 +484,7 @@ fun VideoPlayerDialog(
                 )
             }
             onDismiss()
+            afterDismiss?.invoke()
         }
     }
 
@@ -951,60 +966,83 @@ fun VideoPlayerDialog(
                             )
                         }
 
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        val actionScrollState = rememberScrollState()
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (onRefreshUrl != null && !isLocalUri) {
+                            Row(
+                                modifier = Modifier
+                                    .padding(bottom = 6.dp)
+                                    .horizontalScrollbar(
+                                        state = actionScrollState,
+                                        compact = true,
+                                        bottomPadding = 0.dp,
+                                        color = Color.White.copy(alpha = 0.5f),
+                                    )
+                                    .horizontalScroll(actionScrollState),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (onRefreshUrl != null && !isLocalUri) {
+                                    ViewerPillButton(
+                                        label = "刷新",
+                                        onClick = onRefreshUrl,
+                                    )
+                                }
+                                val cachedLocal = localVideoFile
+                                if (cachedLocal != null) {
+                                    ViewerPillButton(
+                                        label = if (savingVideo) "保存中…" else "保存",
+                                        enabled = !savingVideo,
+                                        onClick = {
+                                            savingVideo = true
+                                            scope.launch {
+                                                val res = saveVideoFileToGallery(context, cachedLocal, file?.name ?: title)
+                                                savingVideo = false
+                                                Toast.makeText(
+                                                    context,
+                                                    res.getOrElse { it.message ?: "保存视频失败" },
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        },
+                                    )
+                                }
+                                if (onForward != null) {
+                                    ViewerPillButton(
+                                        label = "转发",
+                                        icon = MiuixIcons.Forward,
+                                        onClick = { dismissWithAnimation(afterDismiss = onForward) },
+                                    )
+                                }
                                 ViewerPillButton(
-                                    label = "刷新",
-                                    onClick = onRefreshUrl,
-                                )
-                            }
-                            val cachedLocal = localVideoFile
-                            if (cachedLocal != null) {
-                                ViewerPillButton(
-                                    label = if (savingVideo) "保存中…" else "保存",
-                                    enabled = !savingVideo,
+                                    label = "外部打开",
                                     onClick = {
-                                        savingVideo = true
-                                        scope.launch {
-                                            val res = saveVideoFileToGallery(context, cachedLocal, file?.name ?: title)
-                                            savingVideo = false
-                                            Toast.makeText(
-                                                context,
-                                                res.getOrElse { it.message ?: "保存视频失败" },
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
+                                        exoPlayer.pause()
+                                        runCatching {
+                                            if (cachedLocal != null && mediaCache != null) {
+                                                val contentUri = mediaCache.getFileProviderUri(cachedLocal)
+                                                val mime = file?.type?.takeIf { it.startsWith("video/") } ?: "video/*"
+                                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(contentUri, mime)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(intent)
+                                            } else {
+                                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(Uri.parse(videoUrl), file?.type?.takeIf { it.startsWith("video/") } ?: "video/*")
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(intent)
+                                            }
+                                        }.onFailure {
+                                            Toast.makeText(context, "未找到可用的视频播放器", Toast.LENGTH_SHORT).show()
                                         }
                                     },
                                 )
                             }
-                            ViewerPillButton(
-                                label = "外部打开",
-                                onClick = {
-                                    exoPlayer.pause()
-                                    runCatching {
-                                        if (cachedLocal != null && mediaCache != null) {
-                                            val contentUri = mediaCache.getFileProviderUri(cachedLocal)
-                                            val mime = file?.type?.takeIf { it.startsWith("video/") } ?: "video/*"
-                                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                setDataAndType(contentUri, mime)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(intent)
-                                        } else {
-                                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                setDataAndType(Uri.parse(videoUrl), file?.type?.takeIf { it.startsWith("video/") } ?: "video/*")
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(intent)
-                                        }
-                                    }.onFailure {
-                                        Toast.makeText(context, "未找到可用的视频播放器", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                            )
                         }
                     }
                 }

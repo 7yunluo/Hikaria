@@ -777,6 +777,9 @@ fun ForwardMessagesDialog(
                         ).show()
                     }
                 },
+                onForward = { targetItem ->
+                    forwardMessage = buildSingleMediaForwardMessage(targetItem.message, targetItem.file)
+                },
                 onOpenPhotoWall = null,
                 onDismiss = { galleryState = null },
             )
@@ -824,6 +827,9 @@ fun ForwardMessagesDialog(
                     stickerViewerState = null
                     pendingSaveToStickerTarget = targetItem.message to targetItem.file
                 },
+                onForward = { targetItem ->
+                    forwardMessage = buildSingleMediaForwardMessage(targetItem.message, targetItem.file)
+                },
                 onOpenRecentStickers = null,
                 onDismiss = { stickerViewerState = null },
             )
@@ -842,6 +848,7 @@ fun ForwardMessagesDialog(
                         store.renewMessage(videoMsg.roomId, videoMsg)
                     }
                 },
+                onForward = { forwardMessage = buildVideoForwardMessage(videoMsg, videoFile, videoUrl) },
                 onDismiss = { activeVideo = null },
             )
         }

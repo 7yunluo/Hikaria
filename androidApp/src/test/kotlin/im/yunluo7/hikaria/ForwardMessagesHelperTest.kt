@@ -5,10 +5,14 @@ package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.ui.screens.buildForwardGalleryItems
+import im.yunluo7.hikaria.ui.screens.buildSingleMediaForwardMessage
+import im.yunluo7.hikaria.ui.screens.buildVideoForwardMessage
 import im.yunluo7.hikaria.ui.screens.normalizeForwardMessages
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -102,5 +106,43 @@ class ForwardMessagesHelperTest {
         )
         assertEquals(listOf("https://example.com/md.png"), items.map { it.file.url })
         assertEquals(0, idx)
+    }
+
+    @Test
+    fun buildSingleMediaForwardMessageKeepsOnlyTheViewedFile() {
+        val photo1 = MessageFile(type = "image/jpeg", url = "https://example.com/p1.jpg", fid = "p1", order = 0)
+        val photo2 = MessageFile(type = "image/png", url = "https://example.com/p2.png", fid = "p2", order = 1)
+        val original = msg(id = "m1", files = listOf(photo1, photo2)).copy(
+            content = "看看这些图",
+            code = "{\"app\":\"card\"}",
+            replyTo = ReplyPreview(messageId = "m0", username = "User0", content = "原消息"),
+        )
+
+        val forwarded = buildSingleMediaForwardMessage(original, photo2)
+
+        assertEquals(listOf(photo2), forwarded.files)
+        assertEquals("", forwarded.content)
+        assertNull(forwarded.code)
+        assertNull(forwarded.replyTo)
+        assertEquals(original.id, forwarded.id)
+        assertEquals(original.roomId, forwarded.roomId)
+        assertEquals(original.time, forwarded.time)
+    }
+
+    @Test
+    fun buildVideoForwardMessageFillsBlankUrlAndKeepsExistingOne() {
+        val video = MessageFile(type = "video/mp4", url = "", fid = "v1", name = "clip.mp4")
+        val original = msg(id = "m1", files = listOf(video))
+
+        val filled = buildVideoForwardMessage(original, video, "https://example.com/resolved.mp4")
+        assertEquals("https://example.com/resolved.mp4", filled.files.single().url)
+        assertEquals("v1", filled.files.single().fid)
+
+        val kept = buildVideoForwardMessage(
+            original,
+            video.copy(url = "https://example.com/original.mp4"),
+            "https://example.com/resolved.mp4",
+        )
+        assertEquals("https://example.com/original.mp4", kept.files.single().url)
     }
 }

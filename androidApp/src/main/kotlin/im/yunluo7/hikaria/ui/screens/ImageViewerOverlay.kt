@@ -25,12 +25,11 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +42,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -106,6 +106,7 @@ import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
+import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.ui.media.AndroidTiledImageSession
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
@@ -131,6 +132,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.Favorites
+import top.yukonga.miuix.kmp.icon.extended.Forward
 import top.yukonga.miuix.kmp.icon.extended.GridView
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.Recent
@@ -149,6 +151,16 @@ data class GalleryImageItem(
     val message: Message,
     val file: MessageFile,
     val autoLoadOriginal: Boolean = false,
+)
+
+/**
+ * Builds a message carrying only [file], for forwarding the media currently shown in the viewer.
+ */
+internal fun buildSingleMediaForwardMessage(message: Message, file: MessageFile): Message = message.copy(
+    content = "",
+    code = null,
+    replyTo = null,
+    files = listOf(file),
 )
 
 /**
@@ -311,6 +323,7 @@ fun FullScreenImageViewer(
     savingImage: Boolean,
     onRefreshMessage: (Message) -> Unit,
     onSaveImage: (GalleryImageItem) -> Unit,
+    onForward: ((GalleryImageItem) -> Unit)? = null,
     onOpenPhotoWall: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -328,6 +341,13 @@ fun FullScreenImageViewer(
                 label = "刷新",
                 onClick = { onRefreshMessage(currentItem.message) },
             )
+            if (onForward != null && currentItem.file.url.isNotBlank()) {
+                ViewerPillButton(
+                    label = "转发",
+                    icon = MiuixIcons.Forward,
+                    onClick = { dismissAndThen { onForward(currentItem) } },
+                )
+            }
             if (currentItem.file.url.isNotBlank()) {
                 ViewerPillButton(
                     label = if (savingImage) "保存中…" else "保存到相册",
@@ -354,6 +374,7 @@ fun FullScreenStickerViewer(
     onRefreshMessage: (Message) -> Unit,
     onSaveImage: (GalleryImageItem) -> Unit,
     onSaveToLocalStickers: ((GalleryImageItem) -> Unit)? = null,
+    onForward: ((GalleryImageItem) -> Unit)? = null,
     onOpenRecentStickers: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -380,6 +401,13 @@ fun FullScreenStickerViewer(
                     onClick = { onSaveToLocalStickers(currentItem) },
                 )
             }
+            if (onForward != null && currentItem.file.url.isNotBlank()) {
+                ViewerPillButton(
+                    label = "转发",
+                    icon = MiuixIcons.Forward,
+                    onClick = { dismissAndThen { onForward(currentItem) } },
+                )
+            }
             if (currentItem.file.url.isNotBlank()) {
                 ViewerPillButton(
                     label = if (savingImage) "保存中…" else "保存",
@@ -398,7 +426,6 @@ fun FullScreenStickerViewer(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BaseMediaViewer(
     items: List<GalleryImageItem>,
@@ -755,68 +782,83 @@ private fun BaseMediaViewer(
                         color = Color.White.copy(alpha = 0.78f),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    FlowRow(
-                        modifier = Modifier.weight(1f, fill = false),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    val actionScrollState = rememberScrollState()
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val currentOriginalReady = isOriginalReadyFor(currentItem)
-                        if (allowOnDemandOriginal && !currentOriginalReady && currentItem.file.url.isNotBlank()) {
-                            val isLoadingOriginal = loadingOriginalKey == currentKey
-                            val originalLabel = if (isLoadingOriginal) {
-                                loadingOriginalProgress?.let { "原图 ${(it * 100).roundToInt()}%" } ?: "加载原图…"
-                            } else {
-                                "查看原图"
-                            }
-                            ViewerPillButton(
-                                label = originalLabel,
-                                icon = MiuixIcons.Image,
-                                enabled = !isLoadingOriginal,
-                                onClick = {
-                                    val mgr = mediaCache
-                                    if (mgr == null) {
-                                        Toast.makeText(context, "缓存管理器不可用", Toast.LENGTH_SHORT).show()
-                                        return@ViewerPillButton
-                                    }
-                                    loadingOriginalKey = currentKey
-                                    loadingOriginalProgress = 0f
-                                    coroutineScope.launch {
-                                        try {
-                                            val res = mgr.downloadAndCache(
-                                                cacheKey = currentKey,
-                                                roomId = currentItem.message.roomId,
-                                                messageId = currentItem.message.id,
-                                                category = MediaCacheCategory.PHOTOS,
-                                                url = currentItem.file.url,
-                                                suggestedName = currentItem.file.name,
-                                                mimeType = currentItem.file.type,
-                                                preferThumbnail = false,
-                                                onProgress = { ratio ->
-                                                    if (loadingOriginalKey == currentKey) {
-                                                        loadingOriginalProgress = ratio
-                                                    }
-                                                },
-                                            )
-                                            if (res.isSuccess) {
-                                                val memCache = SingletonImageLoader.get(context).memoryCache
-                                                memCache?.remove(MemoryCache.Key(MediaCacheKey.thumbnailKeyFor(currentKey)))
-                                                memCache?.remove(MemoryCache.Key(currentKey))
-                                                loadedOriginalKeys = loadedOriginalKeys + currentKey
-                                            } else {
-                                                Toast.makeText(context, "加载原图失败", Toast.LENGTH_SHORT).show()
-                                            }
-                                        } finally {
-                                            if (loadingOriginalKey == currentKey) {
-                                                loadingOriginalKey = null
-                                                loadingOriginalProgress = null
+                        Row(
+                            modifier = Modifier
+                                .padding(bottom = 6.dp)
+                                .horizontalScrollbar(
+                                    state = actionScrollState,
+                                    compact = true,
+                                    bottomPadding = 0.dp,
+                                    color = Color.White.copy(alpha = 0.5f),
+                                )
+                                .horizontalScroll(actionScrollState),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val currentOriginalReady = isOriginalReadyFor(currentItem)
+                            if (allowOnDemandOriginal && !currentOriginalReady && currentItem.file.url.isNotBlank()) {
+                                val isLoadingOriginal = loadingOriginalKey == currentKey
+                                val originalLabel = if (isLoadingOriginal) {
+                                    loadingOriginalProgress?.let { "原图 ${(it * 100).roundToInt()}%" } ?: "加载原图…"
+                                } else {
+                                    "查看原图"
+                                }
+                                ViewerPillButton(
+                                    label = originalLabel,
+                                    icon = MiuixIcons.Image,
+                                    enabled = !isLoadingOriginal,
+                                    onClick = {
+                                        val mgr = mediaCache
+                                        if (mgr == null) {
+                                            Toast.makeText(context, "缓存管理器不可用", Toast.LENGTH_SHORT).show()
+                                            return@ViewerPillButton
+                                        }
+                                        loadingOriginalKey = currentKey
+                                        loadingOriginalProgress = 0f
+                                        coroutineScope.launch {
+                                            try {
+                                                val res = mgr.downloadAndCache(
+                                                    cacheKey = currentKey,
+                                                    roomId = currentItem.message.roomId,
+                                                    messageId = currentItem.message.id,
+                                                    category = MediaCacheCategory.PHOTOS,
+                                                    url = currentItem.file.url,
+                                                    suggestedName = currentItem.file.name,
+                                                    mimeType = currentItem.file.type,
+                                                    preferThumbnail = false,
+                                                    onProgress = { ratio ->
+                                                        if (loadingOriginalKey == currentKey) {
+                                                            loadingOriginalProgress = ratio
+                                                        }
+                                                    },
+                                                )
+                                                if (res.isSuccess) {
+                                                    val memCache = SingletonImageLoader.get(context).memoryCache
+                                                    memCache?.remove(MemoryCache.Key(MediaCacheKey.thumbnailKeyFor(currentKey)))
+                                                    memCache?.remove(MemoryCache.Key(currentKey))
+                                                    loadedOriginalKeys = loadedOriginalKeys + currentKey
+                                                } else {
+                                                    Toast.makeText(context, "加载原图失败", Toast.LENGTH_SHORT).show()
+                                                }
+                                            } finally {
+                                                if (loadingOriginalKey == currentKey) {
+                                                    loadingOriginalKey = null
+                                                    loadingOriginalProgress = null
+                                                }
                                             }
                                         }
-                                    }
-                                },
-                            )
-                        }
-                        bottomActions(currentItem) { after ->
-                            dismissWithAnimation(null, afterDismiss = after)
+                                    },
+                                )
+                            }
+                            bottomActions(currentItem) { after ->
+                                dismissWithAnimation(null, afterDismiss = after)
+                            }
                         }
                     }
                 }

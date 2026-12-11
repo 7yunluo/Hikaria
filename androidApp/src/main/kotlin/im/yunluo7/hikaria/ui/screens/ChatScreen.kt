@@ -4587,6 +4587,9 @@ fun ChatScreen(
                         ).show()
                     }
                 },
+                onForward = { targetItem ->
+                    forwardMessage = buildSingleMediaForwardMessage(targetItem.message, targetItem.file)
+                },
                 onOpenPhotoWall = {
                     galleryState = null
                     roomMediaWallMode = RoomMediaWallMode.PHOTOS
@@ -4645,6 +4648,9 @@ fun ChatScreen(
                 onSaveToLocalStickers = { targetItem ->
                     stickerViewerState = null
                     pendingSaveToStickerTarget = targetItem.message to targetItem.file
+                },
+                onForward = { targetItem ->
+                    forwardMessage = buildSingleMediaForwardMessage(targetItem.message, targetItem.file)
                 },
                 onOpenRecentStickers = {
                     stickerViewerState = null
@@ -5532,6 +5538,7 @@ fun ChatScreen(
                 file = videoFile,
                 mediaCache = store.mediaCache,
                 onRefreshUrl = { store.renewMessage(room.roomId, videoMsg) },
+                onForward = { forwardMessage = buildVideoForwardMessage(videoMsg, videoFile, videoUrl) },
                 onDismiss = { activeVideo = null },
             )
         }
