@@ -10,7 +10,8 @@ import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
-import android.view.TextureView
+import android.view.Surface
+import androidx.compose.foundation.AndroidEmbeddedExternalSurface
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -22,7 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import coil3.Image
 import coil3.SingletonImageLoader
 import coil3.asDrawable
@@ -109,24 +111,32 @@ internal fun AnimatedMediaImage(
         }
     }
 
-    AndroidView(
-        factory = { ctx ->
-            TextureView(ctx).apply {
-                isOpaque = false
-            }
-        },
-        modifier = modifier.fillMaxSize().graphicsLayer(),
-        update = { view ->
-            view.contentDescription = contentDescription
-            controller.attach(view)
-        },
-    )
+    val surfaceModifier = modifier
+        .fillMaxSize()
+        .graphicsLayer()
+        .then(
+            if (contentDescription != null) {
+                Modifier.semantics { this.contentDescription = contentDescription }
+            } else {
+                Modifier
+            },
+        )
+    AndroidEmbeddedExternalSurface(
+        modifier = surfaceModifier,
+        isOpaque = false,
+    ) {
+        onSurface { surface, width, height ->
+            controller.attachSurface(surface, width, height)
+            surface.onChanged { w, h -> controller.onSurfaceSizeChanged(w, h) }
+            surface.onDestroyed { controller.detachSurface(surface) }
+        }
+    }
 }
 
 private class AnimatedSurfaceController {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
-    private var view: TextureView? = null
+    private var surface: Surface? = null
     @Volatile
     private var drawable: Drawable? = null
     @Volatile
@@ -156,50 +166,24 @@ private class AnimatedSurfaceController {
         }
     }
 
-    private val surfaceListener = object : TextureView.SurfaceTextureListener {
-        override fun onSurfaceTextureAvailable(
-            surfaceTexture: android.graphics.SurfaceTexture,
-            width: Int,
-            height: Int,
-        ) {
-            surfaceAvailable = true
-            drawable?.setVisible(true, false)
-            if (active) startDrawable()
-            scheduleDraw()
-        }
-
-        override fun onSurfaceTextureSizeChanged(
-            surfaceTexture: android.graphics.SurfaceTexture,
-            width: Int,
-            height: Int,
-        ) {
-            scheduleDraw()
-        }
-
-        override fun onSurfaceTextureDestroyed(
-            surfaceTexture: android.graphics.SurfaceTexture,
-        ): Boolean {
-            surfaceAvailable = false
-            stopDrawable()
-            drawable?.setVisible(false, false)
-            return true
-        }
-
-        override fun onSurfaceTextureUpdated(surfaceTexture: android.graphics.SurfaceTexture) = Unit
+    fun attachSurface(value: Surface, width: Int, height: Int) {
+        surface = value
+        surfaceAvailable = true
+        drawable?.setVisible(true, false)
+        if (active) startDrawable()
+        scheduleDraw()
     }
 
-    fun attach(textureView: TextureView) {
-        val previous = view
-        if (previous === textureView) return
-        previous?.surfaceTextureListener = null
-        view = textureView
-        textureView.surfaceTextureListener = surfaceListener
-        surfaceAvailable = textureView.isAvailable
-        if (surfaceAvailable) {
-            drawable?.setVisible(true, false)
-            if (active) startDrawable()
-            scheduleDraw()
-        }
+    fun onSurfaceSizeChanged(width: Int, height: Int) {
+        scheduleDraw()
+    }
+
+    fun detachSurface(value: Surface) {
+        if (surface !== value) return
+        surfaceAvailable = false
+        stopDrawable()
+        drawable?.setVisible(false, false)
+        surface = null
     }
 
     fun setContentScale(scale: ContentScale) {
@@ -246,8 +230,7 @@ private class AnimatedSurfaceController {
         drawable?.callback = null
         drawable?.setVisible(false, false)
         drawable = null
-        view?.surfaceTextureListener = null
-        view = null
+        surface = null
         surfaceAvailable = false
         drawPending.set(false)
         sharedAnimatedSurfaceDrawHandler.removeCallbacks(drawTask)
@@ -273,10 +256,10 @@ private class AnimatedSurfaceController {
     }
 
     private fun drawNow() {
-        val v = view ?: return
+        val targetSurface = surface ?: return
         val d = drawable ?: return
         if (!surfaceAvailable) return
-        val canvas = runCatching { v.lockCanvas() }.getOrNull() ?: return
+        val canvas = runCatching { targetSurface.lockHardwareCanvas() }.getOrNull() ?: return
         try {
             val width = canvas.width
             val height = canvas.height
@@ -318,7 +301,7 @@ private class AnimatedSurfaceController {
             d.draw(canvas)
             canvas.restore()
         } finally {
-            runCatching { v.unlockCanvasAndPost(canvas) }
+            runCatching { targetSurface.unlockCanvasAndPost(canvas) }
         }
     }
 }
