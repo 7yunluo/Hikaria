@@ -625,16 +625,25 @@ fun WindowScope.ChatPane(
 
     // 新消息到来时（处于底部或自己发送）保持在最底部
     var previousTailId by remember(room.roomId) { mutableStateOf<String?>(null) }
+    var previousTailStableKey by remember(room.roomId) { mutableStateOf<String?>(null) }
+    var previousLatestNonSendingId by remember(room.roomId) { mutableStateOf<String?>(null) }
     var wasDetachedWindow by remember(room.roomId) { mutableStateOf(false) }
     var knownMessageIds by remember(room.roomId) { mutableStateOf<Set<String>>(emptySet()) }
-    LaunchedEffect(room.roomId, messages.lastOrNull()?.id, windowState.hasMoreNewer) {
+    val latestNonSendingId = messages.lastOrNull { !MessageWindowReducer.isActivelySendingPending(it) }?.id
+    LaunchedEffect(room.roomId, messages.lastOrNull()?.id, latestNonSendingId, windowState.hasMoreNewer) {
         val currentIds = messages.mapTo(HashSet(messages.size)) { it.id }
         val newlyAdded = if (knownMessageIds.isEmpty()) emptyList() else messages.filter { it.id !in knownMessageIds }
         val newTail = messages.lastOrNull()
         val tailId = newTail?.id
-        if (tailId != null && tailId != previousTailId) {
+        val tailStableKey = newTail?.let(store::stableMessageKey)
+        if (tailId != null && (tailId != previousTailId || latestNonSendingId != previousLatestNonSendingId)) {
             val wasNull = previousTailId == null
+            val isBrandNewSelfTail = newTail.isSelf &&
+                tailId != previousTailId &&
+                tailStableKey != previousTailStableKey
             previousTailId = tailId
+            previousTailStableKey = tailStableKey
+            previousLatestNonSendingId = latestNonSendingId
             val jumpInProgress = isProgrammaticScrolling ||
                 isNavigatingJump ||
                 windowState.isJumping ||
@@ -645,7 +654,7 @@ fun WindowScope.ChatPane(
                 !wasDetachedWindow &&
                 !windowState.hasMoreNewer
             ) {
-                if (isAtBottom || newTail.isSelf) {
+                if (isAtBottom || isBrandNewSelfTail) {
                     val token = ++activeScrollToken
                     activeScrollJob?.cancel()
                     isProgrammaticScrolling = true
@@ -667,6 +676,10 @@ fun WindowScope.ChatPane(
                     }
                 }
             }
+        } else if (tailId == null) {
+            previousTailId = null
+            previousTailStableKey = null
+            previousLatestNonSendingId = null
         }
         knownMessageIds = currentIds
         wasDetachedWindow = windowState.hasMoreNewer

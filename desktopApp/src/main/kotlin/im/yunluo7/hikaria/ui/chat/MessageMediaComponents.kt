@@ -1260,7 +1260,12 @@ fun DesktopMessageRow(
                 controller = transitionController,
                 stableKey = stableKey,
                 eligibleByAge = remember(message.id) {
-                    isFreshOutgoingMessage(message.id, message.isSelf, message.time, System.currentTimeMillis())
+                    isFreshOutgoingMessage(
+                        message.id,
+                        message.isSelf,
+                        store.pendingCreatedAtMs(message.id) ?: message.time,
+                        System.currentTimeMillis(),
+                    )
                 },
             )
             Box(

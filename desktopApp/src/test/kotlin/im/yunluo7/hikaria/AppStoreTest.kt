@@ -412,7 +412,7 @@ class AppStoreTest {
             existing = listOf(pendingAlice, pendingBob),
             message = incomingAlice,
         )
-        assertEquals(listOf("pending-2002", "srv-msg-1"), afterReconcile.map { it.id })
+        assertEquals(listOf("srv-msg-1", "pending-2002"), afterReconcile.map { it.id })
 
         val fetchedBob = Message(
             id = "srv-msg-2",
@@ -503,7 +503,7 @@ class AppStoreTest {
             existing = listOf(pendingSticker, pendingCaptionedPhoto),
             message = incomingTextOnly,
         )
-        assertEquals(listOf("pending-img-1", "pending-img-2", "srv-text-1"), afterText.map { it.id })
+        assertEquals(listOf("srv-text-1", "pending-img-1", "pending-img-2"), afterText.map { it.id })
 
         val incomingStickerEcho = Message(
             id = "srv-sticker-1",
@@ -520,8 +520,8 @@ class AppStoreTest {
             files = listOf(MessageFile(type = "image/png", url = "https://example.com/sticker.png", width = 320, height = 240, isFace = true)),
         )
         val afterSticker = store.reconcileIncomingMessage(roomId, listOf(pendingStickerWithDims, pendingCaptionedPhoto), incomingStickerEcho)
-        assertEquals(listOf("pending-img-2", "srv-sticker-1"), afterSticker.map { it.id })
-        val reconciledSticker = afterSticker.last()
+        assertEquals(listOf("srv-sticker-1", "pending-img-2"), afterSticker.map { it.id })
+        val reconciledSticker = afterSticker.first { it.id == "srv-sticker-1" }
         assertTrue(reconciledSticker.files[0].isFace)
         assertEquals(320, reconciledSticker.files[0].width)
         assertEquals(240, reconciledSticker.files[0].height)
@@ -2114,5 +2114,79 @@ class AppStoreTest {
             mainExecutor.shutdownNow()
             tempFile.delete()
         }
+    }
+
+    @Test
+    fun pendingMediaDoesNotFlyUpUnderClockSkewOrIncomingMessagesBeforeEchoSettles() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+        val existingMsgs = store.messagesFor(roomId)
+        val latestServerTime = existingMsgs.maxOf { it.time }
+
+        // Client wall clock 2 minutes behind server timestamps
+        val skewedClientNow = latestServerTime - 120_000L
+        val optimisticBase = store.nextOptimisticBaseTime(roomId, nowMs = skewedClientNow)
+        assertTrue("Expected optimistic time > $latestServerTime, got $optimisticBase", optimisticBase > latestServerTime)
+
+        val pendingSticker = Message(
+            id = "pending-skew-media-1",
+            roomId = roomId,
+            senderId = 296112343L,
+            username = "我",
+            content = "",
+            timestamp = "10:50",
+            time = skewedClientNow,
+            isSelf = true,
+            files = listOf(MessageFile(type = "image/png", url = "https://example.com/s.png", isFace = true)),
+            sendStatus = SendStatus.SENDING,
+        )
+
+        val afterInitialMerge = store.mergeFetchedInitialMessages(
+            roomId = roomId,
+            existing = listOf(pendingSticker),
+            fetched = existingMsgs,
+        )
+        assertEquals("pending-skew-media-1", afterInitialMerge.last().id)
+        assertTrue(afterInitialMerge.last().time > latestServerTime)
+
+        val peerIncomingWhileUploading = Message(
+            id = "srv-peer-live-1",
+            roomId = roomId,
+            senderId = 888888L,
+            username = "群友",
+            content = "新消息插进来",
+            timestamp = "10:53",
+            time = latestServerTime + 5_000L,
+            isSelf = false,
+            sendStatus = SendStatus.SENT,
+        )
+        val duringUpload = store.reconcileIncomingMessage(
+            roomId = roomId,
+            existing = afterInitialMerge,
+            message = peerIncomingWhileUploading,
+        )
+        assertEquals("pending-skew-media-1", duringUpload.last().id)
+        assertEquals("srv-peer-live-1", duringUpload[duringUpload.lastIndex - 1].id)
+
+        val stickerEcho = Message(
+            id = "srv-skew-media-echo-1",
+            roomId = roomId,
+            senderId = 296112343L,
+            username = "我",
+            content = "",
+            timestamp = "10:53:02",
+            time = latestServerTime + 7_000L,
+            isSelf = true,
+            files = listOf(MessageFile(type = "image/png", url = "https://gchat.qpic.cn/s.png", isFace = false)),
+            sendStatus = SendStatus.SENT,
+        )
+        val afterEcho = store.reconcileIncomingMessage(
+            roomId = roomId,
+            existing = duringUpload,
+            message = stickerEcho,
+        )
+        assertEquals("srv-skew-media-echo-1", afterEcho.last().id)
+        assertEquals("pending-skew-media-1", store.stableMessageKey(afterEcho.last()))
+        assertTrue(afterEcho.none { it.id == "pending-skew-media-1" })
     }
 }

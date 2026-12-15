@@ -6,6 +6,7 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.data.MessageWindowReducer
 import im.yunluo7.hikaria.data.RoomMessageWindow
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.SendStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -365,5 +366,31 @@ class ChatMessageWindowTest {
         assertFalse(MessageWindowReducer.shouldAnimateScrollJump(targetListIndex = 5, firstVisibleListIndex = 0, animated = false))
         assertFalse(MessageWindowReducer.shouldAnimateScrollJump(targetListIndex = -1, firstVisibleListIndex = 0))
         assertFalse(MessageWindowReducer.shouldAnimateScrollJump(targetListIndex = 5, firstVisibleListIndex = -1))
+    }
+
+    @Test
+    fun activelySendingPendingMessagesStayAtTailDespiteClockSkewAndNumericPendingSeqOrdersCorrectly() {
+        val settled1 = fakeMsg("srv-1", time = 500_000L)
+        val settled2 = fakeMsg("srv-2", time = 510_000L)
+        val failedOld = fakeMsg("pending-8", time = 505_000L, isSelf = true).copy(sendStatus = SendStatus.FAILED)
+        // Simulate client clock 2 minutes behind server clock while sending multiple media items
+        val sending9 = fakeMsg("pending-9", time = 380_000L, isSelf = true).copy(sendStatus = SendStatus.SENDING)
+        val sending10 = fakeMsg("pending-10", time = 380_000L, isSelf = true).copy(sendStatus = SendStatus.SENDING)
+
+        val sorted = MessageWindowReducer.sortAndDedupe(
+            listOf(sending10, settled2, sending9, settled1, failedOld),
+        )
+        assertEquals(
+            listOf("srv-1", "pending-8", "srv-2", "pending-9", "pending-10"),
+            sorted.map { it.id },
+        )
+
+        val desktopSending9 = fakeMsg("pending-sessA-9", time = 380_000L, isSelf = true).copy(sendStatus = SendStatus.SENDING)
+        val desktopSending10 = fakeMsg("pending-sessA-10", time = 380_000L, isSelf = true).copy(sendStatus = SendStatus.SENDING)
+        val desktopSorted = MessageWindowReducer.sortAndDedupe(listOf(desktopSending10, settled2, desktopSending9))
+        assertEquals(
+            listOf("srv-2", "pending-sessA-9", "pending-sessA-10"),
+            desktopSorted.map { it.id },
+        )
     }
 }

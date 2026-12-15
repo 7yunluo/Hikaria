@@ -5,6 +5,7 @@ package im.yunluo7.hikaria.data
 
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import kotlin.math.abs
 
@@ -51,7 +52,47 @@ object MessageWindowReducer {
     const val PREFETCH_NEWER_THRESHOLD = 8
     const val ANIMATED_SCROLL_MAX_DISTANCE = 20
 
-    val MESSAGE_ORDER: Comparator<Message> = compareBy<Message>({ it.time }, { it.id })
+    fun isActivelySendingPending(msg: Message): Boolean =
+        msg.id.startsWith("pending-") && msg.sendStatus == SendStatus.SENDING
+
+    private fun extractTrailingPendingSeq(id: String): Long? {
+        if (!id.startsWith("pending-")) return null
+        val dash = id.lastIndexOf('-')
+        if (dash < 0 || dash == id.lastIndex) return null
+        var acc = 0L
+        for (i in (dash + 1) until id.length) {
+            val ch = id[i]
+            if (ch !in '0'..'9') return null
+            val digit = (ch - '0').toLong()
+            if (acc > (Long.MAX_VALUE - digit) / 10L) return null
+            acc = acc * 10L + digit
+        }
+        return acc
+    }
+
+    val MESSAGE_ORDER: Comparator<Message> = Comparator { a, b ->
+        val aSending = isActivelySendingPending(a)
+        val bSending = isActivelySendingPending(b)
+        if (aSending != bSending) {
+            return@Comparator if (aSending) 1 else -1
+        }
+        val timeCmp = a.time.compareTo(b.time)
+        if (timeCmp != 0) return@Comparator timeCmp
+        if (a.id.startsWith("pending-") && b.id.startsWith("pending-")) {
+            val aPrefixEnd = a.id.lastIndexOf('-')
+            val bPrefixEnd = b.id.lastIndexOf('-')
+            if (aPrefixEnd > 0 && aPrefixEnd == bPrefixEnd &&
+                a.id.regionMatches(0, b.id, 0, aPrefixEnd)
+            ) {
+                val aSeq = extractTrailingPendingSeq(a.id)
+                val bSeq = extractTrailingPendingSeq(b.id)
+                if (aSeq != null && bSeq != null && aSeq != bSeq) {
+                    return@Comparator aSeq.compareTo(bSeq)
+                }
+            }
+        }
+        a.id.compareTo(b.id)
+    }
 
     private fun isBrokenVoicePlaceholder(msg: Message): Boolean =
         msg.content.startsWith("[无法处理的语音]") && msg.files.isEmpty()

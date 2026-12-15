@@ -627,6 +627,7 @@ class AppStore(
     }
 
     private fun cleanupSettledPendingTracking(pendingId: String) {
+        pendingCreatedAtMs.remove(pendingId)
         pendingSendJobs.remove(pendingId)
         pendingTimeoutJobs.remove(pendingId)?.cancel()
         removePendingUploadHashesFor(pendingId)
@@ -636,6 +637,39 @@ class AppStore(
         if (pendingFileProgress.containsKey(pendingId)) {
             pendingFileProgress = pendingFileProgress - pendingId
         }
+    }
+
+    private val pendingCreatedAtMs = ConcurrentHashMap<String, Long>()
+
+    fun pendingCreatedAtMs(messageId: String): Long? = pendingCreatedAtMs[messageId]
+
+    internal fun nextOptimisticBaseTime(
+        roomId: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long {
+        val maxInRoom = messagesByRoom[roomId].orEmpty().maxOfOrNull { it.time } ?: 0L
+        val roomUtime = rooms.firstOrNull { it.roomId == roomId }?.utime ?: 0L
+        val floorTime = maxOf(maxInRoom, roomUtime)
+        return if (nowMs > floorTime) nowMs else floorTime + 1L
+    }
+
+    private fun appendOptimisticMessages(roomId: Long, optimistic: List<Message>) {
+        if (optimistic.isEmpty()) return
+        val nowWallMs = System.currentTimeMillis()
+        for (msg in optimistic) {
+            if (msg.id.startsWith("pending-")) {
+                pendingCreatedAtMs.putIfAbsent(msg.id, nowWallMs)
+            }
+        }
+        val current = messagesByRoom[roomId].orEmpty()
+        val next = if (current.isEmpty() ||
+            MessageWindowReducer.MESSAGE_ORDER.compare(optimistic.first(), current.last()) >= 0
+        ) {
+            current + optimistic
+        } else {
+            MessageWindowReducer.sortAndDedupe(current + optimistic)
+        }
+        messagesByRoom = messagesByRoom + (roomId to next)
     }
 
     private fun removePendingUploadHashesFor(pendingId: String) {
@@ -2124,10 +2158,11 @@ class AppStore(
     private fun reattachToLiveTailForOutgoing(roomId: Long) {
         val win = windowStateFor(roomId)
         if (!win.hasMoreNewer) return
+        val existingPending = messagesByRoom[roomId].orEmpty().filter { it.id.startsWith("pending-") }
         val cachedTail = liveTailCacheByRoom.remove(roomId).orEmpty()
         val deferred = deferredIncomingByRoom.remove(roomId).orEmpty()
         clearDeferredMentions(roomId)
-        val restored = MessageWindowReducer.sortAndDedupe(cachedTail + deferred)
+        val restored = MessageWindowReducer.sortAndDedupe(cachedTail + deferred + existingPending)
         if (restored.isNotEmpty()) {
             messagesByRoom = messagesByRoom + (roomId to restored)
         }
@@ -3027,7 +3062,7 @@ class AppStore(
         }
 
         reattachToLiveTailForOutgoing(roomId)
-        val now = System.currentTimeMillis()
+        val now = nextOptimisticBaseTime(roomId)
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val reply = replyMsg?.let { ReplyPreview.fromMessage(it) }
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
@@ -3048,8 +3083,7 @@ class AppStore(
             sendStatus = if (sentOk) SendStatus.SENDING else SendStatus.FAILED,
         )
         pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Text(text, activeMentions)
-        val current = messagesByRoom[roomId].orEmpty()
-        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+        appendOptimisticMessages(roomId, listOf(pendingMsg))
         replyingTo = null
         updateDraft(roomId, "")
         if (sentOk) {
@@ -3139,7 +3173,17 @@ class AppStore(
                 true
             }
         }
-        return MessageWindowReducer.sortAndDedupe(byId.values.toList() + pendingToKeep)
+        var nextPendingFloor = byId.values.maxOfOrNull { it.time } ?: 0L
+        val normalizedPending = pendingToKeep.map { m ->
+            if (m.sendStatus == SendStatus.SENDING && m.time <= nextPendingFloor) {
+                nextPendingFloor += 1L
+                m.copy(time = nextPendingFloor)
+            } else {
+                if (m.time > nextPendingFloor) nextPendingFloor = m.time
+                m
+            }
+        }
+        return MessageWindowReducer.sortAndDedupe(byId.values.toList() + normalizedPending)
     }
 
     private fun enrichIncomingFromPending(
@@ -3660,6 +3704,7 @@ class AppStore(
 
     fun deletePendingMessage(roomId: Long, pendingId: String) {
         val removed = pendingOutgoingMeta.remove(pendingId)
+        pendingCreatedAtMs.remove(pendingId)
         pendingSendJobs.remove(pendingId)?.cancel()
         pendingTimeoutJobs.remove(pendingId)?.cancel()
         removePendingUploadHashesFor(pendingId)
@@ -3697,17 +3742,39 @@ class AppStore(
 
     private fun updatePendingStatus(roomId: Long, pendingId: String, status: SendStatus) {
         val current = messagesByRoom[roomId] ?: return
+        val retryTime = if (status == SendStatus.SENDING) {
+            pendingCreatedAtMs[pendingId] = System.currentTimeMillis()
+            nextOptimisticBaseTime(roomId)
+        } else {
+            null
+        }
+        val failedFloorTime = if (status == SendStatus.FAILED) {
+            current.asSequence()
+                .filterNot { it.id == pendingId || MessageWindowReducer.isActivelySendingPending(it) }
+                .maxOfOrNull { it.time } ?: 0L
+        } else {
+            0L
+        }
         var changed = false
         val updated = current.map { m ->
             if (m.id == pendingId) {
-                changed = true
-                m.copy(sendStatus = status)
+                val nextTime = when {
+                    retryTime != null -> retryTime
+                    status == SendStatus.FAILED && m.time <= failedFloorTime -> failedFloorTime + 1L
+                    else -> m.time
+                }
+                if (m.sendStatus != status || m.time != nextTime) {
+                    changed = true
+                    m.copy(sendStatus = status, time = nextTime)
+                } else {
+                    m
+                }
             } else {
                 m
             }
         }
         if (changed) {
-            messagesByRoom = messagesByRoom + (roomId to updated)
+            messagesByRoom = messagesByRoom + (roomId to MessageWindowReducer.sortAndDedupe(updated))
         }
     }
 
@@ -3721,16 +3788,7 @@ class AppStore(
             onMain {
                 if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                 val list = messagesByRoom[roomId] ?: return@onMain
-                var changed = false
-                val updated = list.map { m ->
-                    if (m.id == pendingId && m.sendStatus == SendStatus.SENDING) {
-                        changed = true
-                        m.copy(sendStatus = SendStatus.FAILED)
-                    } else {
-                        m
-                    }
-                }
-                if (changed) {
+                if (list.any { it.id == pendingId && it.sendStatus == SendStatus.SENDING }) {
                     removePendingUploadHashesFor(pendingId)
                     if (pendingVideoProgress.containsKey(pendingId)) {
                         pendingVideoProgress = pendingVideoProgress - pendingId
@@ -3738,7 +3796,7 @@ class AppStore(
                     if (pendingFileProgress.containsKey(pendingId)) {
                         pendingFileProgress = pendingFileProgress - pendingId
                     }
-                    messagesByRoom = messagesByRoom + (roomId to updated)
+                    markPendingFailed(roomId, pendingId)
                 }
             }
         }
@@ -4664,8 +4722,6 @@ class AppStore(
         val trimmedCaption = caption.trim()
         val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
-        val now = System.currentTimeMillis()
-        val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         replyingTo = null
         if (trimmedCaption.isNotEmpty()) {
             updateDraft(roomId, "")
@@ -4693,6 +4749,9 @@ class AppStore(
 
             val tasks = mutableListOf<PendingImageFileTask>()
             onMain {
+                reattachToLiveTailForOutgoing(roomId)
+                val now = nextOptimisticBaseTime(roomId)
+                val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
                 val optimisticMessages = mutableListOf<Message>()
                 probedList.forEachIndexed { idx, (file, initialMime, bounds) ->
                     val pendingId = nextPendingMessageId()
@@ -4746,9 +4805,7 @@ class AppStore(
                         ),
                     )
                 }
-                reattachToLiveTailForOutgoing(roomId)
-                val current = messagesByRoom[roomId].orEmpty()
-                messagesByRoom = messagesByRoom + (roomId to (current + optimisticMessages))
+                appendOptimisticMessages(roomId, optimisticMessages)
 
                 ioScope.launch(outgoingImageSendDispatcher) {
                     for (task in tasks) {
@@ -4895,7 +4952,8 @@ class AppStore(
         val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
-        val now = System.currentTimeMillis()
+        reattachToLiveTailForOutgoing(roomId)
+        val now = nextOptimisticBaseTime(roomId)
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val optimisticBody = if (trimmedCaption.isNotEmpty()) {
             MessageFormatter.formatOutgoingWithMentions(trimmedCaption, activeMentions)
@@ -4922,7 +4980,6 @@ class AppStore(
             replyTo = replyPreview,
             sendStatus = SendStatus.SENDING,
         )
-        reattachToLiveTailForOutgoing(roomId)
         pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Image(
             mimeType = mimeType,
             caption = trimmedCaption,
@@ -4930,8 +4987,7 @@ class AppStore(
             bytes = imageBytes,
             asSticker = asSticker,
         )
-        val current = messagesByRoom[roomId].orEmpty()
-        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+        appendOptimisticMessages(roomId, listOf(pendingMsg))
         replyingTo = null
         if (trimmedCaption.isNotEmpty()) {
             updateDraft(roomId, "")
@@ -5051,7 +5107,8 @@ class AppStore(
         val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
-        val now = System.currentTimeMillis()
+        reattachToLiveTailForOutgoing(roomId)
+        val now = nextOptimisticBaseTime(roomId)
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val durationSec = if (durationMs > 0L) ((durationMs + 500L) / 1000L).toInt().coerceAtLeast(1) else null
         val pendingCacheKey = "pending_voice:$pendingId"
@@ -5075,7 +5132,6 @@ class AppStore(
             replyTo = replyPreview,
             sendStatus = SendStatus.SENDING,
         )
-        reattachToLiveTailForOutgoing(roomId)
         pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Voice(
             mimeType = mimeType,
             durationMs = durationMs,
@@ -5083,8 +5139,7 @@ class AppStore(
             pendingCacheKey = pendingCacheKey,
             bytes = audioBytes,
         )
-        val current = messagesByRoom[roomId].orEmpty()
-        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+        appendOptimisticMessages(roomId, listOf(pendingMsg))
         replyingTo = null
 
         val voiceJob = ioScope.launch(start = CoroutineStart.LAZY) {
@@ -5164,7 +5219,7 @@ class AppStore(
         }
         reattachToLiveTailForOutgoing(roomId)
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
-        val now = System.currentTimeMillis()
+        val now = nextOptimisticBaseTime(roomId)
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val pendingId = nextPendingMessageId()
         val fileSize = fileBytes.size.toLong().takeIf { it > 0L }
@@ -5194,7 +5249,7 @@ class AppStore(
             bytes = fileBytes,
         )
         pendingFileProgress = pendingFileProgress + (pendingId to 0f)
-        messagesByRoom = messagesByRoom + (roomId to (messagesByRoom[roomId].orEmpty() + pendingMsg))
+        appendOptimisticMessages(roomId, listOf(pendingMsg))
 
         val job = ioScope.launch(start = CoroutineStart.LAZY) {
             val result = bridgeClient.sendChunkedFileMessage(
@@ -5257,7 +5312,7 @@ class AppStore(
         )
 
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
-        val now = System.currentTimeMillis()
+        val now = nextOptimisticBaseTime(roomId)
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val tasks = mutableListOf<PreparedPendingFileTask>()
 
@@ -5305,7 +5360,7 @@ class AppStore(
             pendingOutgoingMeta[task.pendingId] = task.meta
             pendingFileProgress = pendingFileProgress + (task.pendingId to 0f)
         }
-        messagesByRoom = messagesByRoom + (roomId to (messagesByRoom[roomId].orEmpty() + tasks.map { it.message }))
+        appendOptimisticMessages(roomId, tasks.map { it.message })
 
         ioScope.launch {
             for (task in tasks) {
@@ -5501,12 +5556,17 @@ class AppStore(
             }
 
             onMain {
+                reattachToLiveTailForOutgoing(roomId)
+                val baseNow = nextOptimisticBaseTime(roomId)
+                val effectiveTimestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(baseNow))
+                val stampedOptimistic = optimisticMessages.mapIndexed { idx, msg ->
+                    msg.copy(timestamp = effectiveTimestamp, time = baseNow + idx)
+                }
                 preparedTasks.forEach { (pendingId, meta) ->
                     pendingOutgoingMeta[pendingId] = meta
                     pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("准备中…", null))
                 }
-                val current = messagesByRoom[roomId].orEmpty()
-                messagesByRoom = messagesByRoom + (roomId to (current + optimisticMessages))
+                appendOptimisticMessages(roomId, stampedOptimistic)
 
                 ioScope.launch {
                     for ((pendingId, meta) in preparedTasks) {
@@ -6705,7 +6765,8 @@ class AppStore(
             emitToast("Bridge 未连接，无法复读消息")
             return false
         }
-        val now = System.currentTimeMillis()
+        reattachToLiveTailForOutgoing(roomId)
+        val now = nextOptimisticBaseTime(roomId)
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
@@ -6729,10 +6790,8 @@ class AppStore(
             code = message.code,
             sendStatus = SendStatus.SENDING,
         )
-        reattachToLiveTailForOutgoing(roomId)
         pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Repeat(message)
-        val current = messagesByRoom[roomId].orEmpty()
-        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+        appendOptimisticMessages(roomId, listOf(pendingMsg))
 
         ioScope.launch {
             val ok = bridgeClient.sendPlusOneMessage(
@@ -7861,7 +7920,7 @@ class AppStore(
         reattachToLiveTailForOutgoing(roomId)
         val sentOk = bridgeClient.sendTextMessage(roomId, text, replyTo = null, atMentions = emptyList())
         if (!sentOk) return false
-        val now = System.currentTimeMillis()
+        val now = nextOptimisticBaseTime(roomId)
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val self = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
@@ -7877,8 +7936,7 @@ class AppStore(
             sendStatus = SendStatus.SENDING,
         )
         pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Text(text, emptyList())
-        val current = messagesByRoom[roomId].orEmpty()
-        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+        appendOptimisticMessages(roomId, listOf(pendingMsg))
         schedulePendingTimeout(roomId, pendingId)
         return true
     }
@@ -7933,7 +7991,8 @@ class AppStore(
         }
         val cleanThumb = thumbnailUrl.ifBlank { stickerUrl }
         val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
-        val now = System.currentTimeMillis()
+        reattachToLiveTailForOutgoing(roomId)
+        val now = nextOptimisticBaseTime(roomId)
         val timestamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
@@ -7961,10 +8020,8 @@ class AppStore(
             replyTo = replyPreview,
             sendStatus = SendStatus.SENDING,
         )
-        reattachToLiveTailForOutgoing(roomId)
         pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Sticker(stickerUrl)
-        val current = messagesByRoom[roomId].orEmpty()
-        messagesByRoom = messagesByRoom + (roomId to (current + pendingMsg))
+        appendOptimisticMessages(roomId, listOf(pendingMsg))
         replyingTo = null
 
         ioScope.launch {

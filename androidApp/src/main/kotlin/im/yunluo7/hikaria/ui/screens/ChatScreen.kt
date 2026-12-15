@@ -1070,6 +1070,8 @@ fun ChatScreen(
     val searchListState = rememberLazyListState()
     var scrolledRoomId by remember { mutableStateOf<Long?>(null) }
     var lastNewestMsgId by remember { mutableStateOf<String?>(null) }
+    var lastNewestStableKey by remember { mutableStateOf<String?>(null) }
+    var lastNewestNonSendingMsgId by remember { mutableStateOf<String?>(null) }
     var wasDetachedWindow by remember(room.roomId) { mutableStateOf(false) }
     var previousTailMsgId by remember(room.roomId) { mutableStateOf<String?>(null) }
     val isSearchActive = showSearchList
@@ -1340,10 +1342,13 @@ fun ChatScreen(
         if (exists) {
             jumpRequestSeq++
             scrolledRoomId = room.roomId
-            lastNewestMsgId = curAll.lastOrNull()?.id
+            val curTail = curAll.lastOrNull()
+            lastNewestMsgId = curTail?.id
+            lastNewestStableKey = curTail?.let(store::stableMessageKey)
+            lastNewestNonSendingMsgId = curAll.lastOrNull { !MessageWindowReducer.isActivelySendingPending(it) }?.id
             knownMessageIds = curAll.mapTo(HashSet()) { it.id }
             wasDetachedWindow = store.windowStateFor(room.roomId).hasMoreNewer
-            previousTailMsgId = curAll.lastOrNull()?.id
+            previousTailMsgId = curTail?.id
             prevBottomOffset = bottomOffset
             pendingScrollAnimated = true
             pendingScrollMessageId = targetId
@@ -1355,8 +1360,11 @@ fun ChatScreen(
                     val win = store.windowStateFor(room.roomId)
                     wasDetachedWindow = win.hasMoreNewer
                     val refreshed = store.messagesFor(room.roomId)
-                    lastNewestMsgId = refreshed.lastOrNull()?.id
-                    previousTailMsgId = refreshed.lastOrNull()?.id
+                    val refreshedTail = refreshed.lastOrNull()
+                    lastNewestMsgId = refreshedTail?.id
+                    lastNewestStableKey = refreshedTail?.let(store::stableMessageKey)
+                    lastNewestNonSendingMsgId = refreshed.lastOrNull { !MessageWindowReducer.isActivelySendingPending(it) }?.id
+                    previousTailMsgId = refreshedTail?.id
                     prevBottomOffset = computeAndroidBottomOffset(win.hasMoreNewer || win.isLoadingNewer || win.newerLoadError != null)
                     knownMessageIds = refreshed.mapTo(HashSet()) { it.id }
                 },
@@ -1400,6 +1408,8 @@ fun ChatScreen(
         if (isRemoteSearchMode || displayedMessages.isEmpty()) return@LaunchedEffect
         val currentIds = displayedMessages.mapTo(HashSet()) { it.id }
         val newest = displayedMessages.last()
+        val newestStableKey = store.stableMessageKey(newest)
+        val newestNonSendingId = displayedMessages.lastOrNull { !MessageWindowReducer.isActivelySendingPending(it) }?.id
         val windowJumpPending = activeJumpLoads > 0 ||
             pendingScrollMessageId != null ||
             windowState.isJumping ||
@@ -1423,6 +1433,8 @@ fun ChatScreen(
             }
             scrolledRoomId = room.roomId
             lastNewestMsgId = newest.id
+            lastNewestStableKey = newestStableKey
+            lastNewestNonSendingMsgId = newestNonSendingId
             knownMessageIds = currentIds
             wasDetachedWindow = windowState.hasMoreNewer
             previousTailMsgId = newest.id
@@ -1463,13 +1475,16 @@ fun ChatScreen(
                 !windowState.hasMoreNewer &&
                 !wasDetachedWindow &&
                 !windowJumpPending &&
-                newest.id != lastNewestMsgId
+                (newest.id != lastNewestMsgId || newestNonSendingId != lastNewestNonSendingMsgId)
             ) {
                 val newlyAdded = displayedMessages.filter { it.id !in knownMessageIds }
                 val nowMs = System.currentTimeMillis()
                 val isOnlyPokeNotices = newlyAdded.isNotEmpty() &&
                     newlyAdded.all { isPokeNoticeMessage(it, nowMs, lastPokeSentAtMs) }
                 val nearBottom = listState.firstVisibleItemIndex <= bottomOffset + 2
+                val isBrandNewSelfTail = newest.isSelf &&
+                    newest.id != lastNewestMsgId &&
+                    newestStableKey != lastNewestStableKey
                 if (isOnlyPokeNotices) {
                     if (!isProgrammaticScrolling && listState.firstVisibleItemIndex <= 1 && previousTailMsgId != null) {
                         val anchorChrono = displayedMessages.indexOfFirst { it.id == previousTailMsgId }
@@ -1491,7 +1506,7 @@ fun ChatScreen(
                             }
                         }
                     }
-                } else if (!isProgrammaticScrolling && (newest.isSelf || nearBottom)) {
+                } else if (!isProgrammaticScrolling && (isBrandNewSelfTail || nearBottom)) {
                     val token = ++activeScrollToken
                     activeScrollJob?.cancel()
                     isProgrammaticScrolling = true
@@ -1499,7 +1514,7 @@ fun ChatScreen(
                         val atExactBottom = listState.firstVisibleItemIndex == 0 &&
                             listState.firstVisibleItemScrollOffset == 0
                         if (!atExactBottom) {
-                            if (newest.isSelf) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+                            if (isBrandNewSelfTail || newest.isSelf) listState.scrollToItem(0) else listState.animateScrollToItem(0)
                         }
                         jumpNavigator.clearAll()
                         jumpStateVersion++
@@ -1518,6 +1533,8 @@ fun ChatScreen(
             }
             knownMessageIds = currentIds
             lastNewestMsgId = newest.id
+            lastNewestStableKey = newestStableKey
+            lastNewestNonSendingMsgId = newestNonSendingId
             wasDetachedWindow = windowState.hasMoreNewer
             previousTailMsgId = newest.id
             prevBottomOffset = bottomOffset
@@ -2552,6 +2569,7 @@ fun ChatScreen(
                                 ChatMessageListRow(
                                     message = msg,
                                     stableKey = stableKey,
+                                    pendingCreatedAtMs = store.pendingCreatedAtMs(msg.id),
                                     transitionController = transitionController,
                                     originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { roomMessagesById[it] },
                                     isGroup = room.isGroup,
@@ -5797,11 +5815,13 @@ private fun ChatMessageListRow(
     cacheRevision: Int,
     callbacks: ChatRowCallbacks,
     stableKey: String = message.id,
+    pendingCreatedAtMs: Long? = null,
     transitionController: MessageEnterTransitionController? = null,
 ) {
     MessageRow(
         message = message,
         stableKey = stableKey,
+        pendingCreatedAtMs = pendingCreatedAtMs,
         transitionController = transitionController,
         originalReplyMessage = originalReplyMessage,
         isGroup = isGroup,
@@ -5927,6 +5947,7 @@ internal fun MessageRow(
     isMenuOpen: () -> Boolean = { false },
     onSwipeReply: () -> Unit = {},
     stableKey: String = message.id,
+    pendingCreatedAtMs: Long? = null,
     transitionController: MessageEnterTransitionController? = null,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -6194,7 +6215,12 @@ internal fun MessageRow(
                 controller = transitionController,
                 stableKey = stableKey,
                 eligibleByAge = remember(message.id) {
-                    isFreshOutgoingMessage(message.id, message.isSelf, message.time, System.currentTimeMillis())
+                    isFreshOutgoingMessage(
+                        message.id,
+                        message.isSelf,
+                        pendingCreatedAtMs ?: message.time,
+                        System.currentTimeMillis(),
+                    )
                 },
             )
 
