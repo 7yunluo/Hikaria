@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -1066,7 +1067,7 @@ internal fun EmojiStickerPanel(
                     model = sticker.url.ifBlank { sticker.thumbnailUrl },
                     contentDescription = "表情预览",
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(132.dp),
+                    modifier = Modifier.size(132.dp).graphicsLayer(),
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -1135,7 +1136,7 @@ internal fun EmojiStickerPanel(
                         contentDescription = entry.fileName,
                         contentScale = ContentScale.Fit,
                         onError = { previewFailed = true },
-                        modifier = Modifier.size(132.dp),
+                        modifier = Modifier.size(132.dp).graphicsLayer(),
                     )
                 }
             }
@@ -1184,7 +1185,7 @@ internal fun EmojiStickerPanel(
                             model = entry.url.ifBlank { entry.thumbnailUrl },
                             contentDescription = "表情预览",
                             contentScale = ContentScale.Fit,
-                            modifier = Modifier.size(132.dp),
+                            modifier = Modifier.size(132.dp).graphicsLayer(),
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1245,7 +1246,7 @@ internal fun EmojiStickerPanel(
                                 contentDescription = entry.fileName,
                                 contentScale = ContentScale.Fit,
                                 onError = { previewFailed = true },
-                                modifier = Modifier.size(132.dp),
+                                modifier = Modifier.size(132.dp).graphicsLayer(),
                             )
                         }
                     }

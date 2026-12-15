@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
@@ -85,9 +86,11 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.request.transitionFactory
+import coil3.size.Precision
 import coil3.size.Scale
 import coil3.transition.Transition
 import im.yunluo7.hikaria.HikariaApplication
+import im.yunluo7.hikaria.data.ImageContainerInspector
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.Message
@@ -441,6 +444,7 @@ internal data class BubbleSenderHeader(
 )
 
 private val HighlightStickerShape = RoundedCornerShape(14.dp)
+private const val MAX_INLINE_ANIMATED_DECODE_PX = 720
 private val ReplyCardShape = RoundedCornerShape(12.dp)
 private val BubbleReplyShape = RoundedCornerShape(8.dp)
 private val ReplyThumbShape = RoundedCornerShape(6.dp)
@@ -2841,6 +2845,7 @@ private fun ChatStickerItem(
                     .data(requestData)
                     .size(maxDimPx, maxDimPx)
                     .scale(Scale.FIT)
+                    .precision(Precision.INEXACT)
                     .transitionFactory(
                         if (!isLocalUri && !hasKnownMeta && !hasDecoded) {
                             StaticOnlyCrossfadeTransitionFactory
@@ -2878,7 +2883,9 @@ private fun ChatStickerItem(
                     animatedDrawable = null
                     onErrorRetry()
                 },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (animatedDrawable != null) Modifier.graphicsLayer() else Modifier),
             )
             if (isSending) {
                 MediaLoadingSpinner(
@@ -2985,6 +2992,11 @@ private fun ChatPhotoItem(
         it.isNotBlank() && it != "application/octet-stream"
     } ?: file.type
     val effectiveFileName = file.name?.takeIf { it.isNotBlank() } ?: cachedEntry?.fileName
+    val animatedExt = effectiveFileName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
+    val animatedDecodeHint = isAnimated ||
+        ImageContainerInspector.isAnimatedMime(effectiveMime) ||
+        animatedExt == "gif" ||
+        animatedExt == "apng"
     val useThumbnail = remember(
         file.url,
         effectiveMime,
@@ -3043,10 +3055,30 @@ private fun ChatPhotoItem(
     ) {
         if (!loadFailed && file.url.isNotBlank()) {
             val density = LocalDensity.current
-            val decodeWidthDp = if (contentScale == ContentScale.Fit) maxOf(targetWidthDp, 260f) else targetWidthDp
-            val decodeHeightDp = if (contentScale == ContentScale.Fit) maxOf(targetHeightDp, 310f) else targetHeightDp
-            val widthPx = with(density) { decodeWidthDp.dp.roundToPx().coerceAtLeast(1) }
-            val heightPx = with(density) { decodeHeightDp.dp.roundToPx().coerceAtLeast(1) }
+            val decodeWidthDp = if (animatedDecodeHint) {
+                targetWidthDp
+            } else if (contentScale == ContentScale.Fit) {
+                maxOf(targetWidthDp, 260f)
+            } else {
+                targetWidthDp
+            }
+            val decodeHeightDp = if (animatedDecodeHint) {
+                targetHeightDp
+            } else if (contentScale == ContentScale.Fit) {
+                maxOf(targetHeightDp, 310f)
+            } else {
+                targetHeightDp
+            }
+            var widthPx = with(density) { decodeWidthDp.dp.roundToPx().coerceAtLeast(1) }
+            var heightPx = with(density) { decodeHeightDp.dp.roundToPx().coerceAtLeast(1) }
+            if (animatedDecodeHint) {
+                val longest = maxOf(widthPx, heightPx)
+                if (longest > MAX_INLINE_ANIMATED_DECODE_PX) {
+                    val ratio = MAX_INLINE_ANIMATED_DECODE_PX.toFloat() / longest.toFloat()
+                    widthPx = (widthPx * ratio).roundToInt().coerceAtLeast(1)
+                    heightPx = (heightPx * ratio).roundToInt().coerceAtLeast(1)
+                }
+            }
             val isLocalUri = file.url.startsWith("content://") || file.url.startsWith("file://")
             val hasKnownMeta = remember(cacheKey, file.url, file.width, file.height) {
                 ((file.width ?: 0) > 0 && (file.height ?: 0) > 0) ||
@@ -3083,6 +3115,7 @@ private fun ChatPhotoItem(
                     .data(requestData)
                     .size(widthPx, heightPx)
                     .scale(if (contentScale == ContentScale.Fit) Scale.FIT else Scale.FILL)
+                    .precision(Precision.INEXACT)
                     .transitionFactory(
                         if (!isLocalUri && !hasKnownMeta && !hasDecoded && !isAnimated) {
                             StaticOnlyCrossfadeTransitionFactory
@@ -3119,7 +3152,9 @@ private fun ChatPhotoItem(
                     animatedDrawable = null
                     onErrorRetry()
                 },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (animatedDecodeHint || animatedDrawable != null) Modifier.graphicsLayer() else Modifier),
             )
             if (isSending) {
                 MediaLoadingSpinner(

@@ -93,6 +93,7 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
+import coil3.size.Precision
 import coil3.size.Scale
 import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.data.ImageContainerInspector
@@ -146,6 +147,7 @@ private const val MIN_PINCH_SCALE = 0.75f
 private const val BASE_MAX_SETTLED_SCALE = 4.0f
 private const val MIN_DRAG_DISMISS_ALPHA = 0.35f
 private const val DISMISS_FLING_VELOCITY_THRESHOLD = 900f
+private const val ANIMATED_VIEWER_MAX_DECODE_PX = 1280
 
 data class GalleryImageItem(
     val message: Message,
@@ -920,6 +922,21 @@ private fun ZoomableGalleryImage(
     var activeGestureJob by remember { mutableStateOf<Job?>(null) }
     val context = LocalContext.current
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
+    val animatedMediaHint = remember(cacheKey, file.url, file.type, file.name, mediaCache, baseLoadedNonce) {
+        val cachedMime = mediaCache?.getCachedEntry(cacheKey)?.mimeType
+        val resolvedMime = cachedMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" } ?: file.type
+        fun hasAnimatedExtension(nameOrUrl: String?): Boolean {
+            val ext = nameOrUrl?.substringBefore('?')?.substringBefore('#')
+                ?.substringAfterLast('.', "")
+                ?.lowercase(java.util.Locale.US)
+                .orEmpty()
+            return ext == "gif" || ext == "apng"
+        }
+        MediaVisualMetaCache.get(cacheKey, file.url)?.isAnimated == true ||
+            ImageContainerInspector.isAnimatedMime(resolvedMime) ||
+            hasAnimatedExtension(file.name) ||
+            hasAnimatedExtension(file.url)
+    }
     val downloadProgress by if (isLoading && !loadFailed && mediaCache != null) {
         remember(mediaCache, cacheKey, isOriginalReady, manualRetryNonce) {
             val progressKey = if (!isOriginalReady) {
@@ -1369,6 +1386,7 @@ private fun ZoomableGalleryImage(
                 file,
                 allowOnDemandOriginal,
                 isOriginalReady,
+                animatedMediaHint,
                 manualRetryNonce,
             ) {
                 ImageRequest.Builder(context)
@@ -1385,10 +1403,20 @@ private fun ZoomableGalleryImage(
                         ),
                     )
                     .apply {
+                        precision(Precision.INEXACT)
                         if (allowOnDemandOriginal && isOriginalReady) {
-                            size(2560, 2560)
+                            if (animatedMediaHint) {
+                                size(ANIMATED_VIEWER_MAX_DECODE_PX, ANIMATED_VIEWER_MAX_DECODE_PX)
+                                scale(Scale.FIT)
+                                memoryCacheKeyExtra("anim", "1")
+                            } else {
+                                size(2560, 2560)
+                                scale(Scale.FIT)
+                                memoryCacheKeyExtra("orig", "1")
+                            }
+                        } else if (animatedMediaHint) {
+                            size(ANIMATED_VIEWER_MAX_DECODE_PX, ANIMATED_VIEWER_MAX_DECODE_PX)
                             scale(Scale.FIT)
-                            memoryCacheKeyExtra("orig", "1")
                         }
                         if (manualRetryNonce > 0) {
                             memoryCacheKeyExtra("retry", manualRetryNonce.toString())

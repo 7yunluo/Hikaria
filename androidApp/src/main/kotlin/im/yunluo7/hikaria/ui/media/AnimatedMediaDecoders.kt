@@ -37,6 +37,7 @@ import coil3.request.maxBitmapSize
 import coil3.size.Dimension
 import coil3.size.Scale
 import coil3.size.ScaleDrawable
+import coil3.size.Size
 import coil3.transition.CrossfadeTransition
 import coil3.transition.Transition
 import coil3.transition.TransitionTarget
@@ -58,6 +59,7 @@ private const val MAX_ANIMATED_SOURCE_BYTES = 28 * 1024 * 1024L
 private const val MAX_APNG_FRAMES = 60
 private const val MAX_APNG_DIMENSION_PX = 480
 private const val MAX_APNG_TOTAL_BYTES = 8L * 1024L * 1024L
+private const val MAX_ANIMATED_DECODE_EDGE_PX = 1280
 
 internal object AnimatedDrawableLifecycle {
     private val activeApngDrawables = java.util.Collections.newSetFromMap(
@@ -480,9 +482,20 @@ internal class ResilientGifDecoder(
                 hdr[i] = peek.buffer[i.toLong()]
             }
             if (!ImageContainerInspector.isGifHeader(hdr, hdr.size)) return null
-            return ResilientGifDecoder(result.source, options, enforceMinimumFrameDelay)
+            return ResilientGifDecoder(result.source, capAnimatedDecodeOptions(options), enforceMinimumFrameDelay)
         }
     }
+}
+
+private fun capAnimatedDecodeOptions(options: Options): Options {
+    val reqW = (options.size.width as? Dimension.Pixels)?.px ?: return options
+    val reqH = (options.size.height as? Dimension.Pixels)?.px ?: return options
+    val longest = maxOf(reqW, reqH)
+    if (longest <= MAX_ANIMATED_DECODE_EDGE_PX) return options
+    val ratio = MAX_ANIMATED_DECODE_EDGE_PX.toDouble() / longest.toDouble()
+    val cappedW = (reqW * ratio).roundToInt().coerceAtLeast(1)
+    val cappedH = (reqH * ratio).roundToInt().coerceAtLeast(1)
+    return options.copy(size = Size(cappedW, cappedH))
 }
 
 private fun readSourceBytesBounded(source: ImageSource, maxBytes: Long): ByteArray? = runCatching {
