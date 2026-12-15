@@ -124,6 +124,7 @@ import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.chatPhotoShape
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
 import im.yunluo7.hikaria.ui.media.AnimatedEmojiLottie
+import im.yunluo7.hikaria.ui.media.AnimatedMediaImage
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.InteractiveAnimatedEmoji
 import im.yunluo7.hikaria.ui.media.QqSuperEmojiLottie
@@ -895,6 +896,7 @@ internal fun MessageVisualContent(
                                             file = file,
                                             ratio = effectiveRatio(idx, file),
                                             maxDimDp = maxStickerDim,
+                                            isAnimated = effectiveAnimated(idx, file),
                                             isSending = isSending,
                                             onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                             onClick = {
@@ -1229,6 +1231,7 @@ internal fun MessageVisualContent(
                                                 file = file,
                                                 ratio = ratio,
                                                 maxDimDp = 136f,
+                                                isAnimated = effectiveAnimated(idx, file),
                                                 isSending = isSending,
                                                 onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                                 onClick = {
@@ -1550,6 +1553,7 @@ internal fun MessageVisualContent(
                                         file = file,
                                         ratio = ratio,
                                         maxDimDp = 136f,
+                                        isAnimated = effectiveAnimated(idx, file),
                                         isSending = isSending,
                                         onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                         onClick = {
@@ -2741,6 +2745,7 @@ private fun ChatStickerItem(
     file: MessageFile,
     ratio: Float?,
     maxDimDp: Float,
+    isAnimated: Boolean = false,
     isSending: Boolean = false,
     onDecoded: (width: Int, height: Int, isAnimated: Boolean) -> Unit,
     onClick: () -> Unit,
@@ -2780,6 +2785,11 @@ private fun ChatStickerItem(
     val displaySize = remember(ratio, maxDimDp) {
         MessageVisualClassifier.computeStickerDisplaySize(ratio, maxDimDp = maxDimDp)
     }
+    val animatedExt = file.name?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
+    val animatedDecodeHint = isAnimated ||
+        ImageContainerInspector.isAnimatedMime(file.type) ||
+        animatedExt == "gif" ||
+        animatedExt == "apng"
     val context = LocalContext.current
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val downloadProgress by if (isLoading && !loadFailed && mediaCache != null) {
@@ -2860,33 +2870,58 @@ private fun ChatStickerItem(
                     }
                     .build()
             }
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = file.name ?: "表情",
-                contentScale = ContentScale.Fit,
-                onLoading = {
-                    isLoading = true
-                    animatedDrawable = null
-                },
-                onSuccess = { state ->
-                    isLoading = false
-                    hasDecoded = true
-                    val img = state.result.image
-                    val drawable = (img as? DrawableImage)?.drawable
-                    val anim = drawable as? Animatable
-                    animatedDrawable = anim
-                    onDecoded(img.width, img.height, anim != null)
-                },
-                onError = {
-                    isLoading = false
-                    loadFailed = true
-                    animatedDrawable = null
-                    onErrorRetry()
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (animatedDrawable != null) Modifier.graphicsLayer() else Modifier),
-            )
+            if (animatedDecodeHint) {
+                AnimatedMediaImage(
+                    request = imageRequest,
+                    contentDescription = file.name ?: "表情",
+                    contentScale = ContentScale.Fit,
+                    onLoading = {
+                        isLoading = true
+                        animatedDrawable = null
+                    },
+                    onSuccess = { img, anim ->
+                        isLoading = false
+                        hasDecoded = true
+                        animatedDrawable = null
+                        onDecoded(img.width, img.height, anim)
+                    },
+                    onError = {
+                        isLoading = false
+                        loadFailed = true
+                        animatedDrawable = null
+                        onErrorRetry()
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = file.name ?: "表情",
+                    contentScale = ContentScale.Fit,
+                    onLoading = {
+                        isLoading = true
+                        animatedDrawable = null
+                    },
+                    onSuccess = { state ->
+                        isLoading = false
+                        hasDecoded = true
+                        val img = state.result.image
+                        val drawable = (img as? DrawableImage)?.drawable
+                        val anim = drawable as? Animatable
+                        animatedDrawable = anim
+                        onDecoded(img.width, img.height, anim != null)
+                    },
+                    onError = {
+                        isLoading = false
+                        loadFailed = true
+                        animatedDrawable = null
+                        onErrorRetry()
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (animatedDrawable != null) Modifier.graphicsLayer() else Modifier),
+                )
+            }
             if (isSending) {
                 MediaLoadingSpinner(
                     progress = null,
@@ -3130,32 +3165,57 @@ private fun ChatPhotoItem(
                     }
                     .build()
             }
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = file.name ?: "图片",
-                contentScale = contentScale,
-                onLoading = {
-                    isLoading = true
-                    animatedDrawable = null
-                },
-                onSuccess = { state ->
-                    isLoading = false
-                    hasDecoded = true
-                    val img = state.result.image
-                    val anim = (img as? DrawableImage)?.drawable as? Animatable
-                    animatedDrawable = anim
-                    onDecoded(img.width, img.height, anim != null)
-                },
-                onError = {
-                    isLoading = false
-                    loadFailed = true
-                    animatedDrawable = null
-                    onErrorRetry()
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (animatedDecodeHint || animatedDrawable != null) Modifier.graphicsLayer() else Modifier),
-            )
+            if (animatedDecodeHint || isAnimated || animatedDrawable != null) {
+                AnimatedMediaImage(
+                    request = imageRequest,
+                    contentDescription = file.name ?: "图片",
+                    contentScale = contentScale,
+                    onLoading = {
+                        isLoading = true
+                        animatedDrawable = null
+                    },
+                    onSuccess = { img, anim ->
+                        isLoading = false
+                        hasDecoded = true
+                        animatedDrawable = null
+                        onDecoded(img.width, img.height, anim)
+                    },
+                    onError = {
+                        isLoading = false
+                        loadFailed = true
+                        animatedDrawable = null
+                        onErrorRetry()
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = file.name ?: "图片",
+                    contentScale = contentScale,
+                    onLoading = {
+                        isLoading = true
+                        animatedDrawable = null
+                    },
+                    onSuccess = { state ->
+                        isLoading = false
+                        hasDecoded = true
+                        val img = state.result.image
+                        val anim = (img as? DrawableImage)?.drawable as? Animatable
+                        animatedDrawable = anim
+                        onDecoded(img.width, img.height, anim != null)
+                    },
+                    onError = {
+                        isLoading = false
+                        loadFailed = true
+                        animatedDrawable = null
+                        onErrorRetry()
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (animatedDecodeHint || animatedDrawable != null) Modifier.graphicsLayer() else Modifier),
+                )
+            }
             if (isSending) {
                 MediaLoadingSpinner(
                     progress = null,

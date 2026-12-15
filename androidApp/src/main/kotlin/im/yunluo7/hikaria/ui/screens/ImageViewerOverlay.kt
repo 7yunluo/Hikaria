@@ -108,6 +108,7 @@ import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
+import im.yunluo7.hikaria.ui.media.AnimatedMediaImage
 import im.yunluo7.hikaria.ui.media.AndroidTiledImageSession
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
@@ -1424,74 +1425,111 @@ private fun ZoomableGalleryImage(
                     }
                     .build()
             }
-            AsyncImage(
-                model = requestModel,
-                contentDescription = file.name ?: "图片",
-                contentScale = ContentScale.Fit,
-                filterQuality = FilterQuality.Medium,
-                onLoading = { isLoading = true },
-                onSuccess = { state ->
-                    isLoading = false
-                    val img = state.result.image
-                    val isAnim = (img as? DrawableImage)?.drawable is PlatformAnimatable
-                    if (img.width > 0 && img.height > 0) {
-                        baseBitmapSize = IntSize(img.width, img.height)
-                    } else {
-                        val intrinsic = state.painter.intrinsicSize
-                        if (intrinsic.width > 0f && intrinsic.height > 0f) {
-                            baseBitmapSize = IntSize(intrinsic.width.toInt(), intrinsic.height.toInt())
-                        }
-                    }
-                    baseLoadedNonce += 1
-                    val nativeInfo = nativeImageInfo
-                    val metaWidth = nativeInfo?.nativeWidth ?: img.width
-                    val metaHeight = nativeInfo?.nativeHeight ?: img.height
-                    if (metaWidth > 0 && metaHeight > 0) {
-                        val existingMeta = MediaVisualMetaCache.get(cacheKey, file.url)
-                        val mergedAnim = existingMeta?.isAnimated == true || isAnim
-                        val mergedSticker = existingMeta?.isSticker == true ||
-                            MessageVisualClassifier.classifyMessageFile(
-                                file = file,
-                                decodedWidth = metaWidth,
-                                decodedHeight = metaHeight,
+            fun handleLoadedImage(
+                imageWidth: Int,
+                imageHeight: Int,
+                intrinsicWidth: Float,
+                intrinsicHeight: Float,
+                isAnim: Boolean,
+            ) {
+                isLoading = false
+                if (imageWidth > 0 && imageHeight > 0) {
+                    baseBitmapSize = IntSize(imageWidth, imageHeight)
+                } else if (intrinsicWidth > 0f && intrinsicHeight > 0f) {
+                    baseBitmapSize = IntSize(intrinsicWidth.toInt(), intrinsicHeight.toInt())
+                }
+                baseLoadedNonce += 1
+                val nativeInfo = nativeImageInfo
+                val metaWidth = nativeInfo?.nativeWidth ?: imageWidth
+                val metaHeight = nativeInfo?.nativeHeight ?: imageHeight
+                if (metaWidth > 0 && metaHeight > 0) {
+                    val existingMeta = MediaVisualMetaCache.get(cacheKey, file.url)
+                    val mergedAnim = existingMeta?.isAnimated == true || isAnim
+                    val mergedSticker = existingMeta?.isSticker == true ||
+                        MessageVisualClassifier.classifyMessageFile(
+                            file = file,
+                            decodedWidth = metaWidth,
+                            decodedHeight = metaHeight,
+                            isAnimated = mergedAnim,
+                        ) == ImageVisualKind.STICKER
+                    if (existingMeta == null ||
+                        existingMeta.width != metaWidth ||
+                        existingMeta.height != metaHeight ||
+                        existingMeta.isAnimated != mergedAnim ||
+                        existingMeta.isSticker != mergedSticker
+                    ) {
+                        MediaVisualMetaCache.put(
+                            cacheKey = cacheKey,
+                            url = file.url,
+                            meta = DecodedMediaMeta(
+                                width = metaWidth,
+                                height = metaHeight,
                                 isAnimated = mergedAnim,
-                            ) == ImageVisualKind.STICKER
-                        if (existingMeta == null ||
-                            existingMeta.width != metaWidth ||
-                            existingMeta.height != metaHeight ||
-                            existingMeta.isAnimated != mergedAnim ||
-                            existingMeta.isSticker != mergedSticker
-                        ) {
-                            MediaVisualMetaCache.put(
-                                cacheKey = cacheKey,
-                                url = file.url,
-                                meta = DecodedMediaMeta(
-                                    width = metaWidth,
-                                    height = metaHeight,
-                                    isAnimated = mergedAnim,
-                                    isSticker = mergedSticker,
-                                    durationMs = existingMeta?.durationMs ?: 0L,
-                                ),
-                            )
-                        }
+                                isSticker = mergedSticker,
+                                durationMs = existingMeta?.durationMs ?: 0L,
+                            ),
+                        )
                     }
-                },
-                onError = {
-                    isLoading = false
-                    loadFailed = true
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(stagePadding)
-                    .graphicsLayer {
-                        val currentScale = scaleAnim.value
-                        val currentOffset = offsetAnim.value
-                        scaleX = currentScale
-                        scaleY = currentScale
-                        translationX = currentOffset.x
-                        translationY = currentOffset.y + if (isCurrentPage) verticalDragOffsetY() else 0f
+                }
+            }
+            val viewerImageModifier = Modifier
+                .fillMaxSize()
+                .padding(stagePadding)
+                .graphicsLayer {
+                    val currentScale = scaleAnim.value
+                    val currentOffset = offsetAnim.value
+                    scaleX = currentScale
+                    scaleY = currentScale
+                    translationX = currentOffset.x
+                    translationY = currentOffset.y + if (isCurrentPage) verticalDragOffsetY() else 0f
+                }
+            if (animatedMediaHint) {
+                AnimatedMediaImage(
+                    request = requestModel,
+                    contentDescription = file.name ?: "图片",
+                    contentScale = ContentScale.Fit,
+                    onLoading = { isLoading = true },
+                    onSuccess = { img, anim ->
+                        handleLoadedImage(
+                            imageWidth = img.width,
+                            imageHeight = img.height,
+                            intrinsicWidth = img.width.toFloat(),
+                            intrinsicHeight = img.height.toFloat(),
+                            isAnim = anim,
+                        )
                     },
-            )
+                    onError = {
+                        isLoading = false
+                        loadFailed = true
+                    },
+                    modifier = viewerImageModifier,
+                )
+            } else {
+                AsyncImage(
+                    model = requestModel,
+                    contentDescription = file.name ?: "图片",
+                    contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.Medium,
+                    onLoading = { isLoading = true },
+                    onSuccess = { state ->
+                        val img = state.result.image
+                        val isAnim = (img as? DrawableImage)?.drawable is PlatformAnimatable
+                        val intrinsic = state.painter.intrinsicSize
+                        handleLoadedImage(
+                            imageWidth = img.width,
+                            imageHeight = img.height,
+                            intrinsicWidth = intrinsic.width,
+                            intrinsicHeight = intrinsic.height,
+                            isAnim = isAnim,
+                        )
+                    },
+                    onError = {
+                        isLoading = false
+                        loadFailed = true
+                    },
+                    modifier = viewerImageModifier,
+                )
+            }
             val activeSession = tiledSession
             if (activeSession != null) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
