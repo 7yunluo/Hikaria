@@ -1987,4 +1987,118 @@ class AppStoreTest {
         assertEquals("pending-skew-media-1", store.stableMessageKey(afterEcho.last()))
         assertTrue(afterEcho.none { it.id == "pending-skew-media-1" })
     }
+
+    @Test
+    fun mergeFetchedInitialMessagesDoesNotMatchOldSettledSelfMediaOrDoubleMatchSingleEcho() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+        val baseTime = 1_795_748_300_000L
+        val oldSettledSelfImg = Message(
+            id = "srv-old-self-img",
+            roomId = roomId,
+            senderId = 296112343L,
+            username = "我",
+            content = "",
+            timestamp = "10:53",
+            time = baseTime,
+            isSelf = true,
+            files = listOf(MessageFile(type = "image/jpeg", url = "https://example.com/old.jpg")),
+            sendStatus = SendStatus.SENT,
+        )
+        val pendingImgA = Message(
+            id = "pending-img-a",
+            roomId = roomId,
+            senderId = 296112343L,
+            username = "我",
+            content = "",
+            timestamp = "10:53",
+            time = baseTime + 5_000L,
+            isSelf = true,
+            files = listOf(MessageFile(type = "image/jpeg", url = "file:///a.jpg")),
+            sendStatus = SendStatus.SENDING,
+        )
+        val pendingImgB = pendingImgA.copy(
+            id = "pending-img-b",
+            time = baseTime + 6_000L,
+            files = listOf(MessageFile(type = "image/jpeg", url = "file:///b.jpg")),
+        )
+
+        val mergedWithOldOnly = store.mergeFetchedInitialMessages(
+            roomId = roomId,
+            existing = listOf(oldSettledSelfImg, pendingImgA, pendingImgB),
+            fetched = listOf(oldSettledSelfImg),
+        )
+        assertTrue(mergedWithOldOnly.any { it.id == "pending-img-a" })
+        assertTrue(mergedWithOldOnly.any { it.id == "pending-img-b" })
+
+        val singleNewEcho = oldSettledSelfImg.copy(
+            id = "srv-new-self-img-1",
+            time = baseTime + 7_000L,
+            files = listOf(MessageFile(type = "image/jpeg", url = "https://example.com/new1.jpg")),
+        )
+        val mergedWithOneEcho = store.mergeFetchedInitialMessages(
+            roomId = roomId,
+            existing = listOf(oldSettledSelfImg, pendingImgA, pendingImgB),
+            fetched = listOf(oldSettledSelfImg, singleNewEcho),
+        )
+        val remainingPending = mergedWithOneEcho.filter { it.id.startsWith("pending-") }
+        assertEquals(
+            "One echo must consume at most one pending message, keeping the second",
+            1,
+            remainingPending.size,
+        )
+    }
+
+    @Test
+    fun applySetMessagesPreservesPendingMessagesAndRetryIgnoresNonFailed() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+        val baseTime = 1_795_748_400_000L
+        val settled = Message(
+            id = "srv-10",
+            roomId = roomId,
+            senderId = 104857601L,
+            username = "林澈",
+            content = "历史消息",
+            timestamp = "10:55",
+            time = baseTime,
+        )
+        val sendingPending = Message(
+            id = "pending-still-uploading",
+            roomId = roomId,
+            senderId = 296112343L,
+            username = "我",
+            content = "发送中内容",
+            timestamp = "10:55",
+            time = baseTime + 1_000L,
+            isSelf = true,
+            sendStatus = SendStatus.SENDING,
+        )
+        val failedPending = Message(
+            id = "pending-failed-one",
+            roomId = roomId,
+            senderId = 296112343L,
+            username = "我",
+            content = "失败内容",
+            timestamp = "10:55",
+            time = baseTime + 2_000L,
+            isSelf = true,
+            sendStatus = SendStatus.FAILED,
+        )
+        store.seedStateForTest(
+            rooms = store.rooms,
+            messagesByRoom = mapOf(roomId to listOf(settled, sendingPending, failedPending)),
+            lastKnownAccount = OnlineAccountInfo(uin = 296112343L, nick = "7yunluo"),
+        )
+
+        store.applySetMessages(roomId, listOf(settled))
+        val afterSet = store.messagesFor(roomId)
+        assertTrue(afterSet.any { it.id == "pending-still-uploading" && it.sendStatus == SendStatus.SENDING })
+        assertTrue(afterSet.any { it.id == "pending-failed-one" && it.sendStatus == SendStatus.FAILED })
+
+        val countBeforeRetry = store.messagesFor(roomId).size
+        store.retryPendingMessage(roomId, "pending-still-uploading")
+        assertEquals(countBeforeRetry, store.messagesFor(roomId).size)
+        assertEquals(SendStatus.SENDING, store.messagesFor(roomId).first { it.id == "pending-still-uploading" }.sendStatus)
+    }
 }

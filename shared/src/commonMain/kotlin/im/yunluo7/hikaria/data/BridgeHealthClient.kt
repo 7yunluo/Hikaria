@@ -27,7 +27,11 @@ class BridgeHealthClient(
 
     suspend fun ping(rawServerUrl: String): BridgePingResult = withContext(Dispatchers.IO) {
         val baseUrl = normalizeServerUrl(rawServerUrl)
-            ?: return@withContext BridgePingResult(ok = false, latencyMs = 0L, message = "服务器地址不能为空")
+            ?: return@withContext BridgePingResult(
+                ok = false,
+                latencyMs = 0L,
+                message = if (rawServerUrl.isBlank()) "服务器地址不能为空" else "服务器地址无效",
+            )
         val targetUrl = "$baseUrl/ping"
         val activeClient = if (isLocalAddress(baseUrl)) localClient else client
         val startNanos = System.nanoTime()
@@ -96,7 +100,9 @@ class BridgeHealthClient(
             if (clean.endsWith("/ping", ignoreCase = true)) {
                 clean = clean.dropLast("/ping".length).trimEnd('/')
             }
-            return clean.takeIf { it.isNotEmpty() }
+            val parsed = clean.takeIf { it.isNotEmpty() }?.toHttpUrlOrNull() ?: return null
+            if (parsed.host.isBlank()) return null
+            return clean
         }
 
         fun isLocalAddress(rawServerUrl: String): Boolean {

@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -46,6 +47,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -285,6 +288,11 @@ fun VideoViewerDialog(
         }
     }
 
+    val viewerFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { viewerFocusRequester.requestFocus() }
+    }
+
     Dialog(
         onDismissRequest = { dismissWithAnimation() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -292,6 +300,8 @@ fun VideoViewerDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .focusRequester(viewerFocusRequester)
+                .focusable()
                 .drawBehind {
                     val alpha = enterProgress.value.coerceIn(0f, 1f)
                     if (alpha > 0f) {

@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,6 +102,8 @@ fun VoiceWaveformSeekBar(
     }
 
     val effectiveProgress = (draggingFraction ?: progress).coerceIn(0f, 1f)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentOnScrubbingProgress by rememberUpdatedState(onScrubbingProgress)
 
     Canvas(
         modifier = modifier
@@ -111,7 +114,7 @@ fun VoiceWaveformSeekBar(
                         .pointerInput(waveform, enabled) {
                             detectTapGestures { offset ->
                                 val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                                onSeek(frac)
+                                currentOnSeek(frac)
                             }
                         }
                         .pointerInput(waveform, enabled) {
@@ -120,24 +123,24 @@ fun VoiceWaveformSeekBar(
                                     val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
                                     currentFraction = frac
                                     draggingFraction = frac
-                                    onScrubbingProgress?.invoke(frac)
+                                    currentOnScrubbingProgress?.invoke(frac)
                                 },
                                 onHorizontalDrag = { change, _ ->
                                     change.consume()
                                     val frac = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
                                     currentFraction = frac
                                     draggingFraction = frac
-                                    onScrubbingProgress?.invoke(frac)
+                                    currentOnScrubbingProgress?.invoke(frac)
                                 },
                                 onDragEnd = {
                                     val committed = currentFraction
                                     draggingFraction = null
-                                    onScrubbingProgress?.invoke(null)
-                                    onSeek(committed)
+                                    currentOnScrubbingProgress?.invoke(null)
+                                    currentOnSeek(committed)
                                 },
                                 onDragCancel = {
                                     draggingFraction = null
-                                    onScrubbingProgress?.invoke(null)
+                                    currentOnScrubbingProgress?.invoke(null)
                                 },
                             )
                         }

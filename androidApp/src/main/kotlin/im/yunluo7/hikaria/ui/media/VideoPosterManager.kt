@@ -14,6 +14,7 @@ import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.DecodedMediaMeta
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
@@ -42,6 +43,11 @@ object VideoPosterManager {
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<VideoPosterMeta?>>()
     private val metaCache = ConcurrentHashMap<String, VideoPosterMeta>()
     private val failedTimestamps = ConcurrentHashMap<String, Long>()
+
+    fun clearMemoryCache() {
+        metaCache.clear()
+        failedTimestamps.clear()
+    }
 
     fun getCachedPosterIfPresent(
         roomId: Long,
@@ -302,6 +308,9 @@ object VideoPosterManager {
             }
             created.complete(result)
             result
+        } catch (ce: CancellationException) {
+            created.complete(null)
+            throw ce
         } catch (t: Throwable) {
             failedTimestamps[videoKey] = System.currentTimeMillis()
             created.complete(null)

@@ -31,7 +31,13 @@ class AndroidAccountPaths(
         get() = if (isLegacy) {
             File(appContext.cacheDir, "media_cache")
         } else {
-            File(appContext.cacheDir, "media_cache_$accountId")
+            val target = File(appContext.cacheDir, "media_cache_accounts/$accountId")
+            val legacySibling = File(appContext.cacheDir, "media_cache_$accountId")
+            if (legacySibling.exists() && !target.exists()) {
+                target.parentFile?.mkdirs()
+                runCatching { legacySibling.renameTo(target) }
+            }
+            target
         }
 
     val accountFilesDir: File
@@ -60,6 +66,7 @@ class AndroidAccountPaths(
             runCatching { appCtx.deleteDatabase(paths.cacheDbName) }
             runCatching { paths.mediaCacheDir.deleteRecursively() }
             if (!paths.isLegacy) {
+                runCatching { File(appCtx.cacheDir, "media_cache_$accountId").deleteRecursively() }
                 runCatching { paths.accountFilesDir.deleteRecursively() }
                 runCatching { appCtx.deleteSharedPreferences(paths.prefsName) }
             } else {

@@ -43,6 +43,7 @@ import coil3.transition.Transition
 import coil3.transition.TransitionTarget
 import im.yunluo7.hikaria.data.ApngBlendOp
 import im.yunluo7.hikaria.data.ApngCodec
+import kotlinx.coroutines.ensureActive
 import im.yunluo7.hikaria.data.ApngDisposeOp
 import im.yunluo7.hikaria.data.GifStreamSanitizer
 import im.yunluo7.hikaria.data.ImageContainerInspector
@@ -58,6 +59,8 @@ import kotlin.math.sqrt
 private const val MAX_ANIMATED_SOURCE_BYTES = 28 * 1024 * 1024L
 private const val MAX_APNG_FRAMES = 60
 private const val MAX_APNG_DIMENSION_PX = 480
+private const val MAX_APNG_CANVAS_EDGE = 2048
+private const val MAX_APNG_CANVAS_PIXELS = 4_194_304L
 private const val MAX_APNG_TOTAL_BYTES = 8L * 1024L * 1024L
 private const val MAX_ANIMATED_DECODE_EDGE_PX = 1280
 
@@ -108,6 +111,14 @@ internal class ApngDecoder(
 
         val canvasW = seq.canvasWidth
         val canvasH = seq.canvasHeight
+        if (canvasW <= 0 ||
+            canvasH <= 0 ||
+            canvasW > MAX_APNG_CANVAS_EDGE ||
+            canvasH > MAX_APNG_CANVAS_EDGE ||
+            canvasW.toLong() * canvasH.toLong() > MAX_APNG_CANVAS_PIXELS
+        ) {
+            return@withContext null
+        }
         val (targetW, targetH, isSampled) = computeApngTargetSize(canvasW, canvasH, seq.frames.size, options)
 
         val workCanvasBmp = Bitmap.createBitmap(canvasW, canvasH, Bitmap.Config.ARGB_8888).apply {
@@ -131,6 +142,7 @@ internal class ApngDecoder(
                 inScaled = false
             }
             for (frame in seq.frames) {
+                ensureActive()
                 if (frame.disposeOp == ApngDisposeOp.PREVIOUS) {
                     previousCopy?.recycle()
                     previousCopy = workCanvasBmp.copy(Bitmap.Config.ARGB_8888, false)?.apply {
@@ -191,6 +203,9 @@ internal class ApngDecoder(
                     }
                 }
             }
+        } catch (t: Throwable) {
+            outFrames.forEach { it.recycle() }
+            throw t
         } finally {
             previousCopy?.recycle()
             workCanvasBmp.recycle()
@@ -261,7 +276,9 @@ internal class ApngAnimationDrawable(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    @Volatile
     private var running = false
+    @Volatile
     private var frameIndex = 0
     private var completedLoops = 0
 

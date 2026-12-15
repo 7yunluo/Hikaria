@@ -39,6 +39,7 @@ import im.yunluo7.hikaria.ui.media.LocalVideoThumbnailFetcher
 import im.yunluo7.hikaria.ui.media.LocalVideoThumbnailKeyer
 import im.yunluo7.hikaria.ui.media.ResilientGifDecoder
 import im.yunluo7.hikaria.ui.media.StaticOnlyCrossfadeTransitionFactory
+import im.yunluo7.hikaria.ui.media.VideoPosterManager
 import im.yunluo7.hikaria.ui.media.clearAnimatedEmojiCache
 import im.yunluo7.hikaria.ui.media.clearQqLottieCache
 import okhttp3.OkHttpClient
@@ -47,6 +48,7 @@ import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 class AccountContext(
@@ -144,20 +146,20 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
             }
             val wasForeground = current.store.appForegroundState
             AvatarRefreshState.clear()
+            VideoPosterManager.clearMemoryCache()
+            runCatching { coil3.SingletonImageLoader.get(applicationContext).memoryCache?.clear() }
             current.close { task ->
                 val closingAccountId = current.accountId
-                val submittedRef = arrayOfNulls<Future<*>>(1)
-                val submitted = cleanupExecutor.submit {
+                lateinit var futureTask: FutureTask<Unit>
+                futureTask = FutureTask {
                     try {
                         task.run()
                     } finally {
-                        submittedRef[0]?.let { f ->
-                            pendingCloseFutures.remove(closingAccountId, f)
-                        }
+                        pendingCloseFutures.remove(closingAccountId, futureTask)
                     }
                 }
-                submittedRef[0] = submitted
-                pendingCloseFutures[closingAccountId] = submitted
+                pendingCloseFutures[closingAccountId] = futureTask
+                cleanupExecutor.execute(futureTask)
             }
             val nextRegistry = accountRegistry.withActive(accountId)
             accountRegistry = nextRegistry

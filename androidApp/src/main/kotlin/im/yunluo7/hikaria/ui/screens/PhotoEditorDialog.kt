@@ -260,7 +260,6 @@ fun PhotoEditorDialog(
             val blurred = withContext(Dispatchers.Default) {
                 PhotoEditorRenderer.createBlurredBitmap(base)
             }
-            trackedBitmaps.add(blurred)
             blurredBitmap = blurred
         }
     }
@@ -271,7 +270,6 @@ fun PhotoEditorDialog(
             val mosaic = withContext(Dispatchers.Default) {
                 PhotoEditorRenderer.createMosaicBitmap(base)
             }
-            trackedBitmaps.add(mosaic)
             mosaicBitmap = mosaic
         }
     }
@@ -290,9 +288,6 @@ fun PhotoEditorDialog(
         val processed = withContext(Dispatchers.Default) {
             PhotoEditorRenderer.applyPixelAdjustments(base, editState.adjustments)
         }
-        if (processed !== base) {
-            trackedBitmaps.add(processed)
-        }
         pixelAdjustedBitmap = processed
     }
 
@@ -302,7 +297,6 @@ fun PhotoEditorDialog(
             pixelAdjustedBitmap = null
             blurredBitmap = null
             mosaicBitmap = null
-            trackedBitmaps.forEach { if (!it.isRecycled) it.recycle() }
             trackedBitmaps.clear()
         }
     }
@@ -1862,6 +1856,8 @@ private fun StraightenTickWheel(
     modifier: Modifier = Modifier,
 ) {
     val latestDeg by rememberUpdatedState(degrees)
+    val latestOnChanging by rememberUpdatedState(onChanging)
+    val latestOnCommit by rememberUpdatedState(onCommit)
     var dragAccumDeg by remember { mutableFloatStateOf(degrees) }
     val primaryColor = MiuixTheme.colorScheme.primary
 
@@ -1869,14 +1865,14 @@ private fun StraightenTickWheel(
         modifier = modifier.pointerInput(Unit) {
             detectDragGestures(
                 onDragStart = { dragAccumDeg = latestDeg },
-                onDragEnd = { onCommit(dragAccumDeg) },
-                onDragCancel = { onCommit(dragAccumDeg) },
+                onDragEnd = { latestOnCommit(dragAccumDeg) },
+                onDragCancel = { latestOnCommit(dragAccumDeg) },
                 onDrag = { change, dragAmount ->
                     change.consume()
                     val deltaDeg = -(dragAmount.x / size.width.coerceAtLeast(1)) * 60f
                     val raw = (dragAccumDeg + deltaDeg).coerceIn(-45f, 45f)
                     dragAccumDeg = if (abs(raw) < 0.8f && abs(deltaDeg) < 1.2f) 0f else raw
-                    onChanging(dragAccumDeg)
+                    latestOnChanging(dragAccumDeg)
                 },
             )
         },

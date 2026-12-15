@@ -374,4 +374,20 @@ class DesktopPlatformTest {
             ),
         )
     }
+
+    @Test
+    fun isAllowedExternalUrlPermitsOnlyHttpHttpsAndMailto() {
+        assertTrue(DesktopPlatform.isAllowedExternalUrl("https://example.com/path?a=1&b=2"))
+        assertTrue(DesktopPlatform.isAllowedExternalUrl("http://localhost:8080/test"))
+        assertTrue(DesktopPlatform.isAllowedExternalUrl("mailto:user@example.com"))
+
+        assertFalse(DesktopPlatform.isAllowedExternalUrl(""))
+        assertFalse(DesktopPlatform.isAllowedExternalUrl("   "))
+        assertFalse(DesktopPlatform.isAllowedExternalUrl("http://"))
+        assertFalse(DesktopPlatform.isAllowedExternalUrl("file:///etc/passwd"))
+        assertFalse(DesktopPlatform.isAllowedExternalUrl("file:///C:/Windows/System32/calc.exe"))
+        assertFalse(DesktopPlatform.isAllowedExternalUrl("javascript:alert(1)"))
+        assertFalse(DesktopPlatform.isAllowedExternalUrl("ms-msdt:/id"))
+        assertFalse(DesktopPlatform.isAllowedExternalUrl("https://example.com/\r\ncalc"))
+    }
 }

@@ -349,11 +349,15 @@ fun ChatComposer(
     showStickerPanel: Boolean,
     onToggleStickerPanel: () -> Unit,
     externalInsertRequest: Pair<Long, String>? = null,
+    onConsumeExternalInsert: (Long) -> Unit = {},
     externalBackspaceRequest: Long = 0L,
+    onConsumeExternalBackspace: (Long) -> Unit = {},
     externalReplaceDraftRequest: Pair<Long, String>? = null,
+    onConsumeExternalReplaceDraft: (Long) -> Unit = {},
     externalMentionRequest: Pair<Long, GroupMember>? = null,
     onConsumeExternalMention: (Long) -> Unit = {},
     externalReEditRequest: Pair<Long, Message>? = null,
+    onConsumeExternalReEdit: (Long) -> Unit = {},
     externalDropTextRequest: ComposerTextInsertRequest? = null,
     onConsumeExternalDropText: (Long) -> Unit = {},
     externalFocusRequest: Long = 0L,
@@ -768,7 +772,10 @@ fun ChatComposer(
     androidx.compose.runtime.LaunchedEffect(externalInsertRequest) {
         val req = externalInsertRequest ?: return@LaunchedEffect
         val insert = req.second
-        if (insert.isEmpty()) return@LaunchedEffect
+        if (insert.isEmpty()) {
+            onConsumeExternalInsert(req.first)
+            return@LaunchedEffect
+        }
         val cur = fieldValue.text
         val sel = fieldValue.selection
         val start = sel.start.coerceIn(0, cur.length)
@@ -777,11 +784,12 @@ fun ChatComposer(
         val nextCursor = start + insert.length
         fieldValue = TextFieldValue(next, TextRange(nextCursor))
         store.updateDraft(room.roomId, next)
+        onConsumeExternalInsert(req.first)
     }
 
     // 同步外部点击表情面板退格
     LaunchedEffect(externalBackspaceRequest, room.roomId) {
-        if (externalBackspaceRequest != handledBackspaceSeq) {
+        if (externalBackspaceRequest > 0L && externalBackspaceRequest != handledBackspaceSeq) {
             handledBackspaceSeq = externalBackspaceRequest
             if (shouldRemoveLastPendingAttachmentOnBackspace(
                     text = fieldValue.text,
@@ -801,16 +809,19 @@ fun ChatComposer(
                 fieldValue = TextFieldValue(nextText, TextRange(nextCursor))
                 store.updateDraft(room.roomId, nextText)
             }
+            onConsumeExternalBackspace(externalBackspaceRequest)
         }
     }
 
     // 同步外部整段替换为指令文本（mqqapi://aio/inlinecmd）
     androidx.compose.runtime.LaunchedEffect(externalReplaceDraftRequest) {
-        val cmd = externalReplaceDraftRequest?.second ?: return@LaunchedEffect
+        val req = externalReplaceDraftRequest ?: return@LaunchedEffect
+        val cmd = req.second
         fieldValue = TextFieldValue(cmd, TextRange(cmd.length))
         selectedMentions.clear()
         store.updateDraft(room.roomId, cmd)
         requestComposerFocus()
+        onConsumeExternalReplaceDraft(req.first)
     }
 
     // 同步外部点击成员 @TA
@@ -832,8 +843,9 @@ fun ChatComposer(
 
     // 同步点击“重新编辑”已撤回消息
     androidx.compose.runtime.LaunchedEffect(externalReEditRequest) {
-        val target = externalReEditRequest?.second ?: return@LaunchedEffect
-        loadMessageIntoComposer(target, asEditAndResend = false)
+        val req = externalReEditRequest ?: return@LaunchedEffect
+        loadMessageIntoComposer(req.second, asEditAndResend = false)
+        onConsumeExternalReEdit(req.first)
     }
 
     // 同步拖放插入的文本或表情标记

@@ -188,8 +188,9 @@ object MessageFormatter {
 
         fun applyRegex(input: String, regex: Regex, transform: (MatchResult) -> String): String {
             var current = input
-            while (true) {
-                val match = regex.find(current) ?: break
+            var searchFrom = 0
+            while (searchFrom <= current.length) {
+                val match = regex.find(current, searchFrom) ?: break
                 val start = match.range.first
                 val replacedLength = match.range.last - start + 1
                 val replacement = transform(match)
@@ -205,6 +206,7 @@ object MessageFormatter {
                     }
                 }
                 current = current.substring(0, start) + replacement + current.substring(end)
+                searchFrom = start + replacementLength
             }
             return current
         }

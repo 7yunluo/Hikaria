@@ -97,6 +97,41 @@ class MultiAccountTest {
     }
 
     @Test
+    fun notificationConversationBufferRemoveMessageIsAccountScoped() {
+        val buffer = NotificationConversationBuffer()
+        val roomId = -20002L
+        val sharedMsgId = "same-msg-id-42"
+
+        buffer.append(
+            NotifiedMessageEntry(
+                messageId = sharedMsgId,
+                roomId = roomId,
+                senderId = 1L,
+                senderName = "Alice",
+                text = "default account copy",
+                timestampMs = 1000L,
+                accountId = LEGACY_ACCOUNT_ID,
+            ),
+        )
+        buffer.append(
+            NotifiedMessageEntry(
+                messageId = sharedMsgId,
+                roomId = roomId,
+                senderId = 1L,
+                senderName = "Alice",
+                text = "alt account copy",
+                timestampMs = 1000L,
+                accountId = "a0123456789",
+            ),
+        )
+
+        val affected = buffer.removeMessageForKeys(sharedMsgId, accountId = "a0123456789")
+        assertEquals(setOf(AccountRoomKey("a0123456789", roomId)), affected)
+        assertTrue(buffer.messagesFor("a0123456789", roomId).isEmpty())
+        assertEquals(1, buffer.messagesFor(LEGACY_ACCOUNT_ID, roomId).size)
+    }
+
+    @Test
     fun multipleAndroidAppStoreInstancesAreIsolatedAndCloseIdempotently() {
         val storeA = AppStore(accountId = LEGACY_ACCOUNT_ID)
         val storeB = AppStore(accountId = "a0123456789")

@@ -393,4 +393,47 @@ class ChatMessageWindowTest {
             desktopSorted.map { it.id },
         )
     }
+
+    @Test
+    fun messageOrderComparatorIsStrictlyTransitiveAcrossMixedPendingIds() {
+        val ids = listOf(
+            "pending-1-2",
+            "pending-1-10",
+            "pending-1-11-0",
+            "pending-1-1a",
+            "pending-1",
+            "pending",
+            "pending-10",
+            "pending-2",
+            "pending-sessA-2",
+            "pending-sessA-10",
+            "pending-sessA-11-0",
+            "srv-1",
+        )
+        val sample = ids.map { id ->
+            fakeMsg(id, time = 1000L, isSelf = true).copy(sendStatus = SendStatus.FAILED)
+        }
+        val cmp = MessageWindowReducer.MESSAGE_ORDER
+        for (a in sample) {
+            assertEquals(0, cmp.compare(a, a))
+            for (b in sample) {
+                val ab = cmp.compare(a, b)
+                val ba = cmp.compare(b, a)
+                assertEquals(Integer.signum(ab), -Integer.signum(ba))
+                for (c in sample) {
+                    val bc = cmp.compare(b, c)
+                    val ac = cmp.compare(a, c)
+                    if (ab < 0 && bc < 0) assertTrue("Transitivity violated: ${a.id} < ${b.id} < ${c.id}", ac < 0)
+                    if (ab > 0 && bc > 0) assertTrue("Transitivity violated: ${a.id} > ${b.id} > ${c.id}", ac > 0)
+                }
+            }
+        }
+        // Trigger JDK TimSort (>= 32 items)
+        val bigList = (0 until 64).map { idx ->
+            val id = ids[idx % ids.size] + if (idx >= ids.size) "-$idx" else ""
+            fakeMsg(id, time = 1000L, isSelf = true).copy(sendStatus = SendStatus.FAILED)
+        }.reversed()
+        val sorted = MessageWindowReducer.sortAndDedupe(bigList)
+        assertEquals(64, sorted.size)
+    }
 }

@@ -83,6 +83,7 @@ private class MaximizeWorkAreaHookEntry(
     val hwnd: HWND,
     @Volatile var originalWndProc: Pointer?,
     val callback: WinUser.WindowProc,
+    @Volatile var detached: Boolean = false,
 )
 
 internal fun computeRoundRectArcPx(
@@ -203,6 +204,8 @@ object WindowsWindowIntegration {
     }
 
     private val maximizeWorkAreaHooks = ConcurrentHashMap<Long, MaximizeWorkAreaHookEntry>()
+    // 当窗口已被其他子类继续挂接而暂时无法安全摘除 WNDPROC 时，保留对 JNA 回调的强引用直至 WM_NCDESTROY
+    private val retiredMaximizeWorkAreaHooks = ConcurrentHashMap.newKeySet<MaximizeWorkAreaHookEntry>()
 
     // 为无边框窗口挂接系统最大化消息处理，使最大化尺寸贴合当前显示器的工作区
     fun installMaximizeWorkAreaHook(window: Window) {
@@ -260,7 +263,10 @@ object WindowsWindowIntegration {
         lParam: LPARAM,
     ): LRESULT {
         if (uMsg == WM_NCDESTROY) {
-            detachMaximizeWorkAreaHook(entry)
+            detachMaximizeWorkAreaHook(entry, destroying = true)
+            return callOriginalMaximizeWorkAreaProc(entry, hwnd, uMsg, wParam, lParam)
+        }
+        if (entry.detached) {
             return callOriginalMaximizeWorkAreaProc(entry, hwnd, uMsg, wParam, lParam)
         }
         val result = callOriginalMaximizeWorkAreaProc(entry, hwnd, uMsg, wParam, lParam)
@@ -295,15 +301,25 @@ object WindowsWindowIntegration {
         return true
     }
 
-    private fun detachMaximizeWorkAreaHook(entry: MaximizeWorkAreaHookEntry) {
+    private fun detachMaximizeWorkAreaHook(entry: MaximizeWorkAreaHookEntry, destroying: Boolean = false) {
+        entry.detached = true
         maximizeWorkAreaHooks.remove(entry.hwndValue, entry)
-        val orig = entry.originalWndProc ?: return
-        runCatching {
-            val current = User32.INSTANCE.GetWindowLongPtr(entry.hwnd, GWLP_WNDPROC)?.toPointer()
-            val mine = CallbackReference.getFunctionPointer(entry.callback)
-            if (current != null && Pointer.nativeValue(current) == Pointer.nativeValue(mine)) {
-                User32.INSTANCE.SetWindowLongPtr(entry.hwnd, GWLP_WNDPROC, orig)
+        val orig = entry.originalWndProc
+        var restored = false
+        if (orig != null) {
+            runCatching {
+                val current = User32.INSTANCE.GetWindowLongPtr(entry.hwnd, GWLP_WNDPROC)?.toPointer()
+                val mine = CallbackReference.getFunctionPointer(entry.callback)
+                if (current != null && Pointer.nativeValue(current) == Pointer.nativeValue(mine)) {
+                    User32.INSTANCE.SetWindowLongPtr(entry.hwnd, GWLP_WNDPROC, orig)
+                    restored = true
+                }
             }
+        }
+        if (destroying || restored) {
+            retiredMaximizeWorkAreaHooks.remove(entry)
+        } else {
+            retiredMaximizeWorkAreaHooks.add(entry)
         }
     }
 

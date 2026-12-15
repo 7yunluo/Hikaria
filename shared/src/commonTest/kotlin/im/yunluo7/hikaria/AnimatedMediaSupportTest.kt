@@ -185,6 +185,24 @@ class AnimatedMediaSupportTest {
         assertEquals("abc.gif", MediaCacheKey.replaceFileExtension("abc.jpg", "gif"))
     }
 
+    @Test
+    fun animatedWebpInspectionContinuesPastZeroLengthRiffChunks() {
+        val webpWithZeroChunkBeforeAnim = ByteArrayOutputStream().apply {
+            write("RIFF".toByteArray(Charsets.US_ASCII))
+            write(byteArrayOf(28, 0, 0, 0))
+            write("WEBP".toByteArray(Charsets.US_ASCII))
+            // 0-byte ancillary chunk before ANIM
+            write("JUNK".toByteArray(Charsets.US_ASCII))
+            write(byteArrayOf(0, 0, 0, 0))
+            write("ANIM".toByteArray(Charsets.US_ASCII))
+            write(byteArrayOf(6, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        }.toByteArray()
+        assertEquals(
+            ImageContainerKind.ANIMATED_WEBP,
+            ImageContainerInspector.inspectBytes(webpWithZeroChunkBeforeAnim),
+        )
+    }
+
     private fun buildSingleFramePng(): ByteArray {
         val out = ByteArrayOutputStream()
         out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))

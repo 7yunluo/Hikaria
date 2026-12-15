@@ -279,53 +279,20 @@ object ChatScreenshotFormatter {
                 .sortedByDescending { it.length }
         }
 
-        fun sanitizePlainSpan(span: String): String {
-            if (span.isEmpty() || '@' !in span) return span
-            val candidateNames = collectCandidateKnownNames()
-            var working = span
-            for (name in candidateNames) {
-                if (!working.contains(name)) continue
-                val token = "@$name"
-                if (!working.contains(token)) continue
-                val sb = StringBuilder(working.length)
-                var idx = 0
-                while (idx < working.length) {
-                    val found = working.indexOf(token, idx)
-                    if (found < 0) {
-                        sb.append(working, idx, working.length)
-                        break
-                    }
-                    val prevValid = found == 0 || !isPartOfEmailPrefix(working, found)
-                    val afterIdx = found + token.length
-                    val nextValid = afterIdx >= working.length ||
-                        working[afterIdx].isWhitespace() ||
-                        working[afterIdx] in MENTION_BOUNDARY_CHARS
-                    if (prevValid && nextValid) {
-                        sb.append(working, idx, found)
-                        sb.append(resolveKnownPlainMentionReplacement(name))
-                        idx = afterIdx
-                    } else {
-                        sb.append(working, idx, found + 1)
-                        idx = found + 1
-                    }
-                }
-                working = sb.toString()
-            }
-
-            // 兜底处理未登记在成员列表里的纯文本 @昵称
-            if ('@' !in working) return working
-            val sb = StringBuilder(working.length)
+        fun sanitizePlainFallbackSegment(segment: String): String {
+            if (segment.isEmpty() || '@' !in segment) return segment
+            val sb = StringBuilder(segment.length)
             var cursor = 0
-            for (match in PLAIN_AT_FALLBACK_REGEX.findAll(working)) {
+            for (match in PLAIN_AT_FALLBACK_REGEX.findAll(segment)) {
                 val atPos = match.range.first
-                val prevInvalid = atPos > 0 && (working[atPos - 1] == '/' || working[atPos - 1] == ':' || isPartOfEmailPrefix(working, atPos))
+                val prevInvalid = atPos > 0 && (segment[atPos - 1] == '/' || segment[atPos - 1] == ':' || isPartOfEmailPrefix(segment, atPos))
                 if (prevInvalid) continue
                 val rawTarget = match.groupValues[1].trim()
                 if (rawTarget.isEmpty()) continue
                 val lowerTarget = rawTarget.lowercase()
                 if (lowerTarget in RESERVED_PLAIN_AT_TOKENS || rawTarget in allocatedAliases) continue
 
-                sb.append(working, cursor, atPos)
+                sb.append(segment, cursor, atPos)
                 val replacement = if (isSelfName(rawTarget)) {
                     "@我"
                 } else {
@@ -334,10 +301,56 @@ object ChatScreenshotFormatter {
                 sb.append(replacement)
                 cursor = match.range.last + 1
             }
-            if (cursor < working.length) {
-                sb.append(working, cursor, working.length)
+            if (cursor < segment.length) {
+                sb.append(segment, cursor, segment.length)
             }
             return sb.toString()
+        }
+
+        fun sanitizePlainSpan(span: String): String {
+            if (span.isEmpty() || '@' !in span) return span
+            val candidateNames = collectCandidateKnownNames()
+            if (candidateNames.isEmpty()) {
+                return sanitizePlainFallbackSegment(span)
+            }
+            val out = StringBuilder(span.length)
+            var unmatchedStart = 0
+            var idx = 0
+            while (idx < span.length) {
+                val atPos = span.indexOf('@', idx)
+                if (atPos < 0) break
+                val prevValid = atPos == 0 || !isPartOfEmailPrefix(span, atPos)
+                var matchedName: String? = null
+                if (prevValid) {
+                    val nameStart = atPos + 1
+                    for (name in candidateNames) {
+                        val afterIdx = nameStart + name.length
+                        if (afterIdx <= span.length && span.regionMatches(nameStart, name, 0, name.length)) {
+                            val nextValid = afterIdx >= span.length ||
+                                span[afterIdx].isWhitespace() ||
+                                span[afterIdx] in MENTION_BOUNDARY_CHARS
+                            if (nextValid) {
+                                matchedName = name
+                                break
+                            }
+                        }
+                    }
+                }
+                if (matchedName != null) {
+                    if (atPos > unmatchedStart) {
+                        out.append(sanitizePlainFallbackSegment(span.substring(unmatchedStart, atPos)))
+                    }
+                    out.append(resolveKnownPlainMentionReplacement(matchedName))
+                    idx = atPos + 1 + matchedName.length
+                    unmatchedStart = idx
+                } else {
+                    idx = atPos + 1
+                }
+            }
+            if (unmatchedStart < span.length) {
+                out.append(sanitizePlainFallbackSegment(span.substring(unmatchedStart)))
+            }
+            return out.toString()
         }
 
         fun replaceAtTag(rawQq: String, rawInnerText: String, preserveAtMarkup: Boolean): String {
@@ -411,18 +424,18 @@ object ChatScreenshotFormatter {
         }
 
         fun sanitizeSystemNoticeText(text: String): String {
-            var working = sanitizeStructuredAndPlainMentions(text, preserveAtMarkup = false)
+            val working = sanitizeStructuredAndPlainMentions(text, preserveAtMarkup = false)
             val candidates = collectCandidateKnownNames().filter { it.length >= 2 }
-            for (name in candidates) {
-                if (!working.contains(name)) continue
-                val replacement = if (isSelfName(name)) {
+            if (candidates.isEmpty()) return working
+            val pattern = Regex(candidates.joinToString("|") { Regex.escape(it) })
+            return pattern.replace(working) { match ->
+                val name = match.value
+                if (isSelfName(name)) {
                     "我"
                 } else {
                     realNameToAlias[name] ?: ensureAlias(lookupUinForKnownName(name), name).second
                 }
-                working = working.replace(name, replacement)
             }
-            return working
         }
 
         fun sanitizeForwardCardCode(content: String, code: String?): String? {

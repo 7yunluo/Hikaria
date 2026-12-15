@@ -1727,7 +1727,7 @@ fun WindowScope.ChatPane(
                                     if (targetRoom == room.roomId) {
                                         jumpToMessage(targetMsg)
                                     } else {
-                                        store.openRoom(targetRoom)
+                                        store.openRoomAndJumpToMessage(targetRoom, targetMsg)
                                     }
                                 }
                             },
@@ -1903,11 +1903,31 @@ fun WindowScope.ChatPane(
                             showStickerPanel = showStickerPanel,
                             onToggleStickerPanel = { onSetShowStickerPanel(!showStickerPanel) },
                             externalInsertRequest = insertFaceRequest,
+                            onConsumeExternalInsert = { seq ->
+                                if (insertFaceRequest?.first == seq) {
+                                    insertFaceRequest = null
+                                }
+                            },
                             externalBackspaceRequest = backspaceSeq.toLong(),
+                            onConsumeExternalBackspace = { seq ->
+                                if (backspaceSeq.toLong() == seq) {
+                                    backspaceSeq = 0
+                                }
+                            },
                             externalReplaceDraftRequest = replaceDraftRequest,
+                            onConsumeExternalReplaceDraft = { seq ->
+                                if (replaceDraftRequest?.first == seq) {
+                                    replaceDraftRequest = null
+                                }
+                            },
                             externalMentionRequest = externalMentionRequest,
                             onConsumeExternalMention = onConsumeExternalMention,
                             externalReEditRequest = reEditRequest,
+                            onConsumeExternalReEdit = { seq ->
+                                if (reEditRequest?.first == seq) {
+                                    reEditRequest = null
+                                }
+                            },
                             externalDropTextRequest = externalDropTextRequest,
                             onConsumeExternalDropText = onConsumeExternalDropText,
                             externalFocusRequest = focusComposerRequest,

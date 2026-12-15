@@ -70,6 +70,14 @@ object MessageWindowReducer {
         return acc
     }
 
+    private fun extractPendingIdParts(id: String): Pair<String, Long>? {
+        if (!id.startsWith("pending-")) return null
+        val dash = id.lastIndexOf('-')
+        if (dash <= 0 || dash == id.lastIndex) return null
+        val seq = extractTrailingPendingSeq(id) ?: return null
+        return id.substring(0, dash) to seq
+    }
+
     val MESSAGE_ORDER: Comparator<Message> = Comparator { a, b ->
         val aSending = isActivelySendingPending(a)
         val bSending = isActivelySendingPending(b)
@@ -78,18 +86,18 @@ object MessageWindowReducer {
         }
         val timeCmp = a.time.compareTo(b.time)
         if (timeCmp != 0) return@Comparator timeCmp
-        if (a.id.startsWith("pending-") && b.id.startsWith("pending-")) {
-            val aPrefixEnd = a.id.lastIndexOf('-')
-            val bPrefixEnd = b.id.lastIndexOf('-')
-            if (aPrefixEnd > 0 && aPrefixEnd == bPrefixEnd &&
-                a.id.regionMatches(0, b.id, 0, aPrefixEnd)
-            ) {
-                val aSeq = extractTrailingPendingSeq(a.id)
-                val bSeq = extractTrailingPendingSeq(b.id)
-                if (aSeq != null && bSeq != null && aSeq != bSeq) {
-                    return@Comparator aSeq.compareTo(bSeq)
-                }
-            }
+        val aParts = extractPendingIdParts(a.id)
+        val bParts = extractPendingIdParts(b.id)
+        val aPrefix = aParts?.first ?: a.id
+        val bPrefix = bParts?.first ?: b.id
+        val prefixCmp = aPrefix.compareTo(bPrefix)
+        if (prefixCmp != 0) return@Comparator prefixCmp
+        if ((aParts != null) != (bParts != null)) {
+            return@Comparator if (aParts != null) 1 else -1
+        }
+        if (aParts != null && bParts != null) {
+            val seqCmp = aParts.second.compareTo(bParts.second)
+            if (seqCmp != 0) return@Comparator seqCmp
         }
         a.id.compareTo(b.id)
     }

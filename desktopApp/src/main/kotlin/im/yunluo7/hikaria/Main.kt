@@ -433,7 +433,7 @@ fun main() {
         groupProfileRoomId != null ||
         viewerState != null ||
         videoViewerTarget != null ||
-        (store.showLoginDialog && store.sessionState is BridgeSessionState.NeedSetup)
+        (storeRef ?: store).let { it.showLoginDialog && it.sessionState is BridgeSessionState.NeedSetup }
 
     var lastNonNativeTitleBarMode by remember {
         mutableStateOf(
@@ -450,7 +450,8 @@ fun main() {
     fun showMainWindow(roomId: Long? = null, openSettings: Boolean = false) {
         isWindowVisible = true
         isWindowFocused = true
-        store.setAppInForeground(true)
+        val currentStore = storeRef ?: store
+        currentStore.setAppInForeground(true)
         if (isMacOs) {
             MacOsNativeBridge.activateApp()
         }
@@ -463,7 +464,7 @@ fun main() {
             win.requestFocus()
         }
         if (roomId != null && roomId != 0L) {
-            store.openRoom(roomId)
+            currentStore.openRoom(roomId)
         }
         if (openSettings) {
             showSettingsTab = 0
@@ -517,6 +518,10 @@ fun main() {
     fun deleteAccount(targetId: String): Boolean {
         val nextRegistry = accountRegistry.withRemoved(targetId)
         if (nextRegistry == accountRegistry) return false
+        if (targetId == activeAccountId) {
+            // 先释放当前账号的数据库与缓存连接，避免 Windows 文件锁阻止删除
+            storeRef?.close()
+        }
         accountRegistry = nextRegistry
         registryStore.save(nextRegistry)
         basePaths.deleteAccountStorage(targetId)
@@ -630,7 +635,8 @@ fun main() {
     val quitInvoked = remember { AtomicBoolean(false) }
 
     fun cleanupBeforeExit() {
-        store.setWindowSizeDp(
+        val currentStore = storeRef ?: store
+        currentStore.setWindowSizeDp(
             windowState.size.width.value,
             windowState.size.height.value,
         )
@@ -638,7 +644,7 @@ fun main() {
         windowsTray?.close()
         macTray?.close()
         notificationService.close()
-        store.close()
+        currentStore.close()
         DesktopVoicePlaybackController.stop()
         DesktopVoicePlayer.stop()
     }
@@ -650,9 +656,10 @@ fun main() {
     }
 
     fun restartApplication() {
+        val currentStore = storeRef ?: store
         val command = DesktopAppRestarter.resolveRestartCommand()
         if (command == null) {
-            store.emitLocalToast("无法确定重启启动路径，请手动重启")
+            currentStore.emitLocalToast("无法确定重启启动路径，请手动重启")
             return
         }
         if (!quitInvoked.compareAndSet(false, true)) return
@@ -660,7 +667,7 @@ fun main() {
         if (relaunchResult.isFailure) {
             quitInvoked.set(false)
             val reason = relaunchResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "拉起新进程失败"
-            store.emitLocalToast("重启失败：$reason")
+            currentStore.emitLocalToast("重启失败：$reason")
             return
         }
         cleanupBeforeExit()
@@ -672,10 +679,11 @@ fun main() {
     }
 
     fun handleCloseRequest() {
-        if (store.prefsState.closeToTray && isTrayActive) {
+        val currentStore = storeRef ?: store
+        if (currentStore.prefsState.closeToTray && isTrayActive) {
             isWindowVisible = false
             isWindowFocused = false
-            store.setAppInForeground(false)
+            currentStore.setAppInForeground(false)
             DesktopImageLoaderHolder.trimMemory(aggressive = true)
         } else {
             quitApplication()
@@ -683,20 +691,21 @@ fun main() {
     }
 
     fun dispatchTrayAction(action: TrayAction) {
+        val currentStore = storeRef ?: store
         when (action) {
             TrayAction.ShowWindow -> showMainWindow()
             is TrayAction.OpenRoom -> showMainWindow(roomId = action.roomId)
-            TrayAction.MarkAllRead -> store.markNotifiedRoomsRead()
+            TrayAction.MarkAllRead -> currentStore.markNotifiedRoomsRead()
             TrayAction.OpenSettings -> showMainWindow(openSettings = true)
-            is TrayAction.SetNotificationsEnabled -> store.setNotificationsEnabled(action.enabled)
-            is TrayAction.SetDisableAtAll -> store.setDisableAtAll(action.disabled)
-            is TrayAction.SetNotifyPriority -> store.setNotifyPriority(action.priority)
+            is TrayAction.SetNotificationsEnabled -> currentStore.setNotificationsEnabled(action.enabled)
+            is TrayAction.SetDisableAtAll -> currentStore.setDisableAtAll(action.disabled)
+            is TrayAction.SetNotifyPriority -> currentStore.setNotifyPriority(action.priority)
             is TrayAction.SetTitleBarHidden -> {
-                store.setTitleBarMode(
+                currentStore.setTitleBarMode(
                     if (action.hidden) lastNonNativeTitleBarMode else WindowTitleBarMode.NATIVE,
                 )
             }
-            is TrayAction.SetOnlineStatus -> store.setOnlineStatus(action.status)
+            is TrayAction.SetOnlineStatus -> currentStore.setOnlineStatus(action.status)
             TrayAction.Restart -> restartApplication()
             TrayAction.Quit -> quitApplication()
         }
@@ -1121,9 +1130,10 @@ fun main() {
                     override fun windowGainedFocus(e: WindowEvent?) {
                         isWindowFocused = true
                         windowFocusGainSeq += 1L
-                        store.setAppInForeground(true)
+                        val currentStore = storeRef ?: store
+                        currentStore.setAppInForeground(true)
                         syncMonitorHint()
-                        if (store.prefsState.followSystemUiScale &&
+                        if (currentStore.prefsState.followSystemUiScale &&
                             System.currentTimeMillis() - lastScaleProbeMs >= 2000L
                         ) {
                             scaleDetectSeq += 1
@@ -1132,7 +1142,7 @@ fun main() {
 
                     override fun windowLostFocus(e: WindowEvent?) {
                         isWindowFocused = false
-                        store.setAppInForeground(false)
+                        (storeRef ?: store).setAppInForeground(false)
                     }
                 }
                 window.addWindowFocusListener(focusListener)
@@ -1141,7 +1151,7 @@ fun main() {
                         WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
                         val focused = window.isFocused || window.isActive
                         isWindowFocused = focused
-                        store.setAppInForeground(focused)
+                        (storeRef ?: store).setAppInForeground(focused)
                         if (focused) {
                             windowFocusGainSeq += 1L
                         }
@@ -1150,7 +1160,7 @@ fun main() {
                     override fun windowActivated(e: WindowEvent?) {
                         isWindowFocused = true
                         windowFocusGainSeq += 1L
-                        store.setAppInForeground(true)
+                        (storeRef ?: store).setAppInForeground(true)
                         if (!window.isFocused) {
                             window.requestFocus()
                         }
@@ -1159,7 +1169,7 @@ fun main() {
                     override fun windowDeactivated(e: WindowEvent?) {
                         if (!window.isFocused) {
                             isWindowFocused = false
-                            store.setAppInForeground(false)
+                            (storeRef ?: store).setAppInForeground(false)
                         }
                     }
 
@@ -1167,7 +1177,7 @@ fun main() {
                         if (window.isFocused || window.isActive) {
                             isWindowFocused = true
                             windowFocusGainSeq += 1L
-                            store.setAppInForeground(true)
+                            (storeRef ?: store).setAppInForeground(true)
                         }
                     }
                 }
@@ -1175,7 +1185,7 @@ fun main() {
                 if (window.isFocused || window.isActive) {
                     isWindowFocused = true
                     windowFocusGainSeq += 1L
-                    store.setAppInForeground(true)
+                    (storeRef ?: store).setAppInForeground(true)
                 }
 
                 onDispose {

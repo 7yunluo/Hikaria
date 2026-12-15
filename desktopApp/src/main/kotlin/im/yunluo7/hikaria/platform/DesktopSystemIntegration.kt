@@ -683,8 +683,10 @@ class DesktopNotificationService(
                         null
                     }
                 }.getOrNull()
-                if (notifId != null && notifId > 0L && roomId != 0L) {
-                    activeNotifRooms[notifId] = accountId to roomId
+                if (notifId != null && notifId > 0L) {
+                    if (roomId != 0L) {
+                        activeNotifRooms[notifId] = accountId to roomId
+                    }
                 } else {
                     dispatchNotifySendFallback(accountId, roomId, cleanTitle, cleanBody, iconPath)
                 }
@@ -736,7 +738,12 @@ class DesktopNotificationService(
                     urgency = 1,
                     timeoutMs = 5000,
                 )
-                runCatching { ProcessBuilder(cmd).start() }
+                runCatching {
+                    ProcessBuilder(cmd)
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start()
+                }
             }
             return
         }
@@ -757,7 +764,10 @@ class DesktopNotificationService(
                             cleanTitle,
                             cleanBody,
                         ),
-                    ).start()
+                    )
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start()
                 }
             }
             return
@@ -796,7 +806,9 @@ class DesktopNotificationService(
                 title,
                 body,
             )
-            val proc = ProcessBuilder(cmd).start()
+            val proc = ProcessBuilder(cmd)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
             val chosen = proc.inputStream.bufferedReader().readText().trim()
             proc.waitFor()
             when (chosen) {
@@ -897,18 +909,23 @@ object DesktopVoicePlayer {
         val clipStarted = runCatching {
             AudioSystem.getAudioInputStream(audioFile).use { stream ->
                 val clip = AudioSystem.getClip()
-                clip.open(stream)
-                clip.addLineListener { event ->
-                    if (event.type == LineEvent.Type.STOP) {
-                        clip.close()
-                        if (playingMessageId == messageId) {
-                            playingMessageId = null
+                try {
+                    clip.open(stream)
+                    clip.addLineListener { event ->
+                        if (event.type == LineEvent.Type.STOP) {
+                            clip.close()
+                            if (playingMessageId == messageId) {
+                                playingMessageId = null
+                            }
                         }
                     }
+                    activeClip = clip
+                    clip.start()
+                    true
+                } catch (t: Throwable) {
+                    runCatching { clip.close() }
+                    throw t
                 }
-                activeClip = clip
-                clip.start()
-                true
             }
         }.getOrDefault(false)
 
@@ -921,7 +938,12 @@ object DesktopVoicePlayer {
             return
         }
 
-        val proc = runCatching { ProcessBuilder(cmd).start() }.getOrNull()
+        val proc = runCatching {
+            ProcessBuilder(cmd)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+        }.getOrNull()
         if (proc == null) {
             playingMessageId = null
             onError("启动语音播放器失败")

@@ -15,9 +15,10 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class NotificationActionReceiver : BroadcastReceiver() {
 
@@ -94,28 +95,41 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             }
                     }.getOrNull()
                     try {
-                        if (!store.isBridgeConnected) {
+                        val initialStore = app.store
+                        if (!initialStore.bridgeConnectedFlow.value) {
                             withContext(Dispatchers.Main) {
-                                store.ensureConnectedFromBackground()
+                                if (app.accountRegistry.activeId == targetAccountId) {
+                                    app.store.ensureConnectedFromBackground()
+                                }
                             }
-                            var waitedMs = 0L
-                            while (!store.isBridgeConnected && waitedMs < 4_000L) {
-                                delay(200L)
-                                waitedMs += 200L
+                            withTimeoutOrNull(4_000L) {
+                                initialStore.bridgeConnectedFlow.first { it }
                             }
                         }
-                        val sent = withContext(Dispatchers.Main) {
-                            store.sendMessageFromNotification(roomId, text)
+                        val (accountStillActive, sent) = withContext(Dispatchers.Main) {
+                            if (app.accountRegistry.activeId != targetAccountId) {
+                                false to false
+                            } else {
+                                true to app.store.sendMessageFromNotification(roomId, text)
+                            }
                         }
-                        if (sent) {
+                        if (!accountStillActive) {
+                            BridgeNotificationManager.repostRoomNotificationSilently(appCtx, roomId, targetAccountId)
+                        } else if (sent) {
                             withContext(Dispatchers.Main) {
-                                store.markRoomRead(roomId)
+                                if (app.accountRegistry.activeId == targetAccountId) {
+                                    app.store.markRoomRead(roomId)
+                                }
                             }
                             BridgeNotificationManager.cancelRoomNotification(appCtx, roomId, targetAccountId)
                         } else {
                             BridgeNotificationManager.repostRoomNotificationSilently(appCtx, roomId, targetAccountId)
                             val roomName = withContext(Dispatchers.Main) {
-                                store.rooms.firstOrNull { it.roomId == roomId }?.roomName
+                                if (app.accountRegistry.activeId == targetAccountId) {
+                                    app.store.rooms.firstOrNull { it.roomId == roomId }?.roomName
+                                } else {
+                                    null
+                                }
                             }
                             BridgeNotificationManager.notifyInlineReplyFailed(appCtx, roomId, roomName, targetAccountId)
                         }

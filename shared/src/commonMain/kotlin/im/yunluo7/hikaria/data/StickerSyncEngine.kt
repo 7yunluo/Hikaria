@@ -127,6 +127,15 @@ internal fun normalizeSafeStickerPath(rawPath: String): String? {
     return parts.joinToString("/")
 }
 
+private fun isEligibleRemoteSticker(meta: StickerSyncFileMeta): Boolean {
+    val safePath = normalizeSafeStickerPath(meta.path) ?: return false
+    if (meta.size <= 0L || meta.size > SYNC_MAX_STICKER_BYTES) return false
+    val fileName = safePath.substringAfterLast('/')
+    if (!fileName.contains('.')) return true
+    val ext = fileName.substringAfterLast('.', missingDelimiterValue = "").trim().lowercase(Locale.US)
+    return ext in SYNC_SUPPORTED_EXTENSIONS
+}
+
 internal fun normalizeSafeStickerDir(rawDir: String): String? =
     if (isValidSyncSegment(rawDir)) rawDir else null
 
@@ -355,7 +364,7 @@ internal object LocalStickerScanner {
         return false
     }
 
-    private fun hasImageMagic(bytes: ByteArray): Boolean {
+    internal fun hasImageMagic(bytes: ByteArray): Boolean {
         if (bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
             bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
         ) return true
@@ -412,7 +421,7 @@ class StickerSyncCoordinator(
             return StickerSyncResult(ok = false, error = err.message ?: "获取远端表情清单失败")
         }
 
-        val safeRemoteFiles = remote.files.filter { normalizeSafeStickerPath(it.path) != null }
+        val safeRemoteFiles = remote.files.filter(::isEligibleRemoteSticker)
         val safeRemoteDirs = remote.dirs.mapNotNull(::normalizeSafeStickerDir)
         val plan = planStickerSync(localFiles, localDirs, safeRemoteFiles, safeRemoteDirs, baseline)
 
@@ -421,13 +430,17 @@ class StickerSyncCoordinator(
 
         val localMap = localFiles.associateBy { it.path }
         val remoteMap = safeRemoteFiles.associateBy { it.path }
+        val localDirSet = localDirs.toSet()
+        val remoteDirSet = safeRemoteDirs.toSet()
+        // Prune tombstones for entries already gone from both sides so re-adding them later is not treated as a deletion.
+        nextFiles.keys.removeAll { it !in localMap && it !in remoteMap }
+        nextDirs.removeAll { it !in localDirSet && it !in remoteDirSet }
         for ((path, l) in localMap) {
             val r = remoteMap[path]
             if (r != null && l.sha256 == r.sha256) {
                 nextFiles[path] = StickerSyncBaselineFile(l.sha256, l.size, l.mtime)
             }
         }
-        val localDirSet = localDirs.toSet()
         for (dir in safeRemoteDirs) {
             if (dir in localDirSet) nextDirs.add(dir)
         }
@@ -502,6 +515,12 @@ class StickerSyncCoordinator(
                         }
                         runCatching {
                             val targetFile = File(rootDir, safePath)
+                            if (payload.bytes.isEmpty() || payload.bytes.size.toLong() > SYNC_MAX_STICKER_BYTES) {
+                                return@runCatching
+                            }
+                            if (!targetFile.name.contains('.') && !LocalStickerScanner.hasImageMagic(payload.bytes)) {
+                                return@runCatching
+                            }
                             val parentDir = targetFile.parentFile ?: rootDir
                             parentDir.mkdirs()
                             val tmpFile = File(parentDir, ".sticker_sync_${UUID.randomUUID().toString().take(8)}.tmp")

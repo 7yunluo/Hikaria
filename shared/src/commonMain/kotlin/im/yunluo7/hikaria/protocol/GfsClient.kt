@@ -49,7 +49,9 @@ class GfsClient {
             webSocketFactory = activeHttp
         }
 
-        val s = IO.socket(normalized, options)
+        val s = runCatching { IO.socket(normalized, options) }.getOrElse { err ->
+            return Result.failure(IllegalArgumentException("Bridge 服务器地址无效", err))
+        }
         socket = s
 
         val outcome = withTimeoutOrNull(12_000L) {

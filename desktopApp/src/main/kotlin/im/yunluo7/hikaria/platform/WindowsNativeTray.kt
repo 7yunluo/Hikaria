@@ -427,6 +427,8 @@ class WindowsNativeTray {
         val className = "HikariaTrayWindow_${ProcessHandle.current().pid()}"
         var instance: HINSTANCE? = null
         var classRegistered = false
+        var createdWindow: HWND? = null
+        var trayAdded = false
         try {
             val module = Kernel32.INSTANCE.GetModuleHandle(null)
             instance = HINSTANCE().apply { pointer = module?.pointer }
@@ -458,6 +460,7 @@ class WindowsNativeTray {
                 null,
             )
             if (window == null || window.pointer == null) return
+            createdWindow = window
 
             UxThemeMenuSupport.enableAllowDarkMode()
             taskbarCreatedMessage = user32.RegisterWindowMessage("TaskbarCreated")
@@ -467,6 +470,7 @@ class WindowsNativeTray {
             currentIcon = createIcon(currentHasUnread)
 
             if (addTrayIcon(window)) {
+                trayAdded = true
                 hwnd = window
                 started.set(true)
             }
@@ -476,22 +480,32 @@ class WindowsNativeTray {
             ready.countDown()
         }
 
-        val window = hwnd
-        if (window != null) {
-            val message = WinUser.MSG()
-            while (user32.GetMessage(message, null, 0, 0) > 0) {
-                user32.TranslateMessage(message)
-                user32.DispatchMessage(message)
+        try {
+            if (trayAdded && createdWindow != null) {
+                val message = WinUser.MSG()
+                while (user32.GetMessage(message, null, 0, 0) > 0) {
+                    user32.TranslateMessage(message)
+                    user32.DispatchMessage(message)
+                }
             }
+        } finally {
+            hwnd = null
+            started.set(false)
+            if (createdWindow != null) {
+                runCatching { removeTrayIcon(createdWindow) }
+                runCatching {
+                    if (user32.IsWindow(createdWindow)) {
+                        user32.DestroyWindow(createdWindow)
+                    }
+                }
+            }
+            destroyCurrentIcon()
+            destroyCurrentBalloonIcon()
+            if (classRegistered) {
+                runCatching { user32.UnregisterClass(className, instance) }
+            }
+            wndProc = null
         }
-
-        runCatching { removeTrayIcon(window) }
-        destroyCurrentIcon()
-        destroyCurrentBalloonIcon()
-        if (classRegistered) {
-            runCatching { user32.UnregisterClass(className, instance) }
-        }
-        wndProc = null
     }
 
     private fun handleMessage(hWnd: HWND?, msg: Int, wParam: WPARAM?, lParam: LPARAM?): LRESULT {

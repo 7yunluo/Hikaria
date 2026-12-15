@@ -239,11 +239,11 @@ object VoiceWaveformCodec {
 
         while (pos + 8 <= wavBytes.size) {
             val chunkId = String(wavBytes, pos, 4, Charsets.US_ASCII)
-            val chunkSize = readIntLE(wavBytes, pos + 4).coerceAtLeast(0)
+            val chunkSize = readIntLE(wavBytes, pos + 4).toLong() and 0xFFFFFFFFL
             val chunkStart = pos + 8
             if (chunkStart > wavBytes.size) break
             val available = wavBytes.size - chunkStart
-            val clampedSize = min(chunkSize, available)
+            val clampedSize = minOf(chunkSize, available.toLong()).toInt()
 
             when (chunkId) {
                 "fmt " -> {
@@ -253,17 +253,18 @@ object VoiceWaveformCodec {
                         sampleRate = readIntLE(wavBytes, chunkStart + 4)
                         bitsPerSample = readUShortLE(wavBytes, chunkStart + 14)
                     }
+                    if (dataOffset >= 0) break
                 }
                 "data" -> {
                     dataOffset = chunkStart
                     dataSize = clampedSize
-                    break
+                    if (audioFormat != 0) break
                 }
             }
-            val step = chunkSize + (chunkSize and 1)
-            val nextPos = chunkStart + step
-            if (nextPos <= pos) break
-            pos = nextPos
+            val step = chunkSize + (chunkSize and 1L)
+            val nextPos = chunkStart.toLong() + step
+            if (nextPos <= pos.toLong() || nextPos > wavBytes.size.toLong()) break
+            pos = nextPos.toInt()
         }
 
         if (audioFormat != 1 || channels !in 1..2 || sampleRate <= 0 || dataOffset < 0) {
@@ -544,6 +545,7 @@ object VoiceWaveformCodec {
 object VoiceMetadataCache {
     private const val MAX_ENTRIES = 1000
     private val map = ConcurrentHashMap<String, VoiceAnalysisResult>()
+    private val revisionLock = Any()
 
     var revision by mutableIntStateOf(0)
         private set
@@ -596,12 +598,12 @@ object VoiceMetadataCache {
     }
 
     private fun bumpRevision() {
-        runCatching {
-            Snapshot.withMutableSnapshot {
-                revision += 1
+        synchronized(revisionLock) {
+            runCatching {
+                Snapshot.withMutableSnapshot {
+                    revision += 1
+                }
             }
-        }.onFailure {
-            revision += 1
         }
     }
 }

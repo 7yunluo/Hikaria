@@ -135,6 +135,7 @@ internal fun AnimatedMediaImage(
 
 private class AnimatedSurfaceController {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val renderLock = Any()
     @Volatile
     private var surface: Surface? = null
     @Volatile
@@ -167,10 +168,12 @@ private class AnimatedSurfaceController {
     }
 
     fun attachSurface(value: Surface, width: Int, height: Int) {
-        surface = value
-        surfaceAvailable = true
-        drawable?.setVisible(true, false)
-        if (active) startDrawable()
+        synchronized(renderLock) {
+            surface = value
+            surfaceAvailable = true
+            drawable?.setVisible(true, false)
+            if (active) startDrawable()
+        }
         scheduleDraw()
     }
 
@@ -179,11 +182,13 @@ private class AnimatedSurfaceController {
     }
 
     fun detachSurface(value: Surface) {
-        if (surface !== value) return
-        surfaceAvailable = false
-        stopDrawable()
-        drawable?.setVisible(false, false)
-        surface = null
+        synchronized(renderLock) {
+            if (surface !== value) return
+            surfaceAvailable = false
+            stopDrawable()
+            drawable?.setVisible(false, false)
+            surface = null
+        }
     }
 
     fun setContentScale(scale: ContentScale) {
@@ -195,43 +200,49 @@ private class AnimatedSurfaceController {
 
     fun setActive(value: Boolean) {
         if (active == value) return
-        active = value
-        if (value) {
-            if (surfaceAvailable) {
-                drawable?.setVisible(true, false)
-                startDrawable()
+        synchronized(renderLock) {
+            active = value
+            if (value) {
+                if (surfaceAvailable) {
+                    drawable?.setVisible(true, false)
+                    startDrawable()
+                }
+            } else {
+                stopDrawable()
             }
-            scheduleDraw()
-        } else {
-            stopDrawable()
         }
+        if (value) scheduleDraw()
     }
 
     fun setDrawable(value: Drawable?) {
-        val previous = drawable
-        if (previous === value) return
-        if (previous != null) {
-            stopDrawable()
-            previous.callback = null
-            previous.setVisible(false, false)
-        }
-        drawable = value
-        if (value != null) {
-            value.callback = callback
-            value.setFilterBitmap(true)
-            value.setVisible(surfaceAvailable, false)
-            if (active && surfaceAvailable) startDrawable()
+        synchronized(renderLock) {
+            val previous = drawable
+            if (previous === value) return
+            if (previous != null) {
+                stopDrawable()
+                previous.callback = null
+                previous.setVisible(false, false)
+            }
+            drawable = value
+            if (value != null) {
+                value.callback = callback
+                value.setFilterBitmap(true)
+                value.setVisible(surfaceAvailable, false)
+                if (active && surfaceAvailable) startDrawable()
+            }
         }
         scheduleDraw()
     }
 
     fun release() {
-        stopDrawable()
-        drawable?.callback = null
-        drawable?.setVisible(false, false)
-        drawable = null
-        surface = null
-        surfaceAvailable = false
+        synchronized(renderLock) {
+            stopDrawable()
+            drawable?.callback = null
+            drawable?.setVisible(false, false)
+            drawable = null
+            surface = null
+            surfaceAvailable = false
+        }
         drawPending.set(false)
         sharedAnimatedSurfaceDrawHandler.removeCallbacks(drawTask)
     }
@@ -256,52 +267,57 @@ private class AnimatedSurfaceController {
     }
 
     private fun drawNow() {
-        val targetSurface = surface ?: return
-        val d = drawable ?: return
-        if (!surfaceAvailable) return
-        val canvas = runCatching { targetSurface.lockHardwareCanvas() }.getOrNull() ?: return
-        try {
-            val width = canvas.width
-            val height = canvas.height
-            if (width <= 0 || height <= 0) return
-            canvas.drawColor(android.graphics.Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-            val intrinsicWidth = d.intrinsicWidth
-            val intrinsicHeight = d.intrinsicHeight
-            if (intrinsicWidth <= 0 || intrinsicHeight <= 0) {
-                d.setBounds(0, 0, width, height)
+        synchronized(renderLock) {
+            val targetSurface = surface ?: return
+            if (!surfaceAvailable || !targetSurface.isValid) return
+            val d = drawable
+            val canvas = runCatching { targetSurface.lockHardwareCanvas() }.getOrNull() ?: return
+            try {
+                val width = canvas.width
+                val height = canvas.height
+                if (width <= 0 || height <= 0) return
+                canvas.drawColor(android.graphics.Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                if (d == null) return
+                val intrinsicWidth = d.intrinsicWidth
+                val intrinsicHeight = d.intrinsicHeight
+                if (intrinsicWidth <= 0 || intrinsicHeight <= 0) {
+                    d.setBounds(0, 0, width, height)
+                    d.draw(canvas)
+                    return
+                }
+                val scale = when (contentScale) {
+                    ContentScale.Crop -> max(
+                        width.toFloat() / intrinsicWidth.toFloat(),
+                        height.toFloat() / intrinsicHeight.toFloat(),
+                    )
+                    ContentScale.FillBounds -> 1f
+                    else -> min(
+                        width.toFloat() / intrinsicWidth.toFloat(),
+                        height.toFloat() / intrinsicHeight.toFloat(),
+                    )
+                }
+                val dstWidth = if (contentScale == ContentScale.FillBounds) {
+                    width
+                } else {
+                    (intrinsicWidth * scale).roundToInt().coerceAtLeast(1)
+                }
+                val dstHeight = if (contentScale == ContentScale.FillBounds) {
+                    height
+                } else {
+                    (intrinsicHeight * scale).roundToInt().coerceAtLeast(1)
+                }
+                val dx = (width - dstWidth) / 2f
+                val dy = (height - dstHeight) / 2f
+                canvas.save()
+                canvas.translate(dx, dy)
+                d.setBounds(0, 0, dstWidth, dstHeight)
                 d.draw(canvas)
-                return
+                canvas.restore()
+            } catch (_: Throwable) {
+                // Never let transient drawable/surface teardown errors kill the shared HandlerThread.
+            } finally {
+                runCatching { targetSurface.unlockCanvasAndPost(canvas) }
             }
-            val scale = when (contentScale) {
-                ContentScale.Crop -> max(
-                    width.toFloat() / intrinsicWidth.toFloat(),
-                    height.toFloat() / intrinsicHeight.toFloat(),
-                )
-                ContentScale.FillBounds -> 1f
-                else -> min(
-                    width.toFloat() / intrinsicWidth.toFloat(),
-                    height.toFloat() / intrinsicHeight.toFloat(),
-                )
-            }
-            val dstWidth = if (contentScale == ContentScale.FillBounds) {
-                width
-            } else {
-                (intrinsicWidth * scale).roundToInt().coerceAtLeast(1)
-            }
-            val dstHeight = if (contentScale == ContentScale.FillBounds) {
-                height
-            } else {
-                (intrinsicHeight * scale).roundToInt().coerceAtLeast(1)
-            }
-            val dx = (width - dstWidth) / 2f
-            val dy = (height - dstHeight) / 2f
-            canvas.save()
-            canvas.translate(dx, dy)
-            d.setBounds(0, 0, dstWidth, dstHeight)
-            d.draw(canvas)
-            canvas.restore()
-        } finally {
-            runCatching { targetSurface.unlockCanvasAndPost(canvas) }
         }
     }
 }

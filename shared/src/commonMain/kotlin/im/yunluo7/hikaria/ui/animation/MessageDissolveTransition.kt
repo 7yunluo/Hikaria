@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.unit.Density
+import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.PI
 import kotlin.math.ceil
@@ -436,7 +437,13 @@ class MessageDissolveController {
             val newBatches = mutableListOf<DissolveParticleBatch>()
             for ((_, host, bounds) in visibleHosts) {
                 val layer = host.graphicsLayer ?: continue
-                val bitmap: ImageBitmap = runCatching { layer.toImageBitmap() }.getOrNull() ?: continue
+                val bitmap: ImageBitmap = try {
+                    layer.toImageBitmap()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    continue
+                }
                 val w = bitmap.width
                 val h = bitmap.height
                 if (w <= 0 || h <= 0) continue

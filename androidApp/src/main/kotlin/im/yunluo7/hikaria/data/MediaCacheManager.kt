@@ -13,6 +13,7 @@ import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
@@ -54,6 +56,9 @@ internal class SingleFlightDownloadCoordinator(
         onProgress: ((Float) -> Unit)? = null,
         block: suspend (listeners: CopyOnWriteArrayList<(Float) -> Unit>) -> Result<File>,
     ): Result<File> {
+        if (!scope.isActive) {
+            return Result.failure(CancellationException("缓存管理器已关闭"))
+        }
         val created = Entry()
         val existing = inFlight.putIfAbsent(key, created)
         val active = existing ?: created
@@ -62,7 +67,7 @@ internal class SingleFlightDownloadCoordinator(
         }
 
         if (existing == null) {
-            scope.launch {
+            val job = scope.launch {
                 var result: Result<File> = Result.failure(IOException("下载被取消"))
                 try {
                     result = block(created.listeners)
@@ -72,6 +77,13 @@ internal class SingleFlightDownloadCoordinator(
                     inFlight.remove(key, created)
                     created.listeners.clear()
                     created.deferred.complete(result)
+                }
+            }
+            job.invokeOnCompletion { cause ->
+                if (!created.deferred.isCompleted) {
+                    inFlight.remove(key, created)
+                    created.listeners.clear()
+                    created.deferred.complete(Result.failure(cause ?: CancellationException("下载被取消")))
                 }
             }
         }
@@ -335,7 +347,11 @@ class MediaCacheManager(
             lastAccessedAt = System.currentTimeMillis(),
         )
         trackMemoryEntry(aliased)
-        val shouldMove = fromKey.startsWith("pending_img:") && fromKey != toKey
+        val shouldMove = (
+            fromKey.startsWith("pending_img:") ||
+                fromKey.startsWith("pending_voice:") ||
+                fromKey.startsWith("pending_video:")
+            ) && fromKey != toKey
         if (shouldMove) {
             untrackMemoryEntry(fromKey)
         }
@@ -1128,6 +1144,7 @@ class MediaCacheManager(
             var fileCount: Int = 0,
             val byCatBytes: MutableMap<MediaCacheCategory, Long> = mutableMapOf(),
             val byCatCounts: MutableMap<MediaCacheCategory, Int> = mutableMapOf(),
+            val countedPaths: HashSet<String> = HashSet(),
         )
 
         val roomBuckets = mutableMapOf<Long, RoomBucket>()
@@ -1147,10 +1164,12 @@ class MediaCacheManager(
 
             if (entry.roomId != 0L) {
                 val bucket = roomBuckets.getOrPut(entry.roomId) { RoomBucket() }
-                bucket.totalBytes += size
-                bucket.fileCount += 1
-                bucket.byCatBytes[entry.category] = (bucket.byCatBytes[entry.category] ?: 0L) + size
-                bucket.byCatCounts[entry.category] = (bucket.byCatCounts[entry.category] ?: 0) + 1
+                if (bucket.countedPaths.add(entry.localPath)) {
+                    bucket.totalBytes += size
+                    bucket.fileCount += 1
+                    bucket.byCatBytes[entry.category] = (bucket.byCatBytes[entry.category] ?: 0L) + size
+                    bucket.byCatCounts[entry.category] = (bucket.byCatCounts[entry.category] ?: 0) + 1
+                }
             }
         }
 
@@ -1238,6 +1257,7 @@ class MediaCacheManager(
         maxCacheSize: CacheSizeLimit,
         nowMs: Long = System.currentTimeMillis(),
     ): Int {
+        ensureIndexLoaded()
         val entries = store.listAllMediaEntries()
         cleanupTempAndOrphans(nowMs, entries)
         val staleKeys = mutableListOf<String>()
@@ -1286,6 +1306,7 @@ class MediaCacheManager(
     @OptIn(ExperimentalCoilApi::class)
     fun clearCategories(categories: Set<MediaCacheCategory>) {
         if (categories.isEmpty()) return
+        ensureIndexLoaded()
         val entries = store.listMediaEntriesByCategories(categories)
         for (entry in entries) {
             untrackMemoryEntry(entry.cacheKey)
@@ -1309,6 +1330,7 @@ class MediaCacheManager(
     }
 
     fun clearRoomCache(roomId: Long, categories: Set<MediaCacheCategory>? = null) {
+        ensureIndexLoaded()
         val entries = store.listMediaEntriesByRoom(roomId, categories)
         for (entry in entries) {
             untrackMemoryEntry(entry.cacheKey)
@@ -1320,9 +1342,12 @@ class MediaCacheManager(
 
     @OptIn(ExperimentalCoilApi::class)
     fun clearAllMediaCache() {
-        memoryIndex.clear()
-        urlToCacheKey.clear()
-        store.clearAllMediaEntries()
+        synchronized(indexLoadLock) {
+            memoryIndex.clear()
+            urlToCacheKey.clear()
+            store.clearAllMediaEntries()
+            indexLoaded = true
+        }
         deleteDirectoryContents(mediaRootDir)
         deleteDirectoryContents(File(appContext.cacheDir, "camera"))
         runCatching {

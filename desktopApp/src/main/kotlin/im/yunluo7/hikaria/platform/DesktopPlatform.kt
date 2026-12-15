@@ -4,7 +4,9 @@
 package im.yunluo7.hikaria.platform
 
 import com.sun.jna.platform.win32.Advapi32Util
+import com.sun.jna.platform.win32.Shell32
 import com.sun.jna.platform.win32.WinReg
+import com.sun.jna.platform.win32.WinUser
 import im.yunluo7.hikaria.platform.macos.MacOsClipboardAndFiles
 import im.yunluo7.hikaria.platform.macos.MacOsNativeBridge
 import im.yunluo7.hikaria.platform.macos.MacOsThemeObserver
@@ -621,9 +623,36 @@ except Exception:
         )
     }
 
-    fun openUrlInBrowser(url: String): Boolean {
+    private val ALLOWED_EXTERNAL_URL_SCHEMES = setOf("http", "https", "mailto")
+
+    internal fun isAllowedExternalUrl(url: String): Boolean {
         val clean = url.trim()
         if (clean.isEmpty()) return false
+        if (clean.any { it == '\r' || it == '\n' || it == '\u0000' }) return false
+        val uri = runCatching { URI(clean) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+        if (scheme !in ALLOWED_EXTERNAL_URL_SCHEMES) return false
+        if (scheme == "http" || scheme == "https") {
+            if (uri.host.isNullOrBlank()) return false
+        }
+        return true
+    }
+
+    private fun openWithWindowsShell(target: String): Boolean = runCatching {
+        val hInst = Shell32.INSTANCE.ShellExecute(
+            null,
+            "open",
+            target,
+            null,
+            null,
+            WinUser.SW_SHOWNORMAL,
+        )
+        (hInst?.toLong() ?: 0L) > 32L
+    }.getOrDefault(false)
+
+    fun openUrlInBrowser(url: String): Boolean {
+        val clean = url.trim()
+        if (!isAllowedExternalUrl(clean)) return false
         val uri = runCatching { URI(clean) }.getOrNull() ?: return false
         if (isLinux()) {
             val xdgOpened = runCatching {
@@ -644,10 +673,12 @@ except Exception:
         if (awtOpened) return true
 
         val os = System.getProperty("os.name").orEmpty().lowercase(Locale.US)
+        if (os.contains("win")) {
+            return openWithWindowsShell(clean)
+        }
         val cmd = when {
             os.contains("linux") || os.contains("nix") -> listOf("xdg-open", clean)
             os.contains("mac") || os.contains("darwin") -> listOf("open", clean)
-            os.contains("win") -> listOf("cmd", "/c", "start", "", clean)
             else -> return false
         }
         return runCatching {
@@ -677,10 +708,12 @@ except Exception:
         if (awtOpened) return true
 
         val os = System.getProperty("os.name").orEmpty().lowercase(Locale.US)
+        if (os.contains("win")) {
+            return openWithWindowsShell(file.absolutePath)
+        }
         val cmd = when {
             os.contains("linux") || os.contains("nix") -> listOf("xdg-open", file.absolutePath)
             os.contains("mac") || os.contains("darwin") -> listOf("open", file.absolutePath)
-            os.contains("win") -> listOf("cmd", "/c", "start", "", file.absolutePath)
             else -> return false
         }
         return runCatching {

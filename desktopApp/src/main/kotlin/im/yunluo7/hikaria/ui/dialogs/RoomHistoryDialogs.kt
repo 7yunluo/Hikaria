@@ -24,7 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -241,10 +241,10 @@ fun DesktopRoomMediaGalleryDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                items(
+                itemsIndexed(
                     items = mediaItems,
-                    key = { item -> "${item.message.id}-${item.file.fid ?: item.file.url}-${item.file.order ?: 0}" },
-                ) { item ->
+                    key = { idx, item -> "${item.message.id}-${item.file.fid ?: item.file.url}-${item.file.order ?: 0}-$idx" },
+                ) { _, item ->
                     val msg = item.message
                     val file = item.file
                     val cacheKey = MediaCacheKey.forMessageFile(msg.roomId, msg.id, file)

@@ -109,6 +109,27 @@ class RoomPreviewReconcilerTest {
     }
 
     @Test
+    fun doesNotLeakRecalledContentInRoomPreviewAndNormalizesSecondsTimestamp() {
+        val recalled = Message(
+            id = "m-del",
+            roomId = -9001L,
+            senderId = 30003L,
+            username = "群友",
+            content = "敏感原文内容",
+            timestamp = "",
+            time = 1_700_005_000L, // seconds epoch
+            deleted = true,
+        )
+        assertEquals("群友 撤回了一条消息", RoomPreviewReconciler.formatMessagePreview(recalled))
+        val shortTime = RoomPreviewReconciler.formatShortTimestamp(recalled)
+        assertTrue(shortTime.matches(Regex("""^\d{2}:\d{2}$""")))
+        assertEquals(
+            RoomPreviewReconciler.formatShortTimestamp(recalled.copy(time = 1_700_005_000_000L)),
+            shortTime,
+        )
+    }
+
+    @Test
     fun parsesHistoryProgressAndAckPayloads() {
         val syncJson = JSONObject(
             """

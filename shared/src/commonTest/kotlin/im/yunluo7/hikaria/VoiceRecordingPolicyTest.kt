@@ -6,9 +6,11 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.protocol.VoiceHoldReleaseAction
 import im.yunluo7.hikaria.protocol.VoiceRecordingGesturePolicy
 import im.yunluo7.hikaria.protocol.VoiceRecordingMode
+import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class VoiceRecordingPolicyTest {
@@ -137,5 +139,25 @@ class VoiceRecordingPolicyTest {
                 inCancelZone = true,
             ),
         )
+    }
+
+    @Test
+    fun parseWavPcm16HandlesStreamingSentinelChunkSize() {
+        val samples = shortArrayOf(1000, -1000, 2000, -2000)
+        val wav = VoiceWaveformCodec.encodePcm16MonoWav(
+            VoiceWaveformCodec.pcm16ShortsToBytes(samples),
+            sampleRate = 24_000,
+        )
+        for (offset in listOf(4, 40)) {
+            wav[offset] = 0xFF.toByte()
+            wav[offset + 1] = 0xFF.toByte()
+            wav[offset + 2] = 0xFF.toByte()
+            wav[offset + 3] = 0xFF.toByte()
+        }
+        val parsed = VoiceWaveformCodec.parseWavPcm16(wav)
+        assertNotNull(parsed)
+        assertEquals(4, parsed.samples.size)
+        assertEquals(1000.toShort(), parsed.samples[0])
+        assertEquals((-2000).toShort(), parsed.samples[3])
     }
 }

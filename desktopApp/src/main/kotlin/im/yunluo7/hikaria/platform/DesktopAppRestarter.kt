@@ -250,6 +250,41 @@ object DesktopAppRestarter {
     private fun escapePowerShellSingleQuoted(value: String): String =
         value.replace("'", "''")
 
+    /**
+     * PowerShell 5.1 的 `Start-Process -ArgumentList @(...)` 会直接用空格拼接各元素而不会自动加引号；
+     * 若参数包含空白、双引号或为空串，则按 Win32 CommandLineToArgvW 规则包裹并转义。
+     */
+    internal fun quoteWin32ArgumentIfNeeded(arg: String): String {
+        if (arg.isNotEmpty() && arg.none { it.isWhitespace() || it == '"' }) {
+            return arg
+        }
+        val sb = StringBuilder(arg.length + 4)
+        sb.append('"')
+        var backslashes = 0
+        for (ch in arg) {
+            when (ch) {
+                '\\' -> backslashes++
+                '"' -> {
+                    repeat(backslashes * 2 + 1) { sb.append('\\') }
+                    sb.append('"')
+                    backslashes = 0
+                }
+                else -> {
+                    if (backslashes > 0) {
+                        repeat(backslashes) { sb.append('\\') }
+                        backslashes = 0
+                    }
+                    sb.append(ch)
+                }
+            }
+        }
+        if (backslashes > 0) {
+            repeat(backslashes * 2) { sb.append('\\') }
+        }
+        sb.append('"')
+        return sb.toString()
+    }
+
     private fun selectSystemdForwardedEnv(env: Map<String, String>): List<Pair<String, String>> {
         val staleAppDir = env["APPDIR"]?.takeIf { it.isNotBlank() }
         return env.entries
@@ -318,7 +353,9 @@ object DesktopAppRestarter {
             val startProcessPart = if (args.isEmpty()) {
                 "Start-Process -FilePath '$exe'"
             } else {
-                val argList = args.joinToString(", ") { "'${escapePowerShellSingleQuoted(it)}'" }
+                val argList = args.joinToString(", ") {
+                    "'${escapePowerShellSingleQuoted(quoteWin32ArgumentIfNeeded(it))}'"
+                }
                 "Start-Process -FilePath '$exe' -ArgumentList @($argList)"
             }
             val psScript =

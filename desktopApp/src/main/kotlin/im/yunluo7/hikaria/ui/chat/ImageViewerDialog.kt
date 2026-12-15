@@ -16,6 +16,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -52,6 +53,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -317,9 +320,11 @@ fun ImageViewerDialog(
 
     val enterProgress = remember { Animatable(0f) }
     val verticalDragOffsetY = remember { Animatable(0f) }
+    val viewerFocusRequester = remember { FocusRequester() }
     var dragReturnJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
+        runCatching { viewerFocusRequester.requestFocus() }
         enterProgress.animateTo(1f, tween(durationMillis = 200, easing = FastOutSlowInEasing))
     }
 
@@ -328,6 +333,9 @@ fun ImageViewerDialog(
         activeRotation = 0f
         wasZoomed = false
         showChrome = true
+        pendingZoomDelta = 0f
+        viewerCommandSeq = 0
+        pendingResetToken = 0
     }
 
     fun dismissWithAnimation(
@@ -421,6 +429,8 @@ fun ImageViewerDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .focusRequester(viewerFocusRequester)
+                .focusable()
                 .onSizeChanged { rootSize = it }
                 .drawBehind {
                     val offsetY = verticalDragOffsetY.value

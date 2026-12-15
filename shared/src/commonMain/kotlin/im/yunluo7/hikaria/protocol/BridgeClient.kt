@@ -215,8 +215,7 @@ class BridgeClient(
             return
         }
 
-        val activeSocket: Socket
-        synchronized(socketLock) {
+        val activeSocket: Socket? = synchronized(socketLock) {
             disconnectLocked()
             baseUrl = normalized
             val activeHttp = if (BridgeHealthClient.isLocalAddress(normalized)) localHttpClient else httpClient
@@ -232,10 +231,19 @@ class BridgeClient(
                 webSocketFactory = activeHttp
             }
 
-            val s = IO.socket(normalized, options)
-            socket = s
-            registerSocketListeners(s, cleanKey)
-            activeSocket = s
+            val created = runCatching { IO.socket(normalized, options) }.getOrNull()
+            if (created == null) {
+                baseUrl = ""
+                null
+            } else {
+                socket = created
+                registerSocketListeners(created, cleanKey)
+                created
+            }
+        }
+        if (activeSocket == null) {
+            callbacks.onConnectionError("服务器地址无效")
+            return
         }
         callbacks.onConnecting()
         activeSocket.connect()

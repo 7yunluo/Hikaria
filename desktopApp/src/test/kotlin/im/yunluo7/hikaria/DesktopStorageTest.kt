@@ -457,4 +457,129 @@ class DesktopStorageTest {
             store.close()
         }
     }
+
+    @Test
+    fun deleteAccountStorageRemovesLinkedDirectoryWithoutDeletingExternalTarget() {
+        val root = tempFolder.newFolder("acct-symlink-safe")
+        val basePaths = DesktopPaths(
+            configDir = File(root, "cfg"),
+            dataDir = File(root, "data"),
+            cacheDir = File(root, "cache"),
+        )
+        val accountId = "a1122334455"
+        val acctPaths = basePaths.forAccount(accountId)
+        acctPaths.ensureDirectories()
+        acctPaths.stickersDir.delete()
+
+        val externalTarget = tempFolder.newFolder("external-stickers-target")
+        val sentinelFile = File(externalTarget, "keep_me.png").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+
+        var linkCreated = runCatching {
+            java.nio.file.Files.createSymbolicLink(acctPaths.stickersDir.toPath(), externalTarget.toPath())
+            true
+        }.getOrDefault(false)
+        if (!linkCreated && System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
+            // Windows without Developer Mode still allows unprivileged NTFS directory junctions
+            val proc = ProcessBuilder(
+                "cmd",
+                "/c",
+                "mklink",
+                "/J",
+                acctPaths.stickersDir.absolutePath,
+                externalTarget.absolutePath,
+            ).redirectErrorStream(true).start()
+            proc.inputStream.readBytes()
+            linkCreated = proc.waitFor() == 0 && acctPaths.stickersDir.exists()
+        }
+        org.junit.Assume.assumeTrue("Could not create symlink or junction in test environment", linkCreated)
+
+        basePaths.deleteAccountStorage(accountId)
+
+        assertFalse("Account directory must be deleted", File(basePaths.dataDir, "accounts/$accountId").exists())
+        assertTrue("External target directory must remain intact", externalTarget.isDirectory)
+        assertTrue("Sentinel file inside external target must NOT be deleted", sentinelFile.isFile)
+    }
+
+    @Test
+    fun localCacheStoreLoadMessagesAroundMatchesEquivalentMilkyBase64Id() {
+        val dbFile = File(tempFolder.root, "data/milky_around_cache.db")
+        val store = LocalCacheStore(dbFile)
+        try {
+            val roomId = -30001L
+            // Two 21-byte base64 Milky group IDs: same groupId & messageSeq, reply ID has senderId = 0
+            val storedBytes = ByteArray(21).apply {
+                this[3] = 1 // groupId = 1
+                this[7] = 42 // senderId = 42
+                this[11] = 100 // messageSeq = 100
+                this[20] = 0 // pktnum = 0
+            }
+            val queryBytes = storedBytes.copyOf().apply {
+                this[7] = 0 // Milky reply ID zeroes senderId
+            }
+            val storedId = java.util.Base64.getEncoder().encodeToString(storedBytes)
+            val queryId = java.util.Base64.getEncoder().encodeToString(queryBytes)
+            val baseTime = 1_700_000_000_000L
+            store.upsertRoomMessages(
+                roomId,
+                listOf(
+                    Message(id = "before-1", roomId = roomId, senderId = 1L, username = "A", content = "b", timestamp = "10:00", time = baseTime - 2000L),
+                    Message(id = storedId, roomId = roomId, senderId = 1L, username = "A", content = "target", timestamp = "10:01", time = baseTime),
+                    Message(id = "after-1", roomId = roomId, senderId = 1L, username = "A", content = "a", timestamp = "10:02", time = baseTime + 2000L),
+                ),
+            )
+            val window = store.loadMessagesAround(roomId, queryId, before = 5, after = 5)
+            assertEquals(listOf("before-1", storedId, "after-1"), window.map { it.id })
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun mediaCacheManagerClearRoomDeletesDiskFilesEvenBeforeIndexLoadedAndDeduplicatesUsage() {
+        val dbFile = File(tempFolder.root, "data/media_clear_cold.db")
+        val cacheRoot = File(tempFolder.root, "cache_cold")
+        val db = LocalCacheStore(dbFile)
+        try {
+            val writer = MediaCacheManager(cacheRoot, db)
+            val saved = writer.putBytes(
+                cacheKey = "msg:-500:m1:ord_0",
+                roomId = -500L,
+                messageId = "m1",
+                category = MediaCacheCategory.PHOTOS,
+                bytes = byteArrayOf(1, 2, 3, 4, 5, 6),
+                suggestedName = "a.jpg",
+                mimeType = "image/jpeg",
+            )
+            assertNotNull(saved)
+            assertTrue(saved!!.isFile)
+            // Create an alias pointing to the same physical file in the same room
+            assertTrue(
+                writer.aliasCachedEntry(
+                    fromKey = "msg:-500:m1:ord_0",
+                    toKey = "msg:-500:m1:alias",
+                    roomId = -500L,
+                    messageId = "m1",
+                    sourceUrl = "https://example.com/a.jpg",
+                ),
+            )
+            writer.close()
+
+            // Fresh instance with cold indexLoaded == false
+            val cold = MediaCacheManager(cacheRoot, db)
+            try {
+                val usage = cold.computeStorageUsage(
+                    rooms = listOf(Room(roomId = -500L, roomName = "群500", utime = 1L)),
+                )
+                val roomBucket = usage.byRoom.single { it.roomId == -500L }
+                assertEquals("Shared localPath must be counted once per room", 6L, roomBucket.totalBytes)
+
+                cold.clearRoomCache(-500L)
+                assertFalse("Disk file must be deleted even when clearRoomCache runs before indexLoaded", saved.exists())
+            } finally {
+                cold.close()
+            }
+        } finally {
+            db.close()
+        }
+    }
 }

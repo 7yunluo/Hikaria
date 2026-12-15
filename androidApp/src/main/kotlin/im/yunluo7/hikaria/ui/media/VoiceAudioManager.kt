@@ -75,6 +75,8 @@ import kotlin.math.roundToInt
 
 object AndroidAudioDecoder {
     private const val MAX_ANALYZE_SAMPLES = 240_000
+    private const val MAX_COMPRESSED_DECODE_MS = 5_000L
+    private const val MAX_TRY_AGAIN_AFTER_EOS = 50
     private val inFlightKeys = ConcurrentHashMap.newKeySet<String>()
 
     fun analyzeFile(cacheKey: String, url: String, file: File): VoiceAnalysisResult? {
@@ -159,8 +161,11 @@ object AndroidAudioDecoder {
             var outputDone = false
             var totalDecodedFrames = 0L
             var frameIdx = 0L
+            var consecutiveTryAgainAfterEos = 0
+            val decodeDeadlineMs = System.currentTimeMillis() + MAX_COMPRESSED_DECODE_MS
 
             while (!outputDone) {
+                if (System.currentTimeMillis() > decodeDeadlineMs) break
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(5_000L)
                     if (inIdx >= 0) {
@@ -178,7 +183,13 @@ object AndroidAudioDecoder {
 
                 val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
                 when {
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (inputDone && ++consecutiveTryAgainAfterEos >= MAX_TRY_AGAIN_AFTER_EOS) {
+                            break
+                        }
+                    }
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        consecutiveTryAgainAfterEos = 0
                         val outFmt = codec.outputFormat
                         if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
@@ -188,6 +199,7 @@ object AndroidAudioDecoder {
                         }
                     }
                     outIdx >= 0 -> {
+                        consecutiveTryAgainAfterEos = 0
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && info.size > 0) {
                             outBuf.position(info.offset)
@@ -301,6 +313,7 @@ class VoicePlayerController(context: Context) {
     private var activeDataSource: String? = null
     private var activeOnError: ((String) -> Unit)? = null
     private var proximityRegistered = false
+    private var needsSpeakerRebuildOnResume = false
 
     private val proximityListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
@@ -706,12 +719,40 @@ class VoicePlayerController(context: Context) {
     fun resume() {
         val mp = player ?: return
         if (!isPaused || activeMessageId == null) return
+        if (needsSpeakerRebuildOnResume && !isEarpieceMode) {
+            needsSpeakerRebuildOnResume = false
+            val msgId = activeMessageId ?: return
+            val source = activeDataSource ?: return
+            val scope = activeScope ?: return
+            val onErr = activeOnError ?: {}
+            val roomId = activeRoomId
+            val sender = activeSenderName
+            val resumePosMs = currentPositionMs.coerceAtLeast(0L).toInt()
+            player = null
+            runCatching {
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            }
+            startMediaPlayer(
+                messageId = msgId,
+                roomId = roomId,
+                senderName = sender,
+                dataSource = source,
+                startPositionMs = resumePosMs,
+                startFraction = 0f,
+                previewMode = isPreviewMode,
+                useEarpiece = false,
+                scope = scope,
+                onError = onErr,
+            )
+            return
+        }
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(if (isEarpieceMode) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
         requestFocus(audioAttrs)
-        if (!isPreviewMode && playbackSpeed != 1.0f) {
+        if (!isPreviewMode) {
             runCatching {
                 mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed)
             }
@@ -741,6 +782,7 @@ class VoicePlayerController(context: Context) {
         progress = 0f
         activeDataSource = null
         activeOnError = null
+        needsSpeakerRebuildOnResume = false
         teardownProximityAndAudioRouting()
         abandonFocus()
         val current = player
@@ -823,7 +865,12 @@ class VoicePlayerController(context: Context) {
         val sender = activeSenderName
 
         if (near) {
+            needsSpeakerRebuildOnResume = false
             isEarpieceMode = true
+            tickerJob?.cancel()
+            tickerJob = null
+            isPlaying = false
+            playingMessageId = null
             runCatching {
                 if (proximityWakeLock?.isHeld == false) {
                     proximityWakeLock?.acquire(10 * 60_000L)
@@ -864,6 +911,7 @@ class VoicePlayerController(context: Context) {
             )
         } else {
             isEarpieceMode = false
+            needsSpeakerRebuildOnResume = true
             runCatching {
                 if (proximityWakeLock?.isHeld == true) {
                     proximityWakeLock?.release()
@@ -920,8 +968,10 @@ class VoiceRecorderController(private val context: Context) {
     private val pcmLock = Any()
     private val pcmBuffer = ByteArrayOutputStream()
     private val stopFlag = AtomicBoolean(false)
+    private val captureLock = Any()
     private var captureThread: Thread? = null
     private var activeRecord: AudioRecord? = null
+    @Volatile
     private var captureSession = 0L
 
     fun enterReady() {
@@ -1138,17 +1188,23 @@ class VoiceRecorderController(private val context: Context) {
     }
 
     private fun stopCaptureLoop() {
-        captureSession++
-        stopFlag.set(true)
-        runCatching { activeRecord?.stop() }
-        runCatching { activeRecord?.release() }
-        activeRecord = null
-        captureThread?.let { t ->
-            if (t !== Thread.currentThread()) {
-                runCatching { t.join(250L) }
-            }
+        val threadToJoin: Thread?
+        val recordToStop: AudioRecord?
+        synchronized(captureLock) {
+            captureSession++
+            stopFlag.set(true)
+            recordToStop = activeRecord
+            activeRecord = null
+            threadToJoin = captureThread
+            captureThread = null
         }
-        captureThread = null
+        runCatching { recordToStop?.stop() }
+        if (threadToJoin != null && threadToJoin !== Thread.currentThread()) {
+            runCatching { threadToJoin.join(500L) }
+        }
+        if (threadToJoin == null || !threadToJoin.isAlive) {
+            runCatching { recordToStop?.release() }
+        }
     }
 }
 

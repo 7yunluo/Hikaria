@@ -36,6 +36,7 @@ class ChatTextFeaturesTest {
         assertEquals("第一行 ABC\n第二行 123", PanguFormatter.spacing("第一行ABC\n第二行123"))
         assertEquals("Hello, world!", PanguFormatter.spacing("Hello, world!"))
         assertEquals("价格 \$100 元", PanguFormatter.spacing("价格\$100元"))
+        assertEquals("你好——世界", PanguFormatter.spacing("你好——世界"))
     }
 
     @Test
@@ -221,5 +222,13 @@ class ChatTextFeaturesTest {
                 incomingContent = "<IcaAt qq=1>@全体成员</IcaAt> 开会",
             ),
         )
+    }
+
+    @Test
+    fun stripAtMarkupWithOrderShiftDoesNotRescanDecodedNicknames() {
+        val raw = "<IcaAt qq=999>&lt;IcaAt qq=1&gt;x&lt;/IcaAt&gt;</IcaAt> hi"
+        val (plain, shifted) = MessageFormatter.stripAtMarkupWithOrderShift(raw, listOf(raw.length))
+        assertEquals("@<IcaAt qq=1>x</IcaAt> hi", plain)
+        assertEquals(listOf(plain.length), shifted)
     }
 }

@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.platform.DesktopVideoEngine
+import im.yunluo7.hikaria.platform.PcmFrameAligner
 import im.yunluo7.hikaria.ui.chat.clampVideoSeekTargetMs
 import im.yunluo7.hikaria.ui.chat.formatDesktopVideoSpeedLabel
 import im.yunluo7.hikaria.ui.chat.nextDesktopVideoSpeed
@@ -168,5 +169,28 @@ class DesktopVideoEngineTest {
         assertNotNull(compInfo)
         assertEquals(1280, compInfo!!.width)
         assertEquals(720, compInfo.height)
+    }
+
+    @Test
+    fun pcmFrameAlignerPreservesCompleteStereoFramesAcrossOddAndUnalignedReads() {
+        val aligner = PcmFrameAligner(frameSize = 4)
+        val source = ByteArray(24) { (it + 1).toByte() }
+        val chunkSizes = listOf(1, 2, 3, 5, 6, 7) // sum = 24, hits mod 4 == 1, 2, 3, 0
+        val emitted = java.io.ByteArrayOutputStream()
+        val outBuf = ByteArray(32)
+        var offset = 0
+        for (size in chunkSizes) {
+            val chunk = source.copyOfRange(offset, offset + size)
+            offset += size
+            val alignedLen = aligner.alignInto(chunk, chunk.size, outBuf)
+            assertEquals("Emitted bytes must be whole 4-byte stereo frames", 0, alignedLen % 4)
+            if (alignedLen > 0) {
+                emitted.write(outBuf, 0, alignedLen)
+            }
+        }
+        assertTrue(
+            "Concatenated aligned frames must match source byte-for-byte",
+            source.contentEquals(emitted.toByteArray()),
+        )
     }
 }

@@ -32,6 +32,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sound.sampled.AudioFormat
@@ -304,32 +305,55 @@ object DesktopAudioDecoder {
 
         val out = ByteArrayOutputStream()
         val errOut = ByteArrayOutputStream()
-        val errThread = Thread {
-            runCatching { process.errorStream.copyTo(errOut) }
-        }.apply {
-            isDaemon = true
-            start()
-        }
-
-        val buf = ByteArray(8192)
-        process.inputStream.use { input ->
-            while (out.size() < MAX_PCM_BYTES) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                val toWrite = min(n, MAX_PCM_BYTES - out.size())
-                out.write(buf, 0, toWrite)
+        val capped = AtomicBoolean(false)
+        try {
+            val errThread = Thread {
+                runCatching { process.errorStream.copyTo(errOut) }
+            }.apply {
+                isDaemon = true
+                start()
             }
+            val outThread = Thread {
+                runCatching {
+                    val buf = ByteArray(8192)
+                    process.inputStream.use { input ->
+                        while (out.size() < MAX_PCM_BYTES) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            val toWrite = min(n, MAX_PCM_BYTES - out.size())
+                            out.write(buf, 0, toWrite)
+                        }
+                        if (out.size() >= MAX_PCM_BYTES) {
+                            capped.set(true)
+                            process.destroyForcibly()
+                        }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            val finished = process.waitFor(20L, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+            }
+            runCatching { outThread.join(500L) }
+            runCatching { errThread.join(300L) }
+            val exit = if (finished) process.exitValue() else -1
+            val pcmBytes = out.toByteArray()
+            if (!capped.get() && (!finished || exit != 0) && pcmBytes.isEmpty()) {
+                val errMsg = errOut.toString(Charsets.UTF_8).trim().ifBlank {
+                    if (!finished) "ffmpeg 解码超时" else "ffmpeg 解码失败 (exit=$exit)"
+                }
+                error(errMsg)
+            }
+            val shorts = VoiceWaveformCodec.pcm16BytesToShorts(pcmBytes)
+            val durationMs = (shorts.size.toLong() * 1000L) / VOICE_SAMPLE_RATE
+            return DecodedPcm(samples = shorts, sampleRate = VOICE_SAMPLE_RATE, durationMs = durationMs)
+        } finally {
+            runCatching { process.destroyForcibly() }
         }
-        val exit = process.waitFor()
-        runCatching { errThread.join(300L) }
-        val pcmBytes = out.toByteArray()
-        if (exit != 0 && pcmBytes.isEmpty()) {
-            val errMsg = errOut.toString(Charsets.UTF_8).trim().ifBlank { "ffmpeg 解码失败 (exit=$exit)" }
-            error(errMsg)
-        }
-        val shorts = VoiceWaveformCodec.pcm16BytesToShorts(pcmBytes)
-        val durationMs = (shorts.size.toLong() * 1000L) / VOICE_SAMPLE_RATE
-        return DecodedPcm(samples = shorts, sampleRate = VOICE_SAMPLE_RATE, durationMs = durationMs)
     }
 
     internal fun findExecutable(bin: String): String? = DesktopVideoEngine.findExecutable(bin)
@@ -371,6 +395,8 @@ object DesktopVoicePlaybackController {
     private val seekSampleRequest = AtomicInteger(-1)
     private var activePcm: DecodedPcm? = null
     private var currentSampleIndex = 0
+
+    @Volatile
     private var sessionToken = 0L
 
     fun initSpeed(speed: Float) {
@@ -433,6 +459,7 @@ object DesktopVoicePlaybackController {
             } else if (isPaused) {
                 resume()
             } else {
+                stop()
                 startPcmPlayback(
                     messageId = "__preview__",
                     roomId = null,
@@ -446,6 +473,7 @@ object DesktopVoicePlaybackController {
             }
             return
         }
+        stop()
         startPcmPlayback(
             messageId = "__preview__",
             roomId = null,
@@ -469,6 +497,7 @@ object DesktopVoicePlaybackController {
             progress = clamped
             return
         }
+        stop()
         startPcmPlayback(
             messageId = "__preview__",
             roomId = null,
@@ -757,7 +786,12 @@ object DesktopVoicePlaybackController {
             onError("未找到可用的音频播放后端（建议安装 ffmpeg/ffplay 或 mpv）")
             return
         }
-        val proc = runCatching { ProcessBuilder(cmd).start() }.getOrNull()
+        val proc = runCatching {
+            ProcessBuilder(cmd)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+        }.getOrNull()
         if (proc == null) {
             onError("启动语音播放器失败")
             return
@@ -846,8 +880,14 @@ class DesktopVoiceRecorder {
     private val pcmBuffer = ByteArrayOutputStream()
     private val stopFlag = AtomicBoolean(false)
     private var captureThread: Thread? = null
+
+    @Volatile
     private var activeTargetLine: TargetDataLine? = null
+
+    @Volatile
     private var activeExternalProc: Process? = null
+
+    @Volatile
     private var captureSession = 0L
 
     fun enterReady() {
@@ -1037,20 +1077,22 @@ class DesktopVoiceRecorder {
         activeExternalProc = proc
         val worker = Thread {
             val readBuf = ByteArray(1920) // ~40ms at 24kHz mono s16le
+            val alignedBuf = ByteArray(readBuf.size + 2)
+            val aligner = PcmFrameAligner(2)
             var lastUiPush = 0L
             try {
                 val input: InputStream = proc.inputStream
                 while (!stopFlag.get() && captureSession == mySession) {
                     val read = input.read(readBuf)
                     if (read <= 0) break
-                    val evenRead = read and 1.inv()
+                    val evenRead = aligner.alignInto(readBuf, read, alignedBuf)
                     if (evenRead <= 0) continue
                     val totalBytes = synchronized(pcmLock) {
-                        pcmBuffer.write(readBuf, 0, evenRead)
+                        pcmBuffer.write(alignedBuf, 0, evenRead)
                         pcmBuffer.size()
                     }
                     val totalDurationMs = (totalBytes.toLong() * 1000L) / (VOICE_SAMPLE_RATE * 2L)
-                    val amp = VoiceWaveformCodec.computeRmsNormalized(readBuf, evenRead)
+                    val amp = VoiceWaveformCodec.computeRmsNormalized(alignedBuf, evenRead)
                     val now = System.currentTimeMillis()
                     if (now - lastUiPush >= 35L) {
                         lastUiPush = now
@@ -1183,7 +1225,11 @@ class DesktopVoiceRecorder {
 
     private fun startExternalCaptureProcess(): Process? {
         val cmd = buildExternalCaptureCommand() ?: return null
-        return runCatching { ProcessBuilder(cmd).start() }.getOrNull()
+        return runCatching {
+            ProcessBuilder(cmd)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+        }.getOrNull()
     }
 
     private fun postToMain(block: () -> Unit) {

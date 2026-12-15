@@ -15,6 +15,10 @@ class BridgeHealthClientTest {
     @Test
     fun normalizeServerUrlHandlesVariousInputs() {
         assertNull(BridgeHealthClient.normalizeServerUrl("   "))
+        assertNull(BridgeHealthClient.normalizeServerUrl("http://"))
+        assertNull(BridgeHealthClient.normalizeServerUrl("https:///"))
+        assertNull(BridgeHealthClient.normalizeServerUrl("http://my host:6789"))
+        assertNull(BridgeHealthClient.normalizeServerUrl("http://host:badport"))
         assertEquals("http://10.0.0.2:6789", BridgeHealthClient.normalizeServerUrl("10.0.0.2:6789/"))
         assertEquals("http://10.0.0.2:6789", BridgeHealthClient.normalizeServerUrl("http://10.0.0.2:6789/ping"))
         assertEquals("https://bridge.example.com", BridgeHealthClient.normalizeServerUrl("https://bridge.example.com///"))

@@ -414,4 +414,38 @@ class DesktopAppRestarterTest {
         }
         assertTrue(logFile.isFile)
     }
+
+    @Test
+    fun quoteWin32ArgumentIfNeededAndWindowsLauncherPreserveSpacesAndQuotes() {
+        assertEquals("--tray", DesktopAppRestarter.quoteWin32ArgumentIfNeeded("--tray"))
+        assertEquals("--arg's", DesktopAppRestarter.quoteWin32ArgumentIfNeeded("--arg's"))
+        assertEquals("\"\"", DesktopAppRestarter.quoteWin32ArgumentIfNeeded(""))
+        assertEquals(
+            "\"C:\\Program Files\\Hikaria\\app.jar\"",
+            DesktopAppRestarter.quoteWin32ArgumentIfNeeded("""C:\Program Files\Hikaria\app.jar"""),
+        )
+        assertEquals(
+            "\"C:\\My Dir\\\\\"",
+            DesktopAppRestarter.quoteWin32ArgumentIfNeeded("""C:\My Dir\"""),
+        )
+        assertEquals(
+            "\"--title=\\\"Hi There\\\"\"",
+            DesktopAppRestarter.quoteWin32ArgumentIfNeeded("""--title="Hi There""""),
+        )
+
+        val winCmd = DesktopAppRestarter.buildDetachedLauncherCommand(
+            osName = "Windows 11",
+            command = listOf(
+                """C:\Program Files\Java\bin\java.exe""",
+                "-cp",
+                """C:\Program Files\Hikaria O'Brien\app.jar""",
+                "im.yunluo7.hikaria.MainKt",
+            ),
+            waitPid = 1234L,
+            setsidPath = null,
+        )
+        val script = winCmd.last()
+        assertTrue(script.contains("'\"C:\\Program Files\\Hikaria O''Brien\\app.jar\"'"))
+        assertTrue(script.contains("'-cp'"))
+    }
 }

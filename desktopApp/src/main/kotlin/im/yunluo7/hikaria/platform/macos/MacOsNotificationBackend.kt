@@ -71,28 +71,40 @@ object MacOsNotificationBackend {
 
         val ok = MacOsNativeBridge.notifInit(
             onAction = { roomId, actionKind ->
-                when (actionKind) {
-                    0 -> SwingUtilities.invokeLater {
-                        if (roomId != 0L) onOpenRoom(roomId) else onOpenRoom(0L)
-                    }
-                    1 -> if (roomId != 0L) {
-                        SwingUtilities.invokeLater { onMarkRoomRead(roomId) }
-                    }
-                }
+                handleNativeAction(roomId, actionKind)
             },
             onReply = { roomId, reply ->
-                val clean = reply.trim()
-                if (roomId != 0L && clean.isNotEmpty()) {
-                    SwingUtilities.invokeLater { onReplyRoom(roomId, clean) }
-                }
+                handleNativeReply(roomId, reply)
             },
             onAuthChanged = { granted ->
-                SwingUtilities.invokeLater { onPermissionChanged(granted) }
+                handleNativeAuthChanged(granted)
             },
         )
         if (!ok) {
             initialized.set(false)
         }
+    }
+
+    internal fun handleNativeAction(roomId: Long, actionKind: Int) {
+        when (actionKind) {
+            0 -> SwingUtilities.invokeLater {
+                this.onOpenRoom(roomId)
+            }
+            1 -> if (roomId != 0L) {
+                SwingUtilities.invokeLater { this.onMarkRoomRead(roomId) }
+            }
+        }
+    }
+
+    internal fun handleNativeReply(roomId: Long, reply: String) {
+        val clean = reply.trim()
+        if (roomId != 0L && clean.isNotEmpty()) {
+            SwingUtilities.invokeLater { this.onReplyRoom(roomId, clean) }
+        }
+    }
+
+    internal fun handleNativeAuthChanged(granted: Boolean) {
+        SwingUtilities.invokeLater { this.onPermissionChanged(granted) }
     }
 
     fun requestAuthorizationIfNeeded() {

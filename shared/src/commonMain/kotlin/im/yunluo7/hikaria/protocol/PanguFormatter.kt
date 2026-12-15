@@ -62,9 +62,9 @@ object PanguFormatter {
     private val RIGHT_BRACKET_AN =
         Regex("([)\\]}])([A-Za-z0-9])")
     private val CJK_ANS =
-        Regex("([$CJK])([A-Za-z\u0370-\u03FF0-9@\\$%\\^&\\*\\-\\+\\\\=\\|/\u00A1-\u00FF\u2150-\u218F\u2700\u2014\u27BF])")
+        Regex("([$CJK])([A-Za-z\u0370-\u03FF0-9@\\$%\\^&\\*\\-\\+\\\\=\\|/\u00A1-\u00FF\u2150-\u218F\u2700-\u27BF])")
     private val ANS_CJK =
-        Regex("([A-Za-z\u0370-\u03FF0-9~\\$%\\^&\\*\\-\\+\\\\=\\|/!;:,\\.?\\u00A1-\\u00FF\u2150-\u218F\u2700\u2014\u27BF])([$CJK])")
+        Regex("([A-Za-z\u0370-\u03FF0-9~\\$%\\^&\\*\\-\\+\\\\=\\|/!;:,\\.?\\u00A1-\\u00FF\u2150-\u218F\u2700-\u27BF])([$CJK])")
     private val S_A =
         Regex("(%)([A-Za-z])")
     private val MIDDLE_DOT =

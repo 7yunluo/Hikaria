@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -223,40 +224,73 @@ object DesktopVideoEngine {
     suspend fun probeVideo(source: String): DesktopVideoInfo? = withContext(Dispatchers.IO) {
         val ffprobe = findExecutable("ffprobe") ?: return@withContext null
         if (source.isBlank()) return@withContext null
-        runCatching {
-            val process = ProcessBuilder(
+        var process: Process? = null
+        try {
+            val proc = ProcessBuilder(
                 ffprobe,
                 "-v", "quiet",
                 "-print_format", "json",
                 "-show_format",
                 "-show_streams",
                 source,
-            ).start()
-            val errOut = ByteArrayOutputStream()
-            val errThread = Thread {
-                runCatching { process.errorStream.copyTo(errOut) }
+            )
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            process = proc
+            val maxJsonBytes = 2 * 1024 * 1024
+            val out = ByteArrayOutputStream()
+            val outThread = Thread {
+                runCatching {
+                    val buf = ByteArray(8192)
+                    proc.inputStream.use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (out.size() < maxJsonBytes) {
+                                val toWrite = minOf(n, maxJsonBytes - out.size())
+                                out.write(buf, 0, toWrite)
+                            }
+                        }
+                    }
+                }
             }.apply {
                 isDaemon = true
                 start()
             }
-            val jsonText = process.inputStream.bufferedReader(Charsets.UTF_8).readText()
-            val timeoutSec = if (source.startsWith("http", ignoreCase = true)) 12L else 8L
-            val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                return@runCatching null
+            val timeoutMs = if (source.startsWith("http", ignoreCase = true)) 12_000L else 8_000L
+            val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            var finished = false
+            while (coroutineContext.isActive) {
+                val remainMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (remainMs <= 0L) break
+                if (proc.waitFor(remainMs.coerceAtMost(150L), TimeUnit.MILLISECONDS)) {
+                    finished = true
+                    break
+                }
             }
-            runCatching { errThread.join(500) }
-            if (process.exitValue() != 0 || jsonText.isBlank()) return@runCatching null
+            if (!finished) {
+                proc.destroyForcibly()
+                runCatching { outThread.join(300L) }
+                return@withContext null
+            }
+            runCatching { outThread.join(500L) }
+            val jsonText = out.toString(Charsets.UTF_8)
+            if (proc.exitValue() != 0 || jsonText.isBlank()) return@withContext null
             val parsed = parseFfprobeJson(jsonText)
             if (parsed != null && parsed.fileSizeBytes <= 0L && !source.startsWith("http", ignoreCase = true)) {
                 val localFile = File(source.removePrefix("file://"))
                 if (localFile.exists()) {
-                    return@runCatching parsed.copy(fileSizeBytes = localFile.length())
+                    return@withContext parsed.copy(fileSizeBytes = localFile.length())
                 }
             }
             parsed
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { process?.destroyForcibly() }
+        }
     }
 
     internal fun parseFfprobeJson(jsonText: String): DesktopVideoInfo? = runCatching {
@@ -721,6 +755,9 @@ object DesktopVideoPosterManager {
             }
             deferred.complete(result)
             return result
+        } catch (ce: CancellationException) {
+            deferred.complete(null)
+            throw ce
         } catch (t: Throwable) {
             negativeExpiryMs[posterKey] = System.currentTimeMillis() + NEGATIVE_RETRY_MS
             deferred.complete(null)
@@ -779,7 +816,11 @@ class DesktopVideoPlaybackSession(
 
     private var videoJob: Job? = null
     private var audioJob: Job? = null
+
+    @Volatile
     private var generation: Long = 0L
+
+    @Volatile
     private var released = false
 
     fun start(autoPlay: Boolean = true) {
@@ -873,19 +914,25 @@ class DesktopVideoPlaybackSession(
         destroyProcessesSync()
         videoJob?.cancel()
         audioJob?.cancel()
-        scope.launch {
-            runCatching { videoJob?.cancelAndJoin() }
-            runCatching { audioJob?.cancelAndJoin() }
-        }
+        videoJob = null
+        audioJob = null
+        scope.cancel()
     }
 
     private suspend fun stopPipelineLocked() {
         generation++
         destroyProcessesSync()
-        runCatching { videoJob?.cancelAndJoin() }
-        runCatching { audioJob?.cancelAndJoin() }
+        val currentJob = coroutineContext[Job]
+        val vJob = videoJob
+        val aJob = audioJob
         videoJob = null
         audioJob = null
+        if (vJob != null && vJob !== currentJob) {
+            runCatching { vJob.cancelAndJoin() }
+        }
+        if (aJob != null && aJob !== currentJob) {
+            runCatching { aJob.cancelAndJoin() }
+        }
     }
 
     private fun destroyProcessesSync() {
@@ -1053,9 +1100,11 @@ class DesktopVideoPlaybackSession(
                         isPlaying = false
                         isBuffering = false
                     } else if (isLooping) {
-                        controlMutex.withLock {
-                            if (generation == myGen && !released && isPlaying) {
-                                startPipelineLocked(0L)
+                        scope.launch {
+                            controlMutex.withLock {
+                                if (generation == myGen && !released && isPlaying) {
+                                    startPipelineLocked(0L)
+                                }
                             }
                         }
                     } else {
@@ -1096,22 +1145,25 @@ class DesktopVideoPlaybackSession(
         }
         activeAudioLine = line
 
-        val buffer = ByteArray(4096)
+        val frameSize = audioFormat.frameSize.coerceAtLeast(1)
+        val aligner = PcmFrameAligner(frameSize)
+        val rawBuffer = ByteArray(4096)
+        val alignedBuffer = ByteArray(rawBuffer.size + frameSize)
         try {
             audioProc.inputStream.use { input ->
                 while (generation == expectedGen && !released) {
-                    val read = input.read(buffer)
+                    val read = input.read(rawBuffer)
                     if (read < 0) break
                     if (read == 0) continue
-                    val evenBytes = read and 0x7FFFFFFE
-                    if (evenBytes <= 0) continue
+                    val alignedBytes = aligner.alignInto(rawBuffer, read, alignedBuffer)
+                    if (alignedBytes <= 0) continue
                     val gain = if (isMuted) 0f else volume.coerceIn(0f, 1f)
                     if (gain <= 0.001f) {
-                        buffer.fill(0, 0, evenBytes)
+                        alignedBuffer.fill(0, 0, alignedBytes)
                     } else if (gain < 0.999f) {
-                        scalePcm16LeInPlace(buffer, evenBytes, gain)
+                        scalePcm16LeInPlace(alignedBuffer, alignedBytes, gain)
                     }
-                    line.write(buffer, 0, evenBytes)
+                    line.write(alignedBuffer, 0, alignedBytes)
                 }
             }
             if (generation == expectedGen && !released) {
@@ -1150,5 +1202,30 @@ class DesktopVideoPlaybackSession(
             offset += read
         }
         return true
+    }
+}
+
+internal class PcmFrameAligner(private val frameSize: Int) {
+    init {
+        require(frameSize > 0) { "frameSize must be positive: $frameSize" }
+    }
+
+    private val carry = ByteArray(frameSize)
+    private var carryLen = 0
+
+    fun alignInto(src: ByteArray, bytesRead: Int, output: ByteArray): Int {
+        if (bytesRead <= 0) return 0
+        if (carryLen > 0) {
+            System.arraycopy(carry, 0, output, 0, carryLen)
+        }
+        System.arraycopy(src, 0, output, carryLen, bytesRead)
+        val total = carryLen + bytesRead
+        val aligned = (total / frameSize) * frameSize
+        val rem = total - aligned
+        if (rem > 0) {
+            System.arraycopy(output, aligned, carry, 0, rem)
+        }
+        carryLen = rem
+        return aligned
     }
 }

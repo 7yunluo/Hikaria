@@ -13,6 +13,9 @@ object RoomPreviewReconciler {
     private val hhmmRegex = Regex("""^\d{2}:\d{2}$""")
 
     fun formatMessagePreview(message: Message): String {
+        if (message.deleted) {
+            return RecallInfoFormatter.formatRecallNotice(message)
+        }
         val textPreview = MessageFormatter.toPlainPreviewText(
             message.content,
             message.code,
@@ -35,7 +38,8 @@ object RoomPreviewReconciler {
         val candidate = message.timestamp.trim().take(5)
         if (hhmmRegex.matches(candidate)) return candidate
         if (message.time > 0L) {
-            return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.time))
+            val epochMs = if (message.time < 10_000_000_000L) message.time * 1000L else message.time
+            return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochMs))
         }
         return ""
     }

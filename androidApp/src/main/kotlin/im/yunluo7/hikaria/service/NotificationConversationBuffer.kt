@@ -79,13 +79,14 @@ class NotificationConversationBuffer(
     fun removeMessage(messageId: String): Set<Long> =
         removeMessageForKeys(messageId).mapTo(linkedSetOf()) { it.roomId }
 
-    fun removeMessageForKeys(messageId: String): Set<AccountRoomKey> {
+    fun removeMessageForKeys(messageId: String, accountId: String? = null): Set<AccountRoomKey> {
         if (messageId.isBlank()) return emptySet()
         return synchronized(lock) {
             val affected = linkedSetOf<AccountRoomKey>()
             val iter = entriesByRoom.entries.iterator()
             while (iter.hasNext()) {
                 val (key, list) = iter.next()
+                if (accountId != null && key.accountId != accountId) continue
                 if (list.removeAll { it.messageId == messageId }) {
                     affected.add(key)
                     if (list.isEmpty()) {

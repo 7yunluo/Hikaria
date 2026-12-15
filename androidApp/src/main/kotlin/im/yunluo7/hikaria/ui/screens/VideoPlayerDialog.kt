@@ -185,7 +185,7 @@ fun VideoPlayerDialog(
         videoUrl.startsWith("content://", ignoreCase = true) || videoUrl.startsWith("file://", ignoreCase = true)
     }
 
-    var localVideoFile by remember(videoUrl) {
+    var localVideoFile by remember {
         mutableStateOf<File?>(
             if (videoUrl.startsWith("file://", ignoreCase = true)) {
                 Uri.parse(videoUrl).path?.let(::File)?.takeIf { it.exists() }
@@ -194,7 +194,7 @@ fun VideoPlayerDialog(
             },
         )
     }
-    var posterFile by remember(videoUrl, roomId, messageId) {
+    var posterFile by remember {
         mutableStateOf(
             if (file != null) {
                 VideoPosterManager.getCachedPosterIfPresent(roomId, messageId, file, mediaCache)?.posterFile
@@ -203,24 +203,24 @@ fun VideoPlayerDialog(
             },
         )
     }
-    var activeUri by remember(videoUrl) {
+    var activeUri by remember {
         mutableStateOf<Uri?>(if (isLocalUri || mediaCache == null || file == null) Uri.parse(videoUrl) else null)
     }
-    var loadingText by remember(videoUrl) {
+    var loadingText by remember {
         mutableStateOf<String?>(if (isLocalUri) null else "正在准备视频…")
     }
-    var downloadProgress by remember(videoUrl) { mutableFloatStateOf(0f) }
-    var savingVideo by remember(videoUrl) { mutableStateOf(false) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var savingVideo by remember { mutableStateOf(false) }
 
     var showChrome by remember { mutableStateOf(true) }
-    var firstFrameRendered by remember(videoUrl) { mutableStateOf(false) }
-    var isPlaying by remember(videoUrl) { mutableStateOf(false) }
-    var isBuffering by remember(videoUrl) { mutableStateOf(false) }
-    var positionMs by remember(videoUrl) { mutableLongStateOf(0L) }
-    var bufferedMs by remember(videoUrl) { mutableLongStateOf(0L) }
-    var durationMs by remember(videoUrl) { mutableLongStateOf(((file?.durationSec ?: 0) * 1000L).coerceAtLeast(0L)) }
-    var videoWidth by remember(videoUrl) { mutableIntStateOf(file?.width ?: 0) }
-    var videoHeight by remember(videoUrl) { mutableIntStateOf(file?.height ?: 0) }
+    var firstFrameRendered by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(false) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var bufferedMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(((file?.durationSec ?: 0) * 1000L).coerceAtLeast(0L)) }
+    var videoWidth by remember { mutableIntStateOf(file?.width ?: 0) }
+    var videoHeight by remember { mutableIntStateOf(file?.height ?: 0) }
     var isMuted by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -258,6 +258,28 @@ fun VideoPlayerDialog(
 
     // Load cached poster and download video locally if needed
     LaunchedEffect(videoUrl, roomId, messageId) {
+        localVideoFile = if (videoUrl.startsWith("file://", ignoreCase = true)) {
+            Uri.parse(videoUrl).path?.let(::File)?.takeIf { it.exists() }
+        } else {
+            null
+        }
+        posterFile = if (file != null) {
+            VideoPosterManager.getCachedPosterIfPresent(roomId, messageId, file, mediaCache)?.posterFile
+        } else {
+            null
+        }
+        activeUri = if (isLocalUri || mediaCache == null || file == null) Uri.parse(videoUrl) else null
+        loadingText = if (isLocalUri) null else "正在准备视频…"
+        downloadProgress = 0f
+        savingVideo = false
+        firstFrameRendered = false
+        isPlaying = false
+        isBuffering = false
+        positionMs = 0L
+        bufferedMs = 0L
+        durationMs = ((file?.durationSec ?: 0) * 1000L).coerceAtLeast(0L)
+        videoWidth = file?.width ?: 0
+        videoHeight = file?.height ?: 0
         if (file != null && posterFile == null) {
             val posterMeta = VideoPosterManager.ensurePoster(
                 context = context,

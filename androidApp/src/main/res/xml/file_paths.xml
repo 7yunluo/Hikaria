@@ -7,6 +7,9 @@
         name="media_cache"
         path="media_cache/" />
     <cache-path
+        name="media_cache_accounts"
+        path="media_cache_accounts/" />
+    <cache-path
         name="outgoing_video"
         path="outgoing_video/" />
     <cache-path

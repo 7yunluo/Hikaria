@@ -609,7 +609,7 @@ object BridgeNotificationManager {
         messageId: String,
         accountId: String = LEGACY_ACCOUNT_ID,
     ) {
-        val affectedKeys = conversationBuffer.removeMessageForKeys(messageId)
+        val affectedKeys = conversationBuffer.removeMessageForKeys(messageId, accountId = accountId)
         if (affectedKeys.isEmpty()) return
         val appCtx = context.applicationContext
         for (key in affectedKeys) {

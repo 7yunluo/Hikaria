@@ -1586,6 +1586,8 @@ class AppStore(
         manuallyDisconnected = true
         endpointConnectJob?.cancel()
         endpointConnectJob = null
+        endpointProbeSeq++
+        isProbingEndpoints = false
         fallbackEndpoints = emptyList()
         activeEndpoint = ""
         cachedCookiesByDomain.clear()
@@ -2220,9 +2222,6 @@ class AppStore(
             onMain {
                 val curWin = windowStateFor(roomId)
                 if (curWin.generation != reqGen) {
-                    if (curWin.isJumping) {
-                        updateWindow(roomId) { it.copy(isJumping = false) }
-                    }
                     done.complete(false)
                     return@onMain
                 }
@@ -2283,8 +2282,6 @@ class AppStore(
                 if (curWin.generation == reqGen) {
                     updateWindow(roomId) { it.copy(isJumping = false) }
                     emitToast(err.message ?: "定位云端消息失败")
-                } else if (curWin.isJumping) {
-                    updateWindow(roomId) { it.copy(isJumping = false) }
                 }
             }
         }
@@ -2902,21 +2899,60 @@ class AppStore(
             }
             loadOlderMessages(roomId, forceRetry = true)
         } else {
-            messagesByRoom[roomId].orEmpty()
-                .filter { it.id.startsWith("pending-") }
-                .forEach { pendingMsg ->
-                    pendingOutgoingMeta.remove(pendingMsg.id)
-                    pendingSendJobs.remove(pendingMsg.id)?.cancel()
-                    cleanupSettledPendingTracking(pendingMsg.id)
-                }
+            val existingAll = messagesByRoom[roomId].orEmpty()
+            val existingReal = existingAll.filterNot { it.id.startsWith("pending-") }
+            val existingPending = existingAll.filter { it.id.startsWith("pending-") }
             deferredIncomingByRoom.remove(roomId)
             liveTailCacheByRoom.remove(roomId)
             clearDeferredMentions(roomId)
-            val existingReal = messagesByRoom[roomId].orEmpty().filterNot { it.id.startsWith("pending-") }
-            val merged = if (existingReal.size > normalized.size) {
+            val baseReal = if (existingReal.size > normalized.size) {
                 MessageWindowReducer.sortAndDedupe(existingReal + normalized)
             } else {
                 normalized
+            }
+            val merged = if (existingPending.isEmpty()) {
+                baseReal
+            } else {
+                val byId = LinkedHashMap<String, Message>(baseReal.size)
+                baseReal.forEach { byId[it.id] = it }
+                val existingRealIds = existingReal.mapTo(HashSet()) { it.id }
+                val matchedNormalizedIds = HashSet<String>()
+                val pendingToKeep = existingPending.filter { m ->
+                    val matchedMsg = if (m.sendStatus == SendStatus.SENDING) {
+                        normalized.firstOrNull { f ->
+                            f.isSelf &&
+                                f.id !in matchedNormalizedIds &&
+                                existingRealIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
+                                matchesPendingMessage(m, f)
+                        }
+                    } else {
+                        null
+                    }
+                    if (matchedMsg != null) {
+                        matchedNormalizedIds.add(matchedMsg.id)
+                        val removedMeta = pendingOutgoingMeta.remove(m.id)
+                        pendingSendJobs.remove(m.id)?.cancel()
+                        cleanupSettledPendingTracking(m.id)
+                        val enriched = enrichIncomingFromPending(roomId, m, removedMeta, matchedMsg)
+                        recordStableMessageKeyAlias(m.id, enriched.id)
+                        byId[enriched.id] = enriched
+                        aliasPendingImageCacheIfPresent(roomId, removedMeta, enriched)
+                        false
+                    } else {
+                        true
+                    }
+                }
+                var nextPendingFloor = byId.values.maxOfOrNull { it.time } ?: 0L
+                val normalizedPending = pendingToKeep.map { m ->
+                    if (m.sendStatus == SendStatus.SENDING && m.time <= nextPendingFloor) {
+                        nextPendingFloor += 1L
+                        m.copy(time = nextPendingFloor)
+                    } else {
+                        if (m.time > nextPendingFloor) nextPendingFloor = m.time
+                        m
+                    }
+                }
+                MessageWindowReducer.sortAndDedupe(byId.values.toList() + normalizedPending)
             }
             messagesByRoom = messagesByRoom + (roomId to merged)
             reconcileRoomPreviewFromMessages(roomId, merged)
@@ -3154,14 +3190,22 @@ class AppStore(
             existingSettled.forEach { byId[it.id] = it }
         }
         fetched.forEach { byId[it.id] = it }
+        val existingSettledIds = existingSettled.mapTo(HashSet()) { it.id }
+        val matchedFetchedIds = HashSet<String>()
         val pendingToKeep = existing.filter { m ->
             if (!m.id.startsWith("pending-")) return@filter false
             val matchedMsg = if (m.sendStatus == SendStatus.SENDING) {
-                fetched.firstOrNull { f -> f.isSelf && matchesPendingMessage(m, f) }
+                fetched.firstOrNull { f ->
+                    f.isSelf &&
+                        f.id !in matchedFetchedIds &&
+                        existingSettledIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
+                        matchesPendingMessage(m, f)
+                }
             } else {
                 null
             }
             if (matchedMsg != null) {
+                matchedFetchedIds.add(matchedMsg.id)
                 val removedMeta = pendingOutgoingMeta.remove(m.id)
                 cleanupSettledPendingTracking(m.id)
                 val enriched = enrichIncomingFromPending(roomId, m, removedMeta, matchedMsg)
@@ -3472,6 +3516,7 @@ class AppStore(
         reattachToLiveTailForOutgoing(roomId)
         val current = messagesByRoom[roomId].orEmpty()
         val pendingMsg = current.firstOrNull { it.id == pendingId } ?: return
+        if (pendingMsg.sendStatus != SendStatus.FAILED) return
         if (!isBridgeReadyForOutgoing()) {
             emitToast("Bridge 未连接，无法重试发送")
             return

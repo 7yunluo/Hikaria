@@ -7,6 +7,13 @@ import im.yunluo7.hikaria.data.DesktopPreferences
 import im.yunluo7.hikaria.data.LEGACY_ACCOUNT_ID
 import im.yunluo7.hikaria.data.isValidAccountId
 import java.io.File
+import java.io.IOException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Locale
 
 class DesktopPaths(
@@ -52,17 +59,54 @@ class DesktopPaths(
         runCatching { target.cacheDbFile.delete() }
         runCatching { File("${target.cacheDbFile.absolutePath}-wal").delete() }
         runCatching { File("${target.cacheDbFile.absolutePath}-shm").delete() }
-        runCatching { target.mediaCacheDir.deleteRecursively() }
+        runCatching { deletePathWithoutFollowingSymlinks(target.mediaCacheDir) }
         if (!target.isLegacyAccount) {
             runCatching { target.prefsFile.delete() }
             runCatching { File("${target.prefsFile.absolutePath}.tmp").delete() }
-            runCatching { File(dataDir, "accounts/$id").deleteRecursively() }
+            runCatching { deletePathWithoutFollowingSymlinks(File(dataDir, "accounts/$id")) }
         } else {
-            runCatching { target.wallpapersDir.deleteRecursively() }
+            runCatching { deletePathWithoutFollowingSymlinks(target.wallpapersDir) }
             runCatching { target.stickerStateFile.delete() }
             runCatching { target.stickerSyncBaselineFile.delete() }
             runCatching { DesktopPreferences.stripAccountScopedKeys(globalPrefsFile) }
         }
+    }
+
+    private fun deletePathWithoutFollowingSymlinks(file: File) {
+        val root = file.toPath()
+        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return
+        val rootAttrs = Files.readAttributes(root, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        if (rootAttrs.isSymbolicLink || rootAttrs.isOther || !rootAttrs.isDirectory) {
+            Files.deleteIfExists(root)
+            return
+        }
+        Files.walkFileTree(
+            root,
+            object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (dir != root && (attrs.isSymbolicLink || attrs.isOther)) {
+                        Files.deleteIfExists(dir)
+                        return FileVisitResult.SKIP_SUBTREE
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(p: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    Files.deleteIfExists(p)
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFileFailed(p: Path, exc: IOException): FileVisitResult {
+                    runCatching { Files.deleteIfExists(p) }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                    Files.deleteIfExists(dir)
+                    return FileVisitResult.CONTINUE
+                }
+            },
+        )
     }
 
     fun ensureDirectories() {

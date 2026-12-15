@@ -936,6 +936,7 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
     ): List<Message> = synchronized(dbLock) {
         runCatching {
             val c = conn()
+            var resolvedId = messageId
             var targetTime = 0L
             var targetMsg: Message? = null
             c.prepareStatement(
@@ -950,15 +951,47 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
                     }
                 }
             }
+            if (targetMsg == null && MessageIdMatcher.isBase64MessageId(messageId)) {
+                var matchedId: String? = null
+                c.prepareStatement(
+                    "SELECT message_id FROM messages WHERE room_id = ? ORDER BY time DESC, message_id DESC",
+                ).use { ps ->
+                    ps.setLong(1, roomId)
+                    ps.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            val candidateId = rs.getString(1) ?: continue
+                            if (MessageIdMatcher.isEquivalent(candidateId, messageId)) {
+                                matchedId = candidateId
+                                break
+                            }
+                        }
+                    }
+                }
+                if (matchedId != null) {
+                    resolvedId = matchedId
+                    c.prepareStatement(
+                        "SELECT time, payload_json FROM messages WHERE room_id = ? AND message_id = ? LIMIT 1",
+                    ).use { ps ->
+                        ps.setLong(1, roomId)
+                        ps.setString(2, resolvedId)
+                        ps.executeQuery().use { rs ->
+                            if (rs.next()) {
+                                targetTime = rs.getLong(1)
+                                targetMsg = LocalCacheCodec.decodeMessage(rs.getString(2))
+                            }
+                        }
+                    }
+                }
+            }
             val target = targetMsg ?: return@runCatching emptyList()
-            val exclude = setOf(messageId)
+            val exclude = setOf(resolvedId)
             val older = if (before > 0) {
-                loadMessagesBeforeLocked(c, roomId, targetTime, exclude, before, beforeId = messageId)
+                loadMessagesBeforeLocked(c, roomId, targetTime, exclude, before, beforeId = resolvedId)
             } else {
                 emptyList()
             }
             val newer = if (after > 0) {
-                loadMessagesAfterLocked(c, roomId, targetTime, messageId, exclude, after)
+                loadMessagesAfterLocked(c, roomId, targetTime, resolvedId, exclude, after)
             } else {
                 emptyList()
             }

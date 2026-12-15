@@ -917,9 +917,14 @@ private fun ZoomableGalleryImage(
     var baseLoadedNonce by remember(cacheKey) { mutableIntStateOf(0) }
     var tiledSession by remember(cacheKey) { mutableStateOf<AndroidTiledImageSession?>(null) }
     var tileRevision by remember(cacheKey) { mutableIntStateOf(0) }
-    var loadFailed by remember(cacheKey, file.url) { mutableStateOf(false) }
-    var isLoading by remember(cacheKey, file.url) { mutableStateOf(false) }
-    var manualRetryNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
+    var loadFailed by remember(cacheKey) { mutableStateOf(false) }
+    var isLoading by remember(cacheKey) { mutableStateOf(false) }
+    var manualRetryNonce by remember(cacheKey) { mutableIntStateOf(0) }
+    LaunchedEffect(cacheKey, file.url) {
+        loadFailed = false
+        isLoading = false
+        manualRetryNonce = 0
+    }
     var activeGestureJob by remember { mutableStateOf<Job?>(null) }
     val context = LocalContext.current
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
@@ -954,12 +959,14 @@ private fun ZoomableGalleryImage(
     val effectiveImageSize = nativeImageInfo?.let { IntSize(it.nativeWidth, it.nativeHeight) }
         ?: baseBitmapSize.takeIf { it.width > 0 && it.height > 0 }
         ?: IntSize(file.width ?: 0, file.height ?: 0)
+    val currentEffectiveImageSize by rememberUpdatedState(effectiveImageSize)
+    val currentLoadFailed by rememberUpdatedState(loadFailed)
 
     fun currentZoomPolicy() = computeViewerZoomPolicy(
         stageWidth = (containerSize.width.toFloat() - 2f * stagePaddingPx).coerceAtLeast(0f),
         stageHeight = (containerSize.height.toFloat() - 2f * stagePaddingPx).coerceAtLeast(0f),
-        imageWidth = effectiveImageSize.width.toFloat(),
-        imageHeight = effectiveImageSize.height.toFloat(),
+        imageWidth = currentEffectiveImageSize.width.toFloat(),
+        imageHeight = currentEffectiveImageSize.height.toFloat(),
         baseDoubleTapScale = BASE_DOUBLE_TAP_ZOOM_SCALE,
         baseMaxScale = BASE_MAX_SETTLED_SCALE,
     )
@@ -972,8 +979,8 @@ private fun ZoomableGalleryImage(
         val (fittedW, fittedH) = computeFittedImageSize(
             containerWidth = stageW,
             containerHeight = stageH,
-            imageWidth = effectiveImageSize.width.toFloat(),
-            imageHeight = effectiveImageSize.height.toFloat(),
+            imageWidth = currentEffectiveImageSize.width.toFloat(),
+            imageHeight = currentEffectiveImageSize.height.toFloat(),
         )
         return computePanBounds(
             containerWidth = cw,
@@ -1138,7 +1145,7 @@ private fun ZoomableGalleryImage(
                         }
                     },
                     onDoubleTap = { tapOffset ->
-                        if (currentIsDismissing || loadFailed) return@detectTapGestures
+                        if (currentIsDismissing || currentLoadFailed) return@detectTapGestures
                         activeGestureJob?.cancel()
                         activeGestureJob = scope.launch {
                             offsetAnim.updateBounds(null, null)

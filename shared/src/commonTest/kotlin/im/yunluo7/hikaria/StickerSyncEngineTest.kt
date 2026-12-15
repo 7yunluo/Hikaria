@@ -223,4 +223,95 @@ class StickerSyncEngineTest {
             tmp.deleteRecursively()
         }
     }
+
+    @Test
+    fun prunesStaleTombstonesAndIgnoresUnsupportedRemoteFiles() = runBlocking {
+        val tmp = Files.createTempDirectory("shared_sync_tombstone_").toFile()
+        try {
+            val localDir = File(tmp, "stickers")
+            val baseFile = File(tmp, "baseline.json")
+            val pngA = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 7)
+
+            File(localDir, "猫猫").mkdirs()
+            File(localDir, "猫猫/a.png").writeBytes(pngA)
+
+            val remoteFiles = LinkedHashMap<String, Pair<ByteArray, Long>>()
+            val remoteDirs = LinkedHashSet<String>()
+            val deletedRemotePaths = mutableListOf<String>()
+
+            val transport = object : StickerSyncTransport {
+                override suspend fun requestToken(): Result<String> = Result.success("tok")
+
+                override suspend fun fetchManifest(): Result<StickerSyncManifest> {
+                    val files = remoteFiles.entries.map { (p, v) ->
+                        StickerSyncFileMeta(
+                            path = p,
+                            sha256 = LocalStickerScanner.sha256Bytes(v.first),
+                            size = v.first.size.toLong(),
+                            mtime = v.second,
+                        )
+                    }
+                    return Result.success(StickerSyncManifest(1L, files, remoteDirs.toList()))
+                }
+
+                override suspend fun createDirs(dirs: List<String>): Result<Unit> {
+                    remoteDirs.addAll(dirs)
+                    return Result.success(Unit)
+                }
+
+                override suspend fun deleteEntries(paths: List<String>, dirs: List<String>): Result<Unit> {
+                    deletedRemotePaths.addAll(paths)
+                    paths.forEach { remoteFiles.remove(it) }
+                    dirs.forEach { remoteDirs.remove(it) }
+                    return Result.success(Unit)
+                }
+
+                override suspend fun downloadFile(token: String, relPath: String): Result<DownloadedStickerPayload> {
+                    val item = remoteFiles[relPath] ?: return Result.failure(IllegalStateException("missing $relPath"))
+                    return Result.success(DownloadedStickerPayload(item.first, item.second))
+                }
+
+                override suspend fun uploadFile(
+                    token: String,
+                    relPath: String,
+                    bytes: ByteArray,
+                    mtime: Long,
+                ): Result<StickerSyncFileMeta> {
+                    remoteFiles[relPath] = bytes.copyOf() to mtime
+                    return Result.success(
+                        StickerSyncFileMeta(relPath, LocalStickerScanner.sha256Bytes(bytes), bytes.size.toLong(), mtime),
+                    )
+                }
+            }
+
+            val coord = StickerSyncCoordinator(localDir, baseFile)
+            assertTrue(coord.syncOnce("http://bridge:6789", transport).ok)
+
+            // Remote contains an unsupported .txt file: must not be downloaded or later deleted remotely.
+            remoteFiles["notes.txt"] = "hello".toByteArray() to 1000L
+            assertTrue(coord.syncOnce("http://bridge:6789", transport).ok)
+            assertTrue(coord.syncOnce("http://bridge:6789", transport).ok)
+            assertTrue("notes.txt" in remoteFiles)
+            assertFalse("notes.txt" in deletedRemotePaths)
+
+            // Delete both locally and remotely, then sync -> baseline tombstone must be pruned.
+            assertTrue(File(localDir, "猫猫/a.png").delete())
+            assertTrue(File(localDir, "猫猫").delete())
+            remoteFiles.remove("猫猫/a.png")
+            remoteDirs.remove("猫猫")
+            assertTrue(coord.syncOnce("http://bridge:6789", transport).ok)
+
+            // Re-adding the same folder and identical sticker later must upload instead of deleting locally.
+            File(localDir, "猫猫").mkdirs()
+            File(localDir, "猫猫/a.png").writeBytes(pngA)
+            val readd = coord.syncOnce("http://bridge:6789", transport)
+            assertTrue(readd.ok)
+            assertEquals(1, readd.uploaded)
+            assertEquals(0, readd.deletedLocal)
+            assertTrue(File(localDir, "猫猫/a.png").exists())
+            assertTrue("猫猫/a.png" in remoteFiles)
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
 }

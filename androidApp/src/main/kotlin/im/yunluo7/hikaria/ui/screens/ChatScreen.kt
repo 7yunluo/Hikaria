@@ -5534,15 +5534,19 @@ fun ChatScreen(
         }
 
         activeVideo?.let { (videoMsg, videoFile, videoUrl) ->
+            val freshMsg = roomMessagesById[videoMsg.id]
+            val effectiveFile = matchFreshGalleryFile(GalleryImageItem(videoMsg, videoFile), freshMsg)
+            val effectiveUrl = effectiveFile.url.takeIf { it.isNotBlank() } ?: videoUrl
+            val effectiveMsg = freshMsg ?: videoMsg
             VideoPlayerDialog(
-                title = videoFile.name ?: "视频",
-                videoUrl = videoUrl,
+                title = effectiveFile.name ?: "视频",
+                videoUrl = effectiveUrl,
                 roomId = room.roomId,
-                messageId = videoMsg.id,
-                file = videoFile,
+                messageId = effectiveMsg.id,
+                file = effectiveFile,
                 mediaCache = store.mediaCache,
-                onRefreshUrl = { store.renewMessage(room.roomId, videoMsg) },
-                onForward = { forwardMessage = buildVideoForwardMessage(videoMsg, videoFile, videoUrl) },
+                onRefreshUrl = { store.renewMessage(room.roomId, effectiveMsg) },
+                onForward = { forwardMessage = buildVideoForwardMessage(effectiveMsg, effectiveFile, effectiveUrl) },
                 onDismiss = { activeVideo = null },
             )
         }

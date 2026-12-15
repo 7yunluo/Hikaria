@@ -300,6 +300,40 @@ class ChatScreenshotFormatterTest {
     }
 
     @Test
+    fun prepare_withAnonymize_doesNotChainReplaceAliasesMatchingOtherMemberNames() {
+        val m1 = Message(
+            id = "m1",
+            roomId = -100L,
+            senderId = 10001L,
+            username = "Alice",
+            content = "@Alice 和 @A 都在",
+            timestamp = "10:00",
+            time = 1000L,
+        )
+        val m2 = Message(
+            id = "m2",
+            roomId = -100L,
+            senderId = 10002L,
+            username = "A",
+            content = "收到 @Alice",
+            timestamp = "10:01",
+            time = 2000L,
+        )
+        val model = ChatScreenshotFormatter.prepare(
+            messages = listOf(m1, m2),
+            allMessagesById = mapOf("m1" to m1, "m2" to m2),
+            roomName = "测试群",
+            isGroup = true,
+            selfUin = 99999L,
+            selfNick = "我",
+            anonymize = true,
+        )
+        // Alice -> A, A -> B; @Alice must stay @A and @A must become @B without chaining @Alice -> @A -> @B.
+        assertEquals("@A 和 @B 都在", model.messages[0].content)
+        assertEquals("收到 @A", model.messages[1].content)
+    }
+
+    @Test
     fun computeStitchPlan_handlesEmptyNormalAndOversizedInputs() {
         assertNull(ChatScreenshotFormatter.computeStitchPlan(emptyList(), 10, 10))
         assertNull(ChatScreenshotFormatter.computeStitchPlan(listOf(ScreenshotSliceSize(0, 100)), 10, 10))

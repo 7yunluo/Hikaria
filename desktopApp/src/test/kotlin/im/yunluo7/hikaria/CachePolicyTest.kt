@@ -20,8 +20,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -205,6 +207,20 @@ class CachePolicyTest {
         assertTrue(retried.isSuccess)
         assertEquals(expectedFile, retried.getOrNull())
         assertEquals(2, attempts.get())
+    }
+
+    @Test
+    fun singleFlightCoordinatorFailsFastWhenScopeIsCancelled() = runBlocking {
+        val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val coordinator = SingleFlightDownloadCoordinator(bgScope)
+        bgScope.cancel()
+
+        val result = withTimeout(1_000L) {
+            coordinator.run("k-cancelled-scope") {
+                Result.success(File("never.jpg"))
+            }
+        }
+        assertTrue("Cancelled scope must return failure immediately instead of hanging", result.isFailure)
     }
 
     @Test

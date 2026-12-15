@@ -368,4 +368,35 @@ class MacOsPlatformHelpersTest {
             tmpRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun macOsNotificationBackendRebindsCallbacksAcrossAccountSwitches() {
+        val firstCalls = mutableListOf<String>()
+        val secondCalls = mutableListOf<String>()
+
+        MacOsNotificationBackend.init(
+            onOpenRoom = { firstCalls += "open:$it" },
+            onMarkRoomRead = { firstCalls += "read:$it" },
+            onReplyRoom = { r, t -> firstCalls += "reply:$r:$t" },
+            onPermissionChanged = { firstCalls += "perm:$it" },
+        )
+        MacOsNotificationBackend.init(
+            onOpenRoom = { secondCalls += "open:$it" },
+            onMarkRoomRead = { secondCalls += "read:$it" },
+            onReplyRoom = { r, t -> secondCalls += "reply:$r:$t" },
+            onPermissionChanged = { secondCalls += "perm:$it" },
+        )
+
+        MacOsNotificationBackend.handleNativeAction(roomId = -1001L, actionKind = 0)
+        MacOsNotificationBackend.handleNativeAction(roomId = -1001L, actionKind = 1)
+        MacOsNotificationBackend.handleNativeReply(roomId = -1001L, reply = "  hi  ")
+        MacOsNotificationBackend.handleNativeAuthChanged(granted = true)
+        javax.swing.SwingUtilities.invokeAndWait {}
+
+        assertTrue("Stale first-account callbacks must not fire: $firstCalls", firstCalls.isEmpty())
+        assertEquals(
+            listOf("open:-1001", "read:-1001", "reply:-1001:hi", "perm:true"),
+            secondCalls,
+        )
+    }
 }

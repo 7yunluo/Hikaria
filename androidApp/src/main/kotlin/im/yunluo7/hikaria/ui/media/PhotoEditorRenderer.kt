@@ -104,7 +104,9 @@ object PhotoEditorRenderer {
         val small = Bitmap.createScaledBitmap(source, w, h, true)
         val pixels = IntArray(w * h)
         small.getPixels(pixels, 0, w, 0, 0, w, h)
-        small.recycle()
+        if (small !== source) {
+            small.recycle()
+        }
 
         val temp = IntArray(w * h)
         repeat(2) {
@@ -119,7 +121,12 @@ object PhotoEditorRenderer {
         val scale = (targetShort.toFloat() / shortest.toFloat()).coerceAtMost(1f)
         val w = (source.width * scale).roundToInt().coerceAtLeast(8)
         val h = (source.height * scale).roundToInt().coerceAtLeast(8)
-        return Bitmap.createScaledBitmap(source, w, h, false)
+        val scaled = Bitmap.createScaledBitmap(source, w, h, false)
+        return if (scaled === source) {
+            source.copy(source.config ?: Bitmap.Config.ARGB_8888, false)
+        } else {
+            scaled
+        }
     }
 
     private fun boxBlurPass(pixels: IntArray, temp: IntArray, w: Int, h: Int, radius: Int) {

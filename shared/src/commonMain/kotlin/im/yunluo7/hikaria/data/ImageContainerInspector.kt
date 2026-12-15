@@ -197,7 +197,7 @@ object ImageContainerInspector {
             val chunkSize = readUInt32LE(bytes, pos + 4)
             if (chunkSize < 0) break
             val step = 8L + chunkSize + (chunkSize and 1L)
-            if (step <= 8L || pos + step > n) break
+            if (step < 8L || pos + step > n) break
             pos += step.toInt()
         }
         return false

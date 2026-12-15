@@ -230,13 +230,22 @@ object OutgoingImageOptimizer {
                     outH = infoH
                 }
             }
-            val compressed = ByteArrayOutputStream().use { baos ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-                baos.toByteArray()
+            val (compressed, finalW, finalH) = try {
+                val bytesOut = ByteArrayOutputStream().use { baos ->
+                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)) {
+                        error("JPEG encode failed")
+                    }
+                    baos.toByteArray()
+                }
+                if (bytesOut.isEmpty()) error("JPEG encode produced empty output")
+                Triple(
+                    bytesOut,
+                    bitmap.width.takeIf { it > 0 } ?: outW.takeIf { it > 0 },
+                    bitmap.height.takeIf { it > 0 } ?: outH.takeIf { it > 0 },
+                )
+            } finally {
+                bitmap.recycle()
             }
-            val finalW = bitmap.width.takeIf { it > 0 } ?: outW.takeIf { it > 0 }
-            val finalH = bitmap.height.takeIf { it > 0 } ?: outH.takeIf { it > 0 }
-            bitmap.recycle()
 
             if (!isHeif &&
                 compressed.size >= rawBytes.size &&

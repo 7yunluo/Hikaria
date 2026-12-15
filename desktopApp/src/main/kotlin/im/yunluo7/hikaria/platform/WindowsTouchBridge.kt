@@ -140,6 +140,8 @@ object WindowsTouchBridge {
     private val installed = AtomicBoolean(false)
     private val pendingRescan = AtomicBoolean(false)
     private val hooks = ConcurrentHashMap<Long, HookEntry>()
+    // 若无法立即从 WNDPROC 链摘除，保留强引用避免 JNA 回调在窗口销毁前被 GC 回收导致原生崩溃
+    private val retiredHooks = ConcurrentHashMap.newKeySet<HookEntry>()
 
     private class HookEntry(
         val hwndValue: Long,
@@ -148,6 +150,7 @@ object WindowsTouchBridge {
         @Volatile var originalWndProc: Pointer?,
         val callback: WinUser.WindowProc,
         val activePointerIds: MutableSet<Int> = ConcurrentHashMap.newKeySet(),
+        @Volatile var detached: Boolean = false,
     )
 
     fun install() {
@@ -245,7 +248,10 @@ object WindowsTouchBridge {
         lParam: LPARAM,
     ): LRESULT {
         if (uMsg == WM_NCDESTROY) {
-            uninstallHook(entry)
+            uninstallHook(entry, destroying = true)
+            return callOriginal(entry, hwnd, uMsg, wParam, lParam)
+        }
+        if (entry.detached) {
             return callOriginal(entry, hwnd, uMsg, wParam, lParam)
         }
 
@@ -344,18 +350,26 @@ object WindowsTouchBridge {
         return true
     }
 
-    private fun uninstallHook(entry: HookEntry) {
+    private fun uninstallHook(entry: HookEntry, destroying: Boolean = false) {
+        entry.detached = true
         hooks.remove(entry.hwndValue, entry)
         entry.activePointerIds.clear()
         val orig = entry.originalWndProc
+        var restored = false
         if (orig != null) {
             runCatching {
                 val current = User32.INSTANCE.GetWindowLongPtr(entry.hwnd, GWLP_WNDPROC)?.toPointer()
                 val mine = CallbackReference.getFunctionPointer(entry.callback)
                 if (current != null && Pointer.nativeValue(current) == Pointer.nativeValue(mine)) {
                     User32.INSTANCE.SetWindowLongPtr(entry.hwnd, GWLP_WNDPROC, orig)
+                    restored = true
                 }
             }
+        }
+        if (destroying || restored) {
+            retiredHooks.remove(entry)
+        } else {
+            retiredHooks.add(entry)
         }
         SwingUtilities.invokeLater { entry.target.reset() }
     }
