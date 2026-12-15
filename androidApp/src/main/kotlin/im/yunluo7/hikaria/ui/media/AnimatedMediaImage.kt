@@ -31,6 +31,7 @@ import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
@@ -70,7 +71,13 @@ internal fun AnimatedMediaImage(
     LaunchedEffect(effectiveRequest) {
         controller.setDrawable(null)
         currentOnLoading()
-        val result = runCatching { imageLoader.execute(effectiveRequest) }.getOrNull()
+        val result = try {
+            imageLoader.execute(effectiveRequest)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
         when (result) {
             is SuccessResult -> {
                 val image = result.image
@@ -183,12 +190,11 @@ private class AnimatedSurfaceController {
 
     fun attach(textureView: TextureView) {
         val previous = view
-        if (previous !== textureView) {
-            previous?.surfaceTextureListener = null
-            view = textureView
-            textureView.surfaceTextureListener = surfaceListener
-            surfaceAvailable = textureView.isAvailable
-        }
+        if (previous === textureView) return
+        previous?.surfaceTextureListener = null
+        view = textureView
+        textureView.surfaceTextureListener = surfaceListener
+        surfaceAvailable = textureView.isAvailable
         if (surfaceAvailable) {
             drawable?.setVisible(true, false)
             if (active) startDrawable()

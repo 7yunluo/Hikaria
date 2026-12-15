@@ -2760,7 +2760,10 @@ private fun ChatStickerItem(
     var hasDecoded by remember(cacheKey, file.url) { mutableStateOf(false) }
     var isLoading by remember(cacheKey, file.url) { mutableStateOf(false) }
     var animatedDrawable by remember(cacheKey, file.url) { mutableStateOf<Animatable?>(null) }
-    SyncAnimatedDrawablePlayback(animatedDrawable)
+    val animatedSyncHint = isAnimated ||
+        ImageContainerInspector.isAnimatedMime(file.type) ||
+        file.name?.substringAfterLast('.', "")?.lowercase(Locale.US).let { it == "gif" || it == "apng" }
+    SyncAnimatedDrawablePlayback(if (animatedSyncHint) null else animatedDrawable)
     var manualRetryNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
     val cacheRevProvider = LocalCacheRevisionProvider.current
     LaunchedEffect(loadFailed, cacheRevProvider) {
@@ -2785,11 +2788,7 @@ private fun ChatStickerItem(
     val displaySize = remember(ratio, maxDimDp) {
         MessageVisualClassifier.computeStickerDisplaySize(ratio, maxDimDp = maxDimDp)
     }
-    val animatedExt = file.name?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
-    val animatedDecodeHint = isAnimated ||
-        ImageContainerInspector.isAnimatedMime(file.type) ||
-        animatedExt == "gif" ||
-        animatedExt == "apng"
+    val animatedDecodeHint = animatedSyncHint
     val context = LocalContext.current
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val downloadProgress by if (isLoading && !loadFailed && mediaCache != null) {
@@ -2973,7 +2972,10 @@ private fun ChatPhotoItem(
     var hasDecoded by remember(cacheKey, file.url) { mutableStateOf(false) }
     var isLoading by remember(cacheKey, file.url) { mutableStateOf(false) }
     var animatedDrawable by remember(cacheKey, file.url) { mutableStateOf<Animatable?>(null) }
-    SyncAnimatedDrawablePlayback(animatedDrawable)
+    val animatedSyncHint = isAnimated ||
+        ImageContainerInspector.isAnimatedMime(file.type) ||
+        file.name?.substringAfterLast('.', "")?.lowercase(Locale.US).let { it == "gif" || it == "apng" }
+    SyncAnimatedDrawablePlayback(if (animatedSyncHint) null else animatedDrawable)
     var manualRetryNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
     val cacheRevProvider = LocalCacheRevisionProvider.current
     LaunchedEffect(loadFailed, cacheRevProvider) {
