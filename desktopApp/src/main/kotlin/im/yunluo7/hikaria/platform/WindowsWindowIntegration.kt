@@ -3,15 +3,25 @@
 
 package im.yunluo7.hikaria.platform
 
+import com.sun.jna.CallbackReference
 import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.sun.jna.Structure
 import com.sun.jna.platform.win32.GDI32
 import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef.HWND
+import com.sun.jna.platform.win32.WinDef.LPARAM
+import com.sun.jna.platform.win32.WinDef.LRESULT
+import com.sun.jna.platform.win32.WinDef.POINT
 import com.sun.jna.platform.win32.WinDef.RECT
+import com.sun.jna.platform.win32.WinDef.WPARAM
+import com.sun.jna.platform.win32.WinUser
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.win32.StdCallLibrary
 import com.sun.jna.win32.W32APIOptions
+import java.awt.Frame
 import java.awt.Window
+import java.util.concurrent.ConcurrentHashMap
 
 internal const val WINDOW_CORNER_RADIUS_DP = 14
 
@@ -20,6 +30,60 @@ private const val DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 private const val DWMWA_WINDOW_CORNER_PREFERENCE = 33
 private const val DWMWCP_DEFAULT = 0
 private const val DWMWCP_ROUND = 2
+private const val WM_GETMINMAXINFO = 0x0024
+private const val GWLP_WNDPROC = -4
+
+internal data class Win32MaximizeBounds(
+    val offsetX: Int,
+    val offsetY: Int,
+    val width: Int,
+    val height: Int,
+)
+
+internal fun computeWin32MaximizeBounds(
+    monitorLeft: Int,
+    monitorTop: Int,
+    workLeft: Int,
+    workTop: Int,
+    workRight: Int,
+    workBottom: Int,
+): Win32MaximizeBounds? {
+    val width = workRight - workLeft
+    val height = workBottom - workTop
+    if (width <= 0 || height <= 0) return null
+    return Win32MaximizeBounds(
+        offsetX = workLeft - monitorLeft,
+        offsetY = workTop - monitorTop,
+        width = width,
+        height = height,
+    )
+}
+
+@Structure.FieldOrder(
+    "ptReserved",
+    "ptMaxSize",
+    "ptMaxPosition",
+    "ptMinTrackSize",
+    "ptMaxTrackSize",
+)
+internal class Win32MinMaxInfo(pointer: Pointer) : Structure(pointer) {
+    @JvmField var ptReserved: POINT = POINT()
+    @JvmField var ptMaxSize: POINT = POINT()
+    @JvmField var ptMaxPosition: POINT = POINT()
+    @JvmField var ptMinTrackSize: POINT = POINT()
+    @JvmField var ptMaxTrackSize: POINT = POINT()
+
+    init {
+        read()
+    }
+}
+
+private class MaximizeWorkAreaHookEntry(
+    val hwndValue: Long,
+    val hwnd: HWND,
+    @Volatile var originalWndProc: Pointer?,
+    val callback: WinUser.WindowProc,
+)
 
 internal fun computeRoundRectArcPx(
     widthPx: Int,
@@ -136,5 +200,121 @@ object WindowsWindowIntegration {
                 GDI32.INSTANCE.DeleteObject(rgn)
             }
         }
+    }
+
+    private val maximizeWorkAreaHooks = ConcurrentHashMap<Long, MaximizeWorkAreaHookEntry>()
+
+    // 为无边框窗口挂接系统最大化消息处理，使最大化尺寸贴合当前显示器的工作区
+    fun installMaximizeWorkAreaHook(window: Window) {
+        if (!WindowsNativeTray.isWindowsOs()) return
+        val frame = window as? Frame ?: return
+        if (!frame.isUndecorated) return
+        val ptr = runCatching { Native.getComponentPointer(window) }.getOrNull() ?: return
+        attachMaximizeWorkAreaHook(HWND(ptr))
+    }
+
+    fun uninstallMaximizeWorkAreaHook(window: Window) {
+        if (!WindowsNativeTray.isWindowsOs()) return
+        val ptr = runCatching { Native.getComponentPointer(window) }.getOrNull() ?: return
+        val entry = maximizeWorkAreaHooks[Pointer.nativeValue(ptr)] ?: return
+        detachMaximizeWorkAreaHook(entry)
+    }
+
+    private fun attachMaximizeWorkAreaHook(hwnd: HWND): Boolean {
+        val hwndValue = Pointer.nativeValue(hwnd.pointer)
+        if (maximizeWorkAreaHooks.containsKey(hwndValue)) return true
+        val initialProc = runCatching {
+            User32.INSTANCE.GetWindowLongPtr(hwnd, GWLP_WNDPROC)?.toPointer()
+        }.getOrNull() ?: return false
+
+        lateinit var entry: MaximizeWorkAreaHookEntry
+        val wndProc = WinUser.WindowProc { msgHwnd, uMsg, wParam, lParam ->
+            handleMaximizeWorkAreaMessage(entry, msgHwnd, uMsg, wParam, lParam)
+        }
+        entry = MaximizeWorkAreaHookEntry(
+            hwndValue = hwndValue,
+            hwnd = hwnd,
+            originalWndProc = initialProc,
+            callback = wndProc,
+        )
+
+        val callbackPtr = CallbackReference.getFunctionPointer(wndProc)
+        if (maximizeWorkAreaHooks.putIfAbsent(hwndValue, entry) != null) return true
+
+        val prevProc = runCatching {
+            User32.INSTANCE.SetWindowLongPtr(hwnd, GWLP_WNDPROC, callbackPtr)
+        }.getOrNull()
+        if (prevProc == null || Pointer.nativeValue(prevProc) == 0L) {
+            maximizeWorkAreaHooks.remove(hwndValue, entry)
+            return false
+        }
+        entry.originalWndProc = prevProc
+        return true
+    }
+
+    private fun handleMaximizeWorkAreaMessage(
+        entry: MaximizeWorkAreaHookEntry,
+        hwnd: HWND,
+        uMsg: Int,
+        wParam: WPARAM,
+        lParam: LPARAM,
+    ): LRESULT {
+        if (uMsg == WM_NCDESTROY) {
+            detachMaximizeWorkAreaHook(entry)
+            return callOriginalMaximizeWorkAreaProc(entry, hwnd, uMsg, wParam, lParam)
+        }
+        val result = callOriginalMaximizeWorkAreaProc(entry, hwnd, uMsg, wParam, lParam)
+        if (uMsg == WM_GETMINMAXINFO) {
+            runCatching { applyWorkAreaMaximizeBounds(hwnd, lParam) }
+        }
+        return result
+    }
+
+    private fun applyWorkAreaMaximizeBounds(hwnd: HWND, lParam: LPARAM): Boolean {
+        val monitor = User32.INSTANCE.MonitorFromWindow(
+            hwnd,
+            WinUser.MONITOR_DEFAULTTONEAREST,
+        ) ?: return false
+        val monitorInfo = WinUser.MONITORINFO().apply { cbSize = size() }
+        if (!User32.INSTANCE.GetMonitorInfo(monitor, monitorInfo).booleanValue()) return false
+        val bounds = computeWin32MaximizeBounds(
+            monitorLeft = monitorInfo.rcMonitor.left,
+            monitorTop = monitorInfo.rcMonitor.top,
+            workLeft = monitorInfo.rcWork.left,
+            workTop = monitorInfo.rcWork.top,
+            workRight = monitorInfo.rcWork.right,
+            workBottom = monitorInfo.rcWork.bottom,
+        ) ?: return false
+
+        val info = Win32MinMaxInfo(Pointer(lParam.toLong()))
+        info.ptMaxPosition.x = bounds.offsetX
+        info.ptMaxPosition.y = bounds.offsetY
+        info.ptMaxSize.x = bounds.width
+        info.ptMaxSize.y = bounds.height
+        info.write()
+        return true
+    }
+
+    private fun detachMaximizeWorkAreaHook(entry: MaximizeWorkAreaHookEntry) {
+        maximizeWorkAreaHooks.remove(entry.hwndValue, entry)
+        val orig = entry.originalWndProc ?: return
+        runCatching {
+            val current = User32.INSTANCE.GetWindowLongPtr(entry.hwnd, GWLP_WNDPROC)?.toPointer()
+            val mine = CallbackReference.getFunctionPointer(entry.callback)
+            if (current != null && Pointer.nativeValue(current) == Pointer.nativeValue(mine)) {
+                User32.INSTANCE.SetWindowLongPtr(entry.hwnd, GWLP_WNDPROC, orig)
+            }
+        }
+    }
+
+    private fun callOriginalMaximizeWorkAreaProc(
+        entry: MaximizeWorkAreaHookEntry,
+        hwnd: HWND,
+        uMsg: Int,
+        wParam: WPARAM,
+        lParam: LPARAM,
+    ): LRESULT {
+        val orig = entry.originalWndProc ?: return LRESULT(0)
+        return User32.INSTANCE.CallWindowProc(orig, hwnd, uMsg, wParam, lParam)
     }
 }

@@ -1077,9 +1077,11 @@ fun main() {
                 awtWindowRef = window
                 LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
                 DesktopTouchBridge.attachToWindow(window)
+                WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
                 SwingUtilities.invokeLater {
                     LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
                     DesktopTouchBridge.attachToWindow(window)
+                    WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
                 }
                 window.minimumSize = Dimension(820, 560)
                 fun syncMonitorHint() {
@@ -1136,6 +1138,7 @@ fun main() {
                 window.addWindowFocusListener(focusListener)
                 val windowListener = object : WindowAdapter() {
                     override fun windowOpened(e: WindowEvent?) {
+                        WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
                         val focused = window.isFocused || window.isActive
                         isWindowFocused = focused
                         store.setAppInForeground(focused)
@@ -1176,6 +1179,7 @@ fun main() {
                 }
 
                 onDispose {
+                    WindowsWindowIntegration.uninstallMaximizeWorkAreaHook(window)
                     window.removePropertyChangeListener("graphicsConfiguration", gcListener)
                     window.removeComponentListener(componentListener)
                     window.removeWindowFocusListener(focusListener)
@@ -1219,6 +1223,7 @@ fun main() {
                 val liquidRootBackdrop = if (isLiquidMaterial) rememberKyantLayerBackdrop() else null
 
                 LaunchedEffect(window, liuli.isDark, applyWindowRounding, prefsState.titleBarMode, prefsState.themeMode) {
+                    WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
                     WindowsWindowIntegration.applyWindowAppearance(
                         window = window,
                         isDark = liuli.isDark,

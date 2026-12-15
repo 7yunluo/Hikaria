@@ -327,4 +327,51 @@ class DesktopPlatformTest {
         assertFalse(isWindowTitleBarDoubleClick(prevTimeMs = 1000L, nowMs = 1600L, prevX = 100, prevY = 50, nowX = 100, nowY = 50))
         assertFalse(isWindowTitleBarDoubleClick(prevTimeMs = 1000L, nowMs = 1200L, prevX = 100, prevY = 50, nowX = 120, nowY = 50))
     }
+
+    @Test
+    fun windowsMaximizeBoundsFitWorkAreaAcrossMonitorOffsets() {
+        assertEquals(
+            Win32MaximizeBounds(offsetX = 0, offsetY = 0, width = 2560, height = 1516),
+            computeWin32MaximizeBounds(
+                monitorLeft = 0,
+                monitorTop = 0,
+                workLeft = 0,
+                workTop = 0,
+                workRight = 2560,
+                workBottom = 1516,
+            ),
+        )
+        assertEquals(
+            Win32MaximizeBounds(offsetX = 48, offsetY = 0, width = 1872, height = 1080),
+            computeWin32MaximizeBounds(
+                monitorLeft = -1920,
+                monitorTop = 0,
+                workLeft = -1872,
+                workTop = 0,
+                workRight = 0,
+                workBottom = 1080,
+            ),
+        )
+        assertEquals(
+            Win32MaximizeBounds(offsetX = 0, offsetY = 40, width = 1920, height = 1040),
+            computeWin32MaximizeBounds(
+                monitorLeft = 0,
+                monitorTop = 0,
+                workLeft = 0,
+                workTop = 40,
+                workRight = 1920,
+                workBottom = 1080,
+            ),
+        )
+        assertNull(
+            computeWin32MaximizeBounds(
+                monitorLeft = 0,
+                monitorTop = 0,
+                workLeft = 0,
+                workTop = 0,
+                workRight = 0,
+                workBottom = 1040,
+            ),
+        )
+    }
 }
