@@ -5,11 +5,13 @@ package im.yunluo7.hikaria.data
 
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -180,13 +182,67 @@ object MediaCacheKey {
     fun forMessageFile(roomId: Long, messageId: String, file: MessageFile): String {
         if (roomId != 0L && messageId.isNotBlank()) {
             val suffix = file.fid?.takeIf { it.isNotBlank() }?.let { "fid_${sha256Short(it)}" }
-                ?: file.order?.let { "ord_$it" }
-                ?: file.name?.takeIf { it.isNotBlank() }?.let { "name_${sha256Short(it)}" }
-                ?: "url_${sha256Short(file.url)}"
+                ?: run {
+                    val urlIdentity = stableUrlIdentity(file.url)
+                    val urlTag = urlIdentity.takeIf { it.isNotBlank() }?.let { "src_${sha256Short(it)}" }
+                    val base = file.order?.let { "ord_$it" }
+                        ?: file.name?.takeIf { it.isNotBlank() }?.let { "name_${sha256Short(it)}" }
+                        ?: urlTag
+                    when {
+                        base != null && urlTag != null && base != urlTag -> "${base}_$urlTag"
+                        base != null -> base
+                        else -> "url_${sha256Short(file.url)}"
+                    }
+                }
             return "msg:$roomId:$messageId:$suffix"
         }
         return forUrl(file.url.ifBlank { "${file.fid.orEmpty()}:${file.name.orEmpty()}" })
     }
+
+    private fun stableUrlIdentity(rawUrl: String): String {
+        val url = rawUrl.trim()
+        if (url.isEmpty()) return ""
+        BridgeJsonMapper.extractNtPicParams(url)?.let { params ->
+            return "nt:${params.appid}:${params.fileId}"
+        }
+        val lower = url.lowercase(Locale.US)
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return url.substringBefore('#')
+        }
+        val uri = runCatching { URI(url) }.getOrNull()
+            ?: return url.substringBefore('?').substringBefore('#')
+        val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+        val authority = uri.rawAuthority?.lowercase(Locale.US).orEmpty()
+        val rawPath = uri.rawPath.orEmpty()
+        val path = normalizeLegacyQpicPath(authority, rawPath)
+        val filteredQuery = uri.rawQuery.orEmpty()
+            .split('&')
+            .filter { part ->
+                part.isNotEmpty() && part.substringBefore('=').lowercase(Locale.US) !in VOLATILE_URL_QUERY_KEYS
+            }
+            .sorted()
+            .joinToString("&")
+        return if (filteredQuery.isEmpty()) {
+            "$scheme://$authority$path"
+        } else {
+            "$scheme://$authority$path?$filteredQuery"
+        }
+    }
+
+    private fun normalizeLegacyQpicPath(authority: String, rawPath: String): String {
+        val host = authority.substringAfterLast('@').substringBefore(':')
+        val isLegacyQpic = (host == "gchat.qpic.cn" && rawPath.startsWith("/gchatpic_new/")) ||
+            (host == "c2cpicdw.qpic.cn" && rawPath.startsWith("/offpic_new/"))
+        if (!isLegacyQpic) return rawPath
+        return LEGACY_QPIC_SPEC_PATH_REGEX.replace(rawPath, "/spec")
+    }
+
+    private val LEGACY_QPIC_SPEC_PATH_REGEX = Regex("""/(0|720|198)$""")
+    private val VOLATILE_URL_QUERY_KEYS = setOf(
+        "rkey", "sig", "sign", "signature", "token", "access_token",
+        "t", "ts", "time", "timestamp", "expire", "expires", "expiration",
+        "nonce", "rand", "random", "spec", "term",
+    )
 
     fun forAvatar(entityId: Long, url: String): String =
         "avatar:$entityId:${sha256Short(url)}"

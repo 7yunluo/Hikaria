@@ -4543,14 +4543,7 @@ fun ChatScreen(
         galleryState?.let { (rawItems, startIdx) ->
             val syncedItems = remember(rawItems, roomMessagesById) {
                 rawItems.map { item ->
-                    val freshFile = roomMessagesById[item.message.id]
-                        ?.files
-                        ?.firstOrNull { f ->
-                            (item.file.fid != null && f.fid == item.file.fid) ||
-                                (item.file.order != null && f.order == item.file.order) ||
-                                (item.file.url.isNotBlank() && f.url == item.file.url) ||
-                                (!item.file.name.isNullOrBlank() && f.name == item.file.name)
-                        } ?: item.file
+                    val freshFile = matchFreshGalleryFile(item, roomMessagesById[item.message.id])
                     item.copy(file = freshFile)
                 }
             }
@@ -4601,14 +4594,7 @@ fun ChatScreen(
         stickerViewerState?.let { (rawItems, startIdx) ->
             val syncedItems = remember(rawItems, roomMessagesById) {
                 rawItems.map { item ->
-                    val freshFile = roomMessagesById[item.message.id]
-                        ?.files
-                        ?.firstOrNull { f ->
-                            (item.file.fid != null && f.fid == item.file.fid) ||
-                                (item.file.order != null && f.order == item.file.order) ||
-                                (item.file.url.isNotBlank() && f.url == item.file.url) ||
-                                (!item.file.name.isNullOrBlank() && f.name == item.file.name)
-                        } ?: item.file
+                    val freshFile = matchFreshGalleryFile(item, roomMessagesById[item.message.id])
                     item.copy(file = freshFile)
                 }
             }
@@ -8527,6 +8513,28 @@ internal object MessageDayLabelFormatter {
             msgDate.format(formatter)
         }
     }
+}
+
+private fun matchFreshGalleryFile(item: GalleryImageItem, freshMessage: Message?): MessageFile {
+    val target = item.file
+    val freshFiles = freshMessage?.files ?: return target
+    target.fid?.takeIf { it.isNotBlank() }?.let { fid ->
+        freshFiles.firstOrNull { it.fid == fid }?.let { return it }
+    }
+    if (target.url.isNotBlank()) {
+        freshFiles.firstOrNull { it.url == target.url }?.let { return it }
+    }
+    val originalIndex = item.message.files.indexOf(target)
+    if (originalIndex >= 0 && freshFiles.size == item.message.files.size) {
+        freshFiles.getOrNull(originalIndex)?.let { return it }
+    }
+    if (!target.name.isNullOrBlank()) {
+        freshFiles.filter { it.name == target.name }.singleOrNull()?.let { return it }
+    }
+    if (target.order != null) {
+        freshFiles.filter { it.order == target.order }.singleOrNull()?.let { return it }
+    }
+    return target
 }
 
 @Composable
