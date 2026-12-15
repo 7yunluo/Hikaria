@@ -92,6 +92,19 @@ object DesktopVideoEngine {
 
     fun getCustomFfmpegPath(): String = customFfmpegPath.orEmpty()
 
+    fun isBundledExecutable(
+        resolvedPath: String?,
+        appResourcesDir: String? = System.getProperty("compose.application.resources.dir"),
+    ): Boolean {
+        val candidate = resolvedPath?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val resDir = appResourcesDir?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return runCatching {
+            val resPath = File(resDir).canonicalFile.toPath()
+            val candidatePath = File(candidate).canonicalFile.toPath()
+            candidatePath.startsWith(resPath)
+        }.getOrDefault(false)
+    }
+
     private fun defaultSystemDirs(osName: String): List<String> {
         val lowerOs = osName.lowercase(Locale.US)
         val isWindows = lowerOs.contains("win")

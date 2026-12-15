@@ -1,5 +1,6 @@
 param(
     [switch]$SkipGradle,
+    [switch]$SkipFfmpeg,
     [string]$Version = "",
     [string]$Arch = ""
 )
@@ -30,6 +31,13 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 }
 
 if (-not $SkipGradle) {
+    if (-not $SkipFfmpeg) {
+        Write-Host "==> Staging bundled Windows FFmpeg ($Arch)..."
+        & (Join-Path $ScriptDir "fetch-ffmpeg.ps1") -Arch $Arch
+        if ($LASTEXITCODE -ne 0) {
+            throw "fetch-ffmpeg.ps1 failed with exit code $LASTEXITCODE"
+        }
+    }
     Write-Host "==> Building Hikaria distributable app-image..."
     & (Join-Path $RepoRoot "gradlew.bat") :desktopApp:createDistributable "-Phikaria.desktopOnly=true" --no-daemon --console=plain
     if ($LASTEXITCODE -ne 0) {
@@ -41,6 +49,16 @@ $AppImageDir = Join-Path $DesktopDir "build\compose\binaries\main\app\Hikaria"
 $MainExe = Join-Path $AppImageDir "Hikaria.exe"
 if (-not (Test-Path $MainExe)) {
     throw "Expected Windows app-image executable at $MainExe"
+}
+if (-not $SkipFfmpeg) {
+    $BundledBinDir = Join-Path $AppImageDir "app\resources\bin"
+    $BundledFfmpeg = Join-Path $BundledBinDir "ffmpeg.exe"
+    $BundledFfprobe = Join-Path $BundledBinDir "ffprobe.exe"
+    $BundledAvCodec = @(Get-ChildItem -Path $BundledBinDir -Filter "avcodec-*.dll" -ErrorAction SilentlyContinue)
+    if (-not (Test-Path $BundledFfmpeg) -or -not (Test-Path $BundledFfprobe) -or $BundledAvCodec.Count -eq 0) {
+        throw "Expected bundled FFmpeg binaries (ffmpeg.exe, ffprobe.exe, avcodec-*.dll) in $BundledBinDir"
+    }
+    Write-Host "==> Verified bundled FFmpeg inside app-image: $BundledBinDir"
 }
 
 $InstallerManifest = Join-Path $ScriptDir "installer\Cargo.toml"

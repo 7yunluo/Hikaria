@@ -2688,6 +2688,7 @@ private fun StorageSettingsTab(
         SettingsGroupDivider()
         var ffmpegPathDraft by remember(prefs.customFfmpegPath) { mutableStateOf(prefs.customFfmpegPath) }
         val resolvedFfmpeg = remember(prefs.customFfmpegPath) { DesktopVideoEngine.findExecutable("ffmpeg") }
+        val isBundledFfmpeg = remember(resolvedFfmpeg) { DesktopVideoEngine.isBundledExecutable(resolvedFfmpeg) }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = "自定义 ffmpeg 路径（可选）",
@@ -2695,14 +2696,18 @@ private fun StorageSettingsTab(
                 color = liuli.onGlass,
             )
             Text(
-                text = "当前检测：${resolvedFfmpeg ?: "未检测到（可安装 Homebrew ffmpeg 或手动指定可执行文件）"}",
+                text = when {
+                    resolvedFfmpeg != null && isBundledFfmpeg -> "当前检测：内置解码器（$resolvedFfmpeg）"
+                    resolvedFfmpeg != null -> "当前检测：$resolvedFfmpeg"
+                    else -> "当前检测：未检测到（可安装 ffmpeg 或手动指定可执行文件）"
+                },
                 fontSize = 11.sp,
                 color = liuli.onGlassSecondary,
             )
             DesktopCompactTextField(
                 value = ffmpegPathDraft,
                 onValueChange = { ffmpegPathDraft = it },
-                placeholder = "留空则自动探测 /opt/homebrew/bin/ffmpeg 等路径",
+                placeholder = "留空则自动使用内置或系统 PATH 中的 ffmpeg",
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(

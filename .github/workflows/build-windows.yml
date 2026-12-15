@@ -49,6 +49,10 @@ jobs:
         shell: pwsh
         run: cargo test --manifest-path desktopApp/packaging/windows/installer/Cargo.toml
 
+      - name: Stage bundled FFmpeg (${{ matrix.arch }})
+        shell: pwsh
+        run: pwsh -File desktopApp/packaging/windows/fetch-ffmpeg.ps1 -Arch ${{ matrix.arch }}
+
       - name: Build Hikaria Windows Setup (.exe)
         shell: pwsh
         run: pwsh -File desktopApp/packaging/windows/build-installer.ps1 -Arch ${{ matrix.arch }}

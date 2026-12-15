@@ -193,4 +193,64 @@ class DesktopVideoEngineTest {
             source.contentEquals(emitted.toByteArray()),
         )
     }
+
+    @Test
+    fun windowsBundledFfmpegInAppResourcesBinTakesPrecedenceOverPathAndDetectsBundled() {
+        val resDir = tempFolder.newFolder("win-app-resources")
+        val binDir = File(resDir, "bin").apply { mkdirs() }
+        val bundledFfmpeg = File(binDir, "ffmpeg.exe").apply {
+            writeBytes(byteArrayOf(0x4D, 0x5A))
+            setExecutable(true)
+        }
+        val bundledFfprobe = File(binDir, "ffprobe.exe").apply {
+            writeBytes(byteArrayOf(0x4D, 0x5A))
+            setExecutable(true)
+        }
+        val customDir = tempFolder.newFolder("custom-ffmpeg")
+        val customFfmpeg = File(customDir, "ffmpeg.exe").apply {
+            writeBytes(byteArrayOf(0x4D, 0x5A))
+            setExecutable(true)
+        }
+        val customFfprobe = File(customDir, "ffprobe.exe").apply {
+            writeBytes(byteArrayOf(0x4D, 0x5A))
+            setExecutable(true)
+        }
+
+        val resolvedFfmpeg = DesktopVideoEngine.findExecutableInPaths(
+            bin = "ffmpeg",
+            osName = "Windows 11",
+            customPath = null,
+            appResourcesDir = resDir.absolutePath,
+            pathLookup = { "C:\\System\\ffmpeg.exe" },
+        )
+        val resolvedFfprobe = DesktopVideoEngine.findExecutableInPaths(
+            bin = "ffprobe",
+            osName = "Windows 11",
+            customPath = null,
+            appResourcesDir = resDir.absolutePath,
+            pathLookup = { "C:\\System\\ffprobe.exe" },
+        )
+        assertEquals(bundledFfmpeg.absolutePath, resolvedFfmpeg)
+        assertEquals(bundledFfprobe.absolutePath, resolvedFfprobe)
+        assertTrue(DesktopVideoEngine.isBundledExecutable(resolvedFfmpeg, resDir.absolutePath))
+        assertFalse(DesktopVideoEngine.isBundledExecutable(customFfmpeg.absolutePath, resDir.absolutePath))
+
+        // Custom path still overrides bundled binaries
+        val overriddenFfmpeg = DesktopVideoEngine.findExecutableInPaths(
+            bin = "ffmpeg",
+            osName = "Windows 11",
+            customPath = customFfmpeg.absolutePath,
+            appResourcesDir = resDir.absolutePath,
+            pathLookup = { null },
+        )
+        val overriddenFfprobe = DesktopVideoEngine.findExecutableInPaths(
+            bin = "ffprobe",
+            osName = "Windows 11",
+            customPath = customFfmpeg.absolutePath,
+            appResourcesDir = resDir.absolutePath,
+            pathLookup = { null },
+        )
+        assertEquals(customFfmpeg.absolutePath, overriddenFfmpeg)
+        assertEquals(customFfprobe.absolutePath, overriddenFfprobe)
+    }
 }
