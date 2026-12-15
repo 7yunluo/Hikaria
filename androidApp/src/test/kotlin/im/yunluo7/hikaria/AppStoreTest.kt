@@ -2101,4 +2101,45 @@ class AppStoreTest {
         assertEquals(countBeforeRetry, store.messagesFor(roomId).size)
         assertEquals(SendStatus.SENDING, store.messagesFor(roomId).first { it.id == "pending-still-uploading" }.sendStatus)
     }
+
+    @Test
+    fun bridgeEndpointAddReplaceRemoveAndPrivateKeyPreserveStateCleanly() {
+        val store = createSeededStore()
+        try {
+            assertEquals(listOf("http://127.0.0.1:6789"), store.prefsState.bridgeConfig.serverUrls)
+            assertTrue(store.prefsState.bridgeConfig.autoSelectEndpoint)
+
+            assertTrue(store.addBridgeEndpoint("http://").isFailure)
+            assertTrue(store.addBridgeEndpoint("http://127.0.0.1:6789/").isFailure)
+
+            val added = store.addBridgeEndpoint("https://bridge.example.com/").getOrThrow()
+            assertEquals("https://bridge.example.com", added)
+            assertEquals(
+                listOf("http://127.0.0.1:6789", "https://bridge.example.com"),
+                store.prefsState.bridgeConfig.serverUrls,
+            )
+
+            store.selectBridgeEndpoint("https://bridge.example.com")
+            assertEquals("https://bridge.example.com", store.prefsState.bridgeConfig.pinnedServerUrl)
+
+            val replaced = store.replaceBridgeEndpoint("https://bridge.example.com", "https://node2.example.com/").getOrThrow()
+            assertEquals("https://node2.example.com", replaced)
+            assertEquals("https://node2.example.com", store.prefsState.bridgeConfig.pinnedServerUrl)
+
+            store.updateBridgePrivateKey("a".repeat(64), autoConnect = false)
+            assertEquals("a".repeat(64), store.prefsState.bridgeConfig.privateKey)
+            assertEquals(
+                listOf("http://127.0.0.1:6789", "https://node2.example.com"),
+                store.prefsState.bridgeConfig.serverUrls,
+            )
+            assertEquals("https://node2.example.com", store.prefsState.bridgeConfig.pinnedServerUrl)
+
+            assertTrue(store.removeBridgeEndpoint("https://node2.example.com"))
+            assertEquals(listOf("http://127.0.0.1:6789"), store.prefsState.bridgeConfig.serverUrls)
+            assertTrue(store.prefsState.bridgeConfig.autoSelectEndpoint)
+            assertFalse(store.removeBridgeEndpoint("http://127.0.0.1:6789"))
+        } finally {
+            store.close()
+        }
+    }
 }

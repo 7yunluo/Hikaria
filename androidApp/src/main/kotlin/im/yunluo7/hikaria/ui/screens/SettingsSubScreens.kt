@@ -4,6 +4,9 @@
 package im.yunluo7.hikaria.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,6 +58,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -64,7 +70,9 @@ import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.BridgeEndpointLatencyBadge
 import im.yunluo7.hikaria.data.BridgeEndpointPolicy
+import im.yunluo7.hikaria.data.BridgeEndpointStatus
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
 import im.yunluo7.hikaria.data.DEFAULT_CHAT_FONT_SIZE_SP
@@ -97,6 +105,7 @@ import im.yunluo7.hikaria.ui.components.SettingIcon
 import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.ValueText
+import im.yunluo7.hikaria.ui.components.needsLocalNetworkPermission
 import im.yunluo7.hikaria.ui.components.rememberLocalNetworkAction
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
@@ -599,28 +608,185 @@ fun BridgeSettingsScreen(
     val withLocalNetwork = rememberLocalNetworkAction {
         Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bridge", Toast.LENGTH_SHORT).show()
     }
-    var showServerDialog by remember { mutableStateOf(false) }
-    val endpointCandidates = prefs.bridgeConfig.serverUrls
+    var showPrivateKeyDialog by remember { mutableStateOf(false) }
+    var showAddEndpointDialog by remember { mutableStateOf(false) }
+    var editingEndpointUrl by remember { mutableStateOf<String?>(null) }
+
+    val endpoints = prefs.bridgeConfig.serverUrls
+    val pinnedUrl = prefs.bridgeConfig.pinnedServerUrl
+    val isAutoMode = prefs.bridgeConfig.autoSelectEndpoint
+
+    LaunchedEffect(Unit) {
+        if (store.endpointLatencies.isEmpty() &&
+            !store.isProbingEndpoints &&
+            endpoints.none { needsLocalNetworkPermission(context, it) }
+        ) {
+            store.probeBridgeEndpoints(endpoints)
+        }
+    }
 
     SettingsSubPageScaffold(
         title = "Bridge 服务端",
         insets = insets,
         onBack = onBack,
     ) {
+        item(key = "bridge_endpoints") {
+            SectionGroup(title = "连接地址") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (endpoints.size > 1) {
+                        AndroidEndpointAutoTile(
+                            selected = isAutoMode,
+                            activeEndpoint = store.activeEndpoint,
+                            onClick = {
+                                withLocalNetwork(endpoints) {
+                                    store.selectBridgeEndpoint("")
+                                }
+                            },
+                        )
+                    }
+
+                    endpoints.forEach { url ->
+                        val latencyBadge = BridgeEndpointPolicy.describeLatency(
+                            url = url,
+                            latencies = store.endpointLatencies,
+                            unreachable = store.endpointUnreachable,
+                            isProbing = store.isProbingEndpoints,
+                        )
+                        val isActive = url == store.activeEndpoint && store.activeEndpoint.isNotBlank()
+                        val isPinned = !isAutoMode && pinnedUrl == url
+                        AndroidEndpointTile(
+                            url = url,
+                            showRadio = endpoints.size > 1,
+                            selected = isPinned,
+                            isActive = isActive,
+                            isConnecting = isActive && (
+                                store.sessionState is BridgeSessionState.Connecting ||
+                                    store.sessionState is BridgeSessionState.Authenticating
+                                ),
+                            latencyBadge = latencyBadge,
+                            onSelect = {
+                                if (endpoints.size > 1) {
+                                    val target = if (isPinned) "" else url
+                                    withLocalNetwork(endpoints) { store.selectBridgeEndpoint(target) }
+                                } else {
+                                    editingEndpointUrl = url
+                                }
+                            },
+                            onEdit = { editingEndpointUrl = url },
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (endpoints.size < BridgeEndpointPolicy.MAX_ENDPOINTS) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.10f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = MiuixTheme.colorScheme.primary.copy(alpha = 0.24f),
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { showAddEndpointDialog = true }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Add,
+                                    contentDescription = "添加地址",
+                                    tint = MiuixTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "添加地址",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MiuixTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        val isTesting = store.isProbingEndpoints || store.connectionState == ConnectionState.Testing
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MiuixTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                                .clickable(enabled = !isTesting) {
+                                    withLocalNetwork(endpoints) {
+                                        scope.launch { store.testBridgeConnection() }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Refresh,
+                                contentDescription = "测速",
+                                tint = MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = if (isTesting) "测速中…" else "测速",
+                                fontSize = 13.sp,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+
+                    val connStatusText = when (val cs = store.connectionState) {
+                        ConnectionState.Idle, ConnectionState.Testing -> null
+                        is ConnectionState.Reachable -> "连通正常 · 最优响应 ${cs.latencyMs}ms"
+                        is ConnectionState.Unreachable -> "连通探测失败：${cs.error}"
+                    }
+                    if (connStatusText != null) {
+                        Text(
+                            text = connStatusText,
+                            fontSize = 12.sp,
+                            color = if (store.connectionState is ConnectionState.Unreachable) {
+                                Color(0xFFE53935)
+                            } else {
+                                Color(0xFF16A34A)
+                            },
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         item(key = "bridge_connection") {
-            SectionGroup(title = "连接配置") {
-                val keyStatus = if (prefs.bridgeConfig.privateKey.isBlank()) "未配置私钥" else "已配置 Ed25519 私钥"
-                val endpointUrls = prefs.bridgeConfig.serverUrls
-                val endpointSummary = if (endpointUrls.size <= 1) {
-                    endpointUrls.first()
-                } else {
-                    "${endpointUrls.first()} 等 ${endpointUrls.size} 个地址"
+            SectionGroup(title = "认证与连接") {
+                val derivedPub = remember(prefs.bridgeConfig.privateKey) {
+                    if (Ed25519Auth.isValidPrivateKeyHex(prefs.bridgeConfig.privateKey)) {
+                        Ed25519Auth.derivePublicKeyHex(prefs.bridgeConfig.privateKey)
+                    } else {
+                        ""
+                    }
                 }
                 ArrowPreference(
-                    title = "服务器地址与私钥",
-                    summary = "$endpointSummary · $keyStatus",
-                    startAction = { SettingIcon(MiuixIcons.CloudFill) },
-                    onClick = { showServerDialog = true },
+                    title = "Ed25519 私钥",
+                    summary = if (derivedPub.isNotBlank()) {
+                        "已配置 · 公钥 ${derivedPub.take(16)}…"
+                    } else if (prefs.bridgeConfig.privateKey.isNotBlank()) {
+                        "私钥格式异常，点击重新配置"
+                    } else {
+                        "未配置私钥，点击填写"
+                    },
+                    startAction = { SettingIcon(MiuixIcons.Tune) },
+                    onClick = { showPrivateKeyDialog = true },
                 )
                 GroupDivider()
                 val sessionTitle = when (val s = store.sessionState) {
@@ -663,7 +829,7 @@ fun BridgeSettingsScreen(
                             is BridgeSessionState.Connected -> store.disconnectBridge()
                             is BridgeSessionState.NeedSetup -> store.openLoginDialog()
                             BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> Unit
-                            else -> withLocalNetwork(prefs.bridgeConfig.serverUrls) { store.connectBridge() }
+                            else -> withLocalNetwork(endpoints) { store.connectBridge() }
                         }
                     },
                 )
@@ -689,72 +855,6 @@ fun BridgeSettingsScreen(
                         endActions = { ValueText("配置") },
                         onClick = { store.openLoginDialog() },
                     )
-                }
-                GroupDivider()
-                val connSummary = when (val state = store.connectionState) {
-                    ConnectionState.Idle -> "点击请求 /ping 检测服务端 HTTP 连通性"
-                    ConnectionState.Testing -> "正在探测 ${prefs.bridgeConfig.serverUrls.size} 个地址的 /ping …"
-                    is ConnectionState.Reachable -> state.detail
-                    is ConnectionState.Unreachable -> "连接失败: ${state.error}"
-                }
-                BasicComponent(
-                    title = "测试 /ping 连通性",
-                    summary = connSummary,
-                    startAction = { SettingIcon(MiuixIcons.Refresh) },
-                    endActions = {
-                        val statusLabel = when (store.connectionState) {
-                            ConnectionState.Idle -> "测试"
-                            ConnectionState.Testing -> "测试中"
-                            is ConnectionState.Reachable -> "正常"
-                            is ConnectionState.Unreachable -> "失败"
-                        }
-                        ValueText(statusLabel)
-                    },
-                    onClick = {
-                        if (store.connectionState != ConnectionState.Testing) {
-                            withLocalNetwork(prefs.bridgeConfig.serverUrls) {
-                                scope.launch { store.testBridgeConnection() }
-                            }
-                        }
-                    },
-                )
-            }
-        }
-
-        if (endpointCandidates.size > 1) {
-            item(key = "bridge_endpoint_switch") {
-                SectionGroup(title = "连接地址") {
-                    val pinned = prefs.bridgeConfig.pinnedServerUrl
-                    val automatic = pinned.isBlank()
-                    BasicComponent(
-                        title = "自动（延迟最低）",
-                        summary = if (automatic && store.activeEndpoint.isNotBlank()) {
-                            "当前连接 ${store.activeEndpoint}"
-                        } else {
-                            "连不通时自动顺延到下一个地址"
-                        },
-                        endActions = { ValueText(if (automatic) "已选择" else "点击选择") },
-                        onClick = { withLocalNetwork(endpointCandidates) { store.selectBridgeEndpoint("") } },
-                    )
-                    endpointCandidates.forEach { url ->
-                        GroupDivider()
-                        val latency = store.endpointLatencies[url]
-                        val stateText = when {
-                            latency != null -> "${latency}ms"
-                            url in store.endpointUnreachable -> "不可达"
-                            store.isProbingEndpoints -> "测速中…"
-                            else -> "未测速"
-                        }
-                        BasicComponent(
-                            title = url,
-                            summary = if (url == store.activeEndpoint) "当前连接地址 · $stateText" else stateText,
-                            endActions = { ValueText(if (pinned == url) "已指定" else "点击指定") },
-                            onClick = {
-                                val target = if (pinned == url) "" else url
-                                withLocalNetwork(endpointCandidates) { store.selectBridgeEndpoint(target) }
-                            },
-                        )
-                    }
                 }
             }
         }
@@ -784,7 +884,7 @@ fun BridgeSettingsScreen(
                         },
                         onClick = {
                             if (!store.isSyncingStickers) {
-                                withLocalNetwork(prefs.bridgeConfig.serverUrls) {
+                                withLocalNetwork(endpoints) {
                                     store.syncLocalStickersWithBridge(manual = true)
                                 }
                             }
@@ -795,15 +895,53 @@ fun BridgeSettingsScreen(
         }
     }
 
-    if (showServerDialog) {
-        BridgeServerDialog(
-            store = store,
-            onDismiss = { showServerDialog = false },
-            onSave = { urls, pinned, key ->
-                store.updateBridgeEndpoints(urls, pinned, key, autoConnect = false)
-                showServerDialog = false
+    if (showAddEndpointDialog) {
+        BridgeEndpointEditDialog(
+            initialUrl = "",
+            isEditing = false,
+            canDelete = false,
+            onDismiss = { showAddEndpointDialog = false },
+            onSave = { rawUrl ->
+                val res = store.addBridgeEndpoint(rawUrl)
+                if (res.isSuccess) {
+                    showAddEndpointDialog = false
+                }
+                res.exceptionOrNull()?.message
+            },
+            onDelete = {},
+        )
+    }
+
+    val activeEditingUrl = editingEndpointUrl
+    if (activeEditingUrl != null) {
+        BridgeEndpointEditDialog(
+            initialUrl = activeEditingUrl,
+            isEditing = true,
+            canDelete = endpoints.size > 1,
+            onDismiss = { editingEndpointUrl = null },
+            onSave = { rawUrl ->
+                val res = store.replaceBridgeEndpoint(activeEditingUrl, rawUrl)
+                if (res.isSuccess) {
+                    editingEndpointUrl = null
+                }
+                res.exceptionOrNull()?.message
+            },
+            onDelete = {
+                store.removeBridgeEndpoint(activeEditingUrl)
+                editingEndpointUrl = null
+            },
+        )
+    }
+
+    if (showPrivateKeyDialog) {
+        BridgePrivateKeyDialog(
+            initialKey = prefs.bridgeConfig.privateKey,
+            onDismiss = { showPrivateKeyDialog = false },
+            onSave = { key ->
+                store.updateBridgePrivateKey(key, autoConnect = false)
+                showPrivateKeyDialog = false
                 if (Ed25519Auth.isValidPrivateKeyHex(key)) {
-                    withLocalNetwork(urls) { store.connectBridge() }
+                    withLocalNetwork(store.prefsState.bridgeConfig.serverUrls) { store.connectBridge() }
                 }
             },
         )
@@ -811,132 +949,248 @@ fun BridgeSettingsScreen(
 }
 
 @Composable
-private fun BridgeServerDialog(
-    store: AppStore,
-    onDismiss: () -> Unit,
-    onSave: (urls: List<String>, pinnedUrl: String, privateKey: String) -> Unit,
+private fun AndroidEndpointRadioDot(
+    selected: Boolean,
 ) {
-    val prefs = store.prefsState
-    val scope = rememberCoroutineScope()
-    var urlInputs by remember { mutableStateOf(prefs.bridgeConfig.serverUrls) }
-    var pinnedInput by remember { mutableStateOf(prefs.bridgeConfig.pinnedServerUrl) }
-    var keyInput by remember { mutableStateOf(prefs.bridgeConfig.privateKey) }
-    var errorText by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(Unit) {
-        store.probeBridgeEndpoints(urlInputs)
-    }
-
-    CenteredDialog(
-        show = true,
-        title = "配置 Bridge 服务端",
-        summary = "可添加多个使用同一私钥的 Bridge 地址，自动连接延迟最低的地址",
-        onDismissRequest = onDismiss,
+    val primary = MiuixTheme.colorScheme.primary
+    val subtleBorder = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
+    Box(
+        modifier = Modifier
+            .size(18.dp)
+            .clip(CircleShape)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) primary else subtleBorder,
+                shape = CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Column(
-            modifier = Modifier
-                .heightIn(max = 460.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            TextField(
-                value = keyInput,
-                onValueChange = { keyInput = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "Ed25519 私钥（可选，用于后续完整建连）",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(primary),
             )
-            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun AndroidEndpointPillTag(
+    text: String,
+    color: Color,
+    backgroundColor: Color = color.copy(alpha = 0.12f),
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(backgroundColor)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = text,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            color = color,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun AndroidEndpointLatencyPill(badge: BridgeEndpointLatencyBadge) {
+    val primary = MiuixTheme.colorScheme.primary
+    val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val (fg, bg) = when (badge.status) {
+        BridgeEndpointStatus.GOOD -> Color(0xFF16A34A) to Color(0xFF16A34A).copy(alpha = 0.12f)
+        BridgeEndpointStatus.MODERATE -> Color(0xFFD97706) to Color(0xFFD97706).copy(alpha = 0.12f)
+        BridgeEndpointStatus.SLOW -> Color(0xFFEA580C) to Color(0xFFEA580C).copy(alpha = 0.12f)
+        BridgeEndpointStatus.UNREACHABLE -> Color(0xFFDC2626) to Color(0xFFDC2626).copy(alpha = 0.12f)
+        BridgeEndpointStatus.PROBING -> primary to primary.copy(alpha = 0.10f)
+        BridgeEndpointStatus.UNKNOWN -> muted to MiuixTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+    }
+    AndroidEndpointPillTag(text = badge.label, color = fg, backgroundColor = bg)
+}
+
+@Composable
+private fun AndroidEndpointAutoTile(
+    selected: Boolean,
+    activeEndpoint: String,
+    onClick: () -> Unit,
+) {
+    val primary = MiuixTheme.colorScheme.primary
+    val bgColor = if (selected) {
+        primary.copy(alpha = 0.09f)
+    } else {
+        MiuixTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    }
+    val borderColor = if (selected) {
+        primary.copy(alpha = 0.40f)
+    } else {
+        MiuixTheme.colorScheme.outline.copy(alpha = 0.22f)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        AndroidEndpointRadioDot(selected = selected)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = "连接地址",
-                fontSize = 13.sp,
+                text = "自动选择（延迟最低）",
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = if (selected && activeEndpoint.isNotBlank()) {
+                    "当前自动使用 $activeEndpoint"
+                } else {
+                    "按实时延迟自动择优，不可达时顺延切换"
+                },
+                fontSize = 12.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            EndpointChoiceRow(
-                label = "自动（延迟最低）",
-                detail = "",
-                selected = pinnedInput.isBlank(),
-                onClick = { pinnedInput = "" },
+        }
+        if (selected) {
+            AndroidEndpointPillTag(text = "自动", color = primary)
+        }
+    }
+}
+
+@Composable
+private fun AndroidEndpointTile(
+    url: String,
+    showRadio: Boolean,
+    selected: Boolean,
+    isActive: Boolean,
+    isConnecting: Boolean,
+    latencyBadge: BridgeEndpointLatencyBadge,
+    onSelect: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    val primary = MiuixTheme.colorScheme.primary
+    val liveGreen = Color(0xFF16A34A)
+    val bgColor = when {
+        selected -> primary.copy(alpha = 0.09f)
+        isActive -> liveGreen.copy(alpha = 0.06f)
+        else -> MiuixTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    }
+    val borderColor = when {
+        selected -> primary.copy(alpha = 0.40f)
+        isActive -> liveGreen.copy(alpha = 0.35f)
+        else -> MiuixTheme.colorScheme.outline.copy(alpha = 0.22f)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (showRadio) {
+            AndroidEndpointRadioDot(selected = selected)
+        } else {
+            val dotColor = when {
+                isActive && !isConnecting -> liveGreen
+                isConnecting -> primary
+                latencyBadge.status == BridgeEndpointStatus.GOOD -> liveGreen
+                latencyBadge.status == BridgeEndpointStatus.UNREACHABLE -> Color(0xFFDC2626)
+                else -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
+            }
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
             )
-            urlInputs.forEachIndexed { index, url ->
-                val clean = url.trim()
-                val latency = store.endpointLatencies[clean]
-                val detail = when {
-                    clean.isEmpty() -> ""
-                    latency != null -> "${latency}ms"
-                    clean in store.endpointUnreachable -> "不可达"
-                    store.isProbingEndpoints -> "测速中…"
-                    else -> "未测速"
-                }
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = url,
+                fontSize = 14.sp,
+                fontWeight = if (selected || isActive) FontWeight.Medium else FontWeight.Normal,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (isActive || selected) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextField(
-                        value = url,
-                        onValueChange = { next ->
-                            urlInputs = urlInputs.toMutableList().apply { set(index, next) }
-                            errorText = null
-                        },
-                        modifier = Modifier.weight(1f),
-                        label = "Bridge 地址 (如 http://127.0.0.1:6789)",
-                        useLabelAsPlaceholder = true,
-                        singleLine = true,
-                    )
-                    if (urlInputs.size > 1) {
-                        Icon(
-                            imageVector = MiuixIcons.Close,
-                            contentDescription = "删除地址",
-                            tint = MiuixTheme.colorScheme.onBackgroundVariant,
-                            modifier = Modifier
-                                .padding(start = 6.dp)
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    urlInputs = urlInputs.filterIndexed { i, _ -> i != index }
-                                    if (pinnedInput == clean) pinnedInput = ""
-                                },
+                    if (isActive) {
+                        AndroidEndpointPillTag(
+                            text = if (isConnecting) "连接中" else "当前连接",
+                            color = if (isConnecting) primary else liveGreen,
                         )
                     }
-                }
-                EndpointChoiceRow(
-                    label = if (pinnedInput == clean) "已指定此地址" else "指定此地址",
-                    detail = detail,
-                    selected = pinnedInput == clean,
-                    onClick = { pinnedInput = if (pinnedInput == clean) "" else clean },
-                )
-            }
-            if (urlInputs.size < BridgeEndpointPolicy.MAX_ENDPOINTS) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            urlInputs = urlInputs + ""
-                            errorText = null
-                        }
-                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = MiuixIcons.Add,
-                        contentDescription = "添加地址",
-                        tint = MiuixTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "添加地址",
-                        fontSize = 13.sp,
-                        color = MiuixTheme.colorScheme.primary,
-                    )
+                    if (selected) {
+                        AndroidEndpointPillTag(text = "已固定", color = primary)
+                    }
                 }
             }
         }
-        if (errorText != null) {
+
+        AndroidEndpointLatencyPill(badge = latencyBadge)
+
+        Icon(
+            imageVector = MiuixIcons.Edit,
+            contentDescription = "编辑地址",
+            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onEdit)
+                .padding(5.dp),
+        )
+    }
+}
+
+@Composable
+private fun BridgeEndpointEditDialog(
+    initialUrl: String,
+    isEditing: Boolean,
+    canDelete: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String) -> String?,
+    onDelete: () -> Unit,
+) {
+    var urlInput by remember(initialUrl) { mutableStateOf(initialUrl) }
+    var errorText by remember(initialUrl) { mutableStateOf<String?>(null) }
+
+    CenteredDialog(
+        show = true,
+        title = if (isEditing) "编辑连接地址" else "添加连接地址",
+        summary = "支持多个使用同一私钥的 Bridge 地址，系统会自动择优连接",
+        onDismissRequest = onDismiss,
+    ) {
+        TextField(
+            value = urlInput,
+            onValueChange = {
+                urlInput = it
+                errorText = null
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = "Bridge 地址 (如 https://bridge.example.com)",
+            useLabelAsPlaceholder = true,
+            singleLine = true,
+        )
+        if (!errorText.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = errorText.orEmpty(),
@@ -947,28 +1201,25 @@ private fun BridgeServerDialog(
         Spacer(modifier = Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (isEditing && canDelete) {
+                TextButton(
+                    text = "删除",
+                    colors = ButtonDefaults.textButtonColors(textColor = Color(0xFFE53935)),
+                    onClick = onDelete,
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
             TextButton(text = "取消", onClick = onDismiss)
             TextButton(
-                text = if (store.isProbingEndpoints) "测速中…" else "测速",
-                enabled = !store.isProbingEndpoints,
-                onClick = { scope.launch { store.probeBridgeEndpoints(urlInputs) } },
-            )
-            TextButton(
-                text = "保存",
+                text = if (isEditing) "保存" else "添加",
                 colors = ButtonDefaults.textButtonColorsPrimary(),
                 onClick = {
-                    val cleanUrls = urlInputs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                    if (cleanUrls.isEmpty()) {
-                        errorText = "请至少填写一个 Bridge 地址"
-                        return@TextButton
+                    val err = onSave(urlInput)
+                    if (err != null) {
+                        errorText = err
                     }
-                    onSave(
-                        cleanUrls,
-                        pinnedInput.trim().takeIf { it in cleanUrls }.orEmpty(),
-                        keyInput.trim(),
-                    )
                 },
             )
         }
@@ -976,40 +1227,69 @@ private fun BridgeServerDialog(
 }
 
 @Composable
-private fun EndpointChoiceRow(
-    label: String,
-    detail: String,
-    selected: Boolean,
-    onClick: () -> Unit,
+private fun BridgePrivateKeyDialog(
+    initialKey: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val context = LocalContext.current
+    var keyInput by remember(initialKey) { mutableStateOf(initialKey) }
+    var showKey by remember { mutableStateOf(false) }
+    val derivedPub = remember(keyInput) {
+        if (Ed25519Auth.isValidPrivateKeyHex(keyInput)) Ed25519Auth.derivePublicKeyHex(keyInput) else ""
+    }
+
+    CenteredDialog(
+        show = true,
+        title = "配置 Ed25519 私钥",
+        summary = "用于与 Bridge 服务端建立安全鉴权连接",
+        onDismissRequest = onDismiss,
     ) {
-        Text(
-            text = detail,
-            fontSize = 12.sp,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            modifier = Modifier.weight(1f),
+        TextField(
+            value = keyInput,
+            onValueChange = { keyInput = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = "Ed25519 私钥 (64 位 Hex)",
+            useLabelAsPlaceholder = true,
+            singleLine = true,
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
         )
-        if (selected) {
-            Icon(
-                imageVector = MiuixIcons.Ok,
-                contentDescription = "当前选择",
-                tint = MiuixTheme.colorScheme.primary,
-                modifier = Modifier.size(16.dp),
+        if (derivedPub.isNotBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "派生公钥（点击复制）：$derivedPub",
+                fontSize = 11.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Ed25519 Public Key", derivedPub))
+                        Toast.makeText(context, "已复制公钥", Toast.LENGTH_SHORT).show()
+                    }
+                    .padding(vertical = 4.dp),
             )
-            Spacer(modifier = Modifier.width(4.dp))
         }
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            color = MiuixTheme.colorScheme.primary,
-        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                text = if (showKey) "隐藏私钥" else "显示私钥",
+                onClick = { showKey = !showKey },
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            TextButton(text = "取消", onClick = onDismiss)
+            TextButton(
+                text = "保存",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = { onSave(keyInput.trim()) },
+            )
+        }
     }
 }
 

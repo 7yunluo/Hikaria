@@ -2307,4 +2307,56 @@ class AppStoreTest {
         assertEquals(countBeforeRetry, store.messagesFor(roomId).size)
         assertEquals(SendStatus.SENDING, store.messagesFor(roomId).first { it.id == "pending-still-uploading" }.sendStatus)
     }
+
+    @Test
+    fun bridgeEndpointAddReplaceRemoveAndPrivateKeyPreserveStateCleanly() {
+        val store = createSeededStore()
+        try {
+            assertEquals(listOf("http://127.0.0.1:6789"), store.prefsState.bridgeConfig.serverUrls)
+            assertTrue(store.prefsState.bridgeConfig.autoSelectEndpoint)
+
+            // Reject invalid and duplicate URLs
+            assertTrue(store.addBridgeEndpoint("http://").isFailure)
+            assertTrue(store.addBridgeEndpoint("http://127.0.0.1:6789/").isFailure)
+
+            // Add normalizes trailing slash and preserves auto mode
+            val added = store.addBridgeEndpoint("https://bridge.example.com/").getOrThrow()
+            assertEquals("https://bridge.example.com", added)
+            assertEquals(
+                listOf("http://127.0.0.1:6789", "https://bridge.example.com"),
+                store.prefsState.bridgeConfig.serverUrls,
+            )
+            assertTrue(store.prefsState.bridgeConfig.autoSelectEndpoint)
+
+            // Pin second endpoint, then edit it in place -> pin migrates seamlessly
+            store.selectBridgeEndpoint("https://bridge.example.com")
+            assertEquals("https://bridge.example.com", store.prefsState.bridgeConfig.pinnedServerUrl)
+            assertFalse(store.prefsState.bridgeConfig.autoSelectEndpoint)
+
+            val replaced = store.replaceBridgeEndpoint("https://bridge.example.com", "https://node2.example.com/").getOrThrow()
+            assertEquals("https://node2.example.com", replaced)
+            assertEquals(
+                listOf("http://127.0.0.1:6789", "https://node2.example.com"),
+                store.prefsState.bridgeConfig.serverUrls,
+            )
+            assertEquals("https://node2.example.com", store.prefsState.bridgeConfig.pinnedServerUrl)
+
+            // Updating private key keeps all endpoints and pin intact
+            store.updateBridgePrivateKey("a".repeat(64), autoConnect = false)
+            assertEquals("a".repeat(64), store.prefsState.bridgeConfig.privateKey)
+            assertEquals(
+                listOf("http://127.0.0.1:6789", "https://node2.example.com"),
+                store.prefsState.bridgeConfig.serverUrls,
+            )
+            assertEquals("https://node2.example.com", store.prefsState.bridgeConfig.pinnedServerUrl)
+
+            // Removing pinned endpoint falls back to auto mode; removing last endpoint is rejected
+            assertTrue(store.removeBridgeEndpoint("https://node2.example.com"))
+            assertEquals(listOf("http://127.0.0.1:6789"), store.prefsState.bridgeConfig.serverUrls)
+            assertTrue(store.prefsState.bridgeConfig.autoSelectEndpoint)
+            assertFalse(store.removeBridgeEndpoint("http://127.0.0.1:6789"))
+        } finally {
+            store.close()
+        }
+    }
 }

@@ -60,7 +60,9 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.BridgeEndpointLatencyBadge
 import im.yunluo7.hikaria.data.BridgeEndpointPolicy
+import im.yunluo7.hikaria.data.BridgeEndpointStatus
 import im.yunluo7.hikaria.data.CacheSizeLimit
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
@@ -146,8 +148,11 @@ import top.yukonga.miuix.kmp.icon.extended.ContactsCircle
 import top.yukonga.miuix.kmp.icon.extended.File
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.Delete
+import top.yukonga.miuix.kmp.icon.extended.Edit
 import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Messages
+import top.yukonga.miuix.kmp.icon.extended.Ok
+import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Send
 import top.yukonga.miuix.kmp.icon.extended.Theme
 import top.yukonga.miuix.kmp.icon.extended.Tune
@@ -409,22 +414,230 @@ private fun BridgeSettingsTab(
     val liuli = LocalLiuliPalette.current
     val scope = rememberCoroutineScope()
     val prefs = store.prefsState
+    val endpoints = prefs.bridgeConfig.serverUrls
+    val pinnedUrl = prefs.bridgeConfig.pinnedServerUrl
+    val isAutoMode = prefs.bridgeConfig.autoSelectEndpoint
 
-    var urlInputs by remember(prefs.bridgeConfig.serverUrls) {
-        mutableStateOf(prefs.bridgeConfig.serverUrls)
-    }
-    var pinnedInput by remember(prefs.bridgeConfig.pinnedServerUrl) {
-        mutableStateOf(prefs.bridgeConfig.pinnedServerUrl)
-    }
     var privateKey by remember(prefs.bridgeConfig.privateKey) { mutableStateOf(prefs.bridgeConfig.privateKey) }
     var showKey by remember { mutableStateOf(false) }
-    var endpointError by remember { mutableStateOf<String?>(null) }
+
+    var editingUrl by remember { mutableStateOf<String?>(null) }
+    var editingDraft by remember { mutableStateOf("") }
+    var editingError by remember { mutableStateOf<String?>(null) }
+
+    var isAddingEndpoint by remember { mutableStateOf(false) }
+    var addingDraft by remember { mutableStateOf("") }
+    var addingError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(endpoints) {
+        if (editingUrl != null && editingUrl !in endpoints) {
+            editingUrl = null
+            editingDraft = ""
+            editingError = null
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (store.endpointLatencies.isEmpty() && !store.isProbingEndpoints) {
+            store.probeBridgeEndpoints(endpoints)
+        }
+    }
 
     val derivedPub = remember(privateKey) {
         if (Ed25519Auth.isValidPrivateKeyHex(privateKey)) Ed25519Auth.derivePublicKeyHex(privateKey) else ""
     }
 
-    SettingsSectionGroup("连接配置") {
+    SettingsSectionGroup(
+        title = "连接地址",
+        hint = if (endpoints.size > 1) {
+            "${endpoints.size}/${BridgeEndpointPolicy.MAX_ENDPOINTS} · 点击切换"
+        } else {
+            "可添加多个地址自动择优"
+        },
+    ) {
+        if (endpoints.size > 1) {
+            DesktopEndpointAutoTile(
+                selected = isAutoMode,
+                activeEndpoint = store.activeEndpoint,
+                onClick = { store.selectBridgeEndpoint("") },
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            endpoints.forEach { url ->
+                val isEditingThis = editingUrl == url
+                if (isEditingThis) {
+                    DesktopEndpointInlineEditor(
+                        value = editingDraft,
+                        placeholder = "Bridge 地址 (如 https://bridge.example.com)",
+                        errorText = editingError,
+                        confirmLabel = "保存",
+                        onValueChange = {
+                            editingDraft = it
+                            editingError = null
+                        },
+                        onConfirm = {
+                            store.replaceBridgeEndpoint(url, editingDraft).fold(
+                                onSuccess = {
+                                    editingUrl = null
+                                    editingDraft = ""
+                                    editingError = null
+                                },
+                                onFailure = { err ->
+                                    editingError = err.message ?: "地址无效"
+                                },
+                            )
+                        },
+                        onCancel = {
+                            editingUrl = null
+                            editingDraft = ""
+                            editingError = null
+                        },
+                    )
+                } else {
+                    val latencyBadge = BridgeEndpointPolicy.describeLatency(
+                        url = url,
+                        latencies = store.endpointLatencies,
+                        unreachable = store.endpointUnreachable,
+                        isProbing = store.isProbingEndpoints,
+                    )
+                    val isActive = url == store.activeEndpoint && store.activeEndpoint.isNotBlank()
+                    val isPinned = !isAutoMode && pinnedUrl == url
+                    DesktopEndpointTile(
+                        url = url,
+                        showRadio = endpoints.size > 1,
+                        selected = isPinned,
+                        isActive = isActive,
+                        isConnecting = isActive && (
+                            store.sessionState is BridgeSessionState.Connecting ||
+                                store.sessionState is BridgeSessionState.Authenticating
+                            ),
+                        latencyBadge = latencyBadge,
+                        canDelete = endpoints.size > 1,
+                        onSelect = {
+                            if (endpoints.size > 1) {
+                                store.selectBridgeEndpoint(if (isPinned) "" else url)
+                            } else {
+                                isAddingEndpoint = false
+                                addingError = null
+                                editingUrl = url
+                                editingDraft = url
+                                editingError = null
+                            }
+                        },
+                        onEdit = {
+                            isAddingEndpoint = false
+                            addingError = null
+                            editingUrl = url
+                            editingDraft = url
+                            editingError = null
+                        },
+                        onDelete = {
+                            store.removeBridgeEndpoint(url)
+                        },
+                    )
+                }
+            }
+
+            if (isAddingEndpoint) {
+                DesktopEndpointInlineEditor(
+                    value = addingDraft,
+                    placeholder = "输入新地址 (如 http://192.168.1.10:6789 或 https://...)",
+                    errorText = addingError,
+                    confirmLabel = "添加",
+                    onValueChange = {
+                        addingDraft = it
+                        addingError = null
+                    },
+                    onConfirm = {
+                        store.addBridgeEndpoint(addingDraft).fold(
+                            onSuccess = {
+                                isAddingEndpoint = false
+                                addingDraft = ""
+                                addingError = null
+                            },
+                            onFailure = { err ->
+                                addingError = err.message ?: "地址无效"
+                            },
+                        )
+                    },
+                    onCancel = {
+                        isAddingEndpoint = false
+                        addingDraft = ""
+                        addingError = null
+                    },
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (!isAddingEndpoint && endpoints.size < BridgeEndpointPolicy.MAX_ENDPOINTS) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(liuli.brand.copy(alpha = 0.10f))
+                        .border(1.dp, liuli.brand.copy(alpha = 0.25f), RoundedCornerShape(9.dp))
+                        .clickable {
+                            editingUrl = null
+                            editingError = null
+                            isAddingEndpoint = true
+                            addingDraft = ""
+                            addingError = null
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = MiuixIcons.Add,
+                        contentDescription = "添加地址",
+                        tint = liuli.brand,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "添加地址",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.brand,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            SettingsActionBtn(
+                text = if (store.isProbingEndpoints || store.connectionState == ConnectionState.Testing) {
+                    "测速中…"
+                } else {
+                    "测速"
+                },
+                enabled = !store.isProbingEndpoints && store.connectionState != ConnectionState.Testing,
+            ) {
+                scope.launch { store.testBridgeConnection() }
+            }
+        }
+
+        val connStatusText = when (val cs = store.connectionState) {
+            ConnectionState.Idle, ConnectionState.Testing -> null
+            is ConnectionState.Reachable -> "连通正常 · 最优响应 ${cs.latencyMs}ms"
+            is ConnectionState.Unreachable -> "连通探测失败：${cs.error}"
+        }
+        if (connStatusText != null) {
+            Text(
+                text = connStatusText,
+                fontSize = 11.sp,
+                color = if (store.connectionState is ConnectionState.Unreachable) {
+                    Color(0xFFE53935)
+                } else {
+                    Color(0xFF16A34A)
+                },
+            )
+        }
+    }
+
+    SettingsSectionGroup("认证密钥") {
         DesktopCompactTextField(
             value = privateKey,
             onValueChange = { privateKey = it },
@@ -448,155 +661,18 @@ private fun BridgeSettingsTab(
                     .padding(vertical = 2.dp),
             )
         }
-        SettingsLabelRow("连接地址")
-        DesktopEndpointChoiceRow(
-            label = "自动（延迟最低）",
-            detail = "",
-            selected = pinnedInput.isBlank(),
-            onClick = { pinnedInput = "" },
-        )
-        urlInputs.forEachIndexed { index, url ->
-            val clean = url.trim()
-            val latency = store.endpointLatencies[clean]
-            val detail = when {
-                clean.isEmpty() -> ""
-                latency != null -> "${latency}ms"
-                clean in store.endpointUnreachable -> "不可达"
-                store.isProbingEndpoints -> "测速中…"
-                else -> "未测速"
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                DesktopCompactTextField(
-                    value = url,
-                    onValueChange = { next ->
-                        urlInputs = urlInputs.toMutableList().apply { set(index, next) }
-                        endpointError = null
-                    },
-                    placeholder = "Bridge 地址 (http/https)",
-                    modifier = Modifier.weight(1f),
-                )
-                if (urlInputs.size > 1) {
-                    Icon(
-                        imageVector = MiuixIcons.Delete,
-                        contentDescription = "删除地址",
-                        tint = liuli.onGlassSecondary,
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                urlInputs = urlInputs.filterIndexed { i, _ -> i != index }
-                                if (pinnedInput == clean) pinnedInput = ""
-                            }
-                            .padding(5.dp),
-                    )
-                }
-            }
-            DesktopEndpointChoiceRow(
-                label = if (pinnedInput == clean) "已指定此地址" else "指定此地址",
-                detail = detail,
-                selected = pinnedInput == clean,
-                onClick = { pinnedInput = if (pinnedInput == clean) "" else clean },
-            )
-        }
-        if (urlInputs.size < BridgeEndpointPolicy.MAX_ENDPOINTS) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
-                        urlInputs = urlInputs + ""
-                        endpointError = null
-                    }
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Add,
-                    contentDescription = "添加地址",
-                    tint = liuli.brand,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(text = "添加地址", fontSize = 12.sp, color = liuli.brand)
-            }
-        }
-        if (endpointError != null) {
-            Text(
-                text = endpointError.orEmpty(),
-                fontSize = 12.sp,
-                color = Color(0xFFE53935),
-            )
-        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SettingsActionBtn(if (showKey) "隐藏私钥" else "显示私钥") { showKey = !showKey }
-            SettingsActionBtn("测速", enabled = !store.isProbingEndpoints) {
-                scope.launch { store.probeBridgeEndpoints(urlInputs) }
-            }
-            SettingsActionBtn("测试连通性") {
-                if (commitBridgeEndpoints(store, urlInputs, pinnedInput, privateKey)) {
-                    scope.launch { store.testBridgeConnection() }
-                } else {
-                    endpointError = "请至少填写一个 Bridge 地址"
-                }
-            }
-            SettingsActionBtn("保存并连接", primary = true) {
-                if (commitBridgeEndpoints(store, urlInputs, pinnedInput, privateKey, autoConnect = true)) {
-                    endpointError = null
-                } else {
-                    endpointError = "请至少填写一个 Bridge 地址"
-                }
-            }
-        }
-
-        val connStatusText = when (val cs = store.connectionState) {
-            ConnectionState.Idle -> null
-            ConnectionState.Testing -> "正在探测 Bridge…"
-            is ConnectionState.Reachable -> "服务可达 (${cs.latencyMs}ms · ${cs.detail})"
-            is ConnectionState.Unreachable -> "连接探测失败：${cs.error}"
-        }
-        if (connStatusText != null) {
-            Text(text = connStatusText, fontSize = 12.sp, color = liuli.brand)
-        }
-    }
-
-    val endpointCandidates = prefs.bridgeConfig.serverUrls
-    if (endpointCandidates.size > 1) {
-        SettingsSectionGroup("连接地址") {
-            val pinned = prefs.bridgeConfig.pinnedServerUrl
-            val automatic = pinned.isBlank()
-            DesktopEndpointSwitchRow(
-                title = "自动（延迟最低）",
-                detail = if (automatic && store.activeEndpoint.isNotBlank()) {
-                    "当前连接 ${store.activeEndpoint}"
-                } else {
-                    "连不通时自动顺延到下一个地址"
-                },
-                actionLabel = if (automatic) "已选择" else "点击选择",
-                selected = automatic,
-                onClick = { store.selectBridgeEndpoint("") },
-            )
-            endpointCandidates.forEach { url ->
-                SettingsGroupDivider()
-                val latency = store.endpointLatencies[url]
-                val stateText = when {
-                    latency != null -> "${latency}ms"
-                    url in store.endpointUnreachable -> "不可达"
-                    store.isProbingEndpoints -> "测速中…"
-                    else -> "未测速"
-                }
-                DesktopEndpointSwitchRow(
-                    title = url,
-                    detail = if (url == store.activeEndpoint) "当前连接地址 · $stateText" else stateText,
-                    actionLabel = if (pinned == url) "已指定" else "点击指定",
-                    selected = pinned == url,
-                    onClick = { store.selectBridgeEndpoint(if (pinned == url) "" else url) },
-                )
+            Spacer(modifier = Modifier.weight(1f))
+            val keyDirty = privateKey.trim() != prefs.bridgeConfig.privateKey.trim()
+            SettingsActionBtn(
+                text = if (keyDirty) "保存并连接" else "重新连接",
+                primary = true,
+            ) {
+                store.updateBridgePrivateKey(privateKey, autoConnect = true)
             }
         }
     }
@@ -3000,92 +3076,279 @@ private fun <T> SegmentedPillRow(
     }
 }
 
-/** 提交地址列表；地址全部为空时返回 false。 */
-private fun commitBridgeEndpoints(
-    store: AppStore,
-    urlInputs: List<String>,
-    pinnedInput: String,
-    privateKey: String,
-    autoConnect: Boolean = false,
-): Boolean {
-    val cleanUrls = urlInputs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-    if (cleanUrls.isEmpty()) return false
-    store.updateBridgeEndpoints(
-        serverUrls = cleanUrls,
-        pinnedServerUrl = pinnedInput.trim().takeIf { it in cleanUrls }.orEmpty(),
-        privateKey = privateKey,
-        autoConnect = autoConnect,
-    )
-    return true
+@Composable
+private fun DesktopEndpointRadioDot(
+    selected: Boolean,
+    accentColor: Color,
+    borderColor: Color,
+) {
+    Box(
+        modifier = Modifier
+            .size(16.dp)
+            .clip(CircleShape)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) accentColor else borderColor,
+                shape = CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(accentColor),
+            )
+        }
+    }
 }
 
 @Composable
-private fun DesktopEndpointChoiceRow(
-    label: String,
-    detail: String,
-    selected: Boolean,
-    onClick: () -> Unit,
+private fun DesktopEndpointPillTag(
+    text: String,
+    color: Color,
+    backgroundColor: Color = color.copy(alpha = 0.12f),
 ) {
-    val liuli = LocalLiuliPalette.current
-    Row(
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .clip(RoundedCornerShape(6.dp))
+            .background(backgroundColor)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(
-            text = detail,
-            fontSize = 12.sp,
-            color = liuli.onGlassSecondary,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) liuli.brand else liuli.onGlassSecondary,
+            text = text,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            color = color,
+            maxLines = 1,
         )
     }
 }
 
-/** 设置页里的地址即时切换行。 */
 @Composable
-private fun DesktopEndpointSwitchRow(
-    title: String,
-    detail: String,
-    actionLabel: String,
+private fun DesktopEndpointLatencyPill(badge: BridgeEndpointLatencyBadge) {
+    val liuli = LocalLiuliPalette.current
+    val (fg, bg) = when (badge.status) {
+        BridgeEndpointStatus.GOOD -> Color(0xFF16A34A) to Color(0xFF16A34A).copy(alpha = 0.12f)
+        BridgeEndpointStatus.MODERATE -> Color(0xFFD97706) to Color(0xFFD97706).copy(alpha = 0.12f)
+        BridgeEndpointStatus.SLOW -> Color(0xFFEA580C) to Color(0xFFEA580C).copy(alpha = 0.12f)
+        BridgeEndpointStatus.UNREACHABLE -> Color(0xFFDC2626) to Color(0xFFDC2626).copy(alpha = 0.12f)
+        BridgeEndpointStatus.PROBING -> liuli.brand to liuli.brand.copy(alpha = 0.10f)
+        BridgeEndpointStatus.UNKNOWN -> liuli.onGlassSecondary to liuli.surfaceCardSubtle
+    }
+    DesktopEndpointPillTag(text = badge.label, color = fg, backgroundColor = bg)
+}
+
+@Composable
+private fun DesktopEndpointAutoTile(
     selected: Boolean,
+    activeEndpoint: String,
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
+    val bgColor = if (selected) liuli.brand.copy(alpha = 0.09f) else liuli.surfaceCardSubtle
+    val borderColor = if (selected) liuli.brand.copy(alpha = 0.42f) else liuli.hairline
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 4.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        DesktopEndpointRadioDot(
+            selected = selected,
+            accentColor = liuli.brand,
+            borderColor = liuli.onGlassSecondary.copy(alpha = 0.45f),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = title,
+                text = "自动选择（延迟最低）",
                 fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = liuli.onGlass,
+            )
+            Text(
+                text = if (selected && activeEndpoint.isNotBlank()) {
+                    "当前自动使用 $activeEndpoint"
+                } else {
+                    "按实时延迟自动择优，不可达时顺延切换"
+                },
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (selected) {
+            DesktopEndpointPillTag(text = "自动", color = liuli.brand)
+        }
+    }
+}
+
+@Composable
+private fun DesktopEndpointTile(
+    url: String,
+    showRadio: Boolean,
+    selected: Boolean,
+    isActive: Boolean,
+    isConnecting: Boolean,
+    latencyBadge: BridgeEndpointLatencyBadge,
+    canDelete: Boolean,
+    onSelect: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val liveGreen = Color(0xFF16A34A)
+    val bgColor = when {
+        selected -> liuli.brand.copy(alpha = 0.09f)
+        isActive -> liveGreen.copy(alpha = 0.06f)
+        else -> liuli.surfaceCardSubtle
+    }
+    val borderColor = when {
+        selected -> liuli.brand.copy(alpha = 0.42f)
+        isActive -> liveGreen.copy(alpha = 0.35f)
+        else -> liuli.hairline
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (showRadio) {
+            DesktopEndpointRadioDot(
+                selected = selected,
+                accentColor = liuli.brand,
+                borderColor = liuli.onGlassSecondary.copy(alpha = 0.45f),
+            )
+        } else {
+            val dotColor = when {
+                isActive && !isConnecting -> liveGreen
+                isConnecting -> liuli.brand
+                latencyBadge.status == BridgeEndpointStatus.GOOD -> liveGreen
+                latencyBadge.status == BridgeEndpointStatus.UNREACHABLE -> Color(0xFFDC2626)
+                else -> liuli.onGlassSecondary.copy(alpha = 0.5f)
+            }
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = url,
+                fontSize = 13.sp,
+                fontWeight = if (selected || isActive) FontWeight.Medium else FontWeight.Normal,
                 color = liuli.onGlass,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(text = detail, fontSize = 11.sp, color = liuli.onGlassSecondary)
+            if (isActive || selected) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isActive) {
+                        DesktopEndpointPillTag(
+                            text = if (isConnecting) "连接中" else "当前连接",
+                            color = if (isConnecting) liuli.brand else liveGreen,
+                        )
+                    }
+                    if (selected) {
+                        DesktopEndpointPillTag(text = "已固定", color = liuli.brand)
+                    }
+                }
+            }
         }
-        Text(
-            text = actionLabel,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) liuli.brand else liuli.onGlassSecondary,
+
+        DesktopEndpointLatencyPill(badge = latencyBadge)
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = MiuixIcons.Edit,
+                contentDescription = "编辑地址",
+                tint = liuli.onGlassSecondary,
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onEdit)
+                    .padding(5.dp),
+            )
+            if (canDelete) {
+                Icon(
+                    imageVector = MiuixIcons.Delete,
+                    contentDescription = "删除地址",
+                    tint = liuli.onGlassSecondary,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDelete)
+                        .padding(5.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopEndpointInlineEditor(
+    value: String,
+    placeholder: String,
+    errorText: String?,
+    confirmLabel: String,
+    onValueChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(liuli.brand.copy(alpha = 0.06f))
+            .border(1.dp, liuli.brand.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DesktopCompactTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = placeholder,
+            modifier = Modifier.fillMaxWidth(),
         )
+        if (!errorText.isNullOrBlank()) {
+            Text(
+                text = errorText,
+                fontSize = 11.sp,
+                color = Color(0xFFE53935),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SettingsActionBtn("取消") { onCancel() }
+            Spacer(modifier = Modifier.width(6.dp))
+            SettingsActionBtn(confirmLabel, primary = true) { onConfirm() }
+        }
     }
 }
 

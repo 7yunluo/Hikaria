@@ -321,10 +321,14 @@ fun SettingsScreen(
                 GroupDivider()
                 ArrowPreference(
                     title = "Bridge 服务端",
-                    summary = if (prefs.bridgeConfig.serverUrls.size <= 1) {
-                        prefs.bridgeConfig.serverUrl
-                    } else {
-                        "${prefs.bridgeConfig.serverUrl} 等 ${prefs.bridgeConfig.serverUrls.size} 个地址"
+                    summary = run {
+                        val urls = prefs.bridgeConfig.serverUrls
+                        val active = store.activeEndpoint.takeIf { it.isNotBlank() }
+                        when {
+                            urls.size <= 1 -> urls.first()
+                            active != null -> "$active · 共 ${urls.size} 个地址"
+                            else -> "${urls.first()} 等 ${urls.size} 个地址"
+                        }
                     },
                     startAction = {
                         SettingsCategoryBadge(

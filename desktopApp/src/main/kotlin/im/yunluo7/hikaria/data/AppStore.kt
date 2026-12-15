@@ -1499,6 +1499,15 @@ class AppStore(
             syncForegroundService()
             return
         }
+        val pinned = cfg.pinnedServerUrl.trim().takeIf { it.isNotEmpty() && it in endpoints }
+        if (pinned != null) {
+            val ordered = BridgeEndpointPolicy.order(endpoints, endpointLatencies, endpointUnreachable, pinned)
+            fallbackEndpoints = ordered.drop(1)
+            startEndpointConnect(pinned)
+            syncForegroundService()
+            ioScope.launch { probeBridgeEndpoints(endpoints) }
+            return
+        }
         bridgeClient.disconnect()
         sessionState = BridgeSessionState.Connecting
         isProbingEndpoints = true
@@ -8596,6 +8605,81 @@ class AppStore(
         pendingNotifyByRoom.clear()
     }
 
+    fun addBridgeEndpoint(rawUrl: String): Result<String> {
+        val cfg = prefsState.bridgeConfig
+        val mutation = BridgeEndpointPolicy.addEndpoint(cfg.serverUrls, cfg.pinnedServerUrl, rawUrl)
+            .getOrElse { return Result.failure(it) }
+        applyBridgeEndpointMutation(mutation, reconnectIfActiveChanged = false, affectedOldUrl = null)
+        ioScope.launch { probeBridgeEndpoints(mutation.serverUrls) }
+        return Result.success(mutation.normalizedTarget)
+    }
+
+    fun replaceBridgeEndpoint(oldUrl: String, newRawUrl: String): Result<String> {
+        val cfg = prefsState.bridgeConfig
+        val mutation = BridgeEndpointPolicy.replaceEndpoint(cfg.serverUrls, cfg.pinnedServerUrl, oldUrl, newRawUrl)
+            .getOrElse { return Result.failure(it) }
+        val shouldReconnect = oldUrl.trim() == activeEndpoint ||
+            (mutation.pinnedServerUrl == mutation.normalizedTarget && activeEndpoint.isNotBlank())
+        applyBridgeEndpointMutation(mutation, reconnectIfActiveChanged = shouldReconnect, affectedOldUrl = oldUrl.trim())
+        if (!shouldReconnect) {
+            ioScope.launch { probeBridgeEndpoints(mutation.serverUrls) }
+        }
+        return Result.success(mutation.normalizedTarget)
+    }
+
+    fun removeBridgeEndpoint(url: String): Boolean {
+        val cfg = prefsState.bridgeConfig
+        val mutation = BridgeEndpointPolicy.removeEndpoint(cfg.serverUrls, cfg.pinnedServerUrl, url)
+            ?: return false
+        val shouldReconnect = url.trim() == activeEndpoint
+        applyBridgeEndpointMutation(mutation, reconnectIfActiveChanged = shouldReconnect, affectedOldUrl = url.trim())
+        return true
+    }
+
+    fun updateBridgePrivateKey(privateKey: String, autoConnect: Boolean = true) {
+        val cfg = prefsState.bridgeConfig
+        updateBridgeEndpoints(
+            serverUrls = cfg.serverUrls,
+            pinnedServerUrl = cfg.pinnedServerUrl,
+            privateKey = privateKey,
+            autoConnect = autoConnect,
+        )
+    }
+
+    private fun applyBridgeEndpointMutation(
+        mutation: BridgeEndpointMutation,
+        reconnectIfActiveChanged: Boolean,
+        affectedOldUrl: String?,
+    ) {
+        val cfg = prefsState.bridgeConfig
+        val cleanUrls = mutation.serverUrls
+        updatePrefs {
+            it.copy(
+                bridgeConfig = cfg.copy(
+                    serverUrl = cleanUrls.first(),
+                    extraServerUrls = cleanUrls.drop(1),
+                    pinnedServerUrl = mutation.pinnedServerUrl,
+                ),
+            )
+        }
+        endpointLatencies = endpointLatencies.filterKeys { it in cleanUrls && it != affectedOldUrl }
+        endpointUnreachable = endpointUnreachable.filterTo(mutableSetOf()) { it in cleanUrls && it != affectedOldUrl }
+        onAccountIdentityChanged?.invoke(
+            accountId,
+            selfAccount?.uin ?: 0L,
+            selfAccount?.nick.orEmpty(),
+            cleanUrls.first(),
+        )
+        connectionState = ConnectionState.Idle
+        if (reconnectIfActiveChanged &&
+            !manuallyDisconnected &&
+            sessionState !is BridgeSessionState.AuthFailed &&
+            Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)
+        ) {
+            connectBridge()
+        }
+    }
+
     fun updateBridgeEndpoints(
         serverUrls: List<String>,
         pinnedServerUrl: String,
@@ -8634,23 +8718,29 @@ class AppStore(
 
     suspend fun testBridgeConnection() {
         connectionState = ConnectionState.Testing
+        isProbingEndpoints = true
+        val seq = ++endpointProbeSeq
         val endpoints = prefsState.bridgeConfig.serverUrls
-        val results = healthClient.pingAll(endpoints)
-        val latencies = results.filterValues { it.ok }.mapValues { it.value.latencyMs }
-        val unreachable = results.filterValues { !it.ok }.keys
-        endpointLatencies = latencies
-        endpointUnreachable = unreachable
-        val ordered = BridgeEndpointPolicy.order(
-            endpoints,
-            latencies,
-            unreachable,
-            prefsState.bridgeConfig.pinnedServerUrl,
-        )
-        val best = ordered.firstOrNull()?.let { results[it] }
-        connectionState = when {
-            best == null -> ConnectionState.Unreachable("没有可用的 Bridge 地址")
-            best.ok -> ConnectionState.Reachable(best.latencyMs, best.message)
-            else -> ConnectionState.Unreachable(best.message)
+        try {
+            val results = healthClient.pingAll(endpoints)
+            val latencies = results.filterValues { it.ok }.mapValues { it.value.latencyMs }
+            val unreachable = results.filterValues { !it.ok }.keys
+            endpointLatencies = latencies
+            endpointUnreachable = unreachable
+            val ordered = BridgeEndpointPolicy.order(
+                endpoints,
+                latencies,
+                unreachable,
+                prefsState.bridgeConfig.pinnedServerUrl,
+            )
+            val best = ordered.firstOrNull()?.let { results[it] }
+            connectionState = when {
+                best == null -> ConnectionState.Unreachable("没有可用的 Bridge 地址")
+                best.ok -> ConnectionState.Reachable(best.latencyMs, best.message)
+                else -> ConnectionState.Unreachable(best.message)
+            }
+        } finally {
+            if (seq == endpointProbeSeq) isProbingEndpoints = false
         }
     }
 
