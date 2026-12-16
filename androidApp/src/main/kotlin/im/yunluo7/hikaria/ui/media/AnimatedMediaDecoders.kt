@@ -35,6 +35,7 @@ import coil3.gif.GifDecoder
 import coil3.request.ImageResult
 import coil3.request.Options
 import coil3.request.SuccessResult
+import coil3.request.bitmapConfig
 import coil3.request.maxBitmapSize
 import coil3.size.Dimension
 import coil3.size.Scale
@@ -459,6 +460,11 @@ internal class ResilientGifDecoder(
                         ImageDecoder.createSource(ByteBuffer.wrap(candidate)),
                     ) { decoder, info, _ ->
                         decoder.setOnPartialImageListener { true }
+                        decoder.allocator = if (options.bitmapConfig == Bitmap.Config.HARDWARE) {
+                            ImageDecoder.ALLOCATOR_HARDWARE
+                        } else {
+                            ImageDecoder.ALLOCATOR_SOFTWARE
+                        }
                         val origW = info.size.width
                         val origH = info.size.height
                         if (origW > 0 && origH > 0) {

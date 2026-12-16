@@ -3,9 +3,12 @@
 
 package im.yunluo7.hikaria.ui.media
 
+import android.content.res.Resources
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.PorterDuff
 import android.graphics.drawable.Animatable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.HandlerThread
@@ -32,6 +35,8 @@ import coil3.request.CachePolicy
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.request.bitmapConfig
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
 import kotlinx.coroutines.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -45,9 +50,31 @@ private val sharedAnimatedSurfaceDrawHandler: Handler by lazy {
     Handler(thread.looper)
 }
 
+internal fun buildAnimatedSurfaceImageRequest(request: ImageRequest): ImageRequest =
+    request.newBuilder()
+        .memoryCachePolicy(CachePolicy.DISABLED)
+        .allowHardware(false)
+        .bitmapConfig(Bitmap.Config.ARGB_8888)
+        .build()
+
+private fun ensureSoftwareCompatibleDrawable(
+    resources: Resources,
+    drawable: Drawable,
+): Drawable {
+    val bmp = (drawable as? BitmapDrawable)?.bitmap
+    if (bmp != null && bmp.config == Bitmap.Config.HARDWARE) {
+        val softCopy = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        if (softCopy != null) {
+            return BitmapDrawable(resources, softCopy)
+        }
+    }
+    return drawable.mutate()
+}
+
 /**
- * Loads an image through Coil and renders it into a [TextureView] surface so animated frames do
- * not invalidate the Compose/HWUI display list on every tick.
+ * Loads an image through Coil and renders it into a [TextureView]-backed [Surface] via software
+ * canvas so animated frames advance via [Drawable.Callback] without invalidating the Compose/HWUI
+ * display list on every tick.
  */
 @Composable
 internal fun AnimatedMediaImage(
@@ -67,7 +94,7 @@ internal fun AnimatedMediaImage(
     val currentOnError by rememberUpdatedState(onError)
     val animationsActive = LocalAnimationsActive.current
     val effectiveRequest = remember(request) {
-        request.newBuilder().memoryCachePolicy(CachePolicy.DISABLED).build()
+        buildAnimatedSurfaceImageRequest(request)
     }
 
     LaunchedEffect(effectiveRequest) {
@@ -83,9 +110,10 @@ internal fun AnimatedMediaImage(
         when (result) {
             is SuccessResult -> {
                 val image = result.image
-                val drawable = runCatching { image.asDrawable(context.resources) }.getOrNull()
-                if (drawable != null) {
-                    controller.setDrawable(drawable.mutate())
+                val rawDrawable = runCatching { image.asDrawable(context.resources) }.getOrNull()
+                if (rawDrawable != null) {
+                    val drawable = ensureSoftwareCompatibleDrawable(context.resources, rawDrawable)
+                    controller.setDrawable(drawable)
                     controller.setContentScale(contentScale)
                     currentOnSuccess(image, drawable is Animatable)
                 } else {
@@ -244,6 +272,7 @@ private class AnimatedSurfaceController {
             surfaceAvailable = false
         }
         drawPending.set(false)
+        mainHandler.removeCallbacksAndMessages(null)
         sharedAnimatedSurfaceDrawHandler.removeCallbacks(drawTask)
     }
 
@@ -271,7 +300,12 @@ private class AnimatedSurfaceController {
             val targetSurface = surface ?: return
             if (!surfaceAvailable || !targetSurface.isValid) return
             val d = drawable
-            val canvas = runCatching { targetSurface.lockHardwareCanvas() }.getOrNull() ?: return
+            // Use a software Surface canvas (with allowHardware(false) on the request):
+            // Surface.lockHardwareCanvas() returns a SkiaRecordingCanvas where Android's
+            // AnimatedImageDrawable.nDraw() returns 0 and never calls scheduleSelf(), leaving
+            // GIF/WebP animations frozen on frame 0 because Surface.HwuiContext has no
+            // ViewRootImpl/RenderThread animation loop.
+            val canvas = runCatching { targetSurface.lockCanvas(null) }.getOrNull() ?: return
             try {
                 val width = canvas.width
                 val height = canvas.height
