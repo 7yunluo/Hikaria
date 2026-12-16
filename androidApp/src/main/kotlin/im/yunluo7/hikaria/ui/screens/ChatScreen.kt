@@ -1895,7 +1895,8 @@ fun ChatScreen(
                             f.fid == tappedFile.fid &&
                             f.url == tappedFile.url &&
                             f.order == tappedFile.order
-                        val effectiveSticker = MessageVisualClassifier.isEffectiveSticker(
+                        val effectiveSticker = MessageVisualClassifier.isMessageFileSticker(
+                            m,
                             f,
                             MediaCacheKey.forMessageFile(m.roomId, m.id, f),
                         )
@@ -4489,6 +4490,24 @@ fun ChatScreen(
             )
         }
 
+        roomMediaWallMode?.let { mode ->
+            RoomMediaGalleryDialog(
+                roomId = room.roomId,
+                store = store,
+                initialMode = mode,
+                roomName = room.roomName,
+                fallbackMessages = allMessages,
+                onPreviewMedia = { items, index, isSticker ->
+                    if (isSticker) {
+                        stickerViewerState = items to index
+                    } else {
+                        galleryState = items to index
+                    }
+                },
+                onDismiss = { roomMediaWallMode = null },
+            )
+        }
+
         LaunchedEffect(pendingSaveToStickerTarget != null) {
             if (pendingSaveToStickerTarget != null) {
                 store.refreshLocalStickers()
@@ -5248,24 +5267,6 @@ fun ChatScreen(
                     )
                 }
             }
-        }
-
-        roomMediaWallMode?.let { mode ->
-            RoomMediaGalleryDialog(
-                roomId = room.roomId,
-                store = store,
-                initialMode = mode,
-                fallbackMessages = allMessages,
-                onPreviewMedia = { items, index, isSticker ->
-                    roomMediaWallMode = null
-                    if (isSticker) {
-                        stickerViewerState = items to index
-                    } else {
-                        galleryState = items to index
-                    }
-                },
-                onDismiss = { roomMediaWallMode = null },
-            )
         }
 
         if (showGroupProfileDialog && room.isGroup) {

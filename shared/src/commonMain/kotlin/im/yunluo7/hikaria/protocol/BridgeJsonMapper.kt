@@ -129,7 +129,7 @@ object BridgeJsonMapper {
         val username = obj.optCleanString("username")
         val isSelf = (selfUin != 0L && senderId == selfUin) || username == "You"
 
-        val files = parseMessageFiles(obj, serverBaseUrl)
+        val rawFiles = parseMessageFiles(obj, serverBaseUrl)
         val replyObj = obj.optJSONObject("replyMessage")
         val replyPreview = replyObj?.let { parseReplyPreview(it, selfUin, serverBaseUrl) }
         val reactions = parseReactions(obj.optJSONArray("emoji_reactions"))
@@ -137,6 +137,33 @@ object BridgeJsonMapper {
         val deleted = obj.optTruthyBoolean("deleted", false)
         val recallInfo = obj.optNullableString("recallInfo")
         val rawContent = obj.optCleanString("content")
+        val msgLevelStickerFlag = obj.optTruthyBoolean("sticker", false) ||
+            obj.optTruthyBoolean("isFace", false) ||
+            obj.optTruthyBoolean("is_face", false) ||
+            obj.optTruthyBoolean("asface", false) ||
+            obj.optTruthyBoolean("asFace", false) ||
+            obj.optTruthyBoolean("as_face", false) ||
+            obj.optTruthyBoolean("isSticker", false) ||
+            obj.optTruthyBoolean("is_sticker", false) ||
+            MessageVisualClassifier.isQqStickerSummary(obj.optNullableString("summary")) ||
+            MessageVisualClassifier.isQqStickerSummary(obj.optNullableString("imageSummary"))
+        val singleImageContentSticker = rawFiles.count { it.isImage } == 1 &&
+            MessageVisualClassifier.isQqStickerSummary(rawContent)
+        val files = if ((msgLevelStickerFlag || singleImageContentSticker) && rawFiles.any { it.isImage }) {
+            rawFiles.map { file ->
+                if (file.isImage && !file.isFace && (msgLevelStickerFlag || !MessageVisualClassifier.isExplicitQqPhoto(file))) {
+                    file.copy(
+                        isFace = true,
+                        picSubType = file.picSubType?.takeIf { MessageVisualClassifier.isStickerPicSubType(it) }
+                            ?: MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER,
+                    )
+                } else {
+                    file
+                }
+            }
+        } else {
+            rawFiles
+        }
 
         return Message(
             id = id,
@@ -439,23 +466,10 @@ object BridgeJsonMapper {
         val nextRecall = partialObj.optNullableString("recallInfo") ?: existing.recallInfo
         val nextFiles = if (partialObj.has("files") || partialObj.has("file")) {
             val parsedFiles = parseMessageFiles(partialObj, serverBaseUrl)
-            parsedFiles.mapIndexed { idx, file ->
-                val matchedExisting = (if (parsedFiles.size == existing.files.size) existing.files.getOrNull(idx) else null)
-                    ?: existing.files.firstOrNull { ex ->
-                        (!file.fid.isNullOrBlank() && ex.fid == file.fid) ||
-                            (file.order != null && ex.order == file.order)
-                    }
-                if (matchedExisting != null) {
-                    file.copy(
-                        isFace = file.isFace || matchedExisting.isFace,
-                        summary = file.summary?.takeIf { it.isNotBlank() } ?: matchedExisting.summary,
-                        durationSec = file.durationSec ?: matchedExisting.durationSec,
-                        waveform = file.waveform.ifEmpty { matchedExisting.waveform },
-                    )
-                } else {
-                    file
-                }
-            }
+            MessageVisualClassifier.preserveRichFileMetadata(
+                incoming = existing.copy(files = parsedFiles),
+                existing = existing,
+            ).files
         } else {
             existing.files
         }
@@ -619,23 +633,37 @@ object BridgeJsonMapper {
             var hasImageMedia = false
             val mediaArr = JSONArray()
             for ((dataUri, mimeType) in mediaBase64) {
-                val attachSummary = cleanImageSummary != null && !isAudioMime(mimeType)
+                val isNonAudio = !isAudioMime(mimeType)
+                val attachSummary = cleanImageSummary != null && isNonAudio
                 if (attachSummary) hasImageMedia = true
                 mediaArr.put(
                     JSONObject().apply {
                         put("b64", dataUri)
                         put("type", mimeType)
+                        if (sticker && isNonAudio) {
+                            put("asface", true)
+                            put("isFace", true)
+                            put("sub_type", MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
+                            put("picSubType", MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
+                        }
                         if (attachSummary) put("summary", cleanImageSummary)
                     },
                 )
             }
             for ((url, mimeType) in mediaUrls) {
-                val attachSummary = cleanImageSummary != null && !isAudioMime(mimeType)
+                val isNonAudio = !isAudioMime(mimeType)
+                val attachSummary = cleanImageSummary != null && isNonAudio
                 if (attachSummary) hasImageMedia = true
                 mediaArr.put(
                     JSONObject().apply {
                         put("url", url)
                         put("type", mimeType)
+                        if (sticker && isNonAudio) {
+                            put("asface", true)
+                            put("isFace", true)
+                            put("sub_type", MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
+                            put("picSubType", MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
+                        }
                         if (attachSummary) put("summary", cleanImageSummary)
                     },
                 )
@@ -682,6 +710,8 @@ object BridgeJsonMapper {
         "[图片]",
         "[image]",
         "[表情]",
+        "[动画表情]",
+        "[動畫表情]",
         "[sticker]",
     )
 
@@ -850,7 +880,8 @@ object BridgeJsonMapper {
             var hasImageMedia = false
             val mediaArr = JSONArray()
             for (item in mediaItems) {
-                val attachSummary = cleanImageSummary != null && !isAudioMime(item.type)
+                val isNonAudio = !isAudioMime(item.type)
+                val attachSummary = cleanImageSummary != null && isNonAudio
                 if (attachSummary) hasImageMedia = true
                 mediaArr.put(
                     JSONObject().apply {
@@ -859,6 +890,12 @@ object BridgeJsonMapper {
                         if (!item.b64.isNullOrBlank()) put("b64", item.b64)
                         if (!item.fid.isNullOrBlank()) put("fid", item.fid)
                         item.order?.let { put("order", it) }
+                        if (sticker && isNonAudio) {
+                            put("asface", true)
+                            put("isFace", true)
+                            put("sub_type", MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
+                            put("picSubType", MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
+                        }
                         if (attachSummary) put("summary", cleanImageSummary)
                     },
                 )
@@ -922,15 +959,23 @@ object BridgeJsonMapper {
             )
         } else if (images.isNotEmpty()) {
             val cleanImageSummary = normalizeEffectiveImageSummary(imageSummary)
+            val isStickerMessage = message.content.isBlank() && images.all { MessageVisualClassifier.isDeclaredSticker(it) }
             put(
                 "media",
                 JSONArray().apply {
                     for (img in images) {
+                        val imgIsSticker = isStickerMessage || MessageVisualClassifier.isDeclaredSticker(img)
                         put(
                             JSONObject().apply {
                                 put("url", img.url)
                                 put("type", img.type)
                                 img.order?.let { put("order", it) }
+                                if (imgIsSticker) {
+                                    put("asface", true)
+                                    put("isFace", true)
+                                    put("sub_type", img.picSubType?.takeIf { MessageVisualClassifier.isStickerPicSubType(it) } ?: MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
+                                    put("picSubType", img.picSubType?.takeIf { MessageVisualClassifier.isStickerPicSubType(it) } ?: MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
+                                }
                                 if (cleanImageSummary != null) put("summary", cleanImageSummary)
                             },
                         )
@@ -940,7 +985,7 @@ object BridgeJsonMapper {
             if (cleanImageSummary != null) {
                 put("imageSummary", cleanImageSummary)
             }
-            if (message.content.isBlank() && images.all { MessageVisualClassifier.isDeclaredSticker(it) }) {
+            if (isStickerMessage) {
                 put("sticker", true)
             }
         }
@@ -969,6 +1014,7 @@ object BridgeJsonMapper {
                     file.width?.let { put("width", it) }
                     file.height?.let { put("height", it) }
                     if (file.isFace) put("isFace", true)
+                    file.picSubType?.let { put("picSubType", it) }
                     file.summary?.takeIf { it.isNotBlank() }?.let { put("summary", it) }
                 },
             )
@@ -1446,19 +1492,84 @@ object BridgeJsonMapper {
         return result
     }
 
+    private val STICKER_SUB_TYPE_NAMES = setOf(
+        "sticker",
+        "face",
+        "bface",
+        "mface",
+        "emoji",
+        "emoticon",
+        "animation",
+        "animated_emoji",
+        "market_face",
+        "custom_face",
+    )
+
+    private fun JSONObject.optNullableInt(vararg keys: String): Int? {
+        for (key in keys) {
+            if (!has(key) || isNull(key)) continue
+            val value = opt(key)
+            when (value) {
+                is Number -> return value.toInt()
+                is String -> value.trim().toIntOrNull()?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun JSONObject.hasNonZeroIdField(vararg keys: String): Boolean {
+        for (key in keys) {
+            if (!has(key) || isNull(key)) continue
+            val value = opt(key)
+            val nonZero = when (value) {
+                is Number -> value.toLong() != 0L
+                is String -> value.trim().let { it.isNotEmpty() && it != "0" && !it.equals("null", ignoreCase = true) }
+                else -> false
+            }
+            if (nonZero) return true
+        }
+        return false
+    }
+
     private fun parseMessageFile(fileObj: JSONObject, serverBaseUrl: String): MessageFile {
         val mimeType = fileObj.optCleanString("type", "application/octet-stream")
             .ifBlank { "application/octet-stream" }
         val rawUrl = fileObj.optCleanString("url")
         val resolvedUrl = resolveBridgeAssetUrl(rawUrl, serverBaseUrl, mimeType)
-        val isFace = fileObj.optTruthyBoolean("isFace", false) ||
-            fileObj.optTruthyBoolean("asface", false) ||
-            fileObj.optCleanString("sub_type").equals("sticker", ignoreCase = true) ||
-            fileObj.optInt("sub_type", 0) == 1
+        val parsedPicSubType = fileObj.optNullableInt(
+            "picSubType",
+            "pic_sub_type",
+            "pic_subtype",
+            "subType",
+            "sub_type",
+        )
+        val subTypeLabel = listOf("sub_type", "subType", "picSubType", "pic_sub_type", "pic_subtype")
+            .firstNotNullOfOrNull { key -> fileObj.optNullableString(key)?.trim()?.lowercase() }
         val summary = (fileObj.optNullableString("summary") ?: fileObj.optNullableString("prompt"))
             ?.let(::sanitizeCustomMessageSummary)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
+        val isFace = fileObj.optTruthyBoolean("isFace", false) ||
+            fileObj.optTruthyBoolean("is_face", false) ||
+            fileObj.optTruthyBoolean("asface", false) ||
+            fileObj.optTruthyBoolean("asFace", false) ||
+            fileObj.optTruthyBoolean("as_face", false) ||
+            fileObj.optTruthyBoolean("isSticker", false) ||
+            fileObj.optTruthyBoolean("is_sticker", false) ||
+            fileObj.optTruthyBoolean("sticker", false) ||
+            fileObj.optTruthyBoolean("isEmoji", false) ||
+            fileObj.optTruthyBoolean("is_emoji", false) ||
+            fileObj.optTruthyBoolean("isEmoticon", false) ||
+            fileObj.optTruthyBoolean("is_emoticon", false) ||
+            (subTypeLabel != null && subTypeLabel in STICKER_SUB_TYPE_NAMES) ||
+            MessageVisualClassifier.isStickerPicSubType(parsedPicSubType) ||
+            fileObj.hasNonZeroIdField("emoji_id", "emojiId", "emoji_package_id", "emojiPackageId") ||
+            MessageVisualClassifier.isQqStickerSummary(summary)
+        val effectivePicSubType = when {
+            isFace && parsedPicSubType == MessageVisualClassifier.QQ_PIC_SUB_TYPE_NORMAL ->
+                MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER
+            else -> parsedPicSubType
+        }
         return MessageFile(
             type = mimeType,
             url = resolvedUrl,
@@ -1474,6 +1585,7 @@ object BridgeJsonMapper {
             width = if (fileObj.has("width") && !fileObj.isNull("width")) fileObj.optInt("width") else null,
             height = if (fileObj.has("height") && !fileObj.isNull("height")) fileObj.optInt("height") else null,
             isFace = isFace,
+            picSubType = effectivePicSubType,
             summary = summary,
         )
     }

@@ -590,10 +590,10 @@ internal fun MessageVisualContent(
 
     fun isEffectiveSticker(index: Int, file: MessageFile): Boolean =
         detectedStickerFlags[index]
-            ?: if (MessageVisualClassifier.isDeclaredSticker(file)) {
-                true
-            } else {
-                cachedMetaFor(index, file)?.isSticker ?: false
+            ?: when {
+                MessageVisualClassifier.isDeclaredSticker(file) -> true
+                MessageVisualClassifier.isExplicitQqPhoto(file) -> false
+                else -> cachedMetaFor(index, file)?.isSticker ?: false
             }
 
     fun effectiveRatio(index: Int, file: MessageFile): Float? =

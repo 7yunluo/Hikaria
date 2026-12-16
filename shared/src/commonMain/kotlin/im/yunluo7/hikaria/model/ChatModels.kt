@@ -393,6 +393,7 @@ data class MessageFile(
     val width: Int? = null,
     val height: Int? = null,
     val isFace: Boolean = false,
+    val picSubType: Int? = null,
     val summary: String? = null,
     val waveform: List<Int> = emptyList(),
 ) {

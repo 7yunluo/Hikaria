@@ -357,6 +357,7 @@ internal data class DecodedStaticImage(
     val bitmap: ImageBitmap,
     val originalWidth: Int,
     val originalHeight: Int,
+    val isAnimated: Boolean = false,
 ) {
     val byteSize: Long
         get() = bitmap.width.toLong() * bitmap.height.toLong() * 4L
@@ -437,7 +438,12 @@ internal fun decodeStaticOrFirstFrame(
                 surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
             }
         }
-        DecodedStaticImage(bitmap = bitmap, originalWidth = origW, originalHeight = origH)
+        DecodedStaticImage(
+            bitmap = bitmap,
+            originalWidth = origW,
+            originalHeight = origH,
+            isAnimated = ImageContainerInspector.isAnimatedImageBytes(bytes),
+        )
     }
 }.getOrNull()
 
@@ -987,11 +993,15 @@ fun CachedMediaImage(
     val activeAnim = animFrames
     val activeStatic = staticImage
     val currentOnDecoded by rememberUpdatedState(onDecoded)
-    LaunchedEffect(cacheKey, url, activeAnim, activeStatic) {
+    LaunchedEffect(cacheKey, url, activeAnim, activeStatic, animated) {
         if (activeAnim != null && activeAnim.width > 0 && activeAnim.height > 0) {
             currentOnDecoded?.invoke(activeAnim.width, activeAnim.height, true)
         } else if (activeStatic != null && activeStatic.originalWidth > 0 && activeStatic.originalHeight > 0) {
-            currentOnDecoded?.invoke(activeStatic.originalWidth, activeStatic.originalHeight, false)
+            currentOnDecoded?.invoke(
+                activeStatic.originalWidth,
+                activeStatic.originalHeight,
+                if (animated) false else activeStatic.isAnimated,
+            )
         }
     }
 

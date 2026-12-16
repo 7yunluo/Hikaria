@@ -1889,9 +1889,14 @@ fun main() {
 
                         val activeMediaGalleryRoom = mediaGalleryRoomId
                         if (activeMediaGalleryRoom != null) {
+                            val galleryRoomName = store.rooms
+                                .firstOrNull { it.roomId == activeMediaGalleryRoom }
+                                ?.roomName
+                                .orEmpty()
                             DesktopRoomMediaGalleryDialog(
                                 roomId = activeMediaGalleryRoom,
                                 store = store,
+                                roomName = galleryRoomName,
                                 fallbackMessages = store.messagesFor(activeMediaGalleryRoom),
                                 onOpenImageViewer = { urls, idx -> viewerState = urls to idx },
                                 onDismiss = { mediaGalleryRoomId = null },

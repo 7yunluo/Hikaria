@@ -7,7 +7,9 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
+import im.yunluo7.hikaria.protocol.ImageVisualKind
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
 import im.yunluo7.hikaria.protocol.RoomPreviewReconciler
 import org.json.JSONArray
@@ -210,5 +212,111 @@ class BridgeJsonMapperPayloadTest {
             ),
         )
         assertEquals("图片", defaultTagReply.text)
+    }
+
+    @Test
+    fun parseMessageDistinguishesQqPhotoAndAnimatedStickerFields() {
+        val stickerVariants = listOf(
+            """{"type":"image/jpeg","url":"https://example.com/1.jpg","picSubType":1}""",
+            """{"type":"image/jpeg","url":"https://example.com/2.jpg","subType":1}""",
+            """{"type":"image/jpeg","url":"https://example.com/3.jpg","sub_type":"1"}""",
+            """{"type":"image/jpeg","url":"https://example.com/4.jpg","asFace":true}""",
+            """{"type":"image/png","url":"https://example.com/5.png","summary":"[动画表情]","isFace":false}""",
+            """{"type":"image/jpeg","url":"https://example.com/6.jpg","emoji_id":"987654"}""",
+            """{"type":"image/png","url":"https://example.com/7.png","pic_sub_type":13}""",
+        )
+        stickerVariants.forEachIndexed { idx, fileJson ->
+            val raw = JSONObject(
+                """
+                {
+                  "_id": "m-sticker-$idx",
+                  "senderId": 10001,
+                  "username": "Peer",
+                  "content": "",
+                  "timestamp": "10:00:00",
+                  "time": 1796569200000,
+                  "files": [$fileJson]
+                }
+                """.trimIndent(),
+            )
+            val parsed = BridgeJsonMapper.parseMessage(raw, -100L, 1L, "http://127.0.0.1:6789")
+            val file = parsed.files.single()
+            assertTrue("Expected variant #$idx to parse as sticker: $fileJson", file.isFace)
+            assertTrue("Expected variant #$idx to classify as declared sticker", MessageVisualClassifier.isDeclaredSticker(file))
+            assertEquals(ImageVisualKind.STICKER, MessageVisualClassifier.classifyMessageFile(file, 400, 400, isAnimated = false))
+        }
+
+        // Message-level sticker flag or [动画表情] placeholder content propagates to single image file.
+        val msgLevelSticker = BridgeJsonMapper.parseMessage(
+            JSONObject(
+                """
+                {
+                  "_id": "m-msg-sticker",
+                  "senderId": 1,
+                  "username": "我",
+                  "content": "[动画表情]",
+                  "timestamp": "10:01:00",
+                  "time": 1796569260000,
+                  "files": [{"type":"image/png","url":"https://example.com/self.png"}]
+                }
+                """.trimIndent(),
+            ),
+            -100L,
+            1L,
+            "http://127.0.0.1:6789",
+        )
+        assertTrue(msgLevelSticker.files.single().isFace)
+        assertEquals(MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER, msgLevelSticker.files.single().picSubType)
+
+        // Explicit QQ normal photo (picSubType=0 or summary="[图片]") stays PHOTO even if small WebP or GIF.
+        val explicitQqPhoto = BridgeJsonMapper.parseMessage(
+            JSONObject(
+                """
+                {
+                  "_id": "m-qq-photo",
+                  "senderId": 10002,
+                  "username": "Peer",
+                  "content": "",
+                  "timestamp": "10:02:00",
+                  "time": 1796569320000,
+                  "files": [{"type":"image/webp","url":"https://example.com/p.webp","width":320,"height":320,"picSubType":0,"summary":"[图片]"}]
+                }
+                """.trimIndent(),
+            ),
+            -100L,
+            1L,
+            "http://127.0.0.1:6789",
+        )
+        val photoFile = explicitQqPhoto.files.single()
+        assertFalse(photoFile.isFace)
+        assertEquals(MessageVisualClassifier.QQ_PIC_SUB_TYPE_NORMAL, photoFile.picSubType)
+        assertTrue(MessageVisualClassifier.isExplicitQqPhoto(photoFile))
+        assertFalse(MessageVisualClassifier.isDeclaredSticker(photoFile))
+        assertEquals(ImageVisualKind.PHOTO, MessageVisualClassifier.classifyMessageFile(photoFile, 320, 320, isAnimated = true))
+
+        // Outgoing sticker payloads include per-media QQ sticker flags; normal photo payloads omit them.
+        val outSticker = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = -100L,
+            content = "",
+            mediaBase64 = listOf("data:image/png;base64,AA==" to "image/png"),
+            sticker = true,
+        )
+        val outStickerMedia = outSticker.getJSONArray("media").getJSONObject(0)
+        assertTrue(outSticker.getBoolean("sticker"))
+        assertTrue(outStickerMedia.getBoolean("asface"))
+        assertTrue(outStickerMedia.getBoolean("isFace"))
+        assertEquals(1, outStickerMedia.getInt("sub_type"))
+        assertEquals(1, outStickerMedia.getInt("picSubType"))
+
+        val outPhoto = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = -100L,
+            content = "",
+            mediaBase64 = listOf("data:image/jpeg;base64,AA==" to "image/jpeg"),
+            sticker = false,
+        )
+        val outPhotoMedia = outPhoto.getJSONArray("media").getJSONObject(0)
+        assertFalse(outPhoto.has("sticker"))
+        assertFalse(outPhotoMedia.has("asface"))
+        assertFalse(outPhotoMedia.has("isFace"))
     }
 }

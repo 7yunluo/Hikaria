@@ -16,6 +16,7 @@ import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
+import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
@@ -354,6 +355,7 @@ object LocalCacheCodec {
         file.width?.let { put("width", it) }
         file.height?.let { put("height", it) }
         put("isFace", file.isFace)
+        file.picSubType?.let { put("picSubType", it) }
         file.summary?.takeIf { it.isNotBlank() }?.let { put("summary", it) }
         if (file.waveform.isNotEmpty()) {
             put("waveform", JSONArray().apply { file.waveform.forEach { put(it) } })
@@ -378,6 +380,7 @@ object LocalCacheCodec {
             width = if (f.has("width") && !f.isNull("width")) f.optInt("width") else null,
             height = if (f.has("height") && !f.isNull("height")) f.optInt("height") else null,
             isFace = f.optBoolean("isFace", false),
+            picSubType = if (f.has("picSubType") && !f.isNull("picSubType")) f.optInt("picSubType") else null,
             summary = f.optString("summary", "").takeIf { it.isNotBlank() },
             waveform = waveform,
         )
@@ -778,7 +781,50 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         )
     }
 
+    private fun loadExistingMessagesByIdsLocked(
+        conn: Connection,
+        roomId: Long,
+        messageIds: List<String>,
+    ): Map<String, Message> {
+        if (messageIds.isEmpty()) return emptyMap()
+        val result = HashMap<String, Message>(messageIds.size)
+        for (chunk in messageIds.chunked(200)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            conn.prepareStatement(
+                "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND message_id IN ($placeholders)",
+            ).use { ps ->
+                ps.setLong(1, roomId)
+                chunk.forEachIndexed { idx, id -> ps.setString(idx + 2, id) }
+                ps.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val id = rs.getString(1) ?: continue
+                        LocalCacheCodec.decodeMessage(rs.getString(2))?.let { result[id] = it }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    fun loadMessagesByIdsLocal(roomId: Long, messageIds: Collection<String>): Map<String, Message> = synchronized(dbLock) {
+        val ids = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) return@synchronized emptyMap()
+        runCatching {
+            loadExistingMessagesByIdsLocked(conn(), roomId, ids)
+        }.getOrDefault(emptyMap())
+    }
+
     private fun insertMessagesIntoDb(conn: Connection, roomId: Long, messages: List<Message>) {
+        val imageIds = messages.asSequence()
+            .filter { it.id.isNotBlank() && !it.id.startsWith("pending-") && it.files.any { f -> f.isImage } }
+            .map { it.id }
+            .distinct()
+            .toList()
+        val existingById = if (imageIds.isNotEmpty()) {
+            runCatching { loadExistingMessagesByIdsLocked(conn, roomId, imageIds) }.getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
         val sql = """
             INSERT OR REPLACE INTO messages
             (room_id, message_id, sender_id, time, deleted, has_image, content, payload_json)
@@ -787,7 +833,13 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         conn.prepareStatement(sql).use { ps ->
             for (rawMsg in messages) {
                 if (rawMsg.id.isBlank() || rawMsg.id.startsWith("pending-")) continue
-                val msg = sanitizeMessageForDb(rawMsg)
+                val existing = existingById[rawMsg.id]
+                val enriched = if (existing != null) {
+                    MessageVisualClassifier.preserveRichFileMetadata(rawMsg, existing)
+                } else {
+                    rawMsg
+                }
+                val msg = sanitizeMessageForDb(enriched)
                 val encodedPayload = LocalCacheCodec.encodeMessage(msg)
                 if (encodedPayload.length > MAX_MESSAGE_PAYLOAD_LENGTH) continue
                 val effectiveRoomId = if (msg.roomId != 0L) msg.roomId else roomId

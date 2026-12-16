@@ -2897,7 +2897,13 @@ class AppStore(
             fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds - roomId
             roomHistoryProgressByRoom = roomHistoryProgressByRoom - roomId
         }
-        val normalized = MessageWindowReducer.sortAndDedupe(messages)
+        val existingAll = messagesByRoom[roomId].orEmpty()
+        val existingReal = existingAll.filterNot { it.id.startsWith("pending-") }
+        val existingRealById = existingReal.associateBy { it.id }
+        val normalized = MessageWindowReducer.sortAndDedupe(messages).map { msg ->
+            val existing = existingRealById[msg.id]
+            if (existing != null) MessageVisualClassifier.preserveRichFileMetadata(msg, existing) else msg
+        }
         persistRoomMessages(roomId, normalized)
         roomLoadedAtMs[roomId] = System.currentTimeMillis()
         val curWin = windowStateFor(roomId)
@@ -2908,8 +2914,6 @@ class AppStore(
             }
             loadOlderMessages(roomId, forceRetry = true)
         } else {
-            val existingAll = messagesByRoom[roomId].orEmpty()
-            val existingReal = existingAll.filterNot { it.id.startsWith("pending-") }
             val existingPending = existingAll.filter { it.id.startsWith("pending-") }
             deferredIncomingByRoom.remove(roomId)
             liveTailCacheByRoom.remove(roomId)
@@ -3192,13 +3196,21 @@ class AppStore(
     ): List<Message> {
         val byId = LinkedHashMap<String, Message>()
         val existingSettled = existing.filterNot { it.id.startsWith("pending-") }
+        val existingSettledById = existingSettled.associateBy { it.id }
         val fetchedIds = fetched.mapTo(HashSet()) { it.id }
         val keepExistingSettled = existingSettled.isNotEmpty() &&
             (fetched.isEmpty() || existingSettled.any { it.id in fetchedIds })
         if (keepExistingSettled) {
             existingSettled.forEach { byId[it.id] = it }
         }
-        fetched.forEach { byId[it.id] = it }
+        fetched.forEach { incomingMsg ->
+            val prev = byId[incomingMsg.id] ?: existingSettledById[incomingMsg.id]
+            byId[incomingMsg.id] = if (prev != null) {
+                MessageVisualClassifier.preserveRichFileMetadata(incomingMsg, prev)
+            } else {
+                incomingMsg
+            }
+        }
         val existingSettledIds = existingSettled.mapTo(HashSet()) { it.id }
         val matchedFetchedIds = HashSet<String>()
         val pendingToKeep = existing.filter { m ->
@@ -3334,6 +3346,13 @@ class AppStore(
                 (pendingFile?.isFace == true) ||
                 pendingWasSticker ||
                 (cachedMeta?.isSticker == true)
+            val mergedPicSubType = when {
+                MessageVisualClassifier.isStickerPicSubType(realFile.picSubType) -> realFile.picSubType
+                mergedIsFace -> MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER
+                realFile.picSubType != null -> realFile.picSubType
+                pendingFile?.picSubType != null -> pendingFile.picSubType
+                else -> null
+            }
             val mergedWidth = realFile.width?.takeIf { it > 0 }
                 ?: pendingFile?.width?.takeIf { it > 0 }
                 ?: cachedMeta?.width
@@ -3342,6 +3361,7 @@ class AppStore(
                 ?: cachedMeta?.height
             val enrichedFile = realFile.copy(
                 isFace = mergedIsFace,
+                picSubType = mergedPicSubType,
                 summary = realFile.summary?.takeIf { it.isNotBlank() } ?: pendingFile?.summary?.takeIf { it.isNotBlank() },
                 width = mergedWidth,
                 height = mergedHeight,
@@ -4619,8 +4639,8 @@ class AppStore(
     ): Boolean = forwardMessagesMergedToRooms(messages, originRoomId, listOf(targetRoomId to targetRoomName.orEmpty()))
 
     suspend fun fetchRoomImageMessages(roomId: Long, offset: Int = 0): Result<List<Message>> {
+        val store = cacheStore
         if (!bridgeClient.isConnected) {
-            val store = cacheStore
             if (store != null) {
                 val local = withContext(Dispatchers.IO) {
                     store.loadImageMessagesLocal(roomId, offset, 20)
@@ -4628,7 +4648,93 @@ class AppStore(
                 return Result.success(local)
             }
         }
-        return bridgeClient.fetchImageMessages(roomId, offset)
+        val res = bridgeClient.fetchImageMessages(roomId, offset)
+        return res.map { fetched ->
+            if (fetched.isEmpty()) return@map fetched
+            val inMemoryById = messagesByRoom[roomId].orEmpty().associateBy { it.id }
+            val localById = if (store != null) {
+                withContext(Dispatchers.IO) {
+                    store.loadMessagesByIdsLocal(roomId, fetched.map { it.id })
+                }
+            } else {
+                emptyMap()
+            }
+            fetched.map { msg ->
+                val withDb = localById[msg.id]?.let { MessageVisualClassifier.preserveRichFileMetadata(msg, it) } ?: msg
+                inMemoryById[msg.id]?.let { MessageVisualClassifier.preserveRichFileMetadata(withDb, it) } ?: withDb
+            }
+        }
+    }
+
+    fun markMessageFileAsSticker(
+        roomId: Long,
+        message: Message,
+        file: MessageFile,
+        decodedWidth: Int? = null,
+        decodedHeight: Int? = null,
+    ) {
+        if (message.id.isBlank() || message.id.startsWith("pending-")) return
+        val effectiveRoomId = message.roomId.takeIf { it != 0L } ?: roomId
+        val targetNtId = BridgeJsonMapper.extractNtFileId(file.url)
+        fun upgradeFiles(files: List<MessageFile>): Pair<List<MessageFile>, Boolean> {
+            var changed = false
+            val updated = files.map { f ->
+                val isMatch = f.isImage && (
+                    (!file.fid.isNullOrBlank() && f.fid == file.fid) ||
+                        (targetNtId != null && BridgeJsonMapper.extractNtFileId(f.url) == targetNtId) ||
+                        (f.url == file.url && f.order == file.order)
+                    )
+                if (!isMatch) {
+                    f
+                } else {
+                    val nextWidth = f.width?.takeIf { it > 0 } ?: decodedWidth?.takeIf { it > 0 }
+                    val nextHeight = f.height?.takeIf { it > 0 } ?: decodedHeight?.takeIf { it > 0 }
+                    val nextPicSubType = f.picSubType?.takeIf { MessageVisualClassifier.isStickerPicSubType(it) }
+                        ?: MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER
+                    if (f.isFace && f.picSubType == nextPicSubType && f.width == nextWidth && f.height == nextHeight) {
+                        f
+                    } else {
+                        changed = true
+                        f.copy(
+                            isFace = true,
+                            picSubType = nextPicSubType,
+                            width = nextWidth,
+                            height = nextHeight,
+                        )
+                    }
+                }
+            }
+            return updated to changed
+        }
+
+        val currentRoomMsgs = messagesByRoom[effectiveRoomId]
+        var updatedForDb: Message? = null
+        if (currentRoomMsgs != null) {
+            var listChanged = false
+            val nextRoomMsgs = currentRoomMsgs.map { m ->
+                if (m.id != message.id) {
+                    m
+                } else {
+                    val (nextFiles, changed) = upgradeFiles(m.files)
+                    if (changed) {
+                        listChanged = true
+                        m.copy(files = nextFiles).also { updatedForDb = it }
+                    } else {
+                        m
+                    }
+                }
+            }
+            if (listChanged) {
+                messagesByRoom = messagesByRoom + (effectiveRoomId to nextRoomMsgs)
+            }
+        }
+        val toPersist = updatedForDb ?: run {
+            val (nextFiles, changed) = upgradeFiles(message.files)
+            if (changed) message.copy(files = nextFiles) else null
+        }
+        if (toPersist != null) {
+            persistRoomMessages(effectiveRoomId, listOf(toPersist))
+        }
     }
 
     suspend fun fetchRoomMessagesBySender(roomId: Long, senderId: Long, offset: Int = 0): Result<List<Message>> {
@@ -4834,6 +4940,7 @@ class AppStore(
                                 url = fileUrl,
                                 width = bounds?.first,
                                 height = bounds?.second,
+                                picSubType = MessageVisualClassifier.QQ_PIC_SUB_TYPE_NORMAL,
                                 summary = prefsState.effectiveCustomMessageSummary,
                             ),
                         ),
@@ -5028,6 +5135,11 @@ class AppStore(
                 MessageFile(
                     type = mimeType.ifBlank { if (asSticker) "image/png" else "image/jpeg" },
                     isFace = asSticker,
+                    picSubType = if (asSticker) {
+                        MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER
+                    } else {
+                        MessageVisualClassifier.QQ_PIC_SUB_TYPE_NORMAL
+                    },
                     summary = prefsState.effectiveCustomMessageSummary,
                 ),
             ),
@@ -5072,7 +5184,7 @@ class AppStore(
                 cacheKey = pendingCacheKey,
                 roomId = roomId,
                 messageId = pendingId,
-                category = MediaCacheCategory.PHOTOS,
+                category = if (asSticker) MediaCacheCategory.STICKERS else MediaCacheCategory.PHOTOS,
                 bytes = outBytes,
                 suggestedName = null,
                 mimeType = outMime,
@@ -5101,6 +5213,12 @@ class AppStore(
                                                 width = outW,
                                                 height = outH,
                                                 isFace = asSticker,
+                                                picSubType = if (asSticker) {
+                                                    MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER
+                                                } else {
+                                                    MessageVisualClassifier.QQ_PIC_SUB_TYPE_NORMAL
+                                                },
+                                                summary = prefsState.effectiveCustomMessageSummary,
                                             ),
                                         ),
                                     )
@@ -6825,10 +6943,36 @@ class AppStore(
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
         val customSummary = prefsState.effectiveCustomMessageSummary
-        val pendingFiles = if (customSummary != null) {
-            message.files.map { f -> if (f.isImage) f.copy(summary = customSummary) else f }
+        val effectiveSrcRoomId = message.roomId.takeIf { it != 0L } ?: roomId
+        val normalizedSourceFiles = message.files.map { f ->
+            if (!f.isImage) {
+                f
+            } else {
+                val isStickerFile = MessageVisualClassifier.isMessageFileSticker(
+                    message,
+                    f,
+                    MediaCacheKey.forMessageFile(effectiveSrcRoomId, message.id, f),
+                )
+                if (isStickerFile && !f.isFace) {
+                    f.copy(
+                        isFace = true,
+                        picSubType = f.picSubType?.takeIf { MessageVisualClassifier.isStickerPicSubType(it) }
+                            ?: MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER,
+                    )
+                } else {
+                    f
+                }
+            }
+        }
+        val normalizedSourceMessage = if (normalizedSourceFiles != message.files) {
+            message.copy(files = normalizedSourceFiles)
         } else {
-            message.files
+            message
+        }
+        val pendingFiles = if (customSummary != null) {
+            normalizedSourceFiles.map { f -> if (f.isImage) f.copy(summary = customSummary) else f }
+        } else {
+            normalizedSourceFiles
         }
         val pendingMsg = Message(
             id = pendingId,
@@ -6844,13 +6988,13 @@ class AppStore(
             code = message.code,
             sendStatus = SendStatus.SENDING,
         )
-        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Repeat(message)
+        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Repeat(normalizedSourceMessage)
         appendOptimisticMessages(roomId, listOf(pendingMsg))
 
         ioScope.launch {
             val ok = bridgeClient.sendPlusOneMessage(
                 roomId = roomId,
-                message = message,
+                message = normalizedSourceMessage,
                 imageSummary = prefsState.effectiveCustomMessageSummary,
             )
             onMain {
@@ -8068,6 +8212,7 @@ class AppStore(
                     width = cachedMeta?.width,
                     height = cachedMeta?.height,
                     isFace = true,
+                    picSubType = MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER,
                     summary = prefsState.effectiveCustomMessageSummary,
                 ),
             ),

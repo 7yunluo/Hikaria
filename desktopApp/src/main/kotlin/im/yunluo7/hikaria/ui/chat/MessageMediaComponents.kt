@@ -588,10 +588,10 @@ internal class RowMediaVisualState(
 
     fun isEffectiveSticker(index: Int, file: MessageFile): Boolean =
         detectedStickerFlags[index]
-            ?: if (MessageVisualClassifier.isDeclaredSticker(file)) {
-                true
-            } else {
-                initialCachedMetas.getOrNull(index)?.isSticker ?: false
+            ?: when {
+                MessageVisualClassifier.isDeclaredSticker(file) -> true
+                MessageVisualClassifier.isExplicitQqPhoto(file) -> false
+                else -> initialCachedMetas.getOrNull(index)?.isSticker ?: false
             }
 
     fun effectiveRatio(index: Int, file: MessageFile): Float? =

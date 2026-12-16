@@ -21,6 +21,7 @@ import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
+import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -355,6 +356,7 @@ object LocalCacheCodec {
         file.width?.let { put("width", it) }
         file.height?.let { put("height", it) }
         put("isFace", file.isFace)
+        file.picSubType?.let { put("picSubType", it) }
         file.summary?.takeIf { it.isNotBlank() }?.let { put("summary", it) }
         if (file.waveform.isNotEmpty()) {
             put("waveform", JSONArray().apply { file.waveform.forEach { put(it) } })
@@ -379,6 +381,7 @@ object LocalCacheCodec {
             width = if (f.has("width") && !f.isNull("width")) f.optInt("width") else null,
             height = if (f.has("height") && !f.isNull("height")) f.optInt("height") else null,
             isFace = f.optBoolean("isFace", false),
+            picSubType = if (f.has("picSubType") && !f.isNull("picSubType")) f.optInt("picSubType") else null,
             summary = f.optString("summary", "").takeIf { it.isNotBlank() },
             waveform = waveform,
         )
@@ -731,13 +734,13 @@ class LocalCacheStore(
     }
 
     fun upsertRoomMessages(roomId: Long, messages: List<Message>) {
-        val prepared = prepareDbMessages(roomId, messages)
-        if (prepared.isEmpty()) return
+        val persistable = messages.filter { it.id.isNotBlank() && !it.id.startsWith("pending-") }
+        if (persistable.isEmpty()) return
         runCatching {
             val db = writableDatabase
             db.beginTransactionNonExclusive()
             try {
-                insertPreparedMessagesIntoDb(db, prepared)
+                insertMessagesIntoDb(db, roomId, persistable)
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
@@ -818,8 +821,59 @@ class LocalCacheStore(
         )
     }
 
+    private fun loadExistingMessagesByIds(
+        db: SQLiteDatabase,
+        roomId: Long,
+        messageIds: List<String>,
+    ): Map<String, Message> {
+        if (messageIds.isEmpty()) return emptyMap()
+        val result = HashMap<String, Message>(messageIds.size)
+        for (chunk in messageIds.chunked(200)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = Array(chunk.size + 1) { idx ->
+                if (idx == 0) roomId.toString() else chunk[idx - 1]
+            }
+            db.rawQuery(
+                "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND message_id IN ($placeholders)",
+                args,
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getString(0) ?: continue
+                    LocalCacheCodec.decodeMessage(cursor.getString(1))?.let { result[id] = it }
+                }
+            }
+        }
+        return result
+    }
+
+    fun loadMessagesByIdsLocal(roomId: Long, messageIds: Collection<String>): Map<String, Message> {
+        val ids = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) return emptyMap()
+        return runCatching {
+            loadExistingMessagesByIds(readableDatabase, roomId, ids)
+        }.getOrDefault(emptyMap())
+    }
+
     private fun insertMessagesIntoDb(db: SQLiteDatabase, roomId: Long, messages: List<Message>) {
-        val prepared = prepareDbMessages(roomId, messages)
+        val imageIds = messages.asSequence()
+            .filter { it.id.isNotBlank() && !it.id.startsWith("pending-") && it.files.any { f -> f.isImage } }
+            .map { it.id }
+            .distinct()
+            .toList()
+        val existingById = if (imageIds.isNotEmpty()) {
+            runCatching { loadExistingMessagesByIds(db, roomId, imageIds) }.getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
+        val mergedMessages = if (existingById.isEmpty()) {
+            messages
+        } else {
+            messages.map { msg ->
+                val existing = existingById[msg.id]
+                if (existing != null) MessageVisualClassifier.preserveRichFileMetadata(msg, existing) else msg
+            }
+        }
+        val prepared = prepareDbMessages(roomId, mergedMessages)
         if (prepared.isEmpty()) return
         insertPreparedMessagesIntoDb(db, prepared)
     }

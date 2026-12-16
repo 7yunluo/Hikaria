@@ -7,6 +7,7 @@ import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
+import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import kotlin.math.abs
 
 @Immutable
@@ -165,7 +166,8 @@ object MessageWindowReducer {
                 continue
             }
             if (byId.containsKey(msg.id)) {
-                byId[msg.id] = msg
+                val previous = byId[msg.id]!!
+                byId[msg.id] = MessageVisualClassifier.preserveRichFileMetadata(incoming = msg, existing = previous)
                 continue
             }
             val sig = MessageIdMatcher.privateDedupSignature(msg.id)
@@ -181,10 +183,14 @@ object MessageWindowReducer {
                     val existingMsg = byId[existingId]
                     if (existingMsg != null) {
                         val winner = chooseCanonicalDuplicate(existingMsg, msg)
+                        val loser = if (winner === existingMsg) msg else existingMsg
+                        val enrichedWinner = MessageVisualClassifier.preserveRichFileMetadata(incoming = winner, existing = loser)
                         if (winner !== existingMsg) {
                             byId.remove(existingId)
-                            byId[winner.id] = winner
-                            idsForKey[matchIdx] = winner.id
+                            byId[enrichedWinner.id] = enrichedWinner
+                            idsForKey[matchIdx] = enrichedWinner.id
+                        } else if (enrichedWinner !== existingMsg) {
+                            byId[existingId] = enrichedWinner
                         }
                         continue
                     }

@@ -546,6 +546,10 @@ class AppStoreTest {
             fetched = listOf(incomingTextOnly, incomingStickerEcho, incomingCaptionedEcho),
         )
         assertEquals(listOf("srv-text-1", "srv-sticker-1", "srv-photo-2"), merged.map { it.id })
+        val mergedSticker = merged[1]
+        assertTrue(mergedSticker.files[0].isFace)
+        assertEquals(320, mergedSticker.files[0].width)
+        assertEquals(240, mergedSticker.files[0].height)
         val mergedPhoto = merged.last()
         assertEquals(1080, mergedPhoto.files[0].width)
         assertEquals(1920, mergedPhoto.files[0].height)
