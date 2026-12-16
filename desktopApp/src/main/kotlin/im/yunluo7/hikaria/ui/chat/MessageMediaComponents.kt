@@ -620,10 +620,11 @@ internal class RowMediaVisualState(
                 detectedRatios[index] = newRatio
             }
         }
-        if (animated != effectiveAnimated(index, file)) {
-            detectedAnimatedFlags[index] = animated
+        val resolvedAnimated = animated || effectiveAnimated(index, file) || existingMeta?.isAnimated == true
+        if (resolvedAnimated != effectiveAnimated(index, file)) {
+            detectedAnimatedFlags[index] = resolvedAnimated
         }
-        val kind = MessageVisualClassifier.classifyMessageFile(file, width, height, animated)
+        val kind = MessageVisualClassifier.classifyMessageFile(file, width, height, resolvedAnimated)
         val isSticker = kind == ImageVisualKind.STICKER
         if (isSticker != isEffectiveSticker(index, file)) {
             detectedStickerFlags[index] = isSticker
@@ -632,7 +633,7 @@ internal class RowMediaVisualState(
             (existingMeta == null ||
                 existingMeta.width != width ||
                 existingMeta.height != height ||
-                existingMeta.isAnimated != animated ||
+                existingMeta.isAnimated != resolvedAnimated ||
                 existingMeta.isSticker != isSticker)
         ) {
             MediaVisualMetaCache.put(
@@ -641,7 +642,7 @@ internal class RowMediaVisualState(
                 meta = DecodedMediaMeta(
                     width = width,
                     height = height,
-                    isAnimated = animated,
+                    isAnimated = resolvedAnimated,
                     isSticker = isSticker,
                 ),
             )

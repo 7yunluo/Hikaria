@@ -251,6 +251,35 @@ class MessageVisualClassifierTest {
     }
 
     @Test
+    fun rowMediaVisualStateDoesNotDowngradeAnimatedStickerOnTransientStaticDecode() {
+        MediaVisualMetaCache.clear()
+        try {
+            val file = MessageFile(
+                type = "image/jpeg",
+                url = "https://gchat.qpic.cn/download?fileid=animated_gif_sticker",
+                width = null,
+                height = null,
+            )
+            val state = RowMediaVisualState(roomId = -1001L, messageId = "m4", files = listOf(file))
+            state.onMediaDecoded(0, file, width = 320, height = 320, animated = true)
+            assertTrue(state.effectiveAnimated(0, file))
+            assertTrue(state.isEffectiveSticker(0, file))
+
+            // Simulate a transient static first-frame callback while animated frames are re-decoding.
+            state.onMediaDecoded(0, file, width = 320, height = 320, animated = false)
+            assertTrue(state.effectiveAnimated(0, file))
+            assertTrue(state.isEffectiveSticker(0, file))
+
+            val cacheKey = MediaCacheKey.forMessageFile(-1001L, "m4", file)
+            val cached = MediaVisualMetaCache.get(cacheKey, file.url)
+            assertTrue(cached?.isAnimated == true)
+            assertTrue(cached?.isSticker == true)
+        } finally {
+            MediaVisualMetaCache.clear()
+        }
+    }
+
+    @Test
     fun computesVideoDisplaySizeAndClassifiesFramelessVideo() {
         val landscape = MessageVisualClassifier.computeVideoDisplaySize(16f / 9f)
         assertEquals(260f, landscape.widthDp, 0.01f)

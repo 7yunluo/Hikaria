@@ -17,6 +17,9 @@ import im.yunluo7.hikaria.ui.chat.shouldAnimateStickerPanelPage
 import im.yunluo7.hikaria.ui.chat.shouldDismissOnVerticalDragRelease
 import im.yunluo7.hikaria.ui.chat.shouldLockVerticalDismissDrag
 import im.yunluo7.hikaria.ui.media.ByteBudgetLruCache
+import im.yunluo7.hikaria.ui.media.DecodedAnimationFrames
+import im.yunluo7.hikaria.ui.media.DecodedMediaReport
+import im.yunluo7.hikaria.ui.media.DecodedStaticImage
 import im.yunluo7.hikaria.ui.media.DesktopTiledImageSession
 import im.yunluo7.hikaria.ui.media.TileKey
 import im.yunluo7.hikaria.ui.media.VisibleTileSpec
@@ -25,6 +28,7 @@ import im.yunluo7.hikaria.ui.media.computeDownsampledSize
 import im.yunluo7.hikaria.ui.media.decodeAnimatedFramesIfNeeded
 import im.yunluo7.hikaria.ui.media.decodeStaticOrFirstFrame
 import im.yunluo7.hikaria.ui.media.detectImageExtension
+import im.yunluo7.hikaria.ui.media.resolveDecodedMediaReport
 import im.yunluo7.hikaria.ui.media.resolveLocalMediaFile
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Paint
@@ -620,5 +624,47 @@ class DesktopImageViewerAndGifTest {
         assertTrue(shouldAnimateStickerPanelPage(isPanelVisible = true, currentPage = 4, targetPage = 4))
         assertFalse(shouldAnimateStickerPanelPage(isPanelVisible = true, currentPage = 4, targetPage = 1))
         assertFalse(shouldAnimateStickerPanelPage(isPanelVisible = false, currentPage = 4, targetPage = 4))
+    }
+
+    @Test
+    fun resolveDecodedMediaReportPreservesAnimatedFlagForSeededStaticPreview() {
+        val gifHex =
+            "47494638396102000200800000FF00000000FF21FF0B4E45545343415045322E300301000000" +
+                "21F90404050000002C000000000200020000020314820400" +
+                "21F90404080000002C00000000020002000002031C8604003B"
+        val gifBytes = ByteArray(gifHex.length / 2) { i ->
+            gifHex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        val anim = decodeAnimatedFramesIfNeeded(gifBytes)
+        assertNotNull(anim)
+        anim!!
+        val seededStatic = DecodedStaticImage(
+            bitmap = anim.frames.first(),
+            originalWidth = 320,
+            originalHeight = 240,
+            isAnimated = true,
+        )
+        assertEquals(
+            DecodedMediaReport(width = 320, height = 240, isAnimated = true),
+            resolveDecodedMediaReport(activeAnim = null, activeStatic = seededStatic),
+        )
+        val plainStatic = DecodedStaticImage(
+            bitmap = anim.frames.first(),
+            originalWidth = 800,
+            originalHeight = 600,
+            isAnimated = false,
+        )
+        assertEquals(
+            DecodedMediaReport(width = 800, height = 600, isAnimated = false),
+            resolveDecodedMediaReport(activeAnim = null, activeStatic = plainStatic),
+        )
+        assertEquals(
+            DecodedMediaReport(width = anim.width, height = anim.height, isAnimated = true),
+            resolveDecodedMediaReport(
+                activeAnim = DecodedAnimationFrames(anim.width, anim.height, anim.frames, anim.durationsMs),
+                activeStatic = plainStatic,
+            ),
+        )
+        assertNull(resolveDecodedMediaReport(activeAnim = null, activeStatic = null))
     }
 }
