@@ -149,8 +149,17 @@ private const val PAGE_ROAMING_STAMPS = 1
 private const val PAGE_RECENT_STICKERS = 2
 private const val PAGE_STICKER_SEARCH = 3
 private const val PAGE_LOCAL_START = 4
+private const val STICKER_PANEL_THUMB_MAX_DIM_PX = 180
+private const val STICKER_PANEL_THUMB_MAX_FRAMES = 60
+private const val STICKER_PANEL_THUMB_MAX_BYTES = 3L * 1024L * 1024L
 
 internal fun shouldAutoCloseEmojiPanelAfterSend(isPinned: Boolean): Boolean = !isPinned
+
+internal fun shouldAnimateStickerPanelPage(
+    isPanelVisible: Boolean,
+    currentPage: Int,
+    targetPage: Int,
+): Boolean = isPanelVisible && currentPage == targetPage
 
 internal fun computeDesktopMaxEmojiPanelHeightDp(
     viewportHeightDp: Float,
@@ -644,6 +653,7 @@ fun StickerPanel(
                     .fillMaxWidth()
                     .weight(1f),
             ) { page ->
+                val isPageActive = shouldAnimateStickerPanelPage(isVisible, pagerState.currentPage, page)
                 when (page) {
                     PAGE_QQ_FACE -> {
                         QqFacePage(
@@ -678,6 +688,7 @@ fun StickerPanel(
                                     roomId = roomId,
                                     cachePrefix = "roam",
                                     messageIdTag = "roaming",
+                                    isPageActive = isPageActive,
                                     onClickSticker = { sendRemoteSticker(it) },
                                     onPreviewSticker = { previewRemoteSticker = it },
                                     onCopySticker = { copyRemoteSticker(it.url.ifBlank { it.thumbnailUrl }) },
@@ -700,6 +711,7 @@ fun StickerPanel(
                                     items = validRecentStickers,
                                     roomId = roomId,
                                     resolveLocalStickerFile = store::resolveLocalStickerFile,
+                                    isPageActive = isPageActive,
                                     onClickRemote = { entry ->
                                         sendRemoteSticker(StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl))
                                     },
@@ -776,6 +788,7 @@ fun StickerPanel(
                                     roomId = roomId,
                                     cachePrefix = "search",
                                     messageIdTag = "sticker_search",
+                                    isPageActive = isPageActive,
                                     onClickSticker = { sendRemoteSticker(it) },
                                     onPreviewSticker = { previewRemoteSticker = it },
                                     onCopySticker = { copyRemoteSticker(it.url.ifBlank { it.thumbnailUrl }) },
@@ -810,6 +823,7 @@ fun StickerPanel(
                                 pack = pack,
                                 roomId = roomId,
                                 resolveLocalStickerFile = store::resolveLocalStickerFile,
+                                isPageActive = isPageActive,
                                 isPinned = isEmojiPanelPinned,
                                 onTogglePinned = toggleEmojiPanelPinned,
                                 onAddMore = { openImportDialog(pack.id) },
@@ -1484,6 +1498,7 @@ private fun RecentStickersPage(
     items: List<RecentStickerEntry>,
     roomId: Long,
     resolveLocalStickerFile: (String, String) -> File?,
+    isPageActive: Boolean,
     onClickRemote: (RecentStickerEntry.Remote) -> Unit,
     onPreviewRemote: (RecentStickerEntry.Remote) -> Unit,
     onCopyRemote: (RecentStickerEntry.Remote) -> Unit,
@@ -1576,8 +1591,10 @@ private fun RecentStickersPage(
                                     url = displayUrl,
                                     contentDescription = "最近表情",
                                     contentScale = ContentScale.Fit,
-                                    animated = false,
-                                    maxDimensionPx = 220,
+                                    animated = isPageActive,
+                                    maxDimensionPx = STICKER_PANEL_THUMB_MAX_DIM_PX,
+                                    maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
+                                    maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
                                     spinnerSize = 24.dp,
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -1643,8 +1660,10 @@ private fun RecentStickersPage(
                                         mimeType = entry.mimeType,
                                         contentDescription = entry.fileName,
                                         contentScale = ContentScale.Fit,
-                                        animated = false,
-                                        maxDimensionPx = 220,
+                                        animated = isPageActive,
+                                        maxDimensionPx = STICKER_PANEL_THUMB_MAX_DIM_PX,
+                                        maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
+                                        maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
                                         showLoadingSpinner = false,
                                         onError = { loadFailed = true },
                                         modifier = Modifier.fillMaxSize(),
@@ -1995,6 +2014,7 @@ private fun RemoteStickerGridPage(
     roomId: Long,
     cachePrefix: String,
     messageIdTag: String,
+    isPageActive: Boolean,
     onClickSticker: (StickerItem) -> Unit,
     onPreviewSticker: (StickerItem) -> Unit,
     onCopySticker: (StickerItem) -> Unit,
@@ -2071,8 +2091,10 @@ private fun RemoteStickerGridPage(
                             url = displayUrl,
                             contentDescription = "表情",
                             contentScale = ContentScale.Fit,
-                            animated = false,
-                            maxDimensionPx = 220,
+                            animated = isPageActive,
+                            maxDimensionPx = STICKER_PANEL_THUMB_MAX_DIM_PX,
+                            maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
+                            maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
                             spinnerSize = 24.dp,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -2196,6 +2218,7 @@ private fun LocalStickerPackPage(
     pack: LocalStickerPack,
     roomId: Long,
     resolveLocalStickerFile: (String, String) -> File?,
+    isPageActive: Boolean,
     isPinned: Boolean,
     onTogglePinned: () -> Unit,
     onAddMore: () -> Unit,
@@ -2331,8 +2354,10 @@ private fun LocalStickerPackPage(
                                     mimeType = entry.mimeType,
                                     contentDescription = entry.fileName,
                                     contentScale = ContentScale.Fit,
-                                    animated = false,
-                                    maxDimensionPx = 220,
+                                    animated = isPageActive,
+                                    maxDimensionPx = STICKER_PANEL_THUMB_MAX_DIM_PX,
+                                    maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
+                                    maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
                                     showLoadingSpinner = false,
                                     onError = { loadFailed = true },
                                     modifier = Modifier.fillMaxSize(),

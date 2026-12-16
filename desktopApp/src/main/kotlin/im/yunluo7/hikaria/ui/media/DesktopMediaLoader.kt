@@ -384,8 +384,8 @@ private val staticBitmapCache = ByteBudgetLruCache<String, DecodedStaticImage>(
 ) { it.byteSize }
 
 private val animatedFramesCache = ByteBudgetLruCache<String, DecodedAnimationFrames>(
-    maxBytes = 32L * 1024L * 1024L,
-    maxEntries = 12,
+    maxBytes = 48L * 1024L * 1024L,
+    maxEntries = 36,
 ) { it.byteSize }
 
 internal fun detectImageExtension(bytes: ByteArray): String =
@@ -414,6 +414,24 @@ internal fun computeDownsampledSize(
 internal fun decodeStaticOrFirstFrame(
     bytes: ByteArray,
     maxDimensionPx: Int = DEFAULT_STATIC_MAX_DIMENSION_PX,
+): DecodedStaticImage? {
+    decodeSkiaStaticImage(bytes, maxDimensionPx)?.let { return it }
+    if (ImageContainerInspector.isGifHeader(bytes, bytes.size)) {
+        val repaired = GifStreamSanitizer.sanitizeTruncatedOrMissingTrailer(bytes)
+        if (repaired != null) {
+            decodeSkiaStaticImage(repaired, maxDimensionPx)?.let { return it }
+        }
+        decodeFirstFrameViaSkiaCodec(repaired ?: bytes, maxDimensionPx)?.let { return it }
+        if (repaired != null) {
+            decodeFirstFrameViaSkiaCodec(bytes, maxDimensionPx)?.let { return it }
+        }
+    }
+    return null
+}
+
+private fun decodeSkiaStaticImage(
+    bytes: ByteArray,
+    maxDimensionPx: Int,
 ): DecodedStaticImage? = runCatching {
     SkiaImage.makeFromEncoded(bytes).use { img ->
         val origW = img.width
@@ -444,6 +462,41 @@ internal fun decodeStaticOrFirstFrame(
             originalHeight = origH,
             isAnimated = ImageContainerInspector.isAnimatedImageBytes(bytes),
         )
+    }
+}.getOrNull()
+
+private fun decodeFirstFrameViaSkiaCodec(
+    bytes: ByteArray,
+    maxDimensionPx: Int,
+): DecodedStaticImage? = runCatching {
+    Data.makeFromBytes(bytes).use { data ->
+        Codec.makeFromData(data).use { codec ->
+            val srcInfo = codec.imageInfo
+            if (srcInfo.width <= 0 || srcInfo.height <= 0) return@use null
+            val decodeInfo = ImageInfo.makeN32Premul(srcInfo.width, srcInfo.height)
+            val (targetW, targetH) = computeDownsampledSize(srcInfo.width, srcInfo.height, maxDimensionPx)
+            val bmp = Bitmap()
+            try {
+                bmp.allocPixels(decodeInfo)
+                bmp.erase(0)
+                codec.readPixels(bmp, 0)
+                val frameBitmap = bitmapToFrameImageBitmap(
+                    src = bmp,
+                    srcWidth = srcInfo.width,
+                    srcHeight = srcInfo.height,
+                    targetW = targetW,
+                    targetH = targetH,
+                )
+                DecodedStaticImage(
+                    bitmap = frameBitmap,
+                    originalWidth = srcInfo.width,
+                    originalHeight = srcInfo.height,
+                    isAnimated = true,
+                )
+            } finally {
+                bmp.close()
+            }
+        }
     }
 }.getOrNull()
 
@@ -795,6 +848,8 @@ fun CachedMediaImage(
     animated: Boolean = true,
     refreshToken: Long = 0L,
     maxDimensionPx: Int = DEFAULT_STATIC_MAX_DIMENSION_PX,
+    maxAnimatedFrames: Int = DEFAULT_ANIMATED_MAX_FRAMES,
+    maxAnimatedTotalBytes: Long = DEFAULT_ANIMATED_MAX_TOTAL_BYTES,
     showLoadingSpinner: Boolean = true,
     spinnerSize: Dp = 40.dp,
     onDecoded: ((width: Int, height: Int, isAnimated: Boolean) -> Unit)? = null,
@@ -886,7 +941,14 @@ fun CachedMediaImage(
     }
     val animMaxDim = maxDimensionPx.coerceAtMost(DEFAULT_ANIMATED_MAX_DIMENSION_PX)
     val animCacheKey = if (filePath != null && fileStamp != null) {
-        buildDecodedMediaCacheKey(filePath, fileStamp.first, fileStamp.second, animMaxDim)
+        val baseKey = buildDecodedMediaCacheKey(filePath, fileStamp.first, fileStamp.second, animMaxDim)
+        if (maxAnimatedFrames == DEFAULT_ANIMATED_MAX_FRAMES &&
+            maxAnimatedTotalBytes == DEFAULT_ANIMATED_MAX_TOTAL_BYTES
+        ) {
+            baseKey
+        } else {
+            "$baseKey@f$maxAnimatedFrames@b$maxAnimatedTotalBytes"
+        }
     } else {
         null
     }
@@ -894,7 +956,7 @@ fun CachedMediaImage(
     var decodedAnimKey by remember(cacheKey, url, animated) { mutableStateOf<String?>(null) }
     var decodedStaticKey by remember(cacheKey, url) { mutableStateOf<String?>(null) }
 
-    var animFrames by remember(cacheKey, url, animated) {
+    var animFrames by remember(cacheKey, url, animated, maxAnimatedFrames, maxAnimatedTotalBytes) {
         mutableStateOf(
             if (animated && animCacheKey != null) {
                 animatedFramesCache.get(animCacheKey)?.also { decodedAnimKey = animCacheKey }
@@ -907,14 +969,42 @@ fun CachedMediaImage(
         mutableStateOf(staticCacheKey?.let { staticBitmapCache.get(it)?.also { decodedStaticKey = staticCacheKey } })
     }
 
-    LaunchedEffect(filePath, fileStamp, animated, maxDimensionPx, localRetryNonce) {
+    LaunchedEffect(
+        filePath,
+        fileStamp,
+        animated,
+        maxDimensionPx,
+        maxAnimatedFrames,
+        maxAnimatedTotalBytes,
+        localRetryNonce,
+    ) {
         val file = localFile ?: return@LaunchedEffect
         val sKey = staticCacheKey ?: return@LaunchedEffect
         val aKey = animCacheKey ?: return@LaunchedEffect
 
+        fun seedStaticFromAnimIfEligible(anim: DecodedAnimationFrames) {
+            if (animMaxDim == maxDimensionPx && anim.frames.isNotEmpty()) {
+                val seedStatic = staticBitmapCache.get(sKey) ?: DecodedStaticImage(
+                    bitmap = anim.frames.first(),
+                    originalWidth = anim.width,
+                    originalHeight = anim.height,
+                    isAnimated = true,
+                ).also { staticBitmapCache.put(sKey, it) }
+                if (decodedStaticKey != sKey) {
+                    staticImage = seedStatic
+                    decodedStaticKey = sKey
+                }
+            }
+        }
+
+        if (animated && decodedAnimKey == aKey) {
+            animFrames?.let(::seedStaticFromAnimIfEligible)
+        }
+
         if (animated && decodedAnimKey != aKey) {
             val cachedAnim = animatedFramesCache.get(aKey)
             if (cachedAnim != null) {
+                seedStaticFromAnimIfEligible(cachedAnim)
                 animFrames = cachedAnim
                 decodedAnimKey = aKey
                 return@LaunchedEffect
@@ -927,7 +1017,12 @@ fun CachedMediaImage(
             }
             val decoded = withContext(Dispatchers.Default) {
                 runCatching { file.readBytes() }.getOrNull()?.let { bytes ->
-                    val anim = decodeAnimatedFramesIfNeeded(bytes, maxDimensionPx = animMaxDim)
+                    val anim = decodeAnimatedFramesIfNeeded(
+                        bytes = bytes,
+                        maxFrames = maxAnimatedFrames,
+                        maxDimensionPx = animMaxDim,
+                        maxTotalBytes = maxAnimatedTotalBytes,
+                    )
                     if (anim != null) {
                         anim to null
                     } else {
@@ -938,6 +1033,7 @@ fun CachedMediaImage(
             if (decoded != null) {
                 decoded.first?.let { anim ->
                     animatedFramesCache.put(aKey, anim)
+                    seedStaticFromAnimIfEligible(anim)
                     animFrames = anim
                     decodedAnimKey = aKey
                     return@LaunchedEffect

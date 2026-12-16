@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.ui.screens
 
+import android.graphics.drawable.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -43,6 +44,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,6 +82,10 @@ import coil3.compose.AsyncImage
 import coil3.decode.BitmapFactoryDecoder
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.request.transitionFactory
+import coil3.size.Precision
+import coil3.size.Scale
+import coil3.transition.Transition
 import im.yunluo7.hikaria.data.DEFAULT_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_LOCAL_EMPTY
 import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_PACK_PREFIX
@@ -101,6 +107,8 @@ import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GlassSwitch
+import im.yunluo7.hikaria.ui.media.ResilientStaticImageDecoder
+import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,8 +145,16 @@ private const val PAGE_LOCAL_START = 4
 
 internal const val EMOJI_PANEL_HEIGHT_DP = 310
 internal const val EMOJI_PANEL_BOTTOM_PADDING_DP = 8
+private const val MAX_PICKER_STICKER_DECODE_PX = 240
+private const val MAX_PREVIEW_STICKER_DECODE_PX = 360
 
 internal fun shouldAutoCloseEmojiPanelAfterSend(isPinned: Boolean): Boolean = !isPinned
+
+internal fun shouldAnimateStickerPanelPage(
+    isPanelVisible: Boolean,
+    currentPage: Int,
+    targetPage: Int,
+): Boolean = isPanelVisible && currentPage == targetPage
 
 internal fun computeEffectiveMaxEmojiPanelHeightDp(
     containerHeightDp: Float,
@@ -207,7 +223,7 @@ internal object QqFaceThumbnailPrewarmer {
 }
 
 @Composable
-private fun rememberStaticPickerImageRequest(
+private fun rememberQqFaceImageRequest(
     data: Any?,
     sizePx: Int,
     memoryCacheKey: String? = null,
@@ -228,6 +244,138 @@ private fun rememberStaticPickerImageRequest(
                 }
                 .build()
         }
+    }
+}
+
+@Composable
+private fun rememberStaticPickerImageRequest(
+    data: Any?,
+    sizePx: Int,
+    memoryCacheKey: String? = null,
+): ImageRequest? {
+    val context = LocalContext.current
+    val resolvedPx = sizePx.coerceAtLeast(1)
+    return remember(context, data, resolvedPx, memoryCacheKey) {
+        data?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(resolvedPx, resolvedPx)
+                .scale(Scale.FIT)
+                .precision(Precision.INEXACT)
+                .decoderFactory(ResilientStaticImageDecoder.Factory())
+                .transitionFactory(Transition.Factory.NONE)
+                .crossfade(false)
+                .apply {
+                    if (!memoryCacheKey.isNullOrBlank()) {
+                        memoryCacheKey(memoryCacheKey)
+                    }
+                }
+                .build()
+        }
+    }
+}
+
+@Composable
+private fun rememberStickerImageRequest(
+    data: Any?,
+    resetKey: Any? = data,
+    sizePx: Int,
+    maxDecodePx: Int = MAX_PICKER_STICKER_DECODE_PX,
+): ImageRequest? {
+    val context = LocalContext.current
+    val resolvedPx = sizePx.coerceIn(1, maxDecodePx.coerceAtLeast(1))
+    return remember(context, data, resetKey, resolvedPx) {
+        data?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(resolvedPx, resolvedPx)
+                .scale(Scale.FIT)
+                .precision(Precision.INEXACT)
+                .transitionFactory(Transition.Factory.NONE)
+                .crossfade(false)
+                .build()
+        }
+    }
+}
+
+@Composable
+private fun StickerPanelMediaImage(
+    data: Any?,
+    resetKey: Any? = data,
+    contentDescription: String?,
+    sizePx: Int,
+    maxDecodePx: Int = MAX_PICKER_STICKER_DECODE_PX,
+    isAnimatingAllowed: Boolean,
+    fallbackIconSize: Dp = 20.dp,
+    onSuccess: ((coil3.Image, Boolean) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val animationsActive = LocalAnimationsActive.current
+    val shouldPlay = isAnimatingAllowed && animationsActive
+    val currentShouldPlay by rememberUpdatedState(shouldPlay)
+    val request = rememberStickerImageRequest(
+        data = data,
+        resetKey = resetKey,
+        sizePx = sizePx,
+        maxDecodePx = maxDecodePx,
+    )
+    var loadFailed by remember(data, resetKey) { mutableStateOf(data == null) }
+    var animatedDrawable by remember(request, resetKey) { mutableStateOf<Animatable?>(null) }
+
+    LaunchedEffect(animatedDrawable, shouldPlay) {
+        val drawable = animatedDrawable ?: return@LaunchedEffect
+        if (shouldPlay) {
+            if (!drawable.isRunning) drawable.start()
+        } else {
+            if (drawable.isRunning) drawable.stop()
+        }
+    }
+
+    DisposableEffect(animatedDrawable) {
+        val drawable = animatedDrawable
+        onDispose {
+            if (drawable != null && drawable.isRunning) {
+                drawable.stop()
+            }
+        }
+    }
+
+    if (request != null && !loadFailed) {
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            onLoading = {
+                animatedDrawable = null
+            },
+            onSuccess = { state ->
+                val img = state.result.image
+                val anim = (img as? DrawableImage)?.drawable as? Animatable
+                animatedDrawable = anim
+                if (anim != null) {
+                    if (currentShouldPlay) {
+                        if (!anim.isRunning) anim.start()
+                    } else {
+                        if (anim.isRunning) anim.stop()
+                    }
+                }
+                onSuccess?.invoke(img, anim != null)
+            },
+            onError = {
+                animatedDrawable = null
+                loadFailed = true
+            },
+            modifier = modifier.then(
+                if (animatedDrawable != null) Modifier.graphicsLayer() else Modifier,
+            ),
+        )
+    } else {
+        Icon(
+            imageVector = MiuixIcons.Image,
+            contentDescription = contentDescription,
+            tint = MiuixTheme.colorScheme.onBackgroundVariant,
+            modifier = Modifier.size(fallbackIconSize),
+        )
     }
 }
 
@@ -421,6 +569,7 @@ internal fun EmojiStickerPanel(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val tabCoverPx = with(density) { 24.dp.roundToPx().coerceAtLeast(1) }
+    val previewStickerPx = with(density) { 132.dp.roundToPx().coerceAtLeast(1) }
     val localPageCount = localPacks.size.coerceAtLeast(1)
     val pageCount = PAGE_LOCAL_START + localPageCount
     val initialPage = remember(pageCount) {
@@ -539,6 +688,7 @@ internal fun EmojiStickerPanel(
                     .fillMaxWidth()
                     .weight(1f),
             ) { page ->
+                val isPageActive = shouldAnimateStickerPanelPage(isVisible, pagerState.currentPage, page)
                 when (page) {
                     PAGE_QQ_FACE -> {
                         QqFacePage(
@@ -566,6 +716,7 @@ internal fun EmojiStickerPanel(
                                     isBusy = isLoadingStamps,
                                     emptyHint = "暂无收藏表情，可点右下角刷新拉取",
                                     minCellSize = 68.dp,
+                                    isPageActive = isPageActive,
                                     onTapSticker = onSendSticker,
                                     onLongPressSticker = { previewRemoteSticker = it },
                                 )
@@ -585,6 +736,7 @@ internal fun EmojiStickerPanel(
                                 RecentStickersPage(
                                     items = validRecentStickers,
                                     resolveLocalStickerFile = resolveLocalStickerFile,
+                                    isPageActive = isPageActive,
                                     onTapRemote = { entry ->
                                         onSendSticker(StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl))
                                     },
@@ -640,6 +792,7 @@ internal fun EmojiStickerPanel(
                                     isBusy = isSearchingStickers,
                                     emptyHint = "输入关键词后点击搜索（长按可存到本地）",
                                     minCellSize = 78.dp,
+                                    isPageActive = isPageActive,
                                     onTapSticker = onSendSticker,
                                     onLongPressSticker = { previewRemoteSticker = it },
                                 )
@@ -670,6 +823,7 @@ internal fun EmojiStickerPanel(
                             LocalStickerPackPage(
                                 pack = pack,
                                 resolveLocalStickerFile = resolveLocalStickerFile,
+                                isPageActive = isPageActive,
                                 isPinned = isPinned,
                                 onTogglePinned = onTogglePinned,
                                 onAddMore = { openImportDialog(pack.id) },
@@ -781,14 +935,17 @@ internal fun EmojiStickerPanel(
                         itemsIndexed(localPacks, key = { _, pack -> "tab_pack_${pack.id}" }) { idx, pack ->
                             val targetPage = PAGE_LOCAL_START + idx
                             val selected = pagerState.currentPage == targetPage
-                            val coverFile = pack.stickers.firstOrNull()?.let { first ->
+                            val firstEntry = pack.stickers.firstOrNull()
+                            val coverFile = firstEntry?.let { first ->
                                 resolveLocalStickerFile(pack.id, first.fileName)
                             }
                             PanelTabButton(
                                 selected = selected,
                                 onClick = { scope.launch { pagerState.animateScrollToPage(targetPage) } },
                             ) { tint ->
-                                var coverFailed by remember(coverFile) { mutableStateOf(coverFile == null) }
+                                var coverFailed by remember(coverFile, firstEntry?.addedAt) {
+                                    mutableStateOf(coverFile == null)
+                                }
                                 val coverReq = rememberStaticPickerImageRequest(
                                     data = coverFile,
                                     sizePx = tabCoverPx,
@@ -1063,11 +1220,14 @@ internal fun EmojiStickerPanel(
                     .height(150.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                AsyncImage(
-                    model = sticker.url.ifBlank { sticker.thumbnailUrl },
+                StickerPanelMediaImage(
+                    data = sticker.url.ifBlank { sticker.thumbnailUrl },
                     contentDescription = "表情预览",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(132.dp).graphicsLayer(),
+                    sizePx = previewStickerPx,
+                    maxDecodePx = MAX_PREVIEW_STICKER_DECODE_PX,
+                    isAnimatingAllowed = true,
+                    fallbackIconSize = 32.dp,
+                    modifier = Modifier.size(132.dp),
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -1129,16 +1289,16 @@ internal fun EmojiStickerPanel(
                     .height(150.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                var previewFailed by remember(file) { mutableStateOf(file == null) }
-                if (file != null && !previewFailed) {
-                    AsyncImage(
-                        model = file,
-                        contentDescription = entry.fileName,
-                        contentScale = ContentScale.Fit,
-                        onError = { previewFailed = true },
-                        modifier = Modifier.size(132.dp).graphicsLayer(),
-                    )
-                }
+                StickerPanelMediaImage(
+                    data = file,
+                    resetKey = entry.id to entry.addedAt,
+                    contentDescription = entry.fileName,
+                    sizePx = previewStickerPx,
+                    maxDecodePx = MAX_PREVIEW_STICKER_DECODE_PX,
+                    isAnimatingAllowed = true,
+                    fallbackIconSize = 32.dp,
+                    modifier = Modifier.size(132.dp),
+                )
             }
             Spacer(modifier = Modifier.height(12.dp))
             Row(
@@ -1181,11 +1341,14 @@ internal fun EmojiStickerPanel(
                             .height(150.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AsyncImage(
-                            model = entry.url.ifBlank { entry.thumbnailUrl },
+                        StickerPanelMediaImage(
+                            data = entry.url.ifBlank { entry.thumbnailUrl },
                             contentDescription = "表情预览",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.size(132.dp).graphicsLayer(),
+                            sizePx = previewStickerPx,
+                            maxDecodePx = MAX_PREVIEW_STICKER_DECODE_PX,
+                            isAnimatingAllowed = true,
+                            fallbackIconSize = 32.dp,
+                            modifier = Modifier.size(132.dp),
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1239,16 +1402,17 @@ internal fun EmojiStickerPanel(
                             .height(150.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        var previewFailed by remember(file) { mutableStateOf(file == null) }
-                        if (file != null && !previewFailed) {
-                            AsyncImage(
-                                model = file,
-                                contentDescription = entry.fileName,
-                                contentScale = ContentScale.Fit,
-                                onError = { previewFailed = true },
-                                modifier = Modifier.size(132.dp).graphicsLayer(),
-                            )
-                        }
+                        val addedAt = stickerEntry?.addedAt ?: entry.usedAt
+                        StickerPanelMediaImage(
+                            data = file,
+                            resetKey = entry.stickerId to addedAt,
+                            contentDescription = entry.fileName,
+                            sizePx = previewStickerPx,
+                            maxDecodePx = MAX_PREVIEW_STICKER_DECODE_PX,
+                            isAnimatingAllowed = true,
+                            fallbackIconSize = 32.dp,
+                            modifier = Modifier.size(132.dp),
+                        )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(
@@ -1551,7 +1715,7 @@ private fun QqFaceCell(
     val density = LocalDensity.current
     val iconPx = with(density) { iconSize.roundToPx().coerceAtLeast(1) }
     val uri = QqFaceCatalog.assetUri(faceId)
-    val staticReq = rememberStaticPickerImageRequest(
+    val staticReq = rememberQqFaceImageRequest(
         data = uri,
         sizePx = iconPx,
         memoryCacheKey = "qq_face_${faceId}_$iconPx",
@@ -1593,6 +1757,7 @@ private fun QqFaceCell(
 private fun RecentStickersPage(
     items: List<RecentStickerEntry>,
     resolveLocalStickerFile: (String, String) -> File?,
+    isPageActive: Boolean,
     onTapRemote: (RecentStickerEntry.Remote) -> Unit,
     onTapLocal: (RecentStickerEntry.Local) -> Unit,
     onLongPressEntry: (RecentStickerEntry) -> Unit,
@@ -1627,10 +1792,6 @@ private fun RecentStickersPage(
             items(items, key = { it.key }) { entry ->
                 when (entry) {
                     is RecentStickerEntry.Remote -> {
-                        val thumbReq = rememberStaticPickerImageRequest(
-                            data = entry.thumbnailUrl.ifBlank { entry.url },
-                            sizePx = thumbPx,
-                        )
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
@@ -1643,20 +1804,19 @@ private fun RecentStickersPage(
                                 .padding(4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AsyncImage(
-                                model = thumbReq,
+                            StickerPanelMediaImage(
+                                data = entry.thumbnailUrl.ifBlank { entry.url },
                                 contentDescription = "最近表情",
-                                contentScale = ContentScale.Fit,
-                                onSuccess = { state ->
-                                    val img = state.result.image
+                                sizePx = thumbPx,
+                                isAnimatingAllowed = isPageActive,
+                                onSuccess = { img, isAnimated ->
                                     if (img.width > 0 && img.height > 0) {
                                         val existingMeta = MediaVisualMetaCache.get(null, entry.url)
                                             ?: MediaVisualMetaCache.get(null, entry.thumbnailUrl)
                                         val meta = DecodedMediaMeta(
                                             width = img.width,
                                             height = img.height,
-                                            isAnimated = existingMeta?.isAnimated == true ||
-                                                (img as? DrawableImage)?.drawable is android.graphics.drawable.Animatable,
+                                            isAnimated = existingMeta?.isAnimated == true || isAnimated,
                                             isSticker = true,
                                         )
                                         MediaVisualMetaCache.put(null, entry.url, meta)
@@ -1670,10 +1830,6 @@ private fun RecentStickersPage(
 
                     is RecentStickerEntry.Local -> {
                         val file = resolveLocalStickerFile(entry.packId, entry.fileName)
-                        val thumbReq = rememberStaticPickerImageRequest(
-                            data = file,
-                            sizePx = thumbPx,
-                        )
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
@@ -1686,23 +1842,14 @@ private fun RecentStickersPage(
                                 .padding(4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            var loadFailed by remember(file) { mutableStateOf(file == null) }
-                            if (thumbReq != null && !loadFailed) {
-                                AsyncImage(
-                                    model = thumbReq,
-                                    contentDescription = entry.fileName,
-                                    contentScale = ContentScale.Fit,
-                                    onError = { loadFailed = true },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = MiuixIcons.Image,
-                                    contentDescription = null,
-                                    tint = MiuixTheme.colorScheme.onBackgroundVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
+                            StickerPanelMediaImage(
+                                data = file,
+                                resetKey = entry.stickerId to entry.usedAt,
+                                contentDescription = entry.fileName,
+                                sizePx = thumbPx,
+                                isAnimatingAllowed = isPageActive,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                     }
                 }
@@ -1718,6 +1865,7 @@ private fun RemoteStickerGridPage(
     isBusy: Boolean,
     emptyHint: String,
     minCellSize: Dp,
+    isPageActive: Boolean,
     onTapSticker: (StickerItem) -> Unit,
     onLongPressSticker: (StickerItem) -> Unit,
 ) {
@@ -1747,10 +1895,6 @@ private fun RemoteStickerGridPage(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(items, key = { idx, it -> "${idx}_${it.url.ifBlank { it.thumbnailUrl }}" }) { _, sticker ->
-                val thumbReq = rememberStaticPickerImageRequest(
-                    data = sticker.thumbnailUrl.ifBlank { sticker.url },
-                    sizePx = thumbPx,
-                )
                 Box(
                     modifier = Modifier
                         .aspectRatio(1f)
@@ -1763,20 +1907,19 @@ private fun RemoteStickerGridPage(
                         .padding(4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AsyncImage(
-                        model = thumbReq,
+                    StickerPanelMediaImage(
+                        data = sticker.thumbnailUrl.ifBlank { sticker.url },
                         contentDescription = "表情",
-                        contentScale = ContentScale.Fit,
-                        onSuccess = { state ->
-                            val img = state.result.image
+                        sizePx = thumbPx,
+                        isAnimatingAllowed = isPageActive,
+                        onSuccess = { img, isAnimated ->
                             if (img.width > 0 && img.height > 0) {
                                 val existingMeta = MediaVisualMetaCache.get(null, sticker.url)
                                     ?: MediaVisualMetaCache.get(null, sticker.thumbnailUrl)
                                 val meta = DecodedMediaMeta(
                                     width = img.width,
                                     height = img.height,
-                                    isAnimated = existingMeta?.isAnimated == true ||
-                                        (img as? DrawableImage)?.drawable is android.graphics.drawable.Animatable,
+                                    isAnimated = existingMeta?.isAnimated == true || isAnimated,
                                     isSticker = true,
                                 )
                                 MediaVisualMetaCache.put(null, sticker.url, meta)
@@ -1886,6 +2029,7 @@ private fun OnboardingImportButton(
 private fun LocalStickerPackPage(
     pack: LocalStickerPack,
     resolveLocalStickerFile: (String, String) -> File?,
+    isPageActive: Boolean,
     isPinned: Boolean,
     onTogglePinned: () -> Unit,
     onAddMore: () -> Unit,
@@ -1962,10 +2106,6 @@ private fun LocalStickerPackPage(
             ) {
                 items(pack.stickers, key = { "${pack.id}_${it.id}" }) { entry ->
                     val file = resolveLocalStickerFile(pack.id, entry.fileName)
-                    val thumbReq = rememberStaticPickerImageRequest(
-                        data = file,
-                        sizePx = thumbPx,
-                    )
                     Box(
                         modifier = Modifier
                             .aspectRatio(1f)
@@ -1978,23 +2118,14 @@ private fun LocalStickerPackPage(
                             .padding(4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        var loadFailed by remember(file) { mutableStateOf(file == null) }
-                        if (thumbReq != null && !loadFailed) {
-                            AsyncImage(
-                                model = thumbReq,
-                                contentDescription = entry.fileName,
-                                contentScale = ContentScale.Fit,
-                                onError = { loadFailed = true },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = MiuixIcons.Image,
-                                contentDescription = null,
-                                tint = MiuixTheme.colorScheme.onBackgroundVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                        StickerPanelMediaImage(
+                            data = file,
+                            resetKey = entry.id to entry.addedAt,
+                            contentDescription = entry.fileName,
+                            sizePx = thumbPx,
+                            isAnimatingAllowed = isPageActive,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
             }
@@ -2340,7 +2471,8 @@ internal fun SaveToLocalStickerPackDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(packs, key = { it.id }) { pack ->
-                    val coverFile = pack.stickers.firstOrNull()?.let { first ->
+                    val firstEntry = pack.stickers.firstOrNull()
+                    val coverFile = firstEntry?.let { first ->
                         resolveLocalStickerFile(pack.id, first.fileName)
                     }
                     val coverReq = rememberStaticPickerImageRequest(
@@ -2363,7 +2495,9 @@ internal fun SaveToLocalStickerPackDialog(
                                 .background(MiuixTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center,
                         ) {
-                            var coverFailed by remember(coverFile) { mutableStateOf(coverFile == null) }
+                            var coverFailed by remember(coverFile, firstEntry?.addedAt) {
+                                mutableStateOf(coverFile == null)
+                            }
                             if (coverReq != null && !coverFailed) {
                                 AsyncImage(
                                     model = coverReq,

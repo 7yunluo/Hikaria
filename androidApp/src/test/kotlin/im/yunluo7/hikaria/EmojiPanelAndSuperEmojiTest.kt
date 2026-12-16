@@ -30,6 +30,7 @@ import im.yunluo7.hikaria.ui.screens.computeStickerPanelListTranslationPx
 import im.yunluo7.hikaria.ui.screens.encodeEmojiPanelTabKey
 import im.yunluo7.hikaria.ui.screens.resolveEmojiPanelPage
 import im.yunluo7.hikaria.ui.screens.resolveStickerPanelBottomSpace
+import im.yunluo7.hikaria.ui.screens.shouldAnimateStickerPanelPage
 import im.yunluo7.hikaria.ui.screens.shouldAutoCloseEmojiPanelAfterSend
 import im.yunluo7.hikaria.ui.screens.shouldDeferStickerPanelForIme
 import org.junit.Assert.assertEquals
@@ -529,5 +530,13 @@ class EmojiPanelAndSuperEmojiTest {
         assertFalse(AppPreferencesState().emojiPanelPinned)
         assertTrue(shouldAutoCloseEmojiPanelAfterSend(isPinned = false))
         assertFalse(shouldAutoCloseEmojiPanelAfterSend(isPinned = true))
+    }
+
+    @Test
+    fun stickerPanelOnlyAnimatesActiveVisiblePage() {
+        assertTrue(shouldAnimateStickerPanelPage(isPanelVisible = true, currentPage = 4, targetPage = 4))
+        assertFalse(shouldAnimateStickerPanelPage(isPanelVisible = true, currentPage = 4, targetPage = 2))
+        assertFalse(shouldAnimateStickerPanelPage(isPanelVisible = false, currentPage = 4, targetPage = 4))
+        assertFalse(shouldAnimateStickerPanelPage(isPanelVisible = false, currentPage = 0, targetPage = 4))
     }
 }

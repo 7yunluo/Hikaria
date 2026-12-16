@@ -15,6 +15,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Handler
@@ -23,6 +24,7 @@ import android.os.SystemClock
 import coil3.DrawableImage
 import coil3.ImageLoader
 import coil3.asImage
+import coil3.decode.BitmapFactoryDecoder
 import coil3.decode.DecodeResult
 import coil3.decode.DecodeUtils
 import coil3.decode.Decoder
@@ -43,11 +45,12 @@ import coil3.transition.Transition
 import coil3.transition.TransitionTarget
 import im.yunluo7.hikaria.data.ApngBlendOp
 import im.yunluo7.hikaria.data.ApngCodec
-import kotlinx.coroutines.ensureActive
 import im.yunluo7.hikaria.data.ApngDisposeOp
 import im.yunluo7.hikaria.data.GifStreamSanitizer
 import im.yunluo7.hikaria.data.ImageContainerInspector
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okio.Buffer
 import okio.BufferedSource
@@ -427,20 +430,30 @@ internal class ResilientGifDecoder(
     private suspend fun decodeResilientFromBytes(rawBytes: ByteArray): DecodeResult? {
         val sanitized = GifStreamSanitizer.sanitizeTruncatedOrMissingTrailer(rawBytes)
         val candidates = if (sanitized != null) listOf(sanitized, rawBytes) else listOf(rawBytes)
+        var staticFallback: DecodeResult? = null
 
         for (candidate in candidates) {
-            val animRes = runCatching {
+            val animRes = try {
                 val src = ImageSource(Buffer().write(candidate), options.fileSystem)
                 AnimatedImageDecoder(src, options, enforceMinimumFrameDelay).decode()
-            }.getOrNull()
-            if (animRes != null && animRes.image !is coil3.BitmapImage) {
-                return animRes
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (animRes != null) {
+                if (animRes.image !is coil3.BitmapImage) {
+                    return animRes
+                }
+                if (staticFallback == null) {
+                    staticFallback = animRes
+                }
             }
         }
 
         for (candidate in candidates) {
             val partialDrawableRes = withContext(Dispatchers.Default) {
-                runCatching {
+                try {
                     var sampled = false
                     val drawable = ImageDecoder.decodeDrawable(
                         ImageDecoder.createSource(ByteBuffer.wrap(candidate)),
@@ -461,27 +474,43 @@ internal class ResilientGifDecoder(
                             drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
                         }
                         val scaled = ScaleDrawable(drawable, options.scale)
-                        DecodeResult(scaled.asImage(shareable = false), isSampled = sampled)
+                        DecodeResult(scaled.asImage(shareable = false), isSampled = sampled) to true
                     } else {
-                        null
+                        val staticImg = (drawable as? BitmapDrawable)?.bitmap?.asImage(shareable = true)
+                            ?: drawable.asImage(shareable = true)
+                        DecodeResult(staticImg, isSampled = sampled) to false
                     }
-                }.getOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
             }
             if (partialDrawableRes != null) {
-                return partialDrawableRes
+                if (partialDrawableRes.second) {
+                    return partialDrawableRes.first
+                }
+                if (staticFallback == null) {
+                    staticFallback = partialDrawableRes.first
+                }
             }
         }
 
         for (candidate in candidates) {
-            val movieRes = runCatching {
+            val movieRes = try {
                 val src = ImageSource(Buffer().write(candidate), options.fileSystem)
                 GifDecoder(src, options, enforceMinimumFrameDelay).decode()
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
             if (movieRes != null) {
                 return movieRes
             }
         }
-        return null
+
+        return staticFallback ?: decodeStaticFallbackFromBytes(candidates, options)
     }
 
     class Factory(
@@ -502,6 +531,171 @@ internal class ResilientGifDecoder(
             return ResilientGifDecoder(result.source, capAnimatedDecodeOptions(options), enforceMinimumFrameDelay)
         }
     }
+}
+
+/**
+ * Decodes static thumbnails and cover icons via [BitmapFactoryDecoder] first, then falls back to
+ * [GifStreamSanitizer] + partial [ImageDecoder]/[BitmapFactory] decoding when a GIF stream is
+ * truncated or missing its 0x3B trailer.
+ */
+internal class ResilientStaticImageDecoder(
+    private val result: SourceFetchResult,
+    private val options: Options,
+    private val imageLoader: ImageLoader,
+    private val bitmapFactory: BitmapFactoryDecoder.Factory,
+) : Decoder {
+
+    override suspend fun decode(): DecodeResult? {
+        val source = result.source
+        val backingFile = source.fileOrNull()?.toFile()
+        if (backingFile != null) {
+            val primary = try {
+                bitmapFactory.create(result, options, imageLoader).decode()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (primary != null) {
+                return primary
+            }
+            val rawBytes = withContext(Dispatchers.IO) {
+                runCatching {
+                    backingFile.takeIf { it.exists() && it.length() in 1L..MAX_ANIMATED_SOURCE_BYTES }?.readBytes()
+                }.getOrNull()
+            } ?: return null
+            return decodeStaticCandidates(rawBytes)
+        }
+
+        val rawBytes = withContext(Dispatchers.IO) {
+            source.use { readSourceBytesBounded(it, MAX_ANIMATED_SOURCE_BYTES) }
+        } ?: return null
+        val memResult = SourceFetchResult(
+            source = ImageSource(Buffer().write(rawBytes), options.fileSystem),
+            mimeType = result.mimeType,
+            dataSource = result.dataSource,
+        )
+        val primary = try {
+            bitmapFactory.create(memResult, options, imageLoader).decode()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        if (primary != null) {
+            return primary
+        }
+        return decodeStaticCandidates(rawBytes)
+    }
+
+    private suspend fun decodeStaticCandidates(rawBytes: ByteArray): DecodeResult? {
+        val sanitized = if (ImageContainerInspector.isGifHeader(rawBytes, rawBytes.size)) {
+            GifStreamSanitizer.sanitizeTruncatedOrMissingTrailer(rawBytes)
+        } else {
+            null
+        }
+        val candidates = if (sanitized != null) listOf(sanitized, rawBytes) else listOf(rawBytes)
+        return decodeStaticFallbackFromBytes(candidates, options)
+    }
+
+    class Factory : Decoder.Factory {
+        private val bitmapFactory = BitmapFactoryDecoder.Factory()
+
+        override fun create(
+            result: SourceFetchResult,
+            options: Options,
+            imageLoader: ImageLoader,
+        ): Decoder = ResilientStaticImageDecoder(result, options, imageLoader, bitmapFactory)
+    }
+}
+
+private suspend fun decodeStaticFallbackFromBytes(
+    candidates: List<ByteArray>,
+    options: Options,
+): DecodeResult? = withContext(Dispatchers.Default) {
+    for (candidate in candidates) {
+        ensureActive()
+        val imageDecoderRes = try {
+            var sampled = false
+            val bitmap = ImageDecoder.decodeBitmap(
+                ImageDecoder.createSource(ByteBuffer.wrap(candidate)),
+            ) { decoder, info, _ ->
+                decoder.setOnPartialImageListener { true }
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val origW = info.size.width
+                val origH = info.size.height
+                if (origW > 0 && origH > 0) {
+                    val (dstW, dstH, isSampled) = computeTargetSize(origW, origH, options)
+                    if (isSampled) {
+                        sampled = true
+                        decoder.setTargetSize(dstW, dstH)
+                    }
+                }
+            }
+            DecodeResult(bitmap.asImage(shareable = true), isSampled = sampled)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        if (imageDecoderRes != null) {
+            return@withContext imageDecoderRes
+        }
+    }
+
+    for (candidate in candidates) {
+        ensureActive()
+        val bitmapFactoryRes = try {
+            val boundsOpts = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            BitmapFactory.decodeByteArray(candidate, 0, candidate.size, boundsOpts)
+            val origW = boundsOpts.outWidth
+            val origH = boundsOpts.outHeight
+            val sampleSize = if (origW > 0 && origH > 0) {
+                val (dstW, dstH, _) = computeTargetSize(origW, origH, options)
+                computePowerOfTwoSampleSize(origW, origH, dstW, dstH)
+            } else {
+                1
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bitmap = BitmapFactory.decodeByteArray(candidate, 0, candidate.size, decodeOpts)
+                ?: continue
+            DecodeResult(
+                image = bitmap.asImage(shareable = true),
+                isSampled = sampleSize > 1 || (origW > 0 && bitmap.width < origW),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        if (bitmapFactoryRes != null) {
+            return@withContext bitmapFactoryRes
+        }
+    }
+    null
+}
+
+private fun computePowerOfTwoSampleSize(
+    srcWidth: Int,
+    srcHeight: Int,
+    dstWidth: Int,
+    dstHeight: Int,
+): Int {
+    if (srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0) return 1
+    var inSampleSize = 1
+    if (srcHeight > dstHeight || srcWidth > dstWidth) {
+        val halfHeight = srcHeight / 2
+        val halfWidth = srcWidth / 2
+        while ((halfHeight / inSampleSize) >= dstHeight && (halfWidth / inSampleSize) >= dstWidth) {
+            inSampleSize *= 2
+        }
+    }
+    return inSampleSize.coerceAtLeast(1)
 }
 
 private fun capAnimatedDecodeOptions(options: Options): Options {

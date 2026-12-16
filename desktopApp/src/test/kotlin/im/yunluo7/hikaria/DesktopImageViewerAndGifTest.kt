@@ -13,6 +13,7 @@ import im.yunluo7.hikaria.ui.chat.computePanBounds
 import im.yunluo7.hikaria.ui.chat.isPointInsideDisplayedImage
 import im.yunluo7.hikaria.ui.chat.resolveChromeVisibilityOnScaleChange
 import im.yunluo7.hikaria.ui.chat.shouldAbortVerticalDismissDrag
+import im.yunluo7.hikaria.ui.chat.shouldAnimateStickerPanelPage
 import im.yunluo7.hikaria.ui.chat.shouldDismissOnVerticalDragRelease
 import im.yunluo7.hikaria.ui.chat.shouldLockVerticalDismissDrag
 import im.yunluo7.hikaria.ui.media.ByteBudgetLruCache
@@ -569,5 +570,55 @@ class DesktopImageViewerAndGifTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun decodeStaticOrFirstFrameRecoversTruncatedAndMissingTrailerGifs() {
+        val truncMultiFrameHex =
+            "474946383961" +
+                "02000200" +
+                "800000" +
+                "FF00000000FF" +
+                "21FF0B4E45545343415045322E300301000000" +
+                "21F9040405000000" +
+                "2C000000000200020000" +
+                "0204848FA90500" +
+                "21F9040408000000" +
+                "2C000000000200020000" +
+                "0204848FA90500" +
+                "21F904040A000000" +
+                "2C000000000200020000" +
+                "020104"
+        val truncMultiBytes = ByteArray(truncMultiFrameHex.length / 2) { i ->
+            truncMultiFrameHex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        val recoveredMulti = decodeStaticOrFirstFrame(truncMultiBytes)
+        assertNotNull("Expected truncated multi-frame GIF to decode first frame", recoveredMulti)
+        recoveredMulti!!
+        assertEquals(2, recoveredMulti.originalWidth)
+        assertEquals(2, recoveredMulti.originalHeight)
+        assertTrue(recoveredMulti.isAnimated)
+
+        val singleNoTrailerHex =
+            "474946383961" +
+                "02000200" +
+                "800000" +
+                "FF00000000FF" +
+                "21F9040405000000" +
+                "2C000000000200020000" +
+                "0204848FA90500"
+        val singleNoTrailerBytes = ByteArray(singleNoTrailerHex.length / 2) { i ->
+            singleNoTrailerHex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        val recoveredSingle = decodeStaticOrFirstFrame(singleNoTrailerBytes)
+        assertNotNull("Expected 1-frame GIF missing 0x3B to decode first frame", recoveredSingle)
+        recoveredSingle!!
+        assertEquals(2, recoveredSingle.originalWidth)
+        assertEquals(2, recoveredSingle.originalHeight)
+        assertTrue(recoveredSingle.isAnimated)
+
+        assertTrue(shouldAnimateStickerPanelPage(isPanelVisible = true, currentPage = 4, targetPage = 4))
+        assertFalse(shouldAnimateStickerPanelPage(isPanelVisible = true, currentPage = 4, targetPage = 1))
+        assertFalse(shouldAnimateStickerPanelPage(isPanelVisible = false, currentPage = 4, targetPage = 4))
     }
 }
