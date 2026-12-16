@@ -923,9 +923,31 @@ object BridgeJsonMapper {
     ): JSONObject = JSONObject().apply {
         val cleanCode = message.code?.trim().orEmpty()
         val useCardMode = cleanCode.isNotEmpty()
+        val hasAtMarkup = !useCardMode && (
+            message.content.contains("IcaAt", ignoreCase = true) ||
+                message.content.contains("IcalinguaAt", ignoreCase = true)
+            )
+        val (effectiveContent, extractedMentions) = if (hasAtMarkup) {
+            MessageFormatter.extractEditableTextAndMentions(message.content)
+        } else {
+            (if (useCardMode) cleanCode else message.content) to emptyList()
+        }
         put("roomId", roomId)
-        put("content", if (useCardMode) cleanCode else message.content)
-        put("at", JSONArray())
+        put("content", effectiveContent)
+        val atArray = JSONArray()
+        for (mention in extractedMentions) {
+            atArray.put(
+                JSONObject().apply {
+                    if (mention.isAll) {
+                        put("id", "all")
+                    } else if (mention.userId != null) {
+                        put("id", mention.userId)
+                    }
+                    put("text", mention.text)
+                },
+            )
+        }
+        put("at", atArray)
         message.replyTo?.takeIf { it.messageId.isNotBlank() }?.let { reply ->
             put(
                 "replyMessage",
@@ -959,17 +981,22 @@ object BridgeJsonMapper {
             )
         } else if (images.isNotEmpty()) {
             val cleanImageSummary = normalizeEffectiveImageSummary(imageSummary)
-            val isStickerMessage = message.content.isBlank() && images.all { MessageVisualClassifier.isDeclaredSticker(it) }
+            val isStickerMessage = effectiveContent.isBlank() && images.all { MessageVisualClassifier.isDeclaredSticker(it) }
+            val effectiveOrders = if (hasAtMarkup) {
+                MessageFormatter.stripAtMarkupWithOrderShift(message.content, images.map { it.order }).second
+            } else {
+                images.map { it.order }
+            }
             put(
                 "media",
                 JSONArray().apply {
-                    for (img in images) {
+                    for ((idx, img) in images.withIndex()) {
                         val imgIsSticker = isStickerMessage || MessageVisualClassifier.isDeclaredSticker(img)
                         put(
                             JSONObject().apply {
                                 put("url", img.url)
                                 put("type", img.type)
-                                img.order?.let { put("order", it) }
+                                effectiveOrders[idx]?.let { put("order", it) }
                                 if (imgIsSticker) {
                                     put("asface", true)
                                     put("isFace", true)

@@ -3,18 +3,23 @@
 
 package im.yunluo7.hikaria
 
+import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.FormattedSegment
 import im.yunluo7.hikaria.protocol.MarkdownBlock
 import im.yunluo7.hikaria.protocol.MarkdownInline
+import im.yunluo7.hikaria.protocol.MediaContentHashCache
+import im.yunluo7.hikaria.protocol.MediaContentHashLookup
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.PanguFormatter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -101,11 +106,12 @@ class ChatTextFeaturesTest {
             deleted: Boolean = false,
             system: Boolean = false,
             files: List<MessageFile> = emptyList(),
+            sendStatus: SendStatus = SendStatus.SENT,
         ) = Message(
             id = id,
             roomId = -1001L,
             senderId = senderId,
-            username = "U$senderId",
+            username = if (isSelf) "我" else "U$senderId",
             content = content,
             timestamp = "12:00",
             time = 1000L,
@@ -113,6 +119,7 @@ class ChatTextFeaturesTest {
             deleted = deleted,
             system = system,
             files = files,
+            sendStatus = sendStatus,
         )
 
         // Single message -> no +1
@@ -142,11 +149,22 @@ class ChatTextFeaturesTest {
             ),
         )
 
-        // Self repeats last -> no +1 on self and previous m2 loses +1
+        // Self repeats last -> +1 continues on self, then moves to subsequent repeaters
         assertEquals(
-            emptySet<String>(),
+            setOf("m3"),
             MessageRepeatPolicy.computePlusOneMessageIds(
                 listOf(msg("m1", 1L, "复读"), msg("m2", 2L, "复读"), msg("m3", 999L, "复读", isSelf = true)),
+            ),
+        )
+        assertEquals(
+            setOf("m4"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("m1", 1L, "复读"),
+                    msg("m2", 2L, "复读"),
+                    msg("m3", 999L, "复读", isSelf = true),
+                    msg("m4", 4L, "复读"),
+                ),
             ),
         )
 
@@ -155,6 +173,87 @@ class ChatTextFeaturesTest {
             setOf("m2"),
             MessageRepeatPolicy.computePlusOneMessageIds(
                 listOf(msg("m1", 999L, "复读", isSelf = true), msg("m2", 2L, "复读")),
+            ),
+        )
+
+        // Same-sender spam guard: [Self, Self], [Self(0), Self(999)], [A, Self], [A, B, B]
+        assertEquals(
+            emptySet<String>(),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(msg("m1", 999L, "复读", isSelf = true), msg("m2", 999L, "复读", isSelf = true)),
+            ),
+        )
+        assertEquals(
+            emptySet<String>(),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(msg("m1", 0L, "复读", isSelf = true), msg("m2", 999L, "复读", isSelf = true)),
+            ),
+        )
+        assertEquals(
+            setOf("m2"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(msg("m1", 1L, "复读"), msg("m2", 999L, "复读", isSelf = true)),
+            ),
+        )
+        assertEquals(
+            setOf("m3"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(msg("m1", 1L, "复读"), msg("m2", 2L, "复读"), msg("m3", 2L, "复读")),
+            ),
+        )
+
+        // Tail-only & detached-history rules
+        assertEquals(
+            emptySet<String>(),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(msg("m1", 1L, "复读"), msg("m2", 2L, "复读"), msg("m3", 3L, "打断")),
+            ),
+        )
+        assertEquals(
+            setOf("m4"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(msg("m1", 1L, "A"), msg("m2", 2L, "A"), msg("m3", 3L, "B"), msg("m4", 4L, "B")),
+            ),
+        )
+        assertEquals(
+            emptySet<String>(),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(msg("m1", 1L, "复读"), msg("m2", 2L, "复读")),
+                isAtLiveTail = false,
+            ),
+        )
+
+        // Pending outgoing states: SENDING continues +1; FAILED is skipped; local content:// SENDING is blocked
+        assertEquals(
+            setOf("pending-101"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("m1", 1L, "复读"),
+                    msg("m2", 2L, "复读"),
+                    msg("pending-101", 0L, "复读", isSelf = true, sendStatus = SendStatus.SENDING),
+                ),
+            ),
+        )
+        assertEquals(
+            setOf("m2"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("m1", 1L, "复读"),
+                    msg("m2", 2L, "复读"),
+                    msg("pending-102", 0L, "复读", isSelf = true, sendStatus = SendStatus.FAILED),
+                ),
+            ),
+        )
+        val localImg = MessageFile(type = "image/png", url = "content://media/external/images/media/42")
+        val remoteImg = MessageFile(type = "image/png", url = "https://example.com/42.png")
+        assertEquals(
+            emptySet<String>(),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("m1", 1L, "", files = listOf(remoteImg)),
+                    msg("m2", 2L, "", files = listOf(remoteImg)),
+                    msg("pending-103", 0L, "", isSelf = true, files = listOf(localImg), sendStatus = SendStatus.SENDING),
+                ),
             ),
         )
 
@@ -200,6 +299,233 @@ class ChatTextFeaturesTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun plusOneNormalizesTextAndMatchesMediaAcrossNtFileIdsAndHashes() {
+        fun msg(
+            id: String,
+            senderId: Long,
+            content: String,
+            isSelf: Boolean = false,
+            files: List<MessageFile> = emptyList(),
+        ) = Message(
+            id = id,
+            roomId = -2002L,
+            senderId = senderId,
+            username = if (isSelf) "我" else "U$senderId",
+            content = content,
+            timestamp = "12:00",
+            time = 1000L,
+            isSelf = isSelf,
+            files = files,
+        )
+
+        // Text normalization: CRLF/CR, NBSP/zero-width chars, [Face: 14], [QLottie], mentions
+        assertEquals(
+            setOf("t2"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("t1", 1L, "第一行\r\n第二行\u00A0[Face: 14]\u200B"),
+                    msg("t2", 2L, "第一行\n第二行 [Face:14]"),
+                ),
+            ),
+        )
+        assertEquals(
+            setOf("ql2"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("ql1", 1L, "[QLottie: 1, 281, 3]"),
+                    msg("ql2", 2L, "[QLottie:1,281,3]"),
+                ),
+            ),
+        )
+        assertEquals(
+            setOf("at2"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("at1", 1L, "<IcaAt qq=123>@群名片A</IcaAt> 开会"),
+                    msg("at2", 2L, "<IcaAt qq=123>@昵称B</IcaAt> 开会"),
+                ),
+            ),
+        )
+        assertEquals(
+            setOf("all2"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("all1", 1L, "<IcaAt qq=1>@全体成员</IcaAt> 请注意"),
+                    msg("all2", 2L, "<IcaAt qq=all>@所有人</IcaAt> 请注意"),
+                ),
+            ),
+        )
+        assertEquals(
+            setOf("leg2"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("leg1", 1L, "<IcalinguaAt qq=456>%E5%BC%A0%E4%B8%89</IcalinguaAt> hi"),
+                    msg("leg2", 2L, "<IcaAt qq=456>@张三</IcaAt> hi"),
+                ),
+            ),
+        )
+
+        // Image with MD5 file.name + nt:fileId matches sibling with null file.name + same nt:fileId
+        val fWithMd5Name = MessageFile(
+            type = "image/jpeg",
+            name = "0123456789abcdef0123456789abcdef.jpg",
+            url = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EhQSameId&spec=0&rkey=A",
+        )
+        val fWithoutName = MessageFile(
+            type = "image/jpeg",
+            name = null,
+            url = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EhQSameId&spec=0&rkey=B",
+        )
+        assertEquals(
+            setOf("n2"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("n1", 1L, "", files = listOf(fWithMd5Name)),
+                    msg("n2", 2L, "", files = listOf(fWithoutName)),
+                ),
+            ),
+        )
+
+        // Transitive partial-metadata chain across distinct NT fileIds via shared MD5 name
+        val fOtherFileIdSameMd5 = MessageFile(
+            type = "image/jpeg",
+            name = "0123456789abcdef0123456789abcdef.jpg",
+            url = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EhQOtherId&spec=0&rkey=C",
+        )
+        assertEquals(
+            setOf("chain3"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("chain1", 1L, "", files = listOf(fOtherFileIdSameMd5)),
+                    msg("chain2", 2L, "", files = listOf(fWithMd5Name)),
+                    msg("chain3", 3L, "", files = listOf(fWithoutName)),
+                ),
+            ),
+        )
+
+        // Distinct NT fileIds matched via cached original MD5 and cached thumbnail MD5
+        val diffNt1 = MessageFile(
+            type = "image/png",
+            url = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EhQUserA&spec=0&rkey=1",
+            isFace = true,
+        )
+        val diffNt2 = MessageFile(
+            type = "image/png",
+            url = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EhQUserB&spec=0&rkey=2",
+            isFace = true,
+            summary = "猫猫",
+        )
+        val origHashLookup = object : MediaContentHashLookup {
+            private val md5 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            override fun getOriginalMd5(cacheKey: String?, url: String?): String? =
+                if (url?.contains("EhQUserA") == true || url?.contains("EhQUserB") == true) md5 else null
+            override fun getThumbnailMd5(cacheKey: String?, url: String?): String? = null
+        }
+        assertEquals(
+            setOf("s2"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("s1", 1L, "", files = listOf(diffNt1)),
+                    msg("s2", 2L, "[动画表情]", files = listOf(diffNt2)),
+                ),
+                hashLookup = origHashLookup,
+            ),
+        )
+        assertEquals(
+            setOf("s3"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("s1", 1L, "", files = listOf(diffNt1)),
+                    msg("s2", 2L, "猫猫", files = listOf(diffNt2)),
+                    msg("s3", 3L, "", files = listOf(diffNt1)),
+                ),
+                hashLookup = origHashLookup,
+            ),
+        )
+
+        // Distinct real captions on the same image do NOT match
+        assertEquals(
+            emptySet<String>(),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("c1", 1L, "图A", files = listOf(diffNt1)),
+                    msg("c2", 2L, "图B", files = listOf(diffNt2)),
+                ),
+                hashLookup = origHashLookup,
+            ),
+        )
+
+        // Thumbnail MD5 fallback matches across distinct NT fileIds
+        val thumbHashLookup = object : MediaContentHashLookup {
+            private val thumbMd5 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            override fun getOriginalMd5(cacheKey: String?, url: String?): String? = null
+            override fun getThumbnailMd5(cacheKey: String?, url: String?): String? =
+                if (url?.contains("EhQUserA") == true || url?.contains("EhQUserB") == true) thumbMd5 else null
+        }
+        assertEquals(
+            setOf("th2"),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("th1", 1L, "", files = listOf(diffNt1)),
+                    msg("th2", 2L, "", files = listOf(diffNt2)),
+                ),
+                hashLookup = thumbHashLookup,
+            ),
+        )
+
+        // 40-char SHA1 filename must NOT match a 32-char MD5 slice
+        val sha1File = MessageFile(
+            type = "image/png",
+            name = "0123456789abcdef0123456789abcdef01234567.png",
+            url = "https://example.com/a.png",
+        )
+        val md5File = MessageFile(
+            type = "image/png",
+            name = "0123456789abcdef0123456789abcdef.png",
+            url = "https://example.com/b.png",
+        )
+        assertEquals(
+            emptySet<String>(),
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                listOf(
+                    msg("sh1", 1L, "", files = listOf(sha1File)),
+                    msg("sh2", 2L, "", files = listOf(md5File)),
+                ),
+            ),
+        )
+
+        // MediaContentHashCache alias & revisionFlow only bump when values change; tailImageMessagesNeedingHash helper
+        try {
+            MediaContentHashCache.clear()
+            val rev0 = MediaContentHashCache.revisionFlow.value
+            val key1 = MediaCacheKey.forMessageFile(-2002L, "h1", diffNt1)
+            val key2 = MediaCacheKey.forMessageFile(-2002L, "h2", diffNt2)
+            val md5Hex = "0123456789abcdef0123456789abcdef"
+            MediaContentHashCache.putOriginalMd5(key1, diffNt1.url, md5Hex)
+            val rev1 = MediaContentHashCache.revisionFlow.value
+            assertTrue(rev1 > rev0)
+            MediaContentHashCache.putOriginalMd5(key1, diffNt1.url, md5Hex)
+            assertEquals(rev1, MediaContentHashCache.revisionFlow.value)
+            MediaContentHashCache.alias(key1, diffNt1.url, key2, diffNt2.url)
+            assertTrue(MediaContentHashCache.revisionFlow.value > rev1)
+            assertEquals(md5Hex, MediaContentHashCache.getOriginalMd5(key2, diffNt2.url))
+            assertFalse(MediaContentHashCache.hasThumbnailMd5(key2, diffNt2.url))
+
+            val tailCandidates = MessageRepeatPolicy.tailImageMessagesNeedingHash(
+                listOf(
+                    msg("old_img", 1L, "", files = listOf(diffNt1)),
+                    msg("txt_break", 2L, "hello"),
+                    msg("tail_1", 3L, "", files = listOf(diffNt1)),
+                    msg("tail_2", 4L, "", files = listOf(diffNt2)),
+                ),
+            )
+            assertEquals(listOf("tail_2", "tail_1"), tailCandidates.map { it.id })
+        } finally {
+            MediaContentHashCache.clear()
+        }
     }
 
     @Test

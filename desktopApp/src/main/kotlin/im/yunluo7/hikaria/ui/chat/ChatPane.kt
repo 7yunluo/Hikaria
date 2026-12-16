@@ -48,6 +48,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -102,6 +103,7 @@ import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.protocol.MediaContentHashCache
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
@@ -334,8 +336,37 @@ fun WindowScope.ChatPane(
     val roomMessagesById = remember(messages) {
         messages.associateBy { it.id }
     }
-    val plusOneMessageIds = remember(messages) {
-        MessageRepeatPolicy.computePlusOneMessageIds(messages)
+    val windowState = store.windowStateFor(room.roomId)
+    val mediaCache = LocalMediaCache.current
+    val mediaHashRevision by MediaContentHashCache.revisionFlow.collectAsState()
+    val plusOneMessageIds = remember(messages, windowState.hasMoreNewer, mediaHashRevision) {
+        MessageRepeatPolicy.computePlusOneMessageIds(
+            messages = messages,
+            isAtLiveTail = !windowState.hasMoreNewer,
+        )
+    }
+    val tailImageIndexingTargets = remember(messages, windowState.hasMoreNewer) {
+        if (windowState.hasMoreNewer) {
+            emptyList()
+        } else {
+            MessageRepeatPolicy.tailImageMessagesNeedingHash(messages).flatMap { msg ->
+                val roomForMsg = msg.roomId.takeIf { it != 0L } ?: room.roomId
+                msg.files.filter { it.isImage && it.url.isNotBlank() }.map { file ->
+                    MediaCacheKey.forMessageFile(roomForMsg, msg.id, file) to file.url
+                }
+            }
+        }
+    }
+    LaunchedEffect(room.roomId, tailImageIndexingTargets, mediaCache) {
+        val mgr = mediaCache ?: return@LaunchedEffect
+        if (tailImageIndexingTargets.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            for ((cacheKey, url) in tailImageIndexingTargets) {
+                if (!MediaContentHashCache.hasOriginalMd5(cacheKey, url)) {
+                    mgr.ensureImageContentHashIndexed(cacheKey, url)
+                }
+            }
+        }
     }
     val groupMembers = store.groupMembersByRoom[room.roomId]
     val groupMembersById = remember(room.isGroup, groupMembers) {
@@ -353,7 +384,6 @@ fun WindowScope.ChatPane(
         }
     }
     val roomEssenceIndex = store.groupEssenceIndexByRoom[room.roomId]
-    val windowState = store.windowStateFor(room.roomId)
     val listState = remember(room.roomId) { LazyListState() }
     val jumpNavigator = remember(room.roomId) { ChatJumpNavigator() }
     val unreadTracker = remember(room.roomId) { UnreadAboveTracker() }
@@ -390,7 +420,6 @@ fun WindowScope.ChatPane(
     var preferPrependOnSave by remember { mutableStateOf(true) }
     val autoRenewedMsgIds = remember(room.roomId) { mutableStateListOf<String>() }
     val autoRenewedReplyMsgIds = remember(room.roomId) { mutableStateListOf<String>() }
-    val mediaCache = LocalMediaCache.current
 
     val messagesState = rememberUpdatedState(messages)
 

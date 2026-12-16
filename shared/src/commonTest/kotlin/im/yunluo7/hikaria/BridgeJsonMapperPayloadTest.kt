@@ -319,4 +319,49 @@ class BridgeJsonMapperPayloadTest {
         assertFalse(outPhotoMedia.has("asface"))
         assertFalse(outPhotoMedia.has("isFace"))
     }
+
+    @Test
+    fun buildPlusOnePayloadExtractsMentionsAndShiftsImageOrder() {
+        val rawText = "<IcaAt qq=123>@Alice</IcaAt> 看这张图"
+        val rawImageOrder = rawText.length
+        val mentionMsg = Message(
+            id = "m-at-1",
+            roomId = -300L,
+            senderId = 10L,
+            username = "Bob",
+            content = rawText,
+            timestamp = "12:00",
+            time = 1000L,
+            files = listOf(
+                MessageFile(
+                    type = "image/jpeg",
+                    url = "https://example.com/pic.jpg",
+                    order = rawImageOrder,
+                ),
+            ),
+        )
+        val payload = BridgeJsonMapper.buildPlusOnePayload(-300L, mentionMsg)
+        assertEquals("@Alice 看这张图", payload.getString("content"))
+        val atArr = payload.getJSONArray("at")
+        assertEquals(1, atArr.length())
+        assertEquals(123L, atArr.getJSONObject(0).getLong("id"))
+        assertEquals("@Alice", atArr.getJSONObject(0).getString("text"))
+        assertEquals("@Alice 看这张图".length, payload.getJSONArray("media").getJSONObject(0).getInt("order"))
+
+        val legacyAllMsg = Message(
+            id = "m-at-2",
+            roomId = -300L,
+            senderId = 10L,
+            username = "Bob",
+            content = "<IcalinguaAt qq=all>%E5%85%A8%E4%BD%93%E6%88%90%E5%91%98</IcalinguaAt> 收到",
+            timestamp = "12:01",
+            time = 1001L,
+        )
+        val legacyPayload = BridgeJsonMapper.buildPlusOnePayload(-300L, legacyAllMsg)
+        assertEquals("@全体成员 收到", legacyPayload.getString("content"))
+        val legacyAtArr = legacyPayload.getJSONArray("at")
+        assertEquals(1, legacyAtArr.length())
+        assertEquals("all", legacyAtArr.getJSONObject(0).getString("id"))
+        assertEquals("@全体成员", legacyAtArr.getJSONObject(0).getString("text"))
+    }
 }

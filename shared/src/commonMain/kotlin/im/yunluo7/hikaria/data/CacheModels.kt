@@ -199,7 +199,7 @@ object MediaCacheKey {
         return forUrl(file.url.ifBlank { "${file.fid.orEmpty()}:${file.name.orEmpty()}" })
     }
 
-    private fun stableUrlIdentity(rawUrl: String): String {
+    fun stableUrlIdentity(rawUrl: String): String {
         val url = rawUrl.trim()
         if (url.isEmpty()) return ""
         BridgeJsonMapper.extractNtPicParams(url)?.let { params ->

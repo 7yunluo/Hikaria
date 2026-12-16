@@ -7,6 +7,8 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
+import im.yunluo7.hikaria.protocol.Ed25519Auth
+import im.yunluo7.hikaria.protocol.MediaContentHashCache
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -29,6 +31,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.Proxy
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -298,6 +301,13 @@ class MediaCacheManager(
             lastAccessedAt = System.currentTimeMillis(),
         )
         trackMemoryEntry(aliased)
+        MediaContentHashCache.alias(fromKey, existing.sourceUrl, toKey, safeUrl)
+        if (isHashIndexedImageCategory(existing.category) && !MediaContentHashCache.hasAnyMd5(toKey, safeUrl)) {
+            val file = resolveLocalFile(aliased.localPath)
+            if (file.exists() && file.isFile) {
+                scheduleLazyContentHash(toKey, safeUrl, file)
+            }
+        }
         val shouldMove = (
             fromKey.startsWith("pending_img:") ||
                 fromKey.startsWith("pending_voice:") ||
@@ -475,6 +485,9 @@ class MediaCacheManager(
     ): Result<File> {
         val existing = getCachedFile(cacheKey, touchAccess = true)
         if (existing != null) {
+            if (isHashIndexedImageCategory(category)) {
+                scheduleLazyContentHash(cacheKey, url, existing)
+            }
             onProgress?.invoke(1f)
             return Result.success(existing)
         }
@@ -591,6 +604,9 @@ class MediaCacheManager(
         val thumbKey = MediaCacheKey.thumbnailKeyFor(cacheKey)
         val existingThumb = getCachedFile(thumbKey, touchAccess = true)
         if (existingThumb != null) {
+            if (isHashIndexedImageCategory(category)) {
+                scheduleLazyContentHash(thumbKey, url, existingThumb)
+            }
             onProgress?.invoke(1f)
             return Result.success(existingThumb)
         }
@@ -799,6 +815,60 @@ class MediaCacheManager(
         }
     }
 
+    private fun isHashIndexedImageCategory(category: MediaCacheCategory): Boolean =
+        category == MediaCacheCategory.PHOTOS || category == MediaCacheCategory.STICKERS
+
+    private fun recordCachedContentHash(cacheKey: String, url: String, md5Hex: String) {
+        if (cacheKey.endsWith(":thumb720")) {
+            MediaContentHashCache.putThumbnailMd5(cacheKey.removeSuffix(":thumb720"), url, md5Hex)
+        } else if (!cacheKey.endsWith(":vposter")) {
+            MediaContentHashCache.putOriginalMd5(cacheKey, url, md5Hex)
+        }
+    }
+
+    private fun scheduleLazyContentHash(
+        cacheKey: String,
+        url: String,
+        file: File,
+    ) {
+        val isThumb = cacheKey.endsWith(":thumb720")
+        val baseKey = if (isThumb) cacheKey.removeSuffix(":thumb720") else cacheKey
+        val alreadyIndexed = if (isThumb) {
+            MediaContentHashCache.hasThumbnailMd5(baseKey, url)
+        } else {
+            MediaContentHashCache.hasOriginalMd5(baseKey, url)
+        }
+        if (alreadyIndexed) return
+        bgScope.launch {
+            val stillMissing = if (isThumb) {
+                !MediaContentHashCache.hasThumbnailMd5(baseKey, url)
+            } else {
+                !MediaContentHashCache.hasOriginalMd5(baseKey, url)
+            }
+            if (!stillMissing) return@launch
+            val md5Hex = MediaContentHashCache.computeFileMd5Hex(file) ?: return@launch
+            recordCachedContentHash(cacheKey, url, md5Hex)
+        }
+    }
+
+    fun ensureImageContentHashIndexed(cacheKey: String, url: String) {
+        if (MediaContentHashCache.hasOriginalMd5(cacheKey, url)) return
+        val origFile = getCachedOriginalFile(cacheKey, url, touchAccess = false)
+        if (origFile != null) {
+            MediaContentHashCache.computeFileMd5Hex(origFile)?.let { md5Hex ->
+                MediaContentHashCache.putOriginalMd5(cacheKey, url, md5Hex)
+            }
+            return
+        }
+        if (MediaContentHashCache.hasThumbnailMd5(cacheKey, url)) return
+        val thumbFile = getCachedThumbnailFile(cacheKey, url, touchAccess = false)
+        if (thumbFile != null) {
+            MediaContentHashCache.computeFileMd5Hex(thumbFile)?.let { md5Hex ->
+                MediaContentHashCache.putThumbnailMd5(cacheKey, url, md5Hex)
+            }
+        }
+    }
+
     private fun executeDownload(
         cacheKey: String,
         roomId: Long,
@@ -866,6 +936,7 @@ class MediaCacheManager(
                 var downloadedBytes = 0L
                 var lastEmitted = -1f
                 val buffer = ByteArray(16 * 1024)
+                val md5Digest = if (isHashIndexedImageCategory(category)) MessageDigest.getInstance("MD5") else null
 
                 body.byteStream().use { input ->
                     FileOutputStream(tmpFile).use { output ->
@@ -874,6 +945,7 @@ class MediaCacheManager(
                             if (read < 0) break
                             if (read == 0) continue
                             output.write(buffer, 0, read)
+                            md5Digest?.update(buffer, 0, read)
                             downloadedBytes += read
                             if (totalBytes > 0L) {
                                 val ratio = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -945,6 +1017,7 @@ class MediaCacheManager(
                 )
                 store.upsertMediaEntry(entry)
                 trackMemoryEntry(entry)
+                md5Digest?.let { recordCachedContentHash(cacheKey, url, Ed25519Auth.bytesToHex(it.digest())) }
                 listeners.forEach { it(1f) }
                 finalTargetFile
             } catch (t: Throwable) {
@@ -978,6 +1051,7 @@ class MediaCacheManager(
         )
         val targetFile = File(catDir, fileName)
         val tmpFile = File.createTempFile("$fileName.", ".tmp", catDir)
+        val md5Digest = if (isHashIndexedImageCategory(category)) MessageDigest.getInstance("MD5") else null
         try {
             sourceFile.inputStream().buffered().use { input ->
                 FileOutputStream(tmpFile).use { output ->
@@ -987,6 +1061,7 @@ class MediaCacheManager(
                         if (read < 0) break
                         if (read == 0) continue
                         output.write(buffer, 0, read)
+                        md5Digest?.update(buffer, 0, read)
                     }
                     output.fd.sync()
                 }
@@ -1012,6 +1087,7 @@ class MediaCacheManager(
             )
             store.upsertMediaEntry(entry)
             trackMemoryEntry(entry)
+            md5Digest?.let { recordCachedContentHash(cacheKey, sourceUrl, Ed25519Auth.bytesToHex(it.digest())) }
             return targetFile
         } catch (t: Throwable) {
             tmpFile.delete()
@@ -1069,6 +1145,9 @@ class MediaCacheManager(
             )
             store.upsertMediaEntry(entry)
             trackMemoryEntry(entry)
+            if (isHashIndexedImageCategory(category)) {
+                recordCachedContentHash(cacheKey, sourceUrl, MediaContentHashCache.computeBytesMd5Hex(bytes))
+            }
             targetFile
         }.getOrNull()
     }

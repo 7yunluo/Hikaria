@@ -94,6 +94,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -230,6 +231,7 @@ import im.yunluo7.hikaria.protocol.DecodedMediaMeta
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupMentionPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
+import im.yunluo7.hikaria.protocol.MediaContentHashCache
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
@@ -2418,8 +2420,35 @@ fun ChatScreen(
                             )
                         }
                     }
-                    val plusOneMessageIds = remember(displayedMessages) {
-                        MessageRepeatPolicy.computePlusOneMessageIds(displayedMessages)
+                    val mediaHashRevision by MediaContentHashCache.revisionFlow.collectAsState()
+                    val plusOneMessageIds = remember(displayedMessages, windowState.hasMoreNewer, mediaHashRevision) {
+                        MessageRepeatPolicy.computePlusOneMessageIds(
+                            messages = displayedMessages,
+                            isAtLiveTail = !windowState.hasMoreNewer,
+                        )
+                    }
+                    val tailImageIndexingTargets = remember(displayedMessages, windowState.hasMoreNewer) {
+                        if (windowState.hasMoreNewer) {
+                            emptyList()
+                        } else {
+                            MessageRepeatPolicy.tailImageMessagesNeedingHash(displayedMessages).flatMap { msg ->
+                                val roomForMsg = msg.roomId.takeIf { it != 0L } ?: room.roomId
+                                msg.files.filter { it.isImage && it.url.isNotBlank() }.map { file ->
+                                    MediaCacheKey.forMessageFile(roomForMsg, msg.id, file) to file.url
+                                }
+                            }
+                        }
+                    }
+                    LaunchedEffect(room.roomId, tailImageIndexingTargets, store.mediaCache) {
+                        val mgr = store.mediaCache ?: return@LaunchedEffect
+                        if (tailImageIndexingTargets.isEmpty()) return@LaunchedEffect
+                        withContext(Dispatchers.IO) {
+                            for ((cacheKey, url) in tailImageIndexingTargets) {
+                                if (!MediaContentHashCache.hasOriginalMd5(cacheKey, url)) {
+                                    mgr.ensureImageContentHashIndexed(cacheKey, url)
+                                }
+                            }
+                        }
                     }
                     val suppressPlacementAnim = isProgrammaticScrolling ||
                         activeJumpLoads > 0 ||
@@ -6178,6 +6207,14 @@ internal fun MessageRow(
             }
         }
 
+        if (showPlusOne && message.isSelf && !multiSelectMode) {
+            MessagePlusOneButton(
+                onClick = onRepeatMessage,
+                modifier = Modifier.padding(bottom = if (message.reactions.isNotEmpty()) 28.dp else 2.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+
         Column(
             modifier = Modifier.weight(1f, fill = false).widthIn(max = 298.dp),
             horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
@@ -6476,7 +6513,7 @@ internal fun MessageRow(
             Spacer(modifier = Modifier.width(6.dp))
             MessagePlusOneButton(
                 onClick = onRepeatMessage,
-                modifier = Modifier.padding(bottom = 2.dp),
+                modifier = Modifier.padding(bottom = if (message.reactions.isNotEmpty()) 28.dp else 2.dp),
             )
         }
         if (message.isSelf && showSelfAvatar) {

@@ -81,9 +81,11 @@ import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupMentionPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.GroupWebApiException
+import im.yunluo7.hikaria.protocol.MediaContentHashCache
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
+import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
@@ -3636,6 +3638,37 @@ class AppStore(
         meta: PendingOutgoingPayload?,
         incomingMessage: Message,
     ) {
+        if (meta is PendingOutgoingPayload.Repeat) {
+            val incomingImages = incomingMessage.files.filter { it.isImage }
+            if (incomingImages.isEmpty()) return
+            val sourceImages = meta.sourceMessage.files.filter { it.isImage }
+            if (sourceImages.isEmpty()) return
+            val srcRoomId = meta.sourceMessage.roomId.takeIf { it != 0L } ?: roomId
+            val pairs = incomingImages.mapIndexedNotNull { idx, incImg ->
+                val srcImg = sourceImages.getOrNull(idx) ?: sourceImages.firstOrNull() ?: return@mapIndexedNotNull null
+                val fromKey = MediaCacheKey.forMessageFile(srcRoomId, meta.sourceMessage.id, srcImg)
+                val targetKey = MediaCacheKey.forMessageFile(roomId, incomingMessage.id, incImg)
+                MediaContentHashCache.alias(fromKey, srcImg.url, targetKey, incImg.url)
+                Triple(fromKey, srcImg.url, targetKey to incImg.url)
+            }
+            val mgr = mediaCache
+            if (mgr != null && pairs.isNotEmpty()) {
+                ioScope.launch {
+                    for ((fromKey, srcUrl, targetPair) in pairs) {
+                        mgr.ensureImageContentHashIndexed(fromKey, srcUrl)
+                        MediaContentHashCache.alias(fromKey, srcUrl, targetPair.first, targetPair.second)
+                        mgr.aliasCachedEntry(
+                            fromKey = fromKey,
+                            toKey = targetPair.first,
+                            roomId = roomId,
+                            messageId = incomingMessage.id,
+                            sourceUrl = targetPair.second,
+                        )
+                    }
+                }
+            }
+            return
+        }
         val mgr = mediaCache ?: return
         if (meta is PendingOutgoingPayload.Voice) {
             val fromKey = meta.pendingCacheKey ?: return
@@ -3748,8 +3781,10 @@ class AppStore(
     private fun matchesFallbackPending(pending: Message, incoming: Message): Boolean {
         if (pending.files.any { it.isImage }) {
             if (!incoming.files.any { it.isImage }) return false
-            if (pending.content.isBlank() && incoming.content.isBlank()) return true
-            return MessageFormatter.matchesPendingOutgoing(pending.content, incoming.content, emptyList())
+            val pendingCaption = MessageRepeatPolicy.effectiveMediaCaption(pending)
+            val incomingCaption = MessageRepeatPolicy.effectiveMediaCaption(incoming)
+            if (pendingCaption.isBlank() && incomingCaption.isBlank()) return true
+            return MessageFormatter.matchesPendingOutgoing(pendingCaption, incomingCaption, emptyList())
         }
         if (pending.files.any { it.isAudio }) {
             return incoming.files.any { it.isAudio }
@@ -7378,9 +7413,24 @@ class AppStore(
             sendStatus = SendStatus.SENDING,
         )
         pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Repeat(normalizedSourceMessage)
+        val repeatHashPairs = normalizedSourceFiles.mapIndexedNotNull { idx, srcFile ->
+            if (!srcFile.isImage) return@mapIndexedNotNull null
+            val pendingFile = pendingFiles.getOrNull(idx) ?: return@mapIndexedNotNull null
+            val srcKey = MediaCacheKey.forMessageFile(effectiveSrcRoomId, message.id, srcFile)
+            val pendingKey = MediaCacheKey.forMessageFile(roomId, pendingId, pendingFile)
+            MediaContentHashCache.alias(srcKey, srcFile.url, pendingKey, pendingFile.url)
+            Triple(srcKey, srcFile.url, pendingKey to pendingFile.url)
+        }
         appendOptimisticMessages(roomId, listOf(pendingMsg))
 
         ioScope.launch {
+            val mgr = mediaCache
+            if (mgr != null && repeatHashPairs.isNotEmpty()) {
+                for ((srcKey, srcUrl, pendingTarget) in repeatHashPairs) {
+                    mgr.ensureImageContentHashIndexed(srcKey, srcUrl)
+                    MediaContentHashCache.alias(srcKey, srcUrl, pendingTarget.first, pendingTarget.second)
+                }
+            }
             val ok = bridgeClient.sendPlusOneMessage(
                 roomId = roomId,
                 message = normalizedSourceMessage,

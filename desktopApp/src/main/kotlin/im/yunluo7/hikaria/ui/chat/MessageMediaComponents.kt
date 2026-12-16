@@ -1223,6 +1223,14 @@ fun DesktopMessageRow(
             Spacer(modifier = Modifier.width(4.dp))
         }
 
+        if (showPlusOne && !selectionMode && message.isSelf && onRepeatMessage != null) {
+            MessagePlusOneButton(
+                onClick = { onRepeatMessage(message) },
+                modifier = Modifier.padding(bottom = if (message.reactions.isNotEmpty()) 30.dp else 4.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+
         Column(
             horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
             modifier = Modifier.weight(1f, fill = false).widthIn(max = 298.dp),
