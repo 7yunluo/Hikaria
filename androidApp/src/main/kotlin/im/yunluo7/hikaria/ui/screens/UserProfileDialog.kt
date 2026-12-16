@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -77,6 +78,7 @@ import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.MaterialSchemes
 import im.yunluo7.hikaria.ui.theme.PaletteSeeds
@@ -1243,8 +1245,16 @@ internal fun FullScreenAvatarDialog(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
+        DialogSystemBarAppearance(
+            darkStatusBar = true,
+            darkNavigationBar = true,
+        )
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1290,6 +1300,7 @@ internal fun FullScreenAvatarDialog(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .statusBarsPadding()
                     .padding(18.dp)
                     .size(40.dp)
                     .clip(CircleShape)

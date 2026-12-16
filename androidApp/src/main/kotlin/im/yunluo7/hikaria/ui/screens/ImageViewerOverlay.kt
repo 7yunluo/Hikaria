@@ -47,7 +47,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -76,7 +75,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -87,7 +85,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import coil3.DrawableImage
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
@@ -117,6 +114,7 @@ import im.yunluo7.hikaria.ui.media.computeViewerZoomPolicy
 import im.yunluo7.hikaria.ui.media.computeVisibleTiles
 import im.yunluo7.hikaria.ui.media.inspectOriginalImageFile
 import im.yunluo7.hikaria.ui.media.shouldUseTiledDetail
+import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import kotlinx.coroutines.CoroutineStart
@@ -572,10 +570,10 @@ private fun BaseMediaViewer(
             decorFitsSystemWindows = false,
         ),
     ) {
-        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            dialogWindow?.setDimAmount(0f)
-        }
+        DialogSystemBarAppearance(
+            darkStatusBar = true,
+            darkNavigationBar = true,
+        )
 
         Box(
             modifier = Modifier

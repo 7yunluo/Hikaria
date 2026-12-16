@@ -115,6 +115,7 @@ import im.yunluo7.hikaria.ui.media.PhotoTextFont
 import im.yunluo7.hikaria.ui.media.PhotoTextStyle
 import im.yunluo7.hikaria.ui.media.PHOTO_EDITOR_PALETTE
 import im.yunluo7.hikaria.ui.media.toAndroidMatrix
+import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -308,6 +309,11 @@ fun PhotoEditorDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
+        DialogSystemBarAppearance(
+            darkStatusBar = true,
+            darkNavigationBar = true,
+        )
+
         BackHandler(enabled = !isExporting) {
             attemptDismiss()
         }

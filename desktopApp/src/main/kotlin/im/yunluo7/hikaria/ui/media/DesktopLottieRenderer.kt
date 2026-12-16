@@ -219,8 +219,8 @@ fun DesktopSuperEmojiView(
         if (resultLabel != null) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 2.dp)
+                    .align(Alignment.BottomStart)
+                    .padding(start = 4.dp, bottom = 4.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.56f))
                     .padding(horizontal = 8.dp, vertical = 2.dp),

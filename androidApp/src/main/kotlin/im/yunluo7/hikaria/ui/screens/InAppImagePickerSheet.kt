@@ -62,7 +62,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -98,7 +97,6 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -110,7 +108,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -142,6 +139,8 @@ import im.yunluo7.hikaria.ui.media.shouldAbortSwipeUpSend
 import im.yunluo7.hikaria.ui.media.shouldLockSwipeUpSend
 import im.yunluo7.hikaria.ui.media.shouldTriggerSwipeUpSend
 import im.yunluo7.hikaria.ui.media.toggleMediaSelection
+import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -313,10 +312,7 @@ fun InAppImagePickerSheet(
             decorFitsSystemWindows = false,
         ),
     ) {
-        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            dialogWindow?.setDimAmount(0f)
-        }
+        val isDark = LocalChatColors.current.isDark
         val density = LocalDensity.current
         val touchSlopPx = LocalViewConfiguration.current.touchSlop
         var rootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
@@ -382,6 +378,10 @@ fun InAppImagePickerSheet(
             val isExpanded by remember(expandThresholdPx) {
                 derivedStateOf { sheetHeightPx.value > expandThresholdPx }
             }
+            DialogSystemBarAppearance(
+                darkStatusBar = if (isExpanded) isDark else true,
+                darkNavigationBar = isDark,
+            )
 
             Box(
                 modifier = Modifier

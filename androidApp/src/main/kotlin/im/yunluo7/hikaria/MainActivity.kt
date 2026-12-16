@@ -24,6 +24,7 @@ import im.yunluo7.hikaria.ui.media.AnimatedDrawableLifecycle
 import im.yunluo7.hikaria.ui.screens.MainScreen
 import im.yunluo7.hikaria.ui.theme.HikariaTheme
 import im.yunluo7.hikaria.ui.theme.ThemeMode
+import im.yunluo7.hikaria.ui.theme.applyWindowSystemBarAppearance
 
 class MainActivity : ComponentActivity() {
 
@@ -46,6 +47,12 @@ class MainActivity : ComponentActivity() {
             ThemeMode.SYSTEM -> systemDark
         }
         window.setBackgroundDrawable(ColorDrawable(if (initialDark) Color.BLACK else Color.WHITE))
+        applyWindowSystemBarAppearance(
+            window = window,
+            darkStatusBar = initialDark,
+            darkNavigationBar = initialDark,
+            edgeToEdge = true,
+        )
 
         handleIncomingIntent(intent)
 

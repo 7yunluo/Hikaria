@@ -44,7 +44,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -62,14 +61,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import coil3.DrawableImage
 import coil3.compose.AsyncImage
 import im.yunluo7.hikaria.data.AppStore
@@ -98,7 +95,9 @@ import im.yunluo7.hikaria.ui.media.isAnimatedMediaFile
 import im.yunluo7.hikaria.ui.media.mergeRoomMediaMessages
 import im.yunluo7.hikaria.ui.media.reduceRoomMediaWallPageSuccess
 import im.yunluo7.hikaria.ui.media.shouldAutoLoadNextRoomMediaPage
+import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
@@ -273,10 +272,11 @@ fun RoomMediaGalleryDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
-        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            dialogWindow?.setDimAmount(0f)
-        }
+        val isDark = LocalChatColors.current.isDark
+        DialogSystemBarAppearance(
+            darkStatusBar = isDark,
+            darkNavigationBar = isDark,
+        )
 
         BackHandler(onBack = onDismiss)
 

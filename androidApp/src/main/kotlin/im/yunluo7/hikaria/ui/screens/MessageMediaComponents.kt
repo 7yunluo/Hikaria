@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -762,8 +763,8 @@ internal fun MessageVisualContent(
                                     if (resultLabel != null) {
                                         Box(
                                             modifier = Modifier
-                                                .align(Alignment.BottomCenter)
-                                                .padding(bottom = 2.dp)
+                                                .align(Alignment.BottomStart)
+                                                .padding(start = 4.dp, bottom = 4.dp)
                                                 .clip(CircleShape)
                                                 .background(Color.Black.copy(alpha = 0.56f))
                                                 .padding(horizontal = 8.dp, vertical = 2.dp),
@@ -914,17 +915,18 @@ internal fun MessageVisualContent(
                                 }
                             }
                         }
-                    }
 
-                    MediaTimestampPill(
-                        message = message,
-                        containerAlpha = 0.40f,
-                        showSendingSpinner = standaloneFace != null,
-                        onRetryPending = { if (!previewMode) onRetryPending() },
-                        modifier = Modifier
-                            .align(Alignment.End)
-                            .padding(top = 3.dp),
-                    )
+                        val timestampInset = if (standaloneFace == null) 6.dp else 4.dp
+                        MediaTimestampPill(
+                            message = message,
+                            containerAlpha = 0.50f,
+                            showSendingSpinner = standaloneFace != null,
+                            onRetryPending = { if (!previewMode) onRetryPending() },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = timestampInset, bottom = timestampInset),
+                        )
+                    }
                 }
             }
         }
@@ -2566,10 +2568,13 @@ private fun BubbleTimestampRow(
                 trackColor = bubbleFg.copy(alpha = 0.18f),
             )
         } else if (message.isSelf && message.sendStatus == SendStatus.FAILED) {
+            val onDarkBubble = bubbleFg.luminance() > 0.5f
+            val retryBg = Color(0xFFE53935).copy(alpha = if (onDarkBubble) 0.24f else 0.14f)
+            val retryFg = if (onDarkBubble) Color(0xFFFFCDD2) else Color(0xFFC62828)
             Box(
                 modifier = Modifier
                     .clip(FailedRetryShape)
-                    .background(Color(0xFFE53935).copy(alpha = 0.18f))
+                    .background(retryBg)
                     .clickable(onClick = onRetryPending)
                     .padding(horizontal = 6.dp, vertical = 1.dp),
             ) {
@@ -2577,7 +2582,7 @@ private fun BubbleTimestampRow(
                     text = "! 点击重试",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFFFCDD2),
+                    color = retryFg,
                 )
             }
         }

@@ -66,6 +66,7 @@ import im.yunluo7.hikaria.ui.media.PhotoEditState
 import im.yunluo7.hikaria.ui.media.PhotoEditorMath
 import im.yunluo7.hikaria.ui.media.PhotoEditorTab
 import im.yunluo7.hikaria.ui.media.VideoLocalMeta
+import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -209,6 +210,11 @@ fun MediaSendPreviewDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
+        DialogSystemBarAppearance(
+            darkStatusBar = true,
+            darkNavigationBar = true,
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxSize()

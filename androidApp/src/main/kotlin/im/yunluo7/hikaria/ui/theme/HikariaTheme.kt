@@ -6,7 +6,12 @@ package im.yunluo7.hikaria.ui.theme
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
+import android.view.View
+import android.view.ViewTreeObserver
+import android.view.Window
+import android.view.WindowManager
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -25,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -252,17 +258,183 @@ fun HikariaTheme(
     }
 }
 
+internal fun applyWindowSystemBarAppearance(
+    window: Window,
+    view: View = window.decorView,
+    darkStatusBar: Boolean,
+    darkNavigationBar: Boolean = darkStatusBar,
+    edgeToEdge: Boolean = true,
+    dimAmount: Float? = null,
+    transparentWindowBackground: Boolean = false,
+) {
+    if (transparentWindowBackground) {
+        val currentBg = window.decorView.background
+        if (currentBg !is ColorDrawable || currentBg.color != AndroidColor.TRANSPARENT) {
+            window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+        }
+    }
+    if (dimAmount != null) {
+        if (dimAmount <= 0f) {
+            if ((window.attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            }
+            if (window.attributes.dimAmount != 0f) {
+                window.setDimAmount(0f)
+            }
+        } else {
+            if ((window.attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) == 0) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            }
+            if (window.attributes.dimAmount != dimAmount) {
+                window.setDimAmount(dimAmount)
+            }
+        }
+    }
+    if (edgeToEdge) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if ((window.attributes.flags and WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS) == 0) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        }
+        @Suppress("DEPRECATION")
+        if ((window.attributes.flags and WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS) != 0) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
+        }
+        @Suppress("DEPRECATION")
+        if ((window.attributes.flags and WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION) != 0) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+        }
+        @Suppress("DEPRECATION")
+        if (window.statusBarColor != AndroidColor.TRANSPARENT) {
+            window.statusBarColor = AndroidColor.TRANSPARENT
+        }
+        @Suppress("DEPRECATION")
+        if (window.navigationBarColor != AndroidColor.TRANSPARENT) {
+            window.navigationBarColor = AndroidColor.TRANSPARENT
+        }
+        @Suppress("DEPRECATION")
+        if (window.isStatusBarContrastEnforced) {
+            @Suppress("DEPRECATION")
+            window.isStatusBarContrastEnforced = false
+        }
+        if (window.isNavigationBarContrastEnforced) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        val attrs = window.attributes
+        if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+            attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            window.attributes = attrs
+        }
+    }
+    WindowCompat.getInsetsController(window, view).apply {
+        isAppearanceLightStatusBars = !darkStatusBar
+        isAppearanceLightNavigationBars = !darkNavigationBar
+    }
+}
+
+/**
+ * Synchronizes Android Dialog window system bar appearance (transparent edge-to-edge bars,
+ * cutout mode, contrast enforcement, and dark/light status & navigation bar icons) with the
+ * dialog's actual surface polarity, re-applying after window attachment so OEM ROMs do not
+ * revert light-mode status bar icons on newly created Dialog windows.
+ */
+@Composable
+fun DialogSystemBarAppearance(
+    darkStatusBar: Boolean,
+    darkNavigationBar: Boolean = darkStatusBar,
+    edgeToEdge: Boolean = true,
+    dimAmount: Float? = if (edgeToEdge) 0f else null,
+) {
+    val view = LocalView.current
+    val applyToDialogWindow = {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        if (window != null) {
+            applyWindowSystemBarAppearance(
+                window = window,
+                view = window.decorView,
+                darkStatusBar = darkStatusBar,
+                darkNavigationBar = darkNavigationBar,
+                edgeToEdge = edgeToEdge,
+                dimAmount = dimAmount,
+                transparentWindowBackground = edgeToEdge,
+            )
+        }
+    }
+    SideEffect {
+        applyToDialogWindow()
+    }
+    DisposableEffect(view, darkStatusBar, darkNavigationBar, edgeToEdge, dimAmount) {
+        applyToDialogWindow()
+        val posted = Runnable { applyToDialogWindow() }
+        view.post(posted)
+        val attachListener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                applyToDialogWindow()
+            }
+
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        }
+        val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus) {
+                applyToDialogWindow()
+            }
+        }
+        view.addOnAttachStateChangeListener(attachListener)
+        val treeObserver = view.viewTreeObserver
+        if (treeObserver.isAlive) {
+            treeObserver.addOnWindowFocusChangeListener(focusListener)
+        }
+        onDispose {
+            view.removeCallbacks(posted)
+            view.removeOnAttachStateChangeListener(attachListener)
+            val currentObserver = view.viewTreeObserver
+            if (currentObserver.isAlive) {
+                currentObserver.removeOnWindowFocusChangeListener(focusListener)
+            }
+        }
+    }
+}
+
 @Composable
 private fun SystemBarAppearance(dark: Boolean, backgroundColor: Color) {
     val view = LocalView.current
     val activity = remember(view) { view.context.findActivity() }
     val backgroundArgb = backgroundColor.toArgb()
+    val applyToActivityWindow = {
+        val window = activity?.window
+        if (window != null) {
+            val currentBg = window.decorView.background
+            if (currentBg !is ColorDrawable || currentBg.color != backgroundArgb) {
+                window.setBackgroundDrawable(ColorDrawable(backgroundArgb))
+            }
+            applyWindowSystemBarAppearance(
+                window = window,
+                view = window.decorView,
+                darkStatusBar = dark,
+                darkNavigationBar = dark,
+                edgeToEdge = true,
+                dimAmount = null,
+            )
+        }
+    }
     SideEffect {
-        val window = activity?.window ?: return@SideEffect
-        window.setBackgroundDrawable(ColorDrawable(backgroundArgb))
-        WindowCompat.getInsetsController(window, view).apply {
-            isAppearanceLightStatusBars = !dark
-            isAppearanceLightNavigationBars = !dark
+        applyToActivityWindow()
+    }
+    DisposableEffect(view, activity, dark, backgroundArgb) {
+        applyToActivityWindow()
+        val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus) {
+                applyToActivityWindow()
+            }
+        }
+        val treeObserver = view.viewTreeObserver
+        if (treeObserver.isAlive) {
+            treeObserver.addOnWindowFocusChangeListener(focusListener)
+        }
+        onDispose {
+            val currentObserver = view.viewTreeObserver
+            if (currentObserver.isAlive) {
+                currentObserver.removeOnWindowFocusChangeListener(focusListener)
+            }
         }
     }
 }

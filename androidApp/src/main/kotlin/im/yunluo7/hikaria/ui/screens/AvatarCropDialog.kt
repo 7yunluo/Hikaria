@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import im.yunluo7.hikaria.ui.media.OutgoingImageOptimizer
+import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -111,6 +112,11 @@ fun AvatarCropDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
+        DialogSystemBarAppearance(
+            darkStatusBar = true,
+            darkNavigationBar = true,
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
