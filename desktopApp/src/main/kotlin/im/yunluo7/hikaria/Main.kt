@@ -111,7 +111,9 @@ import im.yunluo7.hikaria.platform.DesktopExternalDropCodec
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.ExternalDropHintKind
 import im.yunluo7.hikaria.platform.DesktopAppRestarter
+import im.yunluo7.hikaria.platform.DesktopInputFocusBridge
 import im.yunluo7.hikaria.platform.DesktopTouchBridge
+import im.yunluo7.hikaria.platform.LocalHostAwtWindow
 import im.yunluo7.hikaria.platform.DesktopTrayMenuBuilder
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.platform.DesktopVoicePlayer
@@ -278,6 +280,7 @@ fun main() {
     MacOsAppLifecycle.configurePreLaunchSystemProperties()
     LinuxSkikoFrameLimiterGuard.install()
     DesktopTouchBridge.install()
+    DesktopInputFocusBridge.install()
     DesktopAppRestarter.preload()
     application {
         val basePaths = remember { DesktopPaths.default().apply { ensureDirectories() } }
@@ -461,7 +464,7 @@ fun main() {
             }
             win.isVisible = true
             win.toFront()
-            win.requestFocus()
+            DesktopInputFocusBridge.focusComposeWindow(win)
         }
         if (roomId != null && roomId != 0L) {
             currentStore.openRoom(roomId)
@@ -968,7 +971,7 @@ fun main() {
                         true
                     }
                     mod && !event.isAltPressed && event.key == Key.V -> {
-                        if (store.selectedRoomId != null && !hasAnyModalOpen()) {
+                        if (store.selectedRoomId != null && !hasAnyModalOpen() && !showSessionSearch) {
                             if (tryPasteClipboardMediaToAttachments(pendingAttachments)) {
                                 focusComposerSeq += 1L
                                 true
@@ -1086,10 +1089,12 @@ fun main() {
                 awtWindowRef = window
                 LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
                 DesktopTouchBridge.attachToWindow(window)
+                DesktopInputFocusBridge.attachToWindow(window)
                 WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
                 SwingUtilities.invokeLater {
                     LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
                     DesktopTouchBridge.attachToWindow(window)
+                    DesktopInputFocusBridge.attachToWindow(window)
                     WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
                 }
                 window.minimumSize = Dimension(820, 560)
@@ -1130,6 +1135,7 @@ fun main() {
                     override fun windowGainedFocus(e: WindowEvent?) {
                         isWindowFocused = true
                         windowFocusGainSeq += 1L
+                        DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(window)
                         val currentStore = storeRef ?: store
                         currentStore.setAppInForeground(true)
                         syncMonitorHint()
@@ -1162,7 +1168,9 @@ fun main() {
                         windowFocusGainSeq += 1L
                         (storeRef ?: store).setAppInForeground(true)
                         if (!window.isFocused) {
-                            window.requestFocus()
+                            DesktopInputFocusBridge.focusComposeWindow(window)
+                        } else {
+                            DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(window)
                         }
                     }
 
@@ -1265,6 +1273,7 @@ fun main() {
                 }
 
                 CompositionLocalProvider(
+                    LocalHostAwtWindow provides window,
                     LocalWindowInfo provides effectiveWindowInfo,
                     LocalRootBackdrop provides rootBackdrop,
                     LocalLiquidRootBackdrop provides liquidRootBackdrop,

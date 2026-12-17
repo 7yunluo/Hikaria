@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +50,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.rememberPopupPositionProviderAtPosition
+import im.yunluo7.hikaria.platform.DesktopInputFocusBridge
+import im.yunluo7.hikaria.platform.LocalHostAwtWindow
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.basic.Icon
@@ -286,6 +289,12 @@ object LiuliContextMenuRepresentation : ContextMenuRepresentation {
             positionPx = status.rect.center,
             windowMargin = 8.dp,
         )
+        val hostWindow = LocalHostAwtWindow.current
+        DisposableEffect(status, hostWindow) {
+            onDispose {
+                DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow)
+            }
+        }
 
         Popup(
             popupPositionProvider = popupPositionProvider,

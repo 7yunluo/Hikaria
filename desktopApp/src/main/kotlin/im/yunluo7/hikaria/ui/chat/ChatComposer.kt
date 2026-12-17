@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -56,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,13 +89,13 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,7 +111,9 @@ import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.platform.DesktopExternalDropCodec
+import im.yunluo7.hikaria.platform.DesktopInputFocusBridge
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.platform.LocalHostAwtWindow
 import im.yunluo7.hikaria.platform.DesktopVideoEngine
 import im.yunluo7.hikaria.platform.DesktopVideoPosterManager
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
@@ -135,6 +141,7 @@ import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
@@ -290,6 +297,21 @@ internal fun resolveEffectiveWindowFocused(
     awtWindowFocused: Boolean,
 ): Boolean = platformWindowFocused || awtWindowFocused
 
+internal fun shouldInterceptComposerKeyDuringIme(
+    hasComposition: Boolean,
+    isImeSensitiveKey: Boolean,
+): Boolean = !hasComposition || !isImeSensitiveKey
+
+internal fun shouldAutoRefocusComposerOnAllowedReturn(
+    previousCanAutoFocus: Boolean,
+    currentCanAutoFocus: Boolean,
+): Boolean = !previousCanAutoFocus && currentCanAutoFocus
+
+internal fun shouldAutoRefocusComposerAfterVoiceExit(
+    previousMode: VoiceRecordingMode,
+    currentMode: VoiceRecordingMode,
+): Boolean = previousMode != VoiceRecordingMode.IDLE && currentMode == VoiceRecordingMode.IDLE
+
 internal fun applyComposerBackspace(
     text: String,
     selectionStart: Int,
@@ -381,9 +403,25 @@ fun ChatComposer(
     val scope = rememberCoroutineScope()
     val mediaCache = LocalMediaCache.current
 
-    var fieldValue by remember(room.roomId) {
+    val textState = remember(room.roomId) {
         val draft = store.draftFor(room.roomId)
-        mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
+        TextFieldState(initialText = draft, initialSelection = TextRange(draft.length))
+    }
+
+    LaunchedEffect(room.roomId, textState) {
+        snapshotFlow { textState.text.toString() }
+            .distinctUntilChanged()
+            .collect { currentText ->
+                store.updateDraft(room.roomId, currentText)
+            }
+    }
+
+    fun replaceComposerText(nextText: String, cursor: Int = nextText.length) {
+        val clamped = cursor.coerceIn(0, nextText.length)
+        textState.edit {
+            replace(0, length, nextText)
+            selection = TextRange(clamped)
+        }
     }
     val selectedMentions = remember(room.roomId) { mutableStateListOf<AtMention>() }
     var sendOriginalImages by remember { mutableStateOf(false) }
@@ -395,13 +433,17 @@ fun ChatComposer(
     var editLoadSeq by remember(room.roomId) { mutableIntStateOf(0) }
     val voiceRecorder = remember(room.roomId) { DesktopVoiceRecorder() }
     val recordingFocusRequester = remember(room.roomId) { FocusRequester() }
-    val inputFocusRequester = remember(room.roomId) { FocusRequester() }
-    var localFocusSeq by remember(room.roomId) { mutableIntStateOf(0) }
-    var handledLocalFocusSeq by remember(room.roomId) { mutableIntStateOf(0) }
+    val inputFocusRequester = remember { FocusRequester() }
+    val hostWindow = LocalHostAwtWindow.current
+    var localFocusSeq by remember { mutableIntStateOf(0) }
+    var handledLocalFocusSeq by remember { mutableIntStateOf(0) }
     var handledExternalFocusSeq by remember { mutableLongStateOf(0L) }
     var handledBackspaceSeq by remember(room.roomId) { mutableLongStateOf(externalBackspaceRequest) }
     var handledDropTextSeq by remember(room.roomId) { mutableLongStateOf(0L) }
-    var isInputFocused by remember(room.roomId) { mutableStateOf(false) }
+    var isInputFocused by remember { mutableStateOf(false) }
+    var inputFieldBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var prevCanAutoFocus by remember { mutableStateOf(canAutoFocus) }
+    var prevVoiceMode by remember { mutableStateOf(voiceRecorder.mode) }
     val dragController = LocalDesktopDragController.current
     var composerBoundsInRoot by remember(room.roomId) { mutableStateOf<Rect?>(null) }
 
@@ -422,6 +464,28 @@ fun ChatComposer(
         localFocusSeq += 1
     }
 
+    // 切换会话前结束可能残留的原生 IME 组合输入，防止上一个会话的拼音态串入新会话
+    DisposableEffect(room.roomId, hostWindow) {
+        onDispose {
+            DesktopInputFocusBridge.endActiveComposition(hostWindow)
+        }
+    }
+
+    // 关闭会话内弹窗/右键菜单/多选或退出语音模式后自动恢复输入框焦点
+    LaunchedEffect(canAutoFocus) {
+        if (shouldAutoRefocusComposerOnAllowedReturn(prevCanAutoFocus, canAutoFocus)) {
+            requestComposerFocus()
+        }
+        prevCanAutoFocus = canAutoFocus
+    }
+
+    LaunchedEffect(voiceRecorder.mode) {
+        if (shouldAutoRefocusComposerAfterVoiceExit(prevVoiceMode, voiceRecorder.mode) && canAutoFocus) {
+            requestComposerFocus()
+        }
+        prevVoiceMode = voiceRecorder.mode
+    }
+
     LaunchedEffect(room.roomId, externalFocusRequest, localFocusSeq, voiceRecorder.mode, canAutoFocus) {
         if (voiceRecorder.mode != VoiceRecordingMode.IDLE) return@LaunchedEffect
         val hasLocalTrigger = localFocusSeq != handledLocalFocusSeq
@@ -436,13 +500,29 @@ fun ChatComposer(
         withFrameNanos { }
         if (voiceRecorder.mode != VoiceRecordingMode.IDLE) return@LaunchedEffect
         if (!hasLocalTrigger && !canAutoFocus) return@LaunchedEffect
+        DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow, inputFieldBoundsInRoot)
         runCatching { inputFocusRequester.requestFocus() }
-        if (!isInputFocused) {
+        withFrameNanos { }
+        if (voiceRecorder.mode != VoiceRecordingMode.IDLE) return@LaunchedEffect
+        if (!isInputFocused && (hasLocalTrigger || canAutoFocus)) {
+            DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow, inputFieldBoundsInRoot)
+            runCatching { inputFocusRequester.requestFocus() }
             withFrameNanos { }
-            if (voiceRecorder.mode == VoiceRecordingMode.IDLE && (hasLocalTrigger || canAutoFocus)) {
-                runCatching { inputFocusRequester.requestFocus() }
-            }
         }
+        DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow, inputFieldBoundsInRoot)
+    }
+
+    LaunchedEffect(
+        isInputFocused,
+        textState.selection,
+        textState.text.length,
+        textState.composition,
+        inputFieldBoundsInRoot,
+        hostWindow,
+    ) {
+        if (!isInputFocused) return@LaunchedEffect
+        withFrameNanos { }
+        DesktopInputFocusBridge.syncFocusedFieldCaret(hostWindow, inputFieldBoundsInRoot)
     }
 
     LaunchedEffect(store.replyingTo, store.replyFocusSeq, room.roomId) {
@@ -513,13 +593,14 @@ fun ChatComposer(
 
     fun insertAtTrigger() {
         showAttachPanel = false
-        val cur = fieldValue.text
-        val sel = fieldValue.selection
-        val start = sel.start.coerceIn(0, cur.length)
-        val end = sel.end.coerceIn(start, cur.length)
+        val cur = textState.text.toString()
+        val sel = textState.selection
+        val start = sel.min.coerceIn(0, cur.length)
+        val end = sel.max.coerceIn(start, cur.length)
         val next = cur.substring(0, start) + "@" + cur.substring(end)
-        fieldValue = TextFieldValue(next, TextRange(start + 1))
+        replaceComposerText(next, start + 1)
         store.updateDraft(room.roomId, next)
+        requestComposerFocus()
     }
 
     fun pickImages() {
@@ -541,7 +622,7 @@ fun ChatComposer(
                 ),
             )
         }
-        if (picked.isNotEmpty()) requestComposerFocus()
+        requestComposerFocus()
     }
 
     fun pickVideos() {
@@ -563,7 +644,7 @@ fun ChatComposer(
                 ),
             )
         }
-        if (picked.isNotEmpty()) requestComposerFocus()
+        requestComposerFocus()
     }
 
     fun pasteClipboardMedia() {
@@ -586,7 +667,7 @@ fun ChatComposer(
         val loadSeq = ++editLoadSeq
         val sanitized = RecallInfoFormatter.sanitizePreservedBody(target)
         val (editableText, restoredMentions) = MessageFormatter.extractEditableTextAndMentions(sanitized)
-        fieldValue = TextFieldValue(editableText, TextRange(editableText.length))
+        replaceComposerText(editableText, editableText.length)
         selectedMentions.clear()
         selectedMentions.addAll(restoredMentions)
         store.updateDraft(room.roomId, editableText)
@@ -661,7 +742,7 @@ fun ChatComposer(
         editLoadSeq += 1
         isLoadingEditAttachments = false
         editAndResendTarget = null
-        fieldValue = TextFieldValue("", TextRange.Zero)
+        replaceComposerText("", 0)
         selectedMentions.clear()
         store.updateDraft(room.roomId, "")
         store.startReply(null)
@@ -702,7 +783,7 @@ fun ChatComposer(
                 ),
             )
         }
-        if (picked.isNotEmpty()) requestComposerFocus()
+        requestComposerFocus()
     }
 
     fun enterVoiceStandby() {
@@ -776,14 +857,15 @@ fun ChatComposer(
             onConsumeExternalInsert(req.first)
             return@LaunchedEffect
         }
-        val cur = fieldValue.text
-        val sel = fieldValue.selection
-        val start = sel.start.coerceIn(0, cur.length)
-        val end = sel.end.coerceIn(start, cur.length)
+        val cur = textState.text.toString()
+        val sel = textState.selection
+        val start = sel.min.coerceIn(0, cur.length)
+        val end = sel.max.coerceIn(start, cur.length)
         val next = cur.substring(0, start) + insert + cur.substring(end)
         val nextCursor = start + insert.length
-        fieldValue = TextFieldValue(next, TextRange(nextCursor))
+        replaceComposerText(next, nextCursor)
         store.updateDraft(room.roomId, next)
+        requestComposerFocus()
         onConsumeExternalInsert(req.first)
     }
 
@@ -791,24 +873,27 @@ fun ChatComposer(
     LaunchedEffect(externalBackspaceRequest, room.roomId) {
         if (externalBackspaceRequest > 0L && externalBackspaceRequest != handledBackspaceSeq) {
             handledBackspaceSeq = externalBackspaceRequest
+            val curText = textState.text.toString()
+            val curSel = textState.selection
             if (shouldRemoveLastPendingAttachmentOnBackspace(
-                    text = fieldValue.text,
-                    selectionStart = fieldValue.selection.start,
-                    selectionEnd = fieldValue.selection.end,
-                    hasComposition = fieldValue.composition != null,
+                    text = curText,
+                    selectionStart = curSel.start,
+                    selectionEnd = curSel.end,
+                    hasComposition = textState.composition != null,
                     hasPendingAttachments = pendingAttachments.isNotEmpty(),
                 )
             ) {
                 removeLastPendingAttachment(pendingAttachments)
             } else {
                 val (nextText, nextCursor) = applyComposerBackspace(
-                    text = fieldValue.text,
-                    selectionStart = fieldValue.selection.start,
-                    selectionEnd = fieldValue.selection.end,
+                    text = curText,
+                    selectionStart = curSel.start,
+                    selectionEnd = curSel.end,
                 )
-                fieldValue = TextFieldValue(nextText, TextRange(nextCursor))
+                replaceComposerText(nextText, nextCursor)
                 store.updateDraft(room.roomId, nextText)
             }
+            requestComposerFocus()
             onConsumeExternalBackspace(externalBackspaceRequest)
         }
     }
@@ -817,7 +902,7 @@ fun ChatComposer(
     androidx.compose.runtime.LaunchedEffect(externalReplaceDraftRequest) {
         val req = externalReplaceDraftRequest ?: return@LaunchedEffect
         val cmd = req.second
-        fieldValue = TextFieldValue(cmd, TextRange(cmd.length))
+        replaceComposerText(cmd, cmd.length)
         selectedMentions.clear()
         store.updateDraft(room.roomId, cmd)
         requestComposerFocus()
@@ -830,12 +915,12 @@ fun ChatComposer(
         val member = req.second
         val tag = "@${member.displayName}"
         val mentionText = "$tag "
-        val cur = fieldValue.text
+        val cur = textState.text.toString()
         val next = if (cur.isEmpty() || cur.last().isWhitespace()) "$cur$mentionText" else "$cur $mentionText"
         if (selectedMentions.none { it.userId == member.userId && !it.isAll && it.text == tag }) {
             selectedMentions.add(AtMention(userId = member.userId, text = tag, isAll = false))
         }
-        fieldValue = TextFieldValue(next, TextRange(next.length))
+        replaceComposerText(next, next.length)
         store.updateDraft(room.roomId, next)
         requestComposerFocus()
         onConsumeExternalMention(req.first)
@@ -859,9 +944,9 @@ fun ChatComposer(
             return@LaunchedEffect
         }
         val (nextText, nextCursor) = applyComposerTextInsert(
-            currentText = fieldValue.text,
-            selectionStart = fieldValue.selection.start,
-            selectionEnd = fieldValue.selection.end,
+            currentText = textState.text.toString(),
+            selectionStart = textState.selection.start,
+            selectionEnd = textState.selection.end,
             insertText = req.text,
         )
         req.mentions.forEach { m ->
@@ -869,7 +954,7 @@ fun ChatComposer(
                 selectedMentions.add(m)
             }
         }
-        fieldValue = TextFieldValue(nextText, TextRange(nextCursor))
+        replaceComposerText(nextText, nextCursor)
         store.updateDraft(room.roomId, nextText)
         if (req.requestFocus) {
             requestComposerFocus()
@@ -878,11 +963,13 @@ fun ChatComposer(
     }
 
     // 检测当前光标前是否在输入 @ 提及
-    val mentionToken = remember(fieldValue, room.isGroup) {
+    val currentTextSnapshot = textState.text.toString()
+    val currentSelectionSnapshot = textState.selection
+    val mentionToken = remember(currentTextSnapshot, currentSelectionSnapshot, room.isGroup) {
         if (!room.isGroup) {
             null
         } else {
-            GroupMentionPolicy.extractMentionQuery(fieldValue.text, fieldValue.selection.start)
+            GroupMentionPolicy.extractMentionQuery(currentTextSnapshot, currentSelectionSnapshot.start)
         }
     }
 
@@ -900,23 +987,29 @@ fun ChatComposer(
     }
 
     fun insertMentionFromPicker(userId: Long?, displayText: String, isAll: Boolean) {
-        val cursor = fieldValue.selection.start.coerceIn(0, fieldValue.text.length)
-        val prefix = fieldValue.text.substring(0, cursor)
+        val curText = textState.text.toString()
+        val cursor = textState.selection.start.coerceIn(0, curText.length)
+        val prefix = curText.substring(0, cursor)
         val atIdx = mentionToken?.startIndex ?: prefix.lastIndexOf('@')
         if (atIdx < 0 || atIdx > cursor) return
         val tag = if (isAll) "@全体成员" else "@$displayText"
-        val after = fieldValue.text.substring(cursor)
-        val nextText = fieldValue.text.substring(0, atIdx) + "$tag " + after
+        val after = curText.substring(cursor)
+        val nextText = curText.substring(0, atIdx) + "$tag " + after
         val nextCursor = atIdx + tag.length + 1
-        fieldValue = TextFieldValue(nextText, TextRange(nextCursor))
+        replaceComposerText(nextText, nextCursor)
         store.updateDraft(room.roomId, nextText)
         if (selectedMentions.none { it.userId == userId && it.isAll == isAll && it.text == tag }) {
             selectedMentions.add(AtMention(userId = userId, text = tag, isAll = isAll))
         }
+        requestComposerFocus()
     }
 
     fun sendCurrentPayload() {
-        val text = fieldValue.text.trim()
+        if (textState.composition != null) {
+            DesktopInputFocusBridge.endActiveComposition(hostWindow)
+        }
+        val rawText = textState.text.toString()
+        val text = rawText.trim()
         val activeMentions = selectedMentions.filter { text.contains(it.text) }
         val attachments = pendingAttachments.toList()
         if (attachments.isEmpty() && text.isEmpty()) return
@@ -976,7 +1069,7 @@ fun ChatComposer(
             if (captionRemaining.isNotEmpty()) {
                 store.sendMessage(room.roomId, captionRemaining, activeMentions)
             }
-            fieldValue = TextFieldValue("", TextRange.Zero)
+            replaceComposerText("", 0)
             selectedMentions.clear()
             store.updateDraft(room.roomId, "")
             return
@@ -999,9 +1092,9 @@ fun ChatComposer(
                     toTextColor = sendAnimChatColors.onMyBubble.copy(alpha = 0.82f),
                 )
             }
-            val pendingId = store.sendMessageReturningPendingId(room.roomId, fieldValue.text, activeMentions)
+            val pendingId = store.sendMessageReturningPendingId(room.roomId, rawText, activeMentions)
             if (pendingId != null) {
-                fieldValue = TextFieldValue("", TextRange.Zero)
+                replaceComposerText("", 0)
                 selectedMentions.clear()
                 transitionController?.enqueueTextTransition(
                     stableKey = pendingId,
@@ -1250,7 +1343,10 @@ fun ChatComposer(
                                 tint = liuli.onGlassSecondary,
                                 modifier = Modifier
                                     .size(16.dp)
-                                    .clickable { store.startReply(null) },
+                                    .clickable {
+                                        store.startReply(null)
+                                        requestComposerFocus()
+                                    },
                             )
                         }
                     }
@@ -1403,7 +1499,7 @@ fun ChatComposer(
 
         // 对齐安卓版 Hikaria：左侧悬浮胶囊输入框 + 右侧独立圆形发送/语音按钮
         val pillShape = RoundedCornerShape(24.dp)
-        val canSend = fieldValue.text.isNotBlank() || pendingAttachments.isNotEmpty()
+        val canSend = textState.text.isNotBlank() || pendingAttachments.isNotEmpty()
         val recMode = voiceRecorder.mode
 
         AnimatedVisibility(visible = showAttachPanel && recMode == VoiceRecordingMode.IDLE) {
@@ -1862,10 +1958,15 @@ fun ChatComposer(
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 38.dp, max = 148.dp)
+                                        .pointerInput(Unit) {
+                                            detectTapGestures {
+                                                requestComposerFocus()
+                                            }
+                                        }
                                         .padding(horizontal = 4.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
-                                    if (fieldValue.text.isEmpty()) {
+                                    if (textState.text.isEmpty()) {
                                         Text(
                                             text = store.prefsState.effectiveComposerPlaceholder,
                                             fontSize = chatFontSizeSp.sp,
@@ -1876,11 +1977,7 @@ fun ChatComposer(
                                         )
                                     }
                                     BasicTextField(
-                                        value = fieldValue,
-                                        onValueChange = { next ->
-                                            fieldValue = next
-                                            store.updateDraft(room.roomId, next.text)
-                                        },
+                                        state = textState,
                                         textStyle = TextStyle(
                                             color = liuli.onGlass,
                                             fontSize = chatFontSizeSp.sp,
@@ -1888,15 +1985,27 @@ fun ChatComposer(
                                             fontFamily = fontFamily,
                                         ),
                                         cursorBrush = SolidColor(liuli.brand),
-                                        maxLines = 5,
+                                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .focusRequester(inputFocusRequester)
-                                            .onGloballyPositioned { transitionController?.updateInputFieldRect(it) }
+                                            .onGloballyPositioned { coords ->
+                                                transitionController?.updateInputFieldRect(coords)
+                                                inputFieldBoundsInRoot = coords.boundsInRoot()
+                                            }
                                             .graphicsLayer { alpha = transitionController?.composerFieldAlpha ?: 1f }
-                                            .onFocusChanged { isInputFocused = it.isFocused }
+                                            .onFocusChanged { state ->
+                                                isInputFocused = state.isFocused
+                                                if (state.isFocused) {
+                                                    DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(
+                                                        window = hostWindow,
+                                                        fallbackFieldRectInRoot = inputFieldBoundsInRoot,
+                                                    )
+                                                }
+                                            }
                                             .onPreviewKeyEvent { event ->
                                                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                                val hasComposition = textState.composition != null
 
                                                 // Ctrl+V / Cmd+V 优先处理剪贴板图片、视频或文件
                                                 if ((event.isCtrlPressed || event.isMetaPressed) &&
@@ -1914,15 +2023,24 @@ fun ChatComposer(
                                                     !event.isMetaPressed &&
                                                     !event.isAltPressed &&
                                                     shouldRemoveLastPendingAttachmentOnBackspace(
-                                                        text = fieldValue.text,
-                                                        selectionStart = fieldValue.selection.start,
-                                                        selectionEnd = fieldValue.selection.end,
-                                                        hasComposition = fieldValue.composition != null,
+                                                        text = textState.text.toString(),
+                                                        selectionStart = textState.selection.start,
+                                                        selectionEnd = textState.selection.end,
+                                                        hasComposition = hasComposition,
                                                         hasPendingAttachments = pendingAttachments.isNotEmpty(),
                                                     )
                                                 ) {
                                                     removeLastPendingAttachment(pendingAttachments)
                                                     return@onPreviewKeyEvent true
+                                                }
+
+                                                val isImeSensitiveKey = event.key == Key.Enter ||
+                                                    event.key == Key.NumPadEnter ||
+                                                    event.key == Key.Escape ||
+                                                    event.key == Key.DirectionUp ||
+                                                    event.key == Key.DirectionDown
+                                                if (!shouldInterceptComposerKeyDuringIme(hasComposition, isImeSensitiveKey)) {
+                                                    return@onPreviewKeyEvent false
                                                 }
 
                                                 if (event.key == Key.DirectionUp && !event.isAltPressed) {
@@ -1933,7 +2051,7 @@ fun ChatComposer(
                                                     } else if (!event.isCtrlPressed &&
                                                         !event.isMetaPressed &&
                                                         !event.isShiftPressed &&
-                                                        fieldValue.text.isEmpty() &&
+                                                        textState.text.isEmpty() &&
                                                         pendingAttachments.isEmpty() &&
                                                         !isLoadingEditAttachments
                                                     ) {
@@ -1983,13 +2101,13 @@ fun ChatComposer(
                                                         sendCurrentPayload()
                                                         return@onPreviewKeyEvent true
                                                     } else if (store.prefsState.enterToSend && event.isShiftPressed) {
-                                                        val cur = fieldValue.text
-                                                        val sel = fieldValue.selection
-                                                        val s = sel.start.coerceIn(0, cur.length)
-                                                        val e = sel.end.coerceIn(s, cur.length)
-                                                        val next = cur.substring(0, s) + "\n" + cur.substring(e)
-                                                        fieldValue = TextFieldValue(next, TextRange(s + 1))
-                                                        store.updateDraft(room.roomId, next)
+                                                        textState.edit {
+                                                            val s = selection.min.coerceIn(0, length)
+                                                            val e = selection.max.coerceIn(s, length)
+                                                            replace(s, e, "\n")
+                                                            selection = TextRange(s + 1)
+                                                        }
+                                                        store.updateDraft(room.roomId, textState.text.toString())
                                                         return@onPreviewKeyEvent true
                                                     }
                                                 }
@@ -2116,7 +2234,12 @@ fun ChatComposer(
                             .clickable(
                                 enabled = sendEnabled,
                                 onClick = {
-                                    if (isVoiceSend) sendVoiceRecording() else sendCurrentPayload()
+                                    if (isVoiceSend) {
+                                        sendVoiceRecording()
+                                    } else {
+                                        sendCurrentPayload()
+                                        requestComposerFocus()
+                                    }
                                 },
                             ),
                         contentAlignment = Alignment.Center,

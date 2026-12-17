@@ -3,10 +3,15 @@
 
 package im.yunluo7.hikaria
 
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.protocol.VoiceRecordingMode
 import im.yunluo7.hikaria.ui.chat.PendingAttachmentItem
 import im.yunluo7.hikaria.ui.chat.ReplySelectionResult
 import im.yunluo7.hikaria.ui.chat.buildPendingImageViewerTarget
@@ -17,9 +22,14 @@ import im.yunluo7.hikaria.ui.chat.resolveReplySelectionTarget
 import im.yunluo7.hikaria.ui.chat.resolveReplyTargetMessage
 import im.yunluo7.hikaria.ui.chat.resolveEffectiveWindowFocused
 import im.yunluo7.hikaria.ui.chat.shouldAutoFocusComposer
+import im.yunluo7.hikaria.ui.chat.shouldAutoRefocusComposerAfterVoiceExit
+import im.yunluo7.hikaria.ui.chat.shouldAutoRefocusComposerOnAllowedReturn
+import im.yunluo7.hikaria.ui.chat.shouldInterceptComposerKeyDuringIme
 import im.yunluo7.hikaria.ui.chat.shouldRemoveLastPendingAttachmentOnBackspace
+import im.yunluo7.hikaria.ui.components.resolveDesktopOutputTransformation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -360,5 +370,79 @@ class DesktopComposerShortcutsTest {
 
         val nonImagesOnly = mixed.filter { !it.isImage }
         assertNull(buildPendingImageViewerTarget(nonImagesOnly, clickedItemId = "v1"))
+    }
+
+    @Test
+    fun composerImeCompositionGuardsBypassImeSensitiveShortcuts() {
+        assertFalse(shouldInterceptComposerKeyDuringIme(hasComposition = true, isImeSensitiveKey = true))
+        assertTrue(shouldInterceptComposerKeyDuringIme(hasComposition = false, isImeSensitiveKey = true))
+        assertTrue(shouldInterceptComposerKeyDuringIme(hasComposition = true, isImeSensitiveKey = false))
+        assertTrue(shouldInterceptComposerKeyDuringIme(hasComposition = false, isImeSensitiveKey = false))
+    }
+
+    @Test
+    fun composerAutoRefocusTriggersOnOverlayDismissAndVoiceModeExit() {
+        assertTrue(shouldAutoRefocusComposerOnAllowedReturn(previousCanAutoFocus = false, currentCanAutoFocus = true))
+        assertFalse(shouldAutoRefocusComposerOnAllowedReturn(previousCanAutoFocus = true, currentCanAutoFocus = true))
+        assertFalse(shouldAutoRefocusComposerOnAllowedReturn(previousCanAutoFocus = true, currentCanAutoFocus = false))
+        assertFalse(shouldAutoRefocusComposerOnAllowedReturn(previousCanAutoFocus = false, currentCanAutoFocus = false))
+
+        assertTrue(
+            shouldAutoRefocusComposerAfterVoiceExit(
+                previousMode = VoiceRecordingMode.READY,
+                currentMode = VoiceRecordingMode.IDLE,
+            ),
+        )
+        assertTrue(
+            shouldAutoRefocusComposerAfterVoiceExit(
+                previousMode = VoiceRecordingMode.LOCKED,
+                currentMode = VoiceRecordingMode.IDLE,
+            ),
+        )
+        assertTrue(
+            shouldAutoRefocusComposerAfterVoiceExit(
+                previousMode = VoiceRecordingMode.PAUSED_PREVIEW,
+                currentMode = VoiceRecordingMode.IDLE,
+            ),
+        )
+        assertFalse(
+            shouldAutoRefocusComposerAfterVoiceExit(
+                previousMode = VoiceRecordingMode.IDLE,
+                currentMode = VoiceRecordingMode.IDLE,
+            ),
+        )
+        assertFalse(
+            shouldAutoRefocusComposerAfterVoiceExit(
+                previousMode = VoiceRecordingMode.IDLE,
+                currentMode = VoiceRecordingMode.READY,
+            ),
+        )
+    }
+
+    @Test
+    fun textFieldStatePreservesAutoPairCommitBeforeImmediateLeftArrow() {
+        val state = TextFieldState(initialText = "，", initialSelection = TextRange(1))
+        // 模拟输入法在同一帧内先提交成对括号 "（）"，紧接着发出 VK_LEFT 将光标移入括号中间
+        state.edit {
+            replace(selection.min, selection.max, "（）")
+            selection = TextRange(3)
+        }
+        state.edit {
+            selection = TextRange((selection.start - 1).coerceAtLeast(0))
+        }
+        assertEquals("，（）", state.text.toString())
+        assertEquals(TextRange(2), state.selection)
+    }
+
+    @Test
+    fun resolveDesktopOutputTransformationMapsPasswordAndNone() {
+        assertNull(resolveDesktopOutputTransformation(VisualTransformation.None))
+        val masked = resolveDesktopOutputTransformation(PasswordVisualTransformation(mask = '*'))
+        assertNotNull(masked)
+        val state = TextFieldState(initialText = "secret")
+        state.edit {
+            with(masked!!) { transformOutput() }
+        }
+        assertEquals("******", state.text.toString())
     }
 }

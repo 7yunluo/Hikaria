@@ -1963,6 +1963,7 @@ fun WindowScope.ChatPane(
                             canAutoFocus = canAutoFocusComposer &&
                                 !selectionMode &&
                                 pendingScreenshotMessages == null &&
+                                pendingDeleteMessages == null &&
                                 menuAnchor == null &&
                                 senderHistoryTarget == null &&
                                 viewingCardSource == null &&
@@ -2688,6 +2689,7 @@ private fun SessionSearchBar(
                 query = query,
                 onQueryChange = onQueryChange,
                 placeholder = "搜索本会话聊天记录…",
+                autoFocus = true,
                 modifier = Modifier.weight(1f),
             )
             val statusText = when {

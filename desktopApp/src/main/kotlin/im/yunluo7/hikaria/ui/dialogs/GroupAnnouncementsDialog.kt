@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -37,14 +39,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,7 +66,9 @@ import im.yunluo7.hikaria.model.GroupAnnouncement
 import im.yunluo7.hikaria.model.GroupAnnouncementDraft
 import im.yunluo7.hikaria.model.GroupAnnouncementImage
 import im.yunluo7.hikaria.model.GroupAnnouncementSettings
+import im.yunluo7.hikaria.platform.DesktopInputFocusBridge
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.platform.LocalHostAwtWindow
 import im.yunluo7.hikaria.protocol.GroupAnnouncementClient
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
@@ -647,7 +659,11 @@ private fun DesktopAnnouncementEditorDialog(
     val scope = rememberCoroutineScope()
     val isEditing = original != null
 
-    var textInput by remember(original?.fid) { mutableStateOf(original?.text.orEmpty()) }
+    val textState = remember(original?.fid) {
+        val initial = original?.text.orEmpty()
+        TextFieldState(initialText = initial, initialSelection = TextRange(initial.length))
+    }
+    val textInput = textState.text.toString()
     var pinned by remember(original?.fid) { mutableStateOf(original?.pinned ?: false) }
     var isNewMemberNotice by remember(original?.fid) { mutableStateOf(original?.isNewMemberNotice ?: false) }
     var tipWindowEnabled by remember(original?.fid) { mutableStateOf((original?.settings?.tipWindowType ?: 1) > 0) }
@@ -740,6 +756,21 @@ private fun DesktopAnnouncementEditorDialog(
             ) {
             val fieldShape = RoundedCornerShape(10.dp)
             val borderColor = if (focused) liuli.brand.copy(alpha = 0.70f) else liuli.hairline
+            val hostWindow = LocalHostAwtWindow.current
+            val focusRequester = remember { FocusRequester() }
+            var fieldBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+            LaunchedEffect(
+                focused,
+                textState.selection,
+                textState.text.length,
+                textState.composition,
+                fieldBoundsInRoot,
+                hostWindow,
+            ) {
+                if (!focused) return@LaunchedEffect
+                withFrameNanos { }
+                DesktopInputFocusBridge.syncFocusedFieldCaret(hostWindow, fieldBoundsInRoot)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -747,6 +778,12 @@ private fun DesktopAnnouncementEditorDialog(
                     .clip(fieldShape)
                     .background(liuli.surfaceCardSubtle, fieldShape)
                     .border(1.dp, borderColor, fieldShape)
+                    .pointerInput(focusRequester, hostWindow) {
+                        detectTapGestures {
+                            DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow, fieldBoundsInRoot)
+                            runCatching { focusRequester.requestFocus() }
+                        }
+                    }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.TopStart,
             ) {
@@ -758,8 +795,7 @@ private fun DesktopAnnouncementEditorDialog(
                     )
                 }
                 BasicTextField(
-                    value = textInput,
-                    onValueChange = { textInput = it },
+                    state = textState,
                     textStyle = TextStyle(
                         color = liuli.onGlass,
                         fontSize = 13.sp,
@@ -770,7 +806,14 @@ private fun DesktopAnnouncementEditorDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 120.dp)
-                        .onFocusChanged { focused = it.isFocused },
+                        .focusRequester(focusRequester)
+                        .onGloballyPositioned { fieldBoundsInRoot = it.boundsInRoot() }
+                        .onFocusChanged { state ->
+                            focused = state.isFocused
+                            if (state.isFocused) {
+                                DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow, fieldBoundsInRoot)
+                            }
+                        },
                 )
             }
 
