@@ -86,6 +86,9 @@ import im.yunluo7.hikaria.platform.DesktopPaths
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVideoEngine
 import im.yunluo7.hikaria.platform.DetectedDisplayScale
+import im.yunluo7.hikaria.platform.WindowsNativeTray
+import im.yunluo7.hikaria.platform.WindowsRenderBackend
+import im.yunluo7.hikaria.platform.WindowsSkikoRenderGuard
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemManager
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemState
 import im.yunluo7.hikaria.platform.snapUiScale
@@ -200,6 +203,7 @@ fun SettingsDialog(
     initialTab: Int = 0,
     detectedDisplayScale: DetectedDisplayScale = DetectedDisplayScale.DEFAULT,
     onRedetectDisplayScale: () -> Unit = {},
+    onRestartApplication: () -> Unit = {},
     onOpenSelfProfile: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -371,6 +375,7 @@ fun SettingsDialog(
                         onSubTabChange = { appearanceSubTab = it },
                         detectedDisplayScale = detectedDisplayScale,
                         onRedetectDisplayScale = onRedetectDisplayScale,
+                        onRestartApplication = onRestartApplication,
                     )
                     SettingsCategory.NOTIFICATIONS -> NotificationSettingsTab(store)
                     SettingsCategory.FEATURES -> FeatureSettingsTab(store)
@@ -1636,6 +1641,7 @@ private fun AppearanceSettingsTab(
     onSubTabChange: (Int) -> Unit,
     detectedDisplayScale: DetectedDisplayScale,
     onRedetectDisplayScale: () -> Unit,
+    onRestartApplication: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
     val prefs = store.prefsState
@@ -2264,6 +2270,7 @@ private fun AppearanceSettingsTab(
         else -> {
             // ── 布局与缩放页 ──
             val isMacOs = remember { DesktopPlatform.isMacOs() }
+            val isWindowsOs = remember { WindowsNativeTray.isWindowsOs() }
             SettingsSectionGroup("窗口标题栏模式") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     WindowTitleBarMode.entries.forEach { mode ->
@@ -2445,6 +2452,72 @@ private fun AppearanceSettingsTab(
                             }
                         }
                         DesktopVerticalScrollbarOverlay(scrollState = fontScrollState, compact = true)
+                    }
+                }
+            }
+
+            if (isWindowsOs) {
+                val resolvedRenderConfig = WindowsSkikoRenderGuard.lastResolvedConfig
+                val needsRestart = resolvedRenderConfig != null &&
+                    resolvedRenderConfig.requestedBackend != prefs.windowsRenderBackend
+                val sectionHint = if (resolvedRenderConfig != null) {
+                    "当前：${resolvedRenderConfig.effectiveBackendLabel}"
+                } else {
+                    "重启后生效"
+                }
+                SettingsSectionGroup("图形渲染引擎", hint = sectionHint) {
+                    if (resolvedRenderConfig != null && resolvedRenderConfig.reason.isNotEmpty()) {
+                        Text(
+                            text = "${resolvedRenderConfig.reason}，修改需重启生效",
+                            fontSize = 11.sp,
+                            color = liuli.onGlassSecondary,
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        WindowsRenderBackend.entries.forEach { backend ->
+                            val selected = prefs.windowsRenderBackend == backend
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) liuli.selectedContainer else liuli.surfaceCardSubtle)
+                                    .border(
+                                        1.dp,
+                                        if (selected) liuli.brand.copy(alpha = 0.55f) else liuli.hairline,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { store.setWindowsRenderBackend(backend) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = backend.label,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (selected) liuli.onSelectedContainer else liuli.onGlass,
+                                )
+                                Text(
+                                    text = backend.hint,
+                                    fontSize = 11.sp,
+                                    color = if (selected) liuli.onSelectedContainer.copy(alpha = 0.8f) else liuli.onGlassSecondary,
+                                )
+                            }
+                        }
+                    }
+                    if (needsRestart) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "重启应用后生效",
+                                fontSize = 12.sp,
+                                color = liuli.brand,
+                            )
+                            SettingsActionBtn("立即重启") {
+                                onRestartApplication()
+                            }
+                        }
                     }
                 }
             }

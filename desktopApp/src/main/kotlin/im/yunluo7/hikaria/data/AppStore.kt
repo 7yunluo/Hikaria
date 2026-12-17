@@ -7965,6 +7965,8 @@ class AppStore(
         return res
     }
     fun setTitleBarMode(mode: WindowTitleBarMode) = updatePrefs { it.copy(titleBarMode = mode) }
+    fun setWindowsRenderBackend(backend: im.yunluo7.hikaria.platform.WindowsRenderBackend) =
+        updatePrefs { it.copy(windowsRenderBackend = backend) }
     fun setLeftNavMode(mode: LeftNavMode) = updatePrefs { it.copy(leftNavMode = mode) }
     fun setSenderNameColorMode(mode: SenderNameColorMode) = updatePrefs { it.copy(senderNameColorMode = mode) }
     fun setColorRoles(roles: LiuliColorRoles) = updatePrefs { it.copy(colorRoles = roles) }

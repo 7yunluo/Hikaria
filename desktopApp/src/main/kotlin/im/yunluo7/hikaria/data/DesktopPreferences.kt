@@ -6,6 +6,8 @@ package im.yunluo7.hikaria.data
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.NotificationMode
+import im.yunluo7.hikaria.platform.WindowsRenderBackend
+import im.yunluo7.hikaria.platform.WindowsSkikoRenderGuard
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
@@ -125,6 +127,7 @@ data class AppPreferencesState(
     val animatedEmojiEnabled: Boolean = true,
     val customMessageSummaryEnabled: Boolean = false,
     val customMessageSummary: String = "",
+    val windowsRenderBackend: WindowsRenderBackend = WindowsRenderBackend.AUTO,
 ) {
     val effectiveComposerPlaceholder: String
         get() = composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
@@ -265,6 +268,9 @@ class DesktopPreferences(
                 customMessageSummary = BridgeJsonMapper.sanitizeCustomMessageSummary(
                     obj.optString(KEY_CUSTOM_MESSAGE_SUMMARY, ""),
                 ),
+                windowsRenderBackend = WindowsRenderBackend.fromId(
+                    obj.optString(KEY_WINDOWS_RENDER_BACKEND, WindowsRenderBackend.AUTO.id),
+                ),
             )
         }.getOrElse { AppPreferencesState() }
     }
@@ -390,6 +396,7 @@ class DesktopPreferences(
         put(KEY_ANIMATED_EMOJI_ENABLED, state.animatedEmojiEnabled)
         put(KEY_CUSTOM_MESSAGE_SUMMARY_ENABLED, state.customMessageSummaryEnabled)
         put(KEY_CUSTOM_MESSAGE_SUMMARY, BridgeJsonMapper.sanitizeCustomMessageSummary(state.customMessageSummary))
+        put(KEY_WINDOWS_RENDER_BACKEND, state.windowsRenderBackend.id)
     }
 
     private fun normalizeVoiceSpeed(speed: Float): Float = when {
@@ -550,5 +557,6 @@ class DesktopPreferences(
         private const val KEY_ANIMATED_EMOJI_ENABLED = "animated_emoji_enabled"
         private const val KEY_CUSTOM_MESSAGE_SUMMARY_ENABLED = "custom_message_summary_enabled"
         private const val KEY_CUSTOM_MESSAGE_SUMMARY = "custom_message_summary"
+        private const val KEY_WINDOWS_RENDER_BACKEND = WindowsSkikoRenderGuard.PREF_KEY_WINDOWS_RENDER_BACKEND
     }
 }

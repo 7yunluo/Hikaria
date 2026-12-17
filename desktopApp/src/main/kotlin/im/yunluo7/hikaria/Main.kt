@@ -123,6 +123,7 @@ import im.yunluo7.hikaria.platform.TrayAction
 import im.yunluo7.hikaria.platform.TrayIconRenderer
 import im.yunluo7.hikaria.platform.TrayMenuNode
 import im.yunluo7.hikaria.platform.WindowsNativeTray
+import im.yunluo7.hikaria.platform.WindowsSkikoRenderGuard
 import im.yunluo7.hikaria.platform.WindowsWindowIntegration
 import im.yunluo7.hikaria.ui.chat.ChatPane
 import im.yunluo7.hikaria.ui.chat.ComposerTextInsertRequest
@@ -278,6 +279,7 @@ private fun MenuScope.renderTrayMenuNodes(
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
     MacOsAppLifecycle.configurePreLaunchSystemProperties()
+    WindowsSkikoRenderGuard.configurePreLaunchSystemProperties(DesktopPaths.default().globalPrefsFile)
     LinuxSkikoFrameLimiterGuard.install()
     DesktopTouchBridge.install()
     DesktopInputFocusBridge.install()
@@ -1732,6 +1734,7 @@ fun main() {
                                 initialTab = settingsTab,
                                 detectedDisplayScale = detectedDisplayScale,
                                 onRedetectDisplayScale = { scaleDetectSeq += 1 },
+                                onRestartApplication = { restartApplication() },
                                 onOpenSelfProfile = {
                                     val uin = store.selfAccount?.uin
                                     if (uin != null && uin > 0L) {
