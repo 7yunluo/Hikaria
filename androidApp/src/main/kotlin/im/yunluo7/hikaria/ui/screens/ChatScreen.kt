@@ -545,6 +545,7 @@ fun ChatScreen(
     var showRoomInfo by remember { mutableStateOf(false) }
     var showGroupProfileDialog by remember { mutableStateOf(false) }
     var showGroupMembersDialog by remember { mutableStateOf(false) }
+    var showInviteFriendsDialog by remember(room.roomId) { mutableStateOf(false) }
     var showGroupNickDialog by remember { mutableStateOf(false) }
     var groupNickInput by remember { mutableStateOf("") }
     var showRemarkDialog by remember { mutableStateOf(false) }
@@ -4909,6 +4910,16 @@ fun ChatScreen(
                         )
                         GroupDivider()
                         BasicComponent(
+                            title = "邀请好友进群",
+                            summary = "从好友列表中选择并邀请加入本群",
+                            onClick = {
+                                store.loadGroupMembersIfNeeded(room.roomId)
+                                showRoomInfo = false
+                                showInviteFriendsDialog = true
+                            },
+                        )
+                        GroupDivider()
+                        BasicComponent(
                             title = "群管理",
                             summary = "群名、全员禁言、成员禁言/踢人/名片/头衔/管理员",
                             onClick = {
@@ -5255,7 +5266,18 @@ fun ChatScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        text = "邀请好友进群",
+                        onClick = {
+                            showGroupMembersDialog = false
+                            showInviteFriendsDialog = true
+                        },
+                    )
                     TextButton(
                         text = "关闭",
                         colors = ButtonDefaults.textButtonColorsPrimary(),
@@ -5374,6 +5396,15 @@ fun ChatScreen(
                     userProfileTarget = tgt
                 },
                 onDismiss = { showGroupManagementDialog = false },
+            )
+        }
+
+        if (showInviteFriendsDialog && room.isGroup) {
+            InviteFriendsToGroupDialog(
+                roomId = room.roomId,
+                groupName = room.roomName,
+                store = store,
+                onDismiss = { showInviteFriendsDialog = false },
             )
         }
 

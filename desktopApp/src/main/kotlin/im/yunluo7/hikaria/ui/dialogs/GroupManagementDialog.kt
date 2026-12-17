@@ -118,6 +118,7 @@ fun GroupManagementDialog(
     var showLeaveOrDismissDialog by remember(room.roomId) { mutableStateOf(false) }
     var isSubmittingLeave by remember(room.roomId) { mutableStateOf(false) }
     var isTogglingWholeMute by remember(room.roomId) { mutableStateOf(false) }
+    var showInviteFriendsDialog by remember(room.roomId) { mutableStateOf(false) }
 
     val friendRemarks = store.friendRemarksByUserId
     val nowMs = System.currentTimeMillis()
@@ -186,6 +187,9 @@ fun GroupManagementDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                ManagementChip("邀请好友", accent = true) {
+                    showInviteFriendsDialog = true
+                }
                 ManagementChip("修改我的群名片") {
                     val selfMember = members.firstOrNull { it.userId == selfUin }
                     selfCardInput = selfMember?.card.orEmpty()
@@ -594,6 +598,15 @@ fun GroupManagementDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+
+    if (showInviteFriendsDialog) {
+        InviteFriendsToGroupDialog(
+            roomId = room.roomId,
+            groupName = room.roomName,
+            store = store,
+            onDismiss = { showInviteFriendsDialog = false },
+        )
     }
 
     if (showLeaveOrDismissDialog) {

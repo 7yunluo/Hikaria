@@ -49,6 +49,7 @@ import im.yunluo7.hikaria.ui.components.AlphabetIndexBarColors
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GlassSearchField
+import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.GroupedListRowContainer
 import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.ValueText
@@ -73,6 +74,7 @@ fun ContactsScreen(
 ) {
     var tabIndex by rememberSaveable { mutableIntStateOf(0) } // 0: 好友, 1: 群聊
     var showRequestsDialog by remember { mutableStateOf(false) }
+    var showAddFriendDialog by remember { mutableStateOf(false) }
     var profileTarget by remember { mutableStateOf<UserProfileTarget?>(null) }
     var groupProfileTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
     val pendingRequestCount = store.systemRequests.size
@@ -155,6 +157,15 @@ fun ContactsScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                     ) {
+                        BasicComponent(
+                            title = "添加好友",
+                            summary = "通过 QQ 号查找并发送好友申请",
+                            endActions = {
+                                ValueText("添加")
+                            },
+                            onClick = { showAddFriendDialog = true },
+                        )
+                        GroupDivider()
                         BasicComponent(
                             title = "验证消息",
                             summary = if (pendingRequestCount > 0) "$pendingRequestCount 条待处理" else "查看好友与加群申请",
@@ -244,6 +255,17 @@ fun ContactsScreen(
         SystemRequestsDialog(
             store = store,
             onDismiss = { showRequestsDialog = false },
+        )
+    }
+
+    if (showAddFriendDialog) {
+        AddFriendDialog(
+            store = store,
+            onOpenUserProfile = { tgt ->
+                showAddFriendDialog = false
+                profileTarget = tgt
+            },
+            onDismiss = { showAddFriendDialog = false },
         )
     }
 

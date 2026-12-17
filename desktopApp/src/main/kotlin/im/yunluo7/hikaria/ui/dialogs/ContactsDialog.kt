@@ -29,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -59,6 +60,7 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.ContactsCircle
 import top.yukonga.miuix.kmp.icon.extended.Messages
+import top.yukonga.miuix.kmp.icon.extended.RemoveContact
 import kotlin.math.abs
 
 @Composable
@@ -70,6 +72,9 @@ fun ContactsDialog(
 ) {
     val liuli = LocalLiuliPalette.current
     var tabIndex by remember { mutableIntStateOf(0) } // 0 好友, 1 群聊, 2 验证消息
+    var showAddFriendDialog by remember { mutableStateOf(false) }
+    var deleteFriendTarget by remember { mutableStateOf<ContactItem?>(null) }
+    var inviteFriendTarget by remember { mutableStateOf<ContactItem?>(null) }
     val requests = store.systemRequests
 
     LaunchedEffect(tabIndex, store.isBridgeConnected) {
@@ -112,6 +117,10 @@ fun ContactsDialog(
         width = 600.dp,
         maxHeight = 680.dp,
         headerActions = {
+            TextButton(
+                text = "添加好友",
+                onClick = { showAddFriendDialog = true },
+            )
             TextButton(
                 text = "刷新",
                 onClick = {
@@ -217,6 +226,19 @@ fun ContactsDialog(
                                                     UserProfileTarget(userId = contact.id, nameHint = contact.name),
                                                 )
                                             })
+                                            add(LiuliContextMenuItem("邀请进群…", icon = MiuixIcons.Messages) {
+                                                inviteFriendTarget = contact
+                                            })
+                                            add(
+                                                LiuliContextMenuItem(
+                                                    label = "删除好友…",
+                                                    icon = MiuixIcons.RemoveContact,
+                                                    isDanger = true,
+                                                    dividerBefore = true,
+                                                ) {
+                                                    deleteFriendTarget = contact
+                                                },
+                                            )
                                         }
                                     }
                                     ContextMenuArea(items = { menuItems }) {
@@ -377,6 +399,35 @@ fun ContactsDialog(
             }
         }
     }
+    }
+
+    if (showAddFriendDialog) {
+        AddFriendDialog(
+            store = store,
+            onOpenUserProfile = { tgt ->
+                showAddFriendDialog = false
+                onOpenUserProfile(tgt)
+            },
+            onDismiss = { showAddFriendDialog = false },
+        )
+    }
+
+    deleteFriendTarget?.let { target ->
+        DeleteFriendConfirmDialog(
+            userId = target.id,
+            displayName = target.name,
+            store = store,
+            onDismiss = { deleteFriendTarget = null },
+        )
+    }
+
+    inviteFriendTarget?.let { target ->
+        InviteFriendToGroupPickerDialog(
+            userId = target.id,
+            displayName = target.name,
+            store = store,
+            onDismiss = { inviteFriendTarget = null },
+        )
     }
 }
 

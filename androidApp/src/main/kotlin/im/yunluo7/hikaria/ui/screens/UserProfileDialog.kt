@@ -361,6 +361,9 @@ fun UserProfileDialog(
     var remarkInput by remember { mutableStateOf("") }
     var showAvatarPreview by remember { mutableStateOf(false) }
     var showSelfProfileEditor by remember { mutableStateOf(false) }
+    var showAddFriendDialog by remember { mutableStateOf(false) }
+    var showDeleteFriendDialog by remember { mutableStateOf(false) }
+    var showInviteToGroupDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(target.userId, target.sourceGroupId, store.isBridgeConnected) {
         profile = store.loadUserProfileDetail(target)
@@ -891,14 +894,39 @@ fun UserProfileDialog(
                         }
                     }
 
+                    val canAddFriend = !profile.isSelf && !profile.isFriend && profile.userId > 0L
+                    val canInviteOrDeleteFriend = !profile.isSelf && profile.isFriend && profile.userId > 0L
                     val showQuickActionsCard = (!profile.isSelf && !isAlreadyInPrivateChat) ||
+                        canAddFriend ||
+                        canInviteOrDeleteFriend ||
                         onManageMember != null ||
                         onOpenRoomSettings != null ||
                         (onOpenWebApp != null && profile.userId > 0L)
                     if (showQuickActionsCard) {
                         var hasRows = false
                         ProfileSectionCard {
+                            if (canAddFriend) {
+                                hasRows = true
+                                BasicComponent(
+                                    title = "添加好友",
+                                    summary = if (profile.sourceGroupId != null) {
+                                        "通过当前群聊向 ${profile.primaryName} 发送好友申请"
+                                    } else {
+                                        "向 ${profile.primaryName} 发送好友验证申请"
+                                    },
+                                    startAction = {
+                                        Icon(
+                                            imageVector = ProfilePokeIcon,
+                                            contentDescription = null,
+                                            tint = MiuixTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    onClick = { showAddFriendDialog = true },
+                                )
+                            }
                             if (!profile.isSelf && !isAlreadyInPrivateChat) {
+                                if (hasRows) GroupDivider()
                                 hasRows = true
                                 BasicComponent(
                                     title = "发送私聊消息",
@@ -916,6 +944,23 @@ fun UserProfileDialog(
                                         )
                                     },
                                     onClick = { onStartPrivateChat(profile.userId, profile.primaryName) },
+                                )
+                            }
+                            if (canInviteOrDeleteFriend) {
+                                if (hasRows) GroupDivider()
+                                hasRows = true
+                                BasicComponent(
+                                    title = "邀请进群",
+                                    summary = "将 ${profile.primaryName} 邀请加入我的群聊",
+                                    startAction = {
+                                        Icon(
+                                            imageVector = MiuixIcons.Messages,
+                                            contentDescription = null,
+                                            tint = MiuixTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    onClick = { showInviteToGroupDialog = true },
                                 )
                             }
                             if (onOpenWebApp != null && profile.userId > 0L) {
@@ -961,6 +1006,7 @@ fun UserProfileDialog(
                             }
                             if (onOpenRoomSettings != null) {
                                 if (hasRows) GroupDivider()
+                                hasRows = true
                                 BasicComponent(
                                     title = "会话详情设置",
                                     summary = "置顶、提醒模式、聊天背景与图片墙",
@@ -973,6 +1019,25 @@ fun UserProfileDialog(
                                         )
                                     },
                                     onClick = onOpenRoomSettings,
+                                )
+                            }
+                            if (canInviteOrDeleteFriend) {
+                                if (hasRows) GroupDivider()
+                                BasicComponent(
+                                    title = "删除好友",
+                                    summary = "从好友列表中移除，可选同时拉黑",
+                                    titleColor = top.yukonga.miuix.kmp.basic.BasicComponentDefaults.titleColor(
+                                        color = Color(0xFFFF596A),
+                                    ),
+                                    startAction = {
+                                        Icon(
+                                            imageVector = MiuixIcons.Close,
+                                            contentDescription = null,
+                                            tint = Color(0xFFFF596A),
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    onClick = { showDeleteFriendDialog = true },
                                 )
                             }
                         }
@@ -1047,6 +1112,37 @@ fun UserProfileDialog(
                     },
                 )
             }
+            if (!profile.isSelf && !profile.isFriend && profile.userId > 0L) {
+                GroupDivider()
+                BasicComponent(
+                    title = "添加好友",
+                    onClick = {
+                        showMoreMenu = false
+                        showAddFriendDialog = true
+                    },
+                )
+            }
+            if (!profile.isSelf && profile.isFriend && profile.userId > 0L) {
+                GroupDivider()
+                BasicComponent(
+                    title = "邀请进群",
+                    onClick = {
+                        showMoreMenu = false
+                        showInviteToGroupDialog = true
+                    },
+                )
+                GroupDivider()
+                BasicComponent(
+                    title = "删除好友",
+                    titleColor = top.yukonga.miuix.kmp.basic.BasicComponentDefaults.titleColor(
+                        color = Color(0xFFFF596A),
+                    ),
+                    onClick = {
+                        showMoreMenu = false
+                        showDeleteFriendDialog = true
+                    },
+                )
+            }
             Spacer(modifier = Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(
@@ -1115,6 +1211,38 @@ fun UserProfileDialog(
                     )
                 }
             },
+        )
+    }
+
+    if (showAddFriendDialog && !profile.isSelf && profile.userId > 0L) {
+        AddFriendDialog(
+            store = store,
+            initialUserId = profile.userId,
+            initialGroupId = profile.sourceGroupId,
+            initialNameHint = profile.primaryName,
+            onDismiss = { showAddFriendDialog = false },
+        )
+    }
+
+    if (showDeleteFriendDialog && !profile.isSelf && profile.userId > 0L) {
+        DeleteFriendConfirmDialog(
+            userId = profile.userId,
+            displayName = profile.primaryName,
+            store = store,
+            onDeleted = {
+                profile = profile.copy(isFriend = false)
+                onDismiss()
+            },
+            onDismiss = { showDeleteFriendDialog = false },
+        )
+    }
+
+    if (showInviteToGroupDialog && !profile.isSelf && profile.isFriend && profile.userId > 0L) {
+        InviteFriendToGroupPickerDialog(
+            userId = profile.userId,
+            displayName = profile.primaryName,
+            store = store,
+            onDismiss = { showInviteToGroupDialog = false },
         )
     }
 }

@@ -69,7 +69,9 @@ import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupMentionPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
+import im.yunluo7.hikaria.ui.dialogs.AddFriendDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
+import im.yunluo7.hikaria.ui.dialogs.InviteFriendsToGroupDialog
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -121,6 +123,8 @@ fun WindowScope.RightSidePanel(
     var showRemarkDialog by remember(room.roomId) { mutableStateOf(false) }
     var remarkInput by remember(room.roomId) { mutableStateOf(room.roomName) }
     var moreActionsExpanded by remember(room.roomId) { mutableStateOf(false) }
+    var showInviteFriendsDialog by remember(room.roomId) { mutableStateOf(false) }
+    var addFriendMemberTarget by remember(room.roomId) { mutableStateOf<GroupMember?>(null) }
 
     LaunchedEffect(room.roomId, room.isGroup, store.isBridgeConnected) {
         if (room.isGroup) {
@@ -342,6 +346,15 @@ fun WindowScope.RightSidePanel(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
+                        text = "邀请",
+                        fontSize = 11.sp,
+                        color = liuli.brand,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showInviteFriendsDialog = true }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                    Text(
                         text = "刷新",
                         fontSize = 11.sp,
                         color = liuli.brand,
@@ -399,6 +412,14 @@ fun WindowScope.RightSidePanel(
                                         store.openPrivateChat(member.userId, member.displayName)
                                     },
                                 )
+                                val isFriendMember = store.contacts.any { !it.isGroup && it.id == member.userId }
+                                if (!isFriendMember) {
+                                    add(
+                                        LiuliContextMenuItem("添加好友…", icon = MiuixIcons.ContactsCircle) {
+                                            addFriendMemberTarget = member
+                                        },
+                                    )
+                                }
                                 add(LiuliContextMenuItem("拍一拍", icon = MiuixIcons.Favorites) { store.sendPoke(room.roomId, member.userId) })
                             }
                             val targetRole = GroupRoleRank.from(member.role)
@@ -612,6 +633,25 @@ fun WindowScope.RightSidePanel(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+
+    if (showInviteFriendsDialog && room.isGroup) {
+        InviteFriendsToGroupDialog(
+            roomId = room.roomId,
+            groupName = room.roomName,
+            store = store,
+            onDismiss = { showInviteFriendsDialog = false },
+        )
+    }
+
+    addFriendMemberTarget?.let { member ->
+        AddFriendDialog(
+            store = store,
+            initialUserId = member.userId,
+            initialGroupId = room.roomId,
+            initialNameHint = member.displayName,
+            onDismiss = { addFriendMemberTarget = null },
+        )
     }
 }
 

@@ -63,6 +63,7 @@ import im.yunluo7.hikaria.model.SystemRequest
 import im.yunluo7.hikaria.model.UserProfile
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.model.buildQqAvatarUrl
+import im.yunluo7.hikaria.protocol.AddFriendValidation
 import im.yunluo7.hikaria.protocol.BridgeCallbacks
 import im.yunluo7.hikaria.protocol.BridgeClient
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
@@ -77,7 +78,9 @@ import im.yunluo7.hikaria.protocol.GroupAnnouncementClient
 import im.yunluo7.hikaria.protocol.GroupEssenceClient
 import im.yunluo7.hikaria.protocol.GroupEssenceIndex
 import im.yunluo7.hikaria.protocol.GroupHonorClient
+import im.yunluo7.hikaria.protocol.GroupInviteBatchResult
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.protocol.SocialActionPolicy
 import im.yunluo7.hikaria.protocol.GroupMentionPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.GroupWebApiException
@@ -10361,6 +10364,146 @@ class AppStore(
             }
         }
         return res
+    }
+
+    suspend fun lookupUserProfileByQq(rawQq: String): Result<UserProfile> {
+        val uin = SocialActionPolicy.parseValidQqNumber(rawQq)
+            ?: return Result.failure(IllegalArgumentException("请输入有效的 QQ 号（5-13 位数字）"))
+        val target = UserProfileTarget(userId = uin)
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法查询用户资料"))
+        }
+        val profile = loadUserProfileDetail(target)
+        return Result.success(profile)
+    }
+
+    suspend fun addFriend(
+        userId: Long,
+        groupId: Long = 0L,
+        comment: String = "",
+    ): Result<Unit> {
+        val selfUin = selfAccount?.uin ?: 0L
+        val existingFriendIds = contacts.asSequence().filter { !it.isGroup && it.id > 0L }.map { it.id }.toSet()
+        val validated = when (
+            val check = SocialActionPolicy.validateAddFriendRequest(
+                targetUin = userId,
+                selfUin = selfUin,
+                existingFriendIds = existingFriendIds,
+                groupId = groupId,
+                comment = comment,
+            )
+        ) {
+            is AddFriendValidation.Invalid -> return Result.failure(IllegalArgumentException(check.reason))
+            is AddFriendValidation.Valid -> check
+        }
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法发送好友申请"))
+        }
+        val res = bridgeClient.addFriend(
+            userId = validated.userId,
+            groupId = validated.groupId,
+            comment = validated.comment,
+        )
+        res.onSuccess {
+            onMain {
+                emitToast("已发送好友申请")
+                refreshContactsFromBridge()
+            }
+        }
+        return res
+    }
+
+    suspend fun deleteFriend(
+        userId: Long,
+        block: Boolean = false,
+    ): Result<Unit> {
+        if (userId <= 0L) {
+            return Result.failure(IllegalArgumentException("无效的好友 QQ 号"))
+        }
+        val selfUin = selfAccount?.uin ?: 0L
+        if (selfUin > 0L && userId == selfUin) {
+            return Result.failure(IllegalArgumentException("不能删除自己的账号"))
+        }
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法删除好友"))
+        }
+        val res = bridgeClient.deleteFriend(userId = userId, block = block)
+        res.onSuccess {
+            onMain {
+                val nextContacts = contacts.filterNot { !it.isGroup && it.id == userId }
+                if (nextContacts.size != contacts.size) {
+                    contacts = nextContacts
+                    persistContacts(nextContacts)
+                }
+                val nextRooms = rooms.filterNot { !it.isGroup && it.roomId == userId }
+                if (nextRooms.size != rooms.size) {
+                    rooms = nextRooms
+                    persistRooms(nextRooms)
+                }
+                if (selectedRoomId == userId) {
+                    closeRoom()
+                }
+                emitToast(if (block) "已删除好友并拉黑" else "已删除好友")
+                refreshContactsFromBridge()
+            }
+        }
+        return res
+    }
+
+    suspend fun inviteFriendsToGroup(
+        roomId: Long,
+        userIds: List<Long>,
+    ): Result<GroupInviteBatchResult> {
+        if (roomId >= 0L) {
+            return Result.failure(IllegalArgumentException("仅支持邀请好友加入群聊"))
+        }
+        val distinctIds = userIds.filter { it > 0L }.distinct()
+        if (distinctIds.isEmpty()) {
+            return Result.failure(IllegalArgumentException("请至少选择一位好友"))
+        }
+        if (!bridgeClient.isConnected) {
+            return Result.failure(IllegalStateException("Bridge 未连接，无法邀请好友进群"))
+        }
+        val rawGroupId = kotlin.math.abs(roomId)
+        val existingMemberIds = groupMembersByRoom[roomId].orEmpty().map { it.userId }.toSet()
+        val nameByUserId = contacts
+            .asSequence()
+            .filter { !it.isGroup && it.id > 0L }
+            .associate { it.id to it.name }
+
+        val succeeded = mutableListOf<Long>()
+        val skipped = mutableListOf<Long>()
+        val failed = LinkedHashMap<Long, String>()
+
+        for (uid in distinctIds) {
+            if (uid in existingMemberIds) {
+                skipped += uid
+                continue
+            }
+            val singleRes = bridgeClient.inviteFriendToGroup(groupId = rawGroupId, userId = uid)
+            singleRes.onSuccess {
+                succeeded += uid
+            }.onFailure { err ->
+                failed[uid] = err.message ?: "邀请失败"
+            }
+            if (distinctIds.size > 1) {
+                delay(180L)
+            }
+        }
+
+        val batchResult = GroupInviteBatchResult(
+            succeededIds = succeeded,
+            failedByUserId = failed,
+            skippedAlreadyInGroupIds = skipped,
+        )
+        val summary = SocialActionPolicy.formatBatchInviteSummary(batchResult, nameByUserId)
+        onMain {
+            emitToast(summary)
+            if (succeeded.isNotEmpty()) {
+                loadGroupMembersIfNeeded(roomId, force = true, silent = true)
+            }
+        }
+        return Result.success(batchResult)
     }
 
     fun banGroupMember(roomId: Long, userId: Long, durationSec: Int) {

@@ -2007,16 +2007,8 @@ class BridgeClient(
         socket?.takeIf { it.connected() }?.emit("setGroupLeave", groupId)
     }
 
-    private fun parseActionAck(raw: Any?, fallbackError: String): Result<Unit> {
-        if (raw is JSONObject) {
-            if (raw.optBoolean("ok", true)) {
-                return Result.success(Unit)
-            }
-            val err = raw.optString("error", "").takeIf { it.isNotBlank() && it != "null" } ?: fallbackError
-            return Result.failure(IllegalStateException(err))
-        }
-        return Result.success(Unit)
-    }
+    private fun parseActionAck(raw: Any?, fallbackError: String): Result<Unit> =
+        SocialActionPolicy.parseBridgeActionAck(raw, fallbackError)
 
     suspend fun setGroupBanAsync(groupId: Long, userId: Long, durationSec: Int): Result<Unit> {
         val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
@@ -2157,6 +2149,98 @@ class BridgeClient(
             }
         } ?: return Result.failure(IllegalStateException("Bridge 未响应修改群名称请求，请确认已更新 Bridge"))
         return parseActionAck(ack, "修改群名称失败")
+    }
+
+    /**
+     * 发送好友添加申请。
+     * Socket.IO 事件：`addFriend(groupId, userId, comment, ack)`
+     * - `groupId`：来源群号（正数），`0` 表示通过 QQ 号直接添加
+     * - `userId`：目标 QQ 号
+     * - `comment`：验证附言
+     * - `ack`：`{ ok: boolean, error?: string }`
+     */
+    suspend fun addFriend(
+        userId: Long,
+        groupId: Long = 0L,
+        comment: String = "",
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        if (userId <= 0L) return Result.failure(IllegalArgumentException("无效的目标 QQ 号"))
+        val normalizedGroupId = if (groupId != 0L) kotlin.math.abs(groupId) else 0L
+        val cleanComment = SocialActionPolicy.normalizeVerifyComment(comment)
+        val ack = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<Any?> { cont ->
+                s.emit(
+                    "addFriend",
+                    normalizedGroupId,
+                    userId,
+                    cleanComment,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull())
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("Bridge 未响应添加好友请求，请确认已更新 Bridge"))
+        return parseActionAck(ack, "发送好友申请失败")
+    }
+
+    /**
+     * 删除指定好友。
+     * Socket.IO 事件：`deleteFriend(userId, block, ack)`
+     * - `userId`：好友 QQ 号
+     * - `block`：是否同时拉黑（屏蔽该用户）
+     * - `ack`：`{ ok: boolean, error?: string }`
+     */
+    suspend fun deleteFriend(
+        userId: Long,
+        block: Boolean = false,
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        if (userId <= 0L) return Result.failure(IllegalArgumentException("无效的好友 QQ 号"))
+        val ack = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<Any?> { cont ->
+                s.emit(
+                    "deleteFriend",
+                    userId,
+                    block,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull())
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("Bridge 未响应删除好友请求，请确认已更新 Bridge"))
+        return parseActionAck(ack, "删除好友失败")
+    }
+
+    /**
+     * 邀请单个好友加入指定群聊。
+     * Socket.IO 事件：`inviteFriend(groupId, userId, ack)`
+     * - `groupId`：目标群号（正数）
+     * - `userId`：受邀好友 QQ 号
+     * - `ack`：`{ ok: boolean, error?: string }`
+     */
+    suspend fun inviteFriendToGroup(
+        groupId: Long,
+        userId: Long,
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val rawGroupId = kotlin.math.abs(groupId)
+        if (rawGroupId <= 0L || userId <= 0L) {
+            return Result.failure(IllegalArgumentException("无效的群号或好友 QQ 号"))
+        }
+        val ack = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<Any?> { cont ->
+                s.emit(
+                    "inviteFriend",
+                    rawGroupId,
+                    userId,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull())
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("Bridge 未响应邀请好友进群请求，请确认已更新 Bridge"))
+        return parseActionAck(ack, "邀请好友进群失败")
     }
 
     fun ignoreChat(id: Long, name: String) {

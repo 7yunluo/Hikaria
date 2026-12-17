@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,6 +78,9 @@ fun UserProfileDialog(
     var showSelfEditor by remember { mutableStateOf(false) }
     var selfNickInput by remember { mutableStateOf("") }
     var selfSigInput by remember { mutableStateOf("") }
+    var showAddFriendDialog by remember { mutableStateOf(false) }
+    var showDeleteFriendDialog by remember { mutableStateOf(false) }
+    var showInviteToGroupDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(target.userId, target.sourceGroupId, store.isBridgeConnected) {
         profile = store.loadUserProfileDetail(target)
@@ -237,14 +241,27 @@ fun UserProfileDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!profile.isSelf) {
+                    if (!profile.isFriend && profile.userId > 0L) {
+                        TextButton(
+                            text = "添加好友",
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            onClick = { showAddFriendDialog = true },
+                        )
+                    }
                     TextButton(
                         text = "发消息",
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        colors = if (profile.isFriend) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
                         onClick = {
                             onStartPrivateChat(profile.userId, profile.primaryName)
                             onDismiss()
                         },
                     )
+                    if (profile.isFriend && profile.userId > 0L) {
+                        TextButton(
+                            text = "邀请进群",
+                            onClick = { showInviteToGroupDialog = true },
+                        )
+                    }
                     if (onMentionInGroup != null && target.sourceGroupId != null) {
                         TextButton(
                             text = "@TA",
@@ -349,6 +366,16 @@ fun UserProfileDialog(
                         store.emitLocalToast("已在浏览器中打开 QQ 空间")
                     },
                 )
+                if (!profile.isSelf && profile.isFriend && profile.userId > 0L) {
+                    TextButton(
+                        text = "删除好友",
+                        colors = ButtonDefaults.textButtonColors(
+                            color = Color(0x28FF596A),
+                            textColor = Color(0xFFFF596A),
+                        ),
+                        onClick = { showDeleteFriendDialog = true },
+                    )
+                }
             }
             }
             DesktopVerticalScrollbarOverlay(scrollState = profileScrollState)
@@ -417,6 +444,38 @@ fun UserProfileDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+
+    if (showAddFriendDialog && !profile.isSelf && profile.userId > 0L) {
+        AddFriendDialog(
+            store = store,
+            initialUserId = profile.userId,
+            initialGroupId = target.sourceGroupId,
+            initialNameHint = profile.primaryName,
+            onDismiss = { showAddFriendDialog = false },
+        )
+    }
+
+    if (showDeleteFriendDialog && !profile.isSelf && profile.userId > 0L) {
+        DeleteFriendConfirmDialog(
+            userId = profile.userId,
+            displayName = profile.primaryName,
+            store = store,
+            onDeleted = {
+                profile = profile.copy(isFriend = false)
+                onDismiss()
+            },
+            onDismiss = { showDeleteFriendDialog = false },
+        )
+    }
+
+    if (showInviteToGroupDialog && !profile.isSelf && profile.isFriend && profile.userId > 0L) {
+        InviteFriendToGroupPickerDialog(
+            userId = profile.userId,
+            displayName = profile.primaryName,
+            store = store,
+            onDismiss = { showInviteToGroupDialog = false },
+        )
     }
 }
 

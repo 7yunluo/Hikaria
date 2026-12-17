@@ -128,6 +128,7 @@ fun GroupProfileDialog(
     var showGroupNameDialog by remember { mutableStateOf(false) }
     var groupNameInput by remember { mutableStateOf("") }
     var isSubmittingGroupName by remember { mutableStateOf(false) }
+    var showInviteFriendsDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(normalizedRoomId, store.isBridgeConnected) {
         profile = store.loadGroupProfileDetail(normalizedRoomId, nameHint)
@@ -636,6 +637,21 @@ fun GroupProfileDialog(
                                 onClick = onOpenGroupMembers,
                             )
                         }
+                        if (hasRows) GroupDivider()
+                        hasRows = true
+                        BasicComponent(
+                            title = "邀请好友进群",
+                            summary = "从好友列表中选择并邀请加入本群",
+                            startAction = {
+                                Icon(
+                                    imageVector = ProfilePokeIcon,
+                                    contentDescription = null,
+                                    tint = MiuixTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            onClick = { showInviteFriendsDialog = true },
+                        )
                         if (onOpenGroupAnnouncements != null) {
                             if (hasRows) GroupDivider()
                             hasRows = true
@@ -846,6 +862,14 @@ fun GroupProfileDialog(
                     },
                 )
             }
+            GroupDivider()
+            BasicComponent(
+                title = "邀请好友进群",
+                onClick = {
+                    showMoreMenu = false
+                    showInviteFriendsDialog = true
+                },
+            )
             if (onOpenGroupManagement != null) {
                 GroupDivider()
                 BasicComponent(
@@ -1015,6 +1039,15 @@ fun GroupProfileDialog(
             displayName = displayTitle,
             originalUrl = profile.originalAvatarUrl,
             onDismiss = { showAvatarPreview = false },
+        )
+    }
+
+    if (showInviteFriendsDialog) {
+        InviteFriendsToGroupDialog(
+            roomId = profile.roomId,
+            groupName = displayTitle,
+            store = store,
+            onDismiss = { showInviteFriendsDialog = false },
         )
     }
 }

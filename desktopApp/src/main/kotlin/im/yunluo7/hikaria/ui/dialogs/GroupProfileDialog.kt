@@ -85,6 +85,7 @@ fun GroupProfileDialog(
     var showGroupNameEditor by remember { mutableStateOf(false) }
     var groupNameInput by remember { mutableStateOf("") }
     var isSubmittingGroupName by remember { mutableStateOf(false) }
+    var showInviteFriendsDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(normalizedRoomId, store.isBridgeConnected) {
         profile = store.loadGroupProfileDetail(normalizedRoomId, nameHint)
@@ -354,6 +355,10 @@ fun GroupProfileDialog(
                     },
                 )
                 TextButton(
+                    text = "邀请好友",
+                    onClick = { showInviteFriendsDialog = true },
+                )
+                TextButton(
                     text = "群打卡",
                     onClick = { store.sendGroupSign(profile.roomId) },
                 )
@@ -532,6 +537,15 @@ fun GroupProfileDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+
+    if (showInviteFriendsDialog) {
+        InviteFriendsToGroupDialog(
+            roomId = profile.roomId,
+            groupName = displayTitle,
+            store = store,
+            onDismiss = { showInviteFriendsDialog = false },
+        )
     }
 }
 
