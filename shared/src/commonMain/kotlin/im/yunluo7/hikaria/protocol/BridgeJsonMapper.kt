@@ -599,6 +599,7 @@ object BridgeJsonMapper {
         videoHeight: Int? = null,
         videoDurationSec: Int? = null,
         imageSummary: String? = null,
+        originalImage: Boolean = false,
     ): JSONObject = JSONObject().apply {
         put("roomId", roomId)
         put("content", content)
@@ -645,6 +646,8 @@ object BridgeJsonMapper {
                             put("isFace", true)
                             put("sub_type", MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
                             put("picSubType", MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
+                        } else if (originalImage && isNonAudio) {
+                            put("original", true)
                         }
                         if (attachSummary) put("summary", cleanImageSummary)
                     },
@@ -663,6 +666,8 @@ object BridgeJsonMapper {
                             put("isFace", true)
                             put("sub_type", MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
                             put("picSubType", MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER)
+                        } else if (originalImage && isNonAudio) {
+                            put("original", true)
                         }
                         if (attachSummary) put("summary", cleanImageSummary)
                     },

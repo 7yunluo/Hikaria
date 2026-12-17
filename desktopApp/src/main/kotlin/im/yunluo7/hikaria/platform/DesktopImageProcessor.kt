@@ -94,9 +94,12 @@ object DesktopImageProcessor {
 
         if (action == OutgoingImageAction.PASSTHROUGH) {
             val outMime = when {
-                normalizedMime == "image/gif" || probedMime == "image/gif" -> "image/gif"
-                normalizedMime == "image/webp" || probedMime == "image/webp" -> "image/webp"
-                normalizedMime == "image/png" || normalizedMime == "image/apng" || probedMime == "image/png" -> "image/png"
+                probedMime == "image/gif" || normalizedMime == "image/gif" -> "image/gif"
+                probedMime == "image/webp" -> "image/webp"
+                probedMime == "image/png" || probedMime == "image/apng" -> "image/png"
+                probedMime == "image/jpeg" || probedMime == "image/jpg" -> "image/jpeg"
+                normalizedMime == "image/webp" -> "image/webp"
+                normalizedMime == "image/png" || normalizedMime == "image/apng" -> "image/png"
                 else -> normalizedMime
             }
             return PreparedOutgoingImage(
@@ -111,8 +114,10 @@ object DesktopImageProcessor {
         val quality = if (keepFullResolution) ORIGINAL_HEIF_JPEG_QUALITY else JPEG_QUALITY
         val isHeif = normalizedMime.contains("heic") ||
             normalizedMime.contains("heif") ||
+            normalizedMime.contains("avif") ||
             probedMime.contains("heic") ||
-            probedMime.contains("heif")
+            probedMime.contains("heif") ||
+            probedMime.contains("avif")
 
         val decoded = runCatching {
             Image.makeFromEncoded(rawBytes).use { img ->
@@ -128,18 +133,58 @@ object DesktopImageProcessor {
                     infoW to infoH
                 }
 
-                val compressed = encodeImageAsJpeg(img, 0f, 0f, infoW.toFloat(), infoH.toFloat(), targetW, targetH, quality)
+                var finalW = targetW
+                var finalH = targetH
+                var compressed = encodeImageAsJpeg(img, 0f, 0f, infoW.toFloat(), infoH.toFloat(), finalW, finalH, quality)
                     ?: return@use null
 
+                if (keepFullResolution && compressed.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES) {
+                    for (fallbackQuality in intArrayOf(88, 80)) {
+                        val retry = encodeImageAsJpeg(
+                            img,
+                            0f,
+                            0f,
+                            infoW.toFloat(),
+                            infoH.toFloat(),
+                            finalW,
+                            finalH,
+                            fallbackQuality,
+                        ) ?: break
+                        compressed = retry
+                        if (compressed.size <= OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES) break
+                    }
+                }
+                if (compressed.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES && longest > MAX_EDGE_PX) {
+                    val scale = MAX_EDGE_PX.toFloat() / longest.toFloat()
+                    val scaledW = (infoW * scale).roundToInt().coerceAtLeast(1)
+                    val scaledH = (infoH * scale).roundToInt().coerceAtLeast(1)
+                    val retry = encodeImageAsJpeg(
+                        img,
+                        0f,
+                        0f,
+                        infoW.toFloat(),
+                        infoH.toFloat(),
+                        scaledW,
+                        scaledH,
+                        JPEG_QUALITY,
+                    )
+                    if (retry != null) {
+                        compressed = retry
+                        finalW = scaledW
+                        finalH = scaledH
+                    }
+                }
+
+                val passthroughFallbackMime = probedMime.ifBlank { normalizedMime }
                 if (!isHeif &&
                     compressed.size >= rawBytes.size &&
                     maxEdge != null &&
                     maxEdge <= MAX_EDGE_PX &&
-                    normalizedMime in PASSTHROUGH_MIMES
+                    passthroughFallbackMime in PASSTHROUGH_MIMES
                 ) {
                     PreparedOutgoingImage(
                         bytes = rawBytes,
-                        mimeType = normalizedMime,
+                        mimeType = passthroughFallbackMime,
                         width = srcW,
                         height = srcH,
                     )
@@ -147,8 +192,8 @@ object DesktopImageProcessor {
                     PreparedOutgoingImage(
                         bytes = compressed,
                         mimeType = "image/jpeg",
-                        width = targetW,
-                        height = targetH,
+                        width = finalW,
+                        height = finalH,
                     )
                 }
             }

@@ -503,6 +503,7 @@ class AppStore(
             val localFilePath: String? = null,
             val bytes: ByteArray? = null,
             val asSticker: Boolean = false,
+            val sendOriginal: Boolean = false,
         ) : PendingOutgoingPayload
 
         data class Sticker(val stickerUrl: String) : PendingOutgoingPayload
@@ -3629,12 +3630,23 @@ class AppStore(
                         atMentions = meta.mentions,
                         sticker = meta.asSticker,
                         imageSummary = prefsState.effectiveCustomMessageSummary,
+                        original = meta.sendOriginal,
+                        onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                     )
                     onMain {
                         if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                         res.onSuccess {
-                            schedulePendingTimeout(roomId, pendingId, 35_000L)
+                            schedulePendingTimeout(
+                                roomId,
+                                pendingId,
+                                OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                                    byteSize = bytes.size.toLong(),
+                                    isVideo = false,
+                                    isOriginal = meta.sendOriginal,
+                                ),
+                            )
                         }.onFailure { err ->
+                            removePendingUploadHashesFor(pendingId)
                             markPendingFailed(roomId, pendingId)
                             emitToast(err.message ?: "图片重试发送失败")
                         }
@@ -3685,12 +3697,19 @@ class AppStore(
                         }
                         return@launch
                     }
-                    val res = bridgeClient.sendAudioMessage(roomId, bytes, meta.mimeType, replyMsg)
+                    val res = bridgeClient.sendAudioMessage(
+                        roomId = roomId,
+                        audioBytes = bytes,
+                        mimeType = meta.mimeType,
+                        replyTo = replyMsg,
+                        onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                    )
                     onMain {
                         if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                         res.onSuccess {
                             schedulePendingTimeout(roomId, pendingId, 35_000L)
                         }.onFailure { err ->
+                            removePendingUploadHashesFor(pendingId)
                             markPendingFailed(roomId, pendingId)
                             emitToast(err.message ?: "语音重试发送失败")
                         }
@@ -4838,6 +4857,16 @@ class AppStore(
                     continue
                 }
                 if (item.mimeType.startsWith("image/")) {
+                    val overOriginalLimit = bytes.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
+                    if (overOriginalLimit) {
+                        onMain { emitToast("${item.displayName} 超过 28 MB，已自动压缩发送") }
+                    }
+                    val effectiveSendOriginal = !overOriginalLimit
+                    val prepared = DesktopImageProcessor.prepare(
+                        rawBytes = bytes,
+                        mimeType = item.mimeType,
+                        sendOriginal = effectiveSendOriginal,
+                    )
                     val caption = if (!captionSent && text.isNotEmpty()) {
                         captionSent = true
                         text
@@ -4846,12 +4875,13 @@ class AppStore(
                     }
                     bridgeClient.sendImageMessage(
                         roomId = targetRoomId,
-                        imageBytes = bytes,
-                        mimeType = item.mimeType,
+                        imageBytes = prepared.bytes,
+                        mimeType = prepared.mimeType,
                         caption = caption,
                         replyTo = null,
                         atMentions = emptyList(),
                         imageSummary = prefsState.effectiveCustomMessageSummary,
+                        original = effectiveSendOriginal,
                     )
                         .onFailure { err -> onMain { emitToast(err.message ?: "分享图片发送失败") } }
                 } else {
@@ -4989,6 +5019,7 @@ class AppStore(
                         mimeType = initialMime,
                         caption = itemCaption,
                         mentions = itemMentions,
+                        sendOriginal = sendOriginal,
                     )
                     optimisticMessages.add(pendingMsg)
                     tasks.add(
@@ -5034,10 +5065,11 @@ class AppStore(
                             if (overOriginalLimit) {
                                 onMain { emitToast("原图超过 28 MB，已自动压缩发送") }
                             }
+                            val effectiveSendOriginal = task.sendOriginal && !overOriginalLimit
                             val prepared = DesktopImageProcessor.prepare(
                                 rawBytes = rawBytes,
                                 mimeType = task.initialMime,
-                                sendOriginal = task.sendOriginal && !overOriginalLimit,
+                                sendOriginal = effectiveSendOriginal,
                             )
                             if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(task.pendingId)) {
                                 return@launch
@@ -5076,6 +5108,7 @@ class AppStore(
                                         pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
                                         localFilePath = cachedFile?.absolutePath,
                                         bytes = if (cachedFile == null) prepared.bytes else null,
+                                        sendOriginal = effectiveSendOriginal,
                                     )
                                     val roomMsgs = messagesByRoom[roomId]
                                     if (roomMsgs != null) {
@@ -5112,12 +5145,23 @@ class AppStore(
                                 replyTo = task.replyMsg,
                                 atMentions = task.mentions,
                                 imageSummary = prefsState.effectiveCustomMessageSummary,
+                                original = effectiveSendOriginal,
+                                onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, task.pendingId) },
                             )
                             onMain {
                                 if (!pendingOutgoingMeta.containsKey(task.pendingId)) return@onMain
                                 result.onSuccess {
-                                    schedulePendingTimeout(roomId, task.pendingId, 35_000L)
+                                    schedulePendingTimeout(
+                                        roomId,
+                                        task.pendingId,
+                                        OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                                            byteSize = prepared.bytes.size.toLong(),
+                                            isVideo = false,
+                                            isOriginal = effectiveSendOriginal,
+                                        ),
+                                    )
                                 }.onFailure { err ->
+                                    removePendingUploadHashesFor(task.pendingId)
                                     markPendingFailed(roomId, task.pendingId)
                                     emitToast(err.message ?: "图片发送失败")
                                 }
@@ -5278,12 +5322,22 @@ class AppStore(
                 atMentions = activeMentions,
                 sticker = asSticker,
                 imageSummary = prefsState.effectiveCustomMessageSummary,
+                onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
             )
             onMain {
                 if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                 result.onSuccess {
-                    schedulePendingTimeout(roomId, pendingId, 35_000L)
+                    schedulePendingTimeout(
+                        roomId,
+                        pendingId,
+                        OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                            byteSize = outBytes.size.toLong(),
+                            isVideo = false,
+                            isOriginal = false,
+                        ),
+                    )
                 }.onFailure { err ->
+                    removePendingUploadHashesFor(pendingId)
                     markPendingFailed(roomId, pendingId)
                     emitToast(err.message ?: if (asSticker) "表情发送失败" else "图片发送失败")
                 }
@@ -5402,12 +5456,19 @@ class AppStore(
                 }
             }
             if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
-            val result = bridgeClient.sendAudioMessage(roomId, audioBytes, mimeType, replyMsg)
+            val result = bridgeClient.sendAudioMessage(
+                roomId = roomId,
+                audioBytes = audioBytes,
+                mimeType = mimeType,
+                replyTo = replyMsg,
+                onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+            )
             onMain {
                 if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                 result.onSuccess {
                     schedulePendingTimeout(roomId, pendingId, 35_000L)
                 }.onFailure { err ->
+                    removePendingUploadHashesFor(pendingId)
                     markPendingFailed(roomId, pendingId)
                     emitToast(err.message ?: "语音发送失败")
                 }
@@ -6054,7 +6115,15 @@ class AppStore(
                         pendingOutgoingMeta[pendingId] = updatedMeta.copy(caption = "", mentions = emptyList())
                         sendMessage(roomId, meta.caption, meta.mentions)
                     }
-                    schedulePendingTimeout(roomId, pendingId, 45_000L)
+                    schedulePendingTimeout(
+                        roomId,
+                        pendingId,
+                        OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                            byteSize = uploadFile.length(),
+                            isVideo = true,
+                            isOriginal = meta.sendOriginal,
+                        ),
+                    )
                 }.onFailure { err ->
                     markPendingFailed(roomId, pendingId)
                     emitToast(err.message ?: "视频上传失败：$uploadName")

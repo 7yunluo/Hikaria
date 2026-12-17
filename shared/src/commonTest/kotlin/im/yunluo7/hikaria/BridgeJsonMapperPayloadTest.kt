@@ -318,6 +318,33 @@ class BridgeJsonMapperPayloadTest {
         assertFalse(outPhoto.has("sticker"))
         assertFalse(outPhotoMedia.has("asface"))
         assertFalse(outPhotoMedia.has("isFace"))
+        assertFalse(outPhotoMedia.has("original"))
+
+        val outOriginalPhoto = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = -100L,
+            content = "",
+            mediaBase64 = listOf("data:image/jpeg;base64,AA==" to "image/jpeg"),
+            sticker = false,
+            originalImage = true,
+        )
+        assertTrue(outOriginalPhoto.getJSONArray("media").getJSONObject(0).getBoolean("original"))
+
+        val outStickerWithOriginal = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = -100L,
+            content = "",
+            mediaBase64 = listOf("data:image/png;base64,AA==" to "image/png"),
+            sticker = true,
+            originalImage = true,
+        )
+        assertFalse(outStickerWithOriginal.getJSONArray("media").getJSONObject(0).has("original"))
+
+        val outAudioWithOriginal = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = -100L,
+            content = "",
+            mediaBase64 = listOf("data:audio/wav;base64,AA==" to "audio/wav"),
+            originalImage = true,
+        )
+        assertFalse(outAudioWithOriginal.getJSONArray("media").getJSONObject(0).has("original"))
     }
 
     @Test

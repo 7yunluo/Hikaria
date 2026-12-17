@@ -126,8 +126,8 @@ class BridgeClient(
     private fun buildUploadHttpClient(noProxy: Boolean): OkHttpClient = baseHttpClient.newBuilder()
         .apply { if (noProxy) proxy(Proxy.NO_PROXY) }
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
         .build()
 
     private val socketLock = Any()
@@ -716,6 +716,8 @@ class BridgeClient(
         atMentions: List<AtMention> = emptyList(),
         sticker: Boolean = false,
         imageSummary: String? = null,
+        original: Boolean = false,
+        onFileHashReady: ((String) -> Unit)? = null,
     ): Result<Unit> = sendMediaViaHttp(
         roomId = roomId,
         bytes = imageBytes,
@@ -725,6 +727,8 @@ class BridgeClient(
         atMentions = atMentions,
         sticker = sticker,
         imageSummary = imageSummary,
+        original = original,
+        onFileHashReady = onFileHashReady,
         tooLargeMessage = if (sticker) "表情过大，无法发送" else "图片过大，无法发送",
         timeoutMessage = if (sticker) "获取表情上传 Token 超时" else "获取图片上传 Token 超时",
     )
@@ -734,6 +738,7 @@ class BridgeClient(
         audioBytes: ByteArray,
         mimeType: String,
         replyTo: Message?,
+        onFileHashReady: ((String) -> Unit)? = null,
     ): Result<Unit> = sendMediaViaHttp(
         roomId = roomId,
         bytes = audioBytes,
@@ -743,6 +748,8 @@ class BridgeClient(
         atMentions = emptyList(),
         sticker = false,
         imageSummary = null,
+        original = false,
+        onFileHashReady = onFileHashReady,
         tooLargeMessage = "语音过大，无法发送",
         timeoutMessage = "获取语音上传 Token 超时",
     )
@@ -756,6 +763,8 @@ class BridgeClient(
         atMentions: List<AtMention>,
         sticker: Boolean = false,
         imageSummary: String? = null,
+        original: Boolean = false,
+        onFileHashReady: ((String) -> Unit)? = null,
         tooLargeMessage: String,
         timeoutMessage: String,
     ): Result<Unit> {
@@ -773,6 +782,9 @@ class BridgeClient(
 
         return withContext(Dispatchers.IO) {
             runCatching {
+                onFileHashReady?.let { callback ->
+                    callback(BridgeJsonMapper.sha256LowerHex(bytes))
+                }
                 val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
                 val dataUri = "data:$mimeType;base64,$b64"
                 val payload = BridgeJsonMapper.buildSendMessagePayload(
@@ -788,6 +800,7 @@ class BridgeClient(
                         null
                     },
                     imageSummary = imageSummary,
+                    originalImage = original,
                 )
                 val request = Request.Builder()
                     .url("${baseUrl.trimEnd('/')}/api/$token/sendMessage")

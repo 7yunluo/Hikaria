@@ -189,9 +189,12 @@ object OutgoingImageOptimizer {
 
         if (action == OutgoingImageAction.PASSTHROUGH) {
             val outMime = when {
-                normalizedMime == "image/gif" || probedMime == "image/gif" -> "image/gif"
-                normalizedMime == "image/webp" || probedMime == "image/webp" -> "image/webp"
-                normalizedMime == "image/png" || normalizedMime == "image/apng" || probedMime == "image/png" -> "image/png"
+                probedMime == "image/gif" || normalizedMime == "image/gif" -> "image/gif"
+                probedMime == "image/webp" -> "image/webp"
+                probedMime == "image/png" || probedMime == "image/apng" -> "image/png"
+                probedMime == "image/jpeg" || probedMime == "image/jpg" -> "image/jpeg"
+                normalizedMime == "image/webp" -> "image/webp"
+                normalizedMime == "image/png" || normalizedMime == "image/apng" -> "image/png"
                 else -> normalizedMime
             }
             return PreparedOutgoingImage(
@@ -206,8 +209,10 @@ object OutgoingImageOptimizer {
         val quality = if (keepFullResolution) ORIGINAL_HEIF_JPEG_QUALITY else JPEG_QUALITY
         val isHeif = normalizedMime.contains("heic") ||
             normalizedMime.contains("heif") ||
+            normalizedMime.contains("avif") ||
             probedMime.contains("heic") ||
-            probedMime.contains("heif")
+            probedMime.contains("heif") ||
+            probedMime.contains("avif")
 
         val decoded = runCatching {
             val source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes))
@@ -231,32 +236,61 @@ object OutgoingImageOptimizer {
                 }
             }
             val (compressed, finalW, finalH) = try {
-                val bytesOut = ByteArrayOutputStream().use { baos ->
-                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)) {
-                        error("JPEG encode failed")
+                fun encodeJpeg(targetBitmap: Bitmap, targetQuality: Int): ByteArray {
+                    val bytesOut = ByteArrayOutputStream().use { baos ->
+                        if (!targetBitmap.compress(Bitmap.CompressFormat.JPEG, targetQuality, baos)) {
+                            error("JPEG encode failed")
+                        }
+                        baos.toByteArray()
                     }
-                    baos.toByteArray()
+                    if (bytesOut.isEmpty()) error("JPEG encode produced empty output")
+                    return bytesOut
                 }
-                if (bytesOut.isEmpty()) error("JPEG encode produced empty output")
-                Triple(
-                    bytesOut,
-                    bitmap.width.takeIf { it > 0 } ?: outW.takeIf { it > 0 },
-                    bitmap.height.takeIf { it > 0 } ?: outH.takeIf { it > 0 },
-                )
+
+                var encoded = encodeJpeg(bitmap, quality)
+                var encodedW = bitmap.width.takeIf { it > 0 } ?: outW.takeIf { it > 0 }
+                var encodedH = bitmap.height.takeIf { it > 0 } ?: outH.takeIf { it > 0 }
+                if (keepFullResolution && encoded.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES) {
+                    for (fallbackQuality in intArrayOf(88, 80)) {
+                        encoded = encodeJpeg(bitmap, fallbackQuality)
+                        if (encoded.size <= OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES) break
+                    }
+                }
+                if (encoded.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES &&
+                    bitmap.width > 0 &&
+                    bitmap.height > 0
+                ) {
+                    val longest = maxOf(bitmap.width, bitmap.height)
+                    if (longest > MAX_EDGE_PX) {
+                        val scale = MAX_EDGE_PX.toFloat() / longest.toFloat()
+                        val targetW = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+                        val targetH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+                        val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                        try {
+                            encoded = encodeJpeg(scaled, JPEG_QUALITY)
+                            encodedW = scaled.width.takeIf { it > 0 } ?: targetW
+                            encodedH = scaled.height.takeIf { it > 0 } ?: targetH
+                        } finally {
+                            if (scaled !== bitmap) scaled.recycle()
+                        }
+                    }
+                }
+                Triple(encoded, encodedW, encodedH)
             } finally {
                 bitmap.recycle()
             }
 
+            val passthroughFallbackMime = probedMime.ifBlank { normalizedMime }
             if (!isHeif &&
                 compressed.size >= rawBytes.size &&
                 srcW != null &&
                 srcH != null &&
                 maxOf(srcW, srcH) <= MAX_EDGE_PX &&
-                normalizedMime in PASSTHROUGH_MIMES
+                passthroughFallbackMime in PASSTHROUGH_MIMES
             ) {
                 PreparedOutgoingImage(
                     bytes = rawBytes,
-                    mimeType = normalizedMime,
+                    mimeType = passthroughFallbackMime,
                     width = srcW,
                     height = srcH,
                 )

@@ -1949,6 +1949,40 @@ class AppStoreTest {
     }
 
     @Test
+    fun handleSendMessageFailedMarksMatchingPendingImageAsFailed() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor()
+        val store = AppStore(mainDispatcher = { block -> mainExecutor.execute(block) })
+        try {
+            val roomId = -98241041L
+            val pendingId = "pending-img-fail-1"
+            val imgHash = "image-sha256-deadbeef"
+            val pendingMsg = Message(
+                id = pendingId,
+                roomId = roomId,
+                senderId = 10001L,
+                username = "我",
+                content = "",
+                timestamp = "12:00",
+                time = 1000L,
+                isSelf = true,
+                files = listOf(MessageFile(type = "image/jpeg", url = "file:///tmp/original.jpg")),
+                sendStatus = SendStatus.SENDING,
+            )
+            val statusDeferred = CompletableDeferred<SendStatus?>()
+            mainExecutor.execute {
+                store.applySetMessages(roomId, listOf(pendingMsg))
+                store.registerPendingUploadHash(imgHash, roomId, pendingId)
+                store.handleSendMessageFailed(roomId, imgHash, "原图上传失败")
+                statusDeferred.complete(store.messagesFor(roomId).firstOrNull { it.id == pendingId }?.sendStatus)
+            }
+            assertEquals(SendStatus.FAILED, withTimeout(5_000L) { statusDeferred.await() })
+        } finally {
+            store.close()
+            mainExecutor.shutdownNow()
+        }
+    }
+
+    @Test
     fun applySetMessagesReconcilesStaleRoomPreviewAndMergesLargerWindow() {
         val store = AppStore()
         val roomId = 20001L

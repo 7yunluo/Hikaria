@@ -46,6 +46,20 @@ object OutgoingMediaPolicy {
     ): OutgoingImageAction {
         val norm = mimeType.substringBefore(';').trim().lowercase()
         val probed = probedMime.substringBefore(';').trim().lowercase()
+        val isHeif = norm.contains("heic") ||
+            norm.contains("heif") ||
+            norm.contains("avif") ||
+            probed.contains("heic") ||
+            probed.contains("heif") ||
+            probed.contains("avif")
+        if (isHeif) {
+            return if (sendOriginal) {
+                OutgoingImageAction.REENCODE_ORIGINAL_HEIF
+            } else {
+                OutgoingImageAction.REENCODE_STANDARD
+            }
+        }
+
         if (isAnimated ||
             norm == "image/gif" ||
             norm == "image/apng" ||
@@ -55,19 +69,7 @@ object OutgoingMediaPolicy {
             return OutgoingImageAction.PASSTHROUGH
         }
 
-        val isHeif = norm.contains("heic") ||
-            norm.contains("heif") ||
-            probed.contains("heic") ||
-            probed.contains("heif")
-        if (isHeif) {
-            return if (sendOriginal) {
-                OutgoingImageAction.REENCODE_ORIGINAL_HEIF
-            } else {
-                OutgoingImageAction.REENCODE_STANDARD
-            }
-        }
-
-        val effectiveMime = norm.ifBlank { probed }
+        val effectiveMime = probed.ifBlank { norm }
         val isPassthroughMime = effectiveMime in PASSTHROUGH_MIMES
         if (sendOriginal) {
             return if (isPassthroughMime && byteSize in 1..ORIGINAL_IMAGE_MAX_BYTES) {
@@ -177,6 +179,20 @@ object OutgoingMediaPolicy {
     private fun makeEvenDimension(value: Int): Int {
         val clamped = value.coerceAtLeast(2)
         return if (clamped % 2 == 0) clamped else (clamped - 1).coerceAtLeast(2)
+    }
+
+    fun computePendingUploadTimeoutMs(
+        byteSize: Long,
+        isVideo: Boolean,
+        isOriginal: Boolean,
+    ): Long {
+        val safeSize = byteSize.coerceAtLeast(0L)
+        return when {
+            isVideo -> (45_000L + (safeSize / (256L * 1024L)) * 1_000L).coerceIn(60_000L, 300_000L)
+            isOriginal || safeSize > 2L * 1024L * 1024L ->
+                (60_000L + (safeSize / (256L * 1024L)) * 1_000L).coerceIn(90_000L, 180_000L)
+            else -> 45_000L
+        }
     }
 
     fun isRedundantVideoFileNameContent(

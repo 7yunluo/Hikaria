@@ -67,6 +67,77 @@ class OutgoingMediaPolicyTest {
             OutgoingImageAction.PASSTHROUGH,
             OutgoingMediaPolicy.decideImageAction("image/jpeg", "image/jpeg", 500_000, 1600, sendOriginal = false),
         )
+
+        // Sniffed container MIME takes precedence over caller-declared MIME
+        assertEquals(
+            OutgoingImageAction.REENCODE_STANDARD,
+            OutgoingMediaPolicy.decideImageAction("image/jpeg", "image/bmp", 1_500_000, 1000, sendOriginal = true),
+        )
+        assertEquals(
+            OutgoingImageAction.PASSTHROUGH,
+            OutgoingMediaPolicy.decideImageAction("image/bmp", "image/jpeg", 1_500_000, 1000, sendOriginal = true),
+        )
+
+        // Animated HEIF/AVIF still reencodes rather than passing unsupported container bytes raw
+        assertEquals(
+            OutgoingImageAction.REENCODE_ORIGINAL_HEIF,
+            OutgoingMediaPolicy.decideImageAction(
+                "image/heif",
+                "image/heif",
+                2_000_000,
+                3000,
+                sendOriginal = true,
+                isAnimated = true,
+            ),
+        )
+        assertEquals(
+            OutgoingImageAction.REENCODE_STANDARD,
+            OutgoingMediaPolicy.decideImageAction("image/avif", "image/heif", 2_000_000, 3000, sendOriginal = false),
+        )
+    }
+
+    @Test
+    fun computesScaledPendingUploadTimeoutsForImagesAndVideos() {
+        assertEquals(
+            45_000L,
+            OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                byteSize = 512L * 1024L,
+                isVideo = false,
+                isOriginal = false,
+            ),
+        )
+        assertEquals(
+            90_000L,
+            OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                byteSize = 3L * 1024L * 1024L,
+                isVideo = false,
+                isOriginal = true,
+            ),
+        )
+        assertEquals(
+            180_000L,
+            OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                byteSize = 35L * 1024L * 1024L,
+                isVideo = false,
+                isOriginal = true,
+            ),
+        )
+        assertEquals(
+            60_000L,
+            OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                byteSize = 2L * 1024L * 1024L,
+                isVideo = true,
+                isOriginal = false,
+            ),
+        )
+        assertEquals(
+            300_000L,
+            OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                byteSize = 95L * 1024L * 1024L,
+                isVideo = true,
+                isOriginal = true,
+            ),
+        )
     }
 
     @Test
