@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -82,6 +83,7 @@ import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
+import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
@@ -118,10 +120,65 @@ import top.yukonga.miuix.kmp.icon.extended.Unpin
 import top.yukonga.miuix.kmp.icon.extended.VolumeOff
 import top.yukonga.miuix.kmp.icon.extended.VolumeUp
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
 private val PanelEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+
+@Immutable
+private data class DesktopRoomListClockState(
+    val is24Hour: Boolean,
+    val nowEpochMs: Long,
+)
+
+@Composable
+private fun rememberDesktopRoomListClockState(): DesktopRoomListClockState {
+    var clockState by remember {
+        mutableStateOf(
+            DesktopRoomListClockState(
+                is24Hour = DesktopPlatform.detectJvmLocale24HourFormat(),
+                nowEpochMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        val initial24Hour = withContext(Dispatchers.IO) { DesktopPlatform.detectSystem24HourFormat() }
+        if (initial24Hour != clockState.is24Hour) {
+            clockState = DesktopRoomListClockState(
+                is24Hour = initial24Hour,
+                nowEpochMs = System.currentTimeMillis(),
+            )
+        }
+        while (true) {
+            val zone = ZoneId.systemDefault()
+            val nowMs = System.currentTimeMillis()
+            val nowZoned = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone)
+            val nextMidnightMs = nowZoned.toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val msUntilMidnight = (nextMidnightMs - nowMs).coerceAtLeast(1_000L) + 250L
+            delay(minOf(msUntilMidnight, 60_000L))
+
+            val refreshedMs = System.currentTimeMillis()
+            val refreshed24Hour = withContext(Dispatchers.IO) { DesktopPlatform.detectSystem24HourFormat() }
+            val currentZone = ZoneId.systemDefault()
+            val prevDate = Instant.ofEpochMilli(clockState.nowEpochMs).atZone(currentZone).toLocalDate()
+            val nextDate = Instant.ofEpochMilli(refreshedMs).atZone(currentZone).toLocalDate()
+            if (refreshed24Hour != clockState.is24Hour || nextDate != prevDate) {
+                clockState = DesktopRoomListClockState(
+                    is24Hour = refreshed24Hour,
+                    nowEpochMs = refreshedMs,
+                )
+            }
+        }
+    }
+
+    return clockState
+}
 
 @Composable
 fun WindowScope.RoomsPane(
@@ -142,6 +199,7 @@ fun WindowScope.RoomsPane(
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
+    val clockState = rememberDesktopRoomListClockState()
     val filteredRooms = store.filteredRooms()
     val allAssistantRooms = remember(store.rooms) { store.groupAssistantRooms() }
     val assistantRooms = remember(allAssistantRooms, store.selectedFilter, store.roomQuery) {
@@ -432,6 +490,8 @@ fun WindowScope.RoomsPane(
                                         selected = store.selectedRoomId == room.roomId,
                                         highlighted = highlightedEntryKey == entry.key,
                                         acceptDrop = !showGroupAssistant,
+                                        is24Hour = clockState.is24Hour,
+                                        nowEpochMs = clockState.nowEpochMs,
                                         onSelect = { store.openRoom(room.roomId) },
                                         onEditRemark = { remarkTargetRoom = room },
                                         onOpenGroupManager = onOpenGroupManager,
@@ -442,6 +502,8 @@ fun WindowScope.RoomsPane(
                                     GroupAssistantEntryRow(
                                         entry = entry,
                                         highlighted = highlightedEntryKey == entry.key,
+                                        is24Hour = clockState.is24Hour,
+                                        nowEpochMs = clockState.nowEpochMs,
                                         onClick = onOpenGroupAssistant,
                                     )
                                 }
@@ -477,6 +539,8 @@ fun WindowScope.RoomsPane(
                     GroupAssistantPaneContent(
                         store = store,
                         assistantRooms = allAssistantRooms,
+                        is24Hour = clockState.is24Hour,
+                        nowEpochMs = clockState.nowEpochMs,
                         onBack = onCloseGroupAssistant,
                         onEditRemark = { remarkTargetRoom = it },
                         onOpenGroupManager = onOpenGroupManager,
@@ -729,6 +793,8 @@ private fun RoomContextMenuRow(
     indented: Boolean = false,
     highlighted: Boolean = false,
     acceptDrop: Boolean = true,
+    is24Hour: Boolean = true,
+    nowEpochMs: Long = System.currentTimeMillis(),
     onSelect: () -> Unit,
     onEditRemark: () -> Unit,
     onOpenGroupManager: () -> Unit,
@@ -844,6 +910,8 @@ private fun RoomContextMenuRow(
             indented = indented,
             highlighted = highlighted,
             acceptDrop = acceptDrop,
+            is24Hour = is24Hour,
+            nowEpochMs = nowEpochMs,
             onClick = onSelect,
         )
     }
@@ -858,6 +926,8 @@ private fun RoomItemRow(
     indented: Boolean = false,
     highlighted: Boolean = false,
     acceptDrop: Boolean = true,
+    is24Hour: Boolean = true,
+    nowEpochMs: Long = System.currentTimeMillis(),
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -1007,8 +1077,15 @@ private fun RoomItemRow(
         Spacer(modifier = Modifier.width(6.dp))
 
         Column(horizontalAlignment = Alignment.End) {
+            val formattedTime = remember(room.utime, room.lastMessage.timestamp, is24Hour, nowEpochMs) {
+                MessageFormatter.formatRoomListTimestamp(
+                    room = room,
+                    is24Hour = is24Hour,
+                    nowEpochMs = nowEpochMs,
+                )
+            }
             Text(
-                text = room.lastMessage.timestamp,
+                text = formattedTime,
                 fontSize = 11.sp,
                 color = secondaryText,
                 maxLines = 1,
@@ -1048,6 +1125,8 @@ private fun RoomItemRow(
 private fun GroupAssistantPaneContent(
     store: AppStore,
     assistantRooms: List<Room>,
+    is24Hour: Boolean = true,
+    nowEpochMs: Long = System.currentTimeMillis(),
     onBack: () -> Unit,
     onEditRemark: (Room) -> Unit,
     onOpenGroupManager: () -> Unit,
@@ -1134,6 +1213,8 @@ private fun GroupAssistantPaneContent(
                             store = store,
                             selected = store.selectedRoomId == room.roomId,
                             acceptDrop = true,
+                            is24Hour = is24Hour,
+                            nowEpochMs = nowEpochMs,
                             onSelect = { store.openRoom(room.roomId) },
                             onEditRemark = { onEditRemark(room) },
                             onOpenGroupManager = onOpenGroupManager,
@@ -1151,6 +1232,8 @@ private fun GroupAssistantPaneContent(
 private fun GroupAssistantEntryRow(
     entry: RoomListEntry.GroupAssistant,
     highlighted: Boolean = false,
+    is24Hour: Boolean = true,
+    nowEpochMs: Long = System.currentTimeMillis(),
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -1247,8 +1330,19 @@ private fun GroupAssistantEntryRow(
         Spacer(modifier = Modifier.width(6.dp))
 
         Column(horizontalAlignment = Alignment.End) {
+            val latestTimeText = remember(latest?.utime, latest?.lastMessage?.timestamp, is24Hour, nowEpochMs) {
+                if (latest == null) {
+                    ""
+                } else {
+                    MessageFormatter.formatRoomListTimestamp(
+                        room = latest,
+                        is24Hour = is24Hour,
+                        nowEpochMs = nowEpochMs,
+                    )
+                }
+            }
             Text(
-                text = latest?.lastMessage?.timestamp.orEmpty(),
+                text = latestTimeText,
                 fontSize = 11.sp,
                 color = liuli.onGlassSecondary,
                 maxLines = 1,

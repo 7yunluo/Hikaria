@@ -10,6 +10,7 @@ import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.RichCardInfo
+import im.yunluo7.hikaria.model.Room
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
@@ -83,6 +84,8 @@ object MessageFormatter {
     private val HM_TIMESTAMP_REGEX = Regex("""^\d{1,2}:\d{2}$""")
     private val MESSAGE_TIME_HMS_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.getDefault())
     private val MESSAGE_TIME_HM_FORMATTER = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+    private val ROOM_DATE_SAME_YEAR_FORMATTER = DateTimeFormatter.ofPattern("MM-dd", Locale.US)
+    private val ROOM_DATE_OTHER_YEAR_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
 
     fun encodeXmlEntities(value: String): String = buildString(value.length) {
         for (ch in value) {
@@ -1053,6 +1056,77 @@ object MessageFormatter {
 
     fun formatMessageTimestamp(message: Message, showSeconds: Boolean): String =
         formatMessageTimestamp(message.timestamp, message.time, showSeconds)
+
+    fun formatRoomListTimestamp(
+        utime: Long,
+        rawTimestamp: String = "",
+        is24Hour: Boolean = true,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val epochMs = when {
+            utime <= 0L -> 0L
+            utime < 10_000_000_000L -> utime * 1000L
+            else -> utime
+        }
+        if (epochMs <= 0L) {
+            return formatFallbackRoomTime(rawTimestamp, is24Hour)
+        }
+        val msgZoned = Instant.ofEpochMilli(epochMs).atZone(zoneId)
+        val nowZoned = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId)
+        val timeText = formatClockTime(msgZoned.hour, msgZoned.minute, is24Hour)
+        val msgDate = msgZoned.toLocalDate()
+        val today = nowZoned.toLocalDate()
+        if (msgDate == today) {
+            return timeText
+        }
+        val dateText = if (msgDate.year == today.year) {
+            msgDate.format(ROOM_DATE_SAME_YEAR_FORMATTER)
+        } else {
+            msgDate.format(ROOM_DATE_OTHER_YEAR_FORMATTER)
+        }
+        return "$dateText $timeText"
+    }
+
+    fun formatRoomListTimestamp(
+        room: Room,
+        is24Hour: Boolean = true,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String = formatRoomListTimestamp(
+        utime = room.utime,
+        rawTimestamp = room.lastMessage.timestamp,
+        is24Hour = is24Hour,
+        nowEpochMs = nowEpochMs,
+        zoneId = zoneId,
+    )
+
+    private fun formatClockTime(hour: Int, minute: Int, is24Hour: Boolean): String {
+        if (is24Hour) {
+            return "%02d:%02d".format(Locale.US, hour, minute)
+        }
+        val period = if (hour < 12) "上午" else "下午"
+        val hour12 = when (val mod = hour % 12) {
+            0 -> 12
+            else -> mod
+        }
+        return "$period %02d:%02d".format(Locale.US, hour12, minute)
+    }
+
+    private fun formatFallbackRoomTime(rawTimestamp: String, is24Hour: Boolean): String {
+        val trimmed = rawTimestamp.trim()
+        if (trimmed.isEmpty()) return ""
+        val normalizedHm = HMS_TIMESTAMP_REGEX.matchEntire(trimmed)?.groupValues?.get(1) ?: trimmed
+        if (HM_TIMESTAMP_REGEX.matches(normalizedHm)) {
+            val parts = normalizedHm.split(':')
+            val hour = parts[0].toIntOrNull()
+            val minute = parts[1].toIntOrNull()
+            if (hour != null && minute != null && hour in 0..23 && minute in 0..59) {
+                return formatClockTime(hour, minute, is24Hour)
+            }
+        }
+        return trimmed
+    }
 
     private fun unwrapCdata(value: String): String {
         val trimmed = value.trim()

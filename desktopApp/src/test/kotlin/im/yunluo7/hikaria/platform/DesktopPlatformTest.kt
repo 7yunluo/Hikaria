@@ -390,4 +390,28 @@ class DesktopPlatformTest {
         assertFalse(DesktopPlatform.isAllowedExternalUrl("ms-msdt:/id"))
         assertFalse(DesktopPlatform.isAllowedExternalUrl("https://example.com/\r\ncalc"))
     }
+
+    @Test
+    fun parsesSystemClock24HourFormatsAcrossPlatforms() {
+        assertEquals(true, DesktopPlatform.parseWindowsTimeFormatIs24Hour("HH:mm", "HH:mm:ss", "1"))
+        assertEquals(false, DesktopPlatform.parseWindowsTimeFormatIs24Hour("h:mm tt", "h:mm:ss tt", "0"))
+        assertEquals(false, DesktopPlatform.parseWindowsTimeFormatIs24Hour("tt h:mm", null, null))
+        assertEquals(true, DesktopPlatform.parseWindowsTimeFormatIs24Hour(null, null, "1"))
+        assertEquals(false, DesktopPlatform.parseWindowsTimeFormatIs24Hour(null, null, "0"))
+        assertNull(DesktopPlatform.parseWindowsTimeFormatIs24Hour(null, null, null))
+
+        assertEquals(true, DesktopPlatform.parseMacOsClockFormatIs24Hour("1", null))
+        assertEquals(false, DesktopPlatform.parseMacOsClockFormatIs24Hour("0", null))
+        assertEquals(false, DesktopPlatform.parseMacOsClockFormatIs24Hour(null, "1"))
+        assertEquals(true, DesktopPlatform.parseMacOsClockFormatIs24Hour(null, "0"))
+        assertNull(DesktopPlatform.parseMacOsClockFormatIs24Hour(null, null))
+
+        assertEquals(true, DesktopPlatform.parseGnomeClockFormatIs24Hour("'24h'"))
+        assertEquals(false, DesktopPlatform.parseGnomeClockFormatIs24Hour("'12h'"))
+        assertNull(DesktopPlatform.parseGnomeClockFormatIs24Hour(""))
+
+        assertEquals(true, DesktopPlatform.parseJavaTimePatternIs24Hour("HH:mm"))
+        assertEquals(false, DesktopPlatform.parseJavaTimePatternIs24Hour("a h:mm"))
+        assertEquals(false, DesktopPlatform.parseJavaTimePatternIs24Hour("'H' h:mm a"))
+    }
 }

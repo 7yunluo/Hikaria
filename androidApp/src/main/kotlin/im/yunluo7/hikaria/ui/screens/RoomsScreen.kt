@@ -3,6 +3,11 @@
 
 package im.yunluo7.hikaria.ui.screens
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -45,6 +50,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -67,8 +73,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -188,6 +201,75 @@ internal fun buildRoomListEntries(
     )
 }
 
+@Immutable
+private data class RoomListClockState(
+    val is24Hour: Boolean,
+    val nowEpochMs: Long,
+)
+
+@Composable
+private fun rememberRoomListClockState(): RoomListClockState {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var clockState by remember(context) {
+        mutableStateOf(
+            RoomListClockState(
+                is24Hour = DateFormat.is24HourFormat(context),
+                nowEpochMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    DisposableEffect(context, lifecycleOwner) {
+        val refresh = {
+            clockState = RoomListClockState(
+                is24Hour = DateFormat.is24HourFormat(context),
+                nowEpochMs = System.currentTimeMillis(),
+            )
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                refresh()
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED)
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refresh()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
+    LaunchedEffect(clockState.nowEpochMs) {
+        val zone = ZoneId.systemDefault()
+        val now = ZonedDateTime.now(zone)
+        val nextMidnightMs = now.toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val delayMs = (nextMidnightMs - System.currentTimeMillis()).coerceAtLeast(1_000L) + 250L
+        delay(delayMs)
+        clockState = RoomListClockState(
+            is24Hour = DateFormat.is24HourFormat(context),
+            nowEpochMs = System.currentTimeMillis(),
+        )
+    }
+
+    return clockState
+}
+
 @Composable
 fun RoomsScreen(
     store: AppStore,
@@ -202,6 +284,7 @@ fun RoomsScreen(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val clockState = rememberRoomListClockState()
     val notificationMode = store.effectiveNotificationMode
     val notifyPriority = store.prefsState.notifyPriority.coerceIn(1, 5)
     val rooms = remember(store.rooms, store.contacts, store.selectedFilter, store.roomQuery, store.chatGroups, notificationMode) {
@@ -612,6 +695,8 @@ fun RoomsScreen(
                                 highlighted = highlightedEntryKey == entry.key,
                                 notificationMode = notificationMode,
                                 notifyPriority = notifyPriority,
+                                is24Hour = clockState.is24Hour,
+                                nowEpochMs = clockState.nowEpochMs,
                                 onClick = { onOpenRoom(room.roomId) },
                                 onLongClick = { actionRoomId = room.roomId },
                             )
@@ -620,6 +705,8 @@ fun RoomsScreen(
                             GroupAssistantEntryRow(
                                 entry = entry,
                                 highlighted = highlightedEntryKey == entry.key,
+                                is24Hour = clockState.is24Hour,
+                                nowEpochMs = clockState.nowEpochMs,
                                 onClick = onOpenGroupAssistant,
                             )
                         }
@@ -914,6 +1001,7 @@ fun GroupAssistantScreen(
     blurActive: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val clockState = rememberRoomListClockState()
     val assistantRooms = remember(store.rooms) { store.groupAssistantRooms() }
     val hasUnread = remember(assistantRooms) {
         assistantRooms.any { it.unreadCount > 0 || it.effectiveMention != MentionType.NONE }
@@ -963,6 +1051,8 @@ fun GroupAssistantScreen(
                             selected = room.roomId == selectedRoomId,
                             notificationMode = store.effectiveNotificationMode,
                             notifyPriority = store.prefsState.notifyPriority.coerceIn(1, 5),
+                            is24Hour = clockState.is24Hour,
+                            nowEpochMs = clockState.nowEpochMs,
                             onClick = { onOpenRoom(room.roomId) },
                             onLongClick = { actionRoomId = room.roomId },
                         )
@@ -1210,6 +1300,8 @@ private fun RoomsNotificationJumpOverlay(
 private fun GroupAssistantEntryRow(
     entry: RoomListEntry.GroupAssistant,
     highlighted: Boolean = false,
+    is24Hour: Boolean = true,
+    nowEpochMs: Long = System.currentTimeMillis(),
     onClick: () -> Unit,
 ) {
     val chatColors = LocalChatColors.current
@@ -1269,10 +1361,21 @@ private fun GroupAssistantEntryRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (latest != null && latest.lastMessage.timestamp.isNotBlank()) {
+                val latestTimeText = remember(latest?.utime, latest?.lastMessage?.timestamp, is24Hour, nowEpochMs) {
+                    if (latest == null) {
+                        ""
+                    } else {
+                        MessageFormatter.formatRoomListTimestamp(
+                            room = latest,
+                            is24Hour = is24Hour,
+                            nowEpochMs = nowEpochMs,
+                        )
+                    }
+                }
+                if (latestTimeText.isNotBlank()) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = latest.lastMessage.timestamp,
+                        text = latestTimeText,
                         fontSize = 12.sp,
                         color = MiuixTheme.colorScheme.onBackgroundVariant,
                         maxLines = 1,
@@ -1403,6 +1506,8 @@ private fun RoomRow(
     highlighted: Boolean = false,
     notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     notifyPriority: Int = 3,
+    is24Hour: Boolean = true,
+    nowEpochMs: Long = System.currentTimeMillis(),
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -1481,8 +1586,15 @@ private fun RoomRow(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 val hasBrightUnread = room.unreadCount > 0 && !isRoomMuted && !isRoomBlocked
+                val formattedTime = remember(room.utime, room.lastMessage.timestamp, is24Hour, nowEpochMs) {
+                    MessageFormatter.formatRoomListTimestamp(
+                        room = room,
+                        is24Hour = is24Hour,
+                        nowEpochMs = nowEpochMs,
+                    )
+                }
                 Text(
-                    text = room.lastMessage.timestamp,
+                    text = formattedTime,
                     fontSize = 12.sp,
                     color = if (hasBrightUnread) {
                         chatColors.unreadBadge

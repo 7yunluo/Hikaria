@@ -29,6 +29,8 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -1217,6 +1219,124 @@ except Exception:
             if (line.contains("breeze") && !line.contains("dark")) return false
         }
         return null
+    }
+
+    internal fun parseWindowsTimeFormatIs24Hour(
+        shortTime: String?,
+        timeFormat: String?,
+        iTime: String?,
+    ): Boolean? {
+        for (raw in listOf(shortTime, timeFormat)) {
+            val parsed = parseClockPatternHourSymbol(raw)
+            if (parsed != null) return parsed
+        }
+        return when (iTime?.trim()) {
+            "1" -> true
+            "0" -> false
+            else -> null
+        }
+    }
+
+    internal fun parseMacOsClockFormatIs24Hour(
+        force24Hour: String?,
+        force12Hour: String?,
+    ): Boolean? {
+        when (force24Hour?.trim()?.lowercase(Locale.US)) {
+            "1", "true", "yes" -> return true
+            "0", "false", "no" -> return false
+        }
+        when (force12Hour?.trim()?.lowercase(Locale.US)) {
+            "1", "true", "yes" -> return false
+            "0", "false", "no" -> return true
+        }
+        return null
+    }
+
+    internal fun parseGnomeClockFormatIs24Hour(raw: String?): Boolean? =
+        when (raw?.trim()?.trim('\'', '"')?.lowercase(Locale.US)) {
+            "24h" -> true
+            "12h" -> false
+            else -> null
+        }
+
+    internal fun parseJavaTimePatternIs24Hour(pattern: String?): Boolean? =
+        parseClockPatternHourSymbol(pattern, includeJavaTokens = true)
+
+    private fun parseClockPatternHourSymbol(
+        pattern: String?,
+        includeJavaTokens: Boolean = false,
+    ): Boolean? {
+        if (pattern.isNullOrBlank()) return null
+        var inQuote = false
+        var has24 = false
+        var has12 = false
+        for (ch in pattern) {
+            if (ch == '\'') {
+                inQuote = !inQuote
+                continue
+            }
+            if (inQuote) continue
+            when {
+                ch == 'H' || (includeJavaTokens && ch == 'k') -> has24 = true
+                ch == 'h' || (includeJavaTokens && (ch == 'K' || ch == 'a')) -> has12 = true
+            }
+        }
+        return when {
+            has24 -> true
+            has12 -> false
+            else -> null
+        }
+    }
+
+    fun detectJvmLocale24HourFormat(locale: Locale = Locale.getDefault()): Boolean {
+        val pattern = runCatching {
+            (DateFormat.getTimeInstance(DateFormat.SHORT, locale) as? SimpleDateFormat)?.toPattern()
+        }.getOrNull()
+        return parseJavaTimePatternIs24Hour(pattern) ?: true
+    }
+
+    fun detectSystem24HourFormat(locale: Locale = Locale.getDefault()): Boolean {
+        if (isWindows()) {
+            val detected = runCatching {
+                val keyPath = "Control Panel\\International"
+                val shortTime = if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, keyPath, "sShortTime")) {
+                    Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, keyPath, "sShortTime")
+                } else {
+                    null
+                }
+                val timeFormat = if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, keyPath, "sTimeFormat")) {
+                    Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, keyPath, "sTimeFormat")
+                } else {
+                    null
+                }
+                val iTime = if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, keyPath, "iTime")) {
+                    Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, keyPath, "iTime")
+                } else {
+                    null
+                }
+                parseWindowsTimeFormatIs24Hour(shortTime, timeFormat, iTime)
+            }.getOrNull()
+            if (detected != null) return detected
+        } else if (isMacOs()) {
+            val force24 = runProcessCaptureLines(listOf("defaults", "read", "-g", "AppleICUForce24HourTime"), timeoutSeconds = 1L)
+                .firstOrNull()
+            val force12 = if (force24 == null) {
+                runProcessCaptureLines(listOf("defaults", "read", "-g", "AppleICUForce12HourTime"), timeoutSeconds = 1L)
+                    .firstOrNull()
+            } else {
+                null
+            }
+            val detected = parseMacOsClockFormatIs24Hour(force24, force12)
+            if (detected != null) return detected
+        } else if (isLinux()) {
+            val gnomeClock = runProcessCaptureLines(
+                listOf("gsettings", "get", "org.gnome.desktop.interface", "clock-format"),
+                timeoutSeconds = 1L,
+            ).firstOrNull()
+            val detected = parseGnomeClockFormatIs24Hour(gnomeClock)
+            if (detected != null) return detected
+        }
+        return detectJvmLocale24HourFormat(locale)
     }
 
     fun guessMimeType(file: File): String {
