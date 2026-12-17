@@ -363,7 +363,6 @@ fun UserProfileDialog(
     var showSelfProfileEditor by remember { mutableStateOf(false) }
     var showAddFriendDialog by remember { mutableStateOf(false) }
     var showDeleteFriendDialog by remember { mutableStateOf(false) }
-    var showInviteToGroupDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(target.userId, target.sourceGroupId, store.isBridgeConnected) {
         profile = store.loadUserProfileDetail(target)
@@ -895,10 +894,10 @@ fun UserProfileDialog(
                     }
 
                     val canAddFriend = !profile.isSelf && !profile.isFriend && profile.userId > 0L
-                    val canInviteOrDeleteFriend = !profile.isSelf && profile.isFriend && profile.userId > 0L
+                    val canDeleteFriend = !profile.isSelf && profile.isFriend && profile.userId > 0L
                     val showQuickActionsCard = (!profile.isSelf && !isAlreadyInPrivateChat) ||
                         canAddFriend ||
-                        canInviteOrDeleteFriend ||
+                        canDeleteFriend ||
                         onManageMember != null ||
                         onOpenRoomSettings != null ||
                         (onOpenWebApp != null && profile.userId > 0L)
@@ -944,23 +943,6 @@ fun UserProfileDialog(
                                         )
                                     },
                                     onClick = { onStartPrivateChat(profile.userId, profile.primaryName) },
-                                )
-                            }
-                            if (canInviteOrDeleteFriend) {
-                                if (hasRows) GroupDivider()
-                                hasRows = true
-                                BasicComponent(
-                                    title = "邀请进群",
-                                    summary = "将 ${profile.primaryName} 邀请加入我的群聊",
-                                    startAction = {
-                                        Icon(
-                                            imageVector = MiuixIcons.Messages,
-                                            contentDescription = null,
-                                            tint = MiuixTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    },
-                                    onClick = { showInviteToGroupDialog = true },
                                 )
                             }
                             if (onOpenWebApp != null && profile.userId > 0L) {
@@ -1021,7 +1003,7 @@ fun UserProfileDialog(
                                     onClick = onOpenRoomSettings,
                                 )
                             }
-                            if (canInviteOrDeleteFriend) {
+                            if (canDeleteFriend) {
                                 if (hasRows) GroupDivider()
                                 BasicComponent(
                                     title = "删除好友",
@@ -1125,14 +1107,6 @@ fun UserProfileDialog(
             if (!profile.isSelf && profile.isFriend && profile.userId > 0L) {
                 GroupDivider()
                 BasicComponent(
-                    title = "邀请进群",
-                    onClick = {
-                        showMoreMenu = false
-                        showInviteToGroupDialog = true
-                    },
-                )
-                GroupDivider()
-                BasicComponent(
                     title = "删除好友",
                     titleColor = top.yukonga.miuix.kmp.basic.BasicComponentDefaults.titleColor(
                         color = Color(0xFFFF596A),
@@ -1234,15 +1208,6 @@ fun UserProfileDialog(
                 onDismiss()
             },
             onDismiss = { showDeleteFriendDialog = false },
-        )
-    }
-
-    if (showInviteToGroupDialog && !profile.isSelf && profile.isFriend && profile.userId > 0L) {
-        InviteFriendToGroupPickerDialog(
-            userId = profile.userId,
-            displayName = profile.primaryName,
-            store = store,
-            onDismiss = { showInviteToGroupDialog = false },
         )
     }
 }

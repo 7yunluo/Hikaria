@@ -80,7 +80,6 @@ fun UserProfileDialog(
     var selfSigInput by remember { mutableStateOf("") }
     var showAddFriendDialog by remember { mutableStateOf(false) }
     var showDeleteFriendDialog by remember { mutableStateOf(false) }
-    var showInviteToGroupDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(target.userId, target.sourceGroupId, store.isBridgeConnected) {
         profile = store.loadUserProfileDetail(target)
@@ -256,12 +255,6 @@ fun UserProfileDialog(
                             onDismiss()
                         },
                     )
-                    if (profile.isFriend && profile.userId > 0L) {
-                        TextButton(
-                            text = "邀请进群",
-                            onClick = { showInviteToGroupDialog = true },
-                        )
-                    }
                     if (onMentionInGroup != null && target.sourceGroupId != null) {
                         TextButton(
                             text = "@TA",
@@ -466,15 +459,6 @@ fun UserProfileDialog(
                 onDismiss()
             },
             onDismiss = { showDeleteFriendDialog = false },
-        )
-    }
-
-    if (showInviteToGroupDialog && !profile.isSelf && profile.isFriend && profile.userId > 0L) {
-        InviteFriendToGroupPickerDialog(
-            userId = profile.userId,
-            displayName = profile.primaryName,
-            store = store,
-            onDismiss = { showInviteToGroupDialog = false },
         )
     }
 }
