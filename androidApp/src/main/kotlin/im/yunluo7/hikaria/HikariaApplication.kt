@@ -26,6 +26,7 @@ import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.LocalCacheStore
 import im.yunluo7.hikaria.data.MediaCacheManager
+import im.yunluo7.hikaria.data.SharedHttpClients
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.protocol.Ed25519Auth
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
@@ -42,7 +43,6 @@ import im.yunluo7.hikaria.ui.media.StaticOnlyCrossfadeTransitionFactory
 import im.yunluo7.hikaria.ui.media.VideoPosterManager
 import im.yunluo7.hikaria.ui.media.clearAnimatedEmojiCache
 import im.yunluo7.hikaria.ui.media.clearQqLottieCache
-import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.io.File
 import java.util.concurrent.Executor
@@ -67,7 +67,12 @@ class AccountContext(
 class HikariaApplication : Application(), SingletonImageLoader.Factory {
 
     private val contextLock = Any()
-    private val cleanupExecutor = Executors.newSingleThreadExecutor()
+    private val cleanupExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "hikaria-bg-cleanup").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+        }
+    }
     private val pendingCloseFutures = java.util.concurrent.ConcurrentHashMap<String, Future<*>>()
 
     val registryStore: AndroidAccountRegistryStore by lazy {
@@ -263,29 +268,32 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
-        BridgeNotificationManager.ensureChannels(this)
         val initialPrefs = ensureAccountContextInitialized().store.prefsState
-        if (initialPrefs.backgroundKeepAlive &&
+        val shouldScheduleKeepAlive = initialPrefs.backgroundKeepAlive &&
             initialPrefs.bridgeConfig.serverUrl.isNotBlank() &&
             Ed25519Auth.isValidPrivateKeyHex(initialPrefs.bridgeConfig.privateKey)
-        ) {
-            BridgeKeepAliveWorker.enqueuePeriodic(this)
+        val appCtx = applicationContext
+        cleanupExecutor.execute {
+            runCatching { BridgeNotificationManager.ensureChannels(appCtx) }
+            if (shouldScheduleKeepAlive) {
+                runCatching { BridgeKeepAliveWorker.enqueuePeriodic(appCtx) }
+            }
         }
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            val aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
             clearAnimatedEmojiCache()
             clearQqLottieCache()
-            activeAccountContext?.store?.trimInMemoryCaches(
-                aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
-            )
+            BridgeNotificationManager.trimAvatarCache(aggressive = aggressive)
+            activeAccountContext?.store?.trimInMemoryCaches(aggressive = aggressive)
             runCatching {
                 val loader = coil3.SingletonImageLoader.get(this)
                 val memCache = loader.memoryCache
                 if (memCache != null) {
-                    if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                    if (aggressive) {
                         memCache.clear()
                     } else {
                         memCache.trimToSize(memCache.maxSize / 2)
@@ -296,7 +304,7 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val imageHttpClient = OkHttpClient.Builder()
+        val imageHttpClient = SharedHttpClients.baseClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->
@@ -319,7 +327,7 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
         return ImageLoader.Builder(context)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.20)
+                    .maxSizePercent(context, 0.25)
                     .build()
             }
             .diskCache {

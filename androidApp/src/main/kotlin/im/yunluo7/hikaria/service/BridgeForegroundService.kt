@@ -28,6 +28,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -115,6 +116,7 @@ class BridgeForegroundService : Service() {
         }
         startedInForeground = true
         isStopping = false
+        lastPostedStatus = status
 
         if (store != null && store.shouldMaintainBackgroundConnection() && !store.isBridgeConnected) {
             store.ensureConnectedFromBackground()
@@ -155,6 +157,7 @@ class BridgeForegroundService : Service() {
     override fun onDestroy() {
         isStopping = false
         isRunning = false
+        lastPostedStatus = null
         startedInForeground = false
         networkDebounceJob.getAndSet(null)?.cancel()
         networkCallback?.let { cb ->
@@ -172,12 +175,12 @@ class BridgeForegroundService : Service() {
         connectivityManager = cm
         val initialCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
         val initialOnline = hasUsableNetwork(initialCaps)
-        isNetworkAvailable = initialOnline
+        setNetworkAvailable(initialOnline)
         appStore()?.onNetworkStateChanged(initialOnline)
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                isNetworkAvailable = true
+                setNetworkAvailable(true)
                 val nextJob = scope.launch {
                     delay(1_500L)
                     withContext(Dispatchers.Main) {
@@ -190,7 +193,7 @@ class BridgeForegroundService : Service() {
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                 if (!hasUsableNetwork(networkCapabilities)) return
                 if (!isNetworkAvailable) {
-                    isNetworkAvailable = true
+                    setNetworkAvailable(true)
                     val nextJob = scope.launch {
                         delay(1_500L)
                         withContext(Dispatchers.Main) {
@@ -206,7 +209,7 @@ class BridgeForegroundService : Service() {
                     delay(600L)
                     val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
                     val stillOnline = hasUsableNetwork(activeCaps)
-                    isNetworkAvailable = stillOnline
+                    setNetworkAvailable(stillOnline)
                     withContext(Dispatchers.Main) {
                         appStore()?.onNetworkStateChanged(stillOnline)
                     }
@@ -225,22 +228,41 @@ class BridgeForegroundService : Service() {
             var retryStep = 0
             while (isActive) {
                 val preStore = appStore()
-                val sleepMs = when {
-                    preStore == null || !preStore.shouldMaintainBackgroundConnection() || !isNetworkAvailable -> {
+                when {
+                    !isNetworkAvailable -> {
+                        // Event-driven wait: zero periodic wakeups while offline
                         retryStep = 0
-                        CONNECTED_SANITY_INTERVAL_MS
+                        withTimeoutOrNull(IDLE_SANITY_INTERVAL_MS) {
+                            networkAvailableFlow.first { it }
+                        }
+                        continue
+                    }
+                    preStore == null || !preStore.shouldMaintainBackgroundConnection() -> {
+                        retryStep = 0
+                        delay(IDLE_SANITY_INTERVAL_MS)
+                        continue
                     }
                     preStore.isBridgeConnected -> {
+                        // Event-driven wait: wake immediately on disconnect instead of polling every 5 minutes
                         retryStep = 0
-                        CONNECTED_SANITY_INTERVAL_MS
+                        withTimeoutOrNull(IDLE_SANITY_INTERVAL_MS) {
+                            preStore.bridgeConnectedFlow.first { !it }
+                        }
+                        continue
                     }
                     else -> {
                         val backoff = WATCHDOG_RETRY_BACKOFFS_MS[retryStep.coerceAtMost(WATCHDOG_RETRY_BACKOFFS_MS.lastIndex)]
                         if (retryStep < WATCHDOG_RETRY_BACKOFFS_MS.lastIndex) retryStep++
-                        backoff
+                        // Cancel backoff immediately if Socket.IO reconnects on its own
+                        val reconnected = withTimeoutOrNull(backoff) {
+                            preStore.bridgeConnectedFlow.first { it }
+                        }
+                        if (reconnected == true) {
+                            retryStep = 0
+                            continue
+                        }
                     }
                 }
-                delay(sleepMs)
                 val store = appStore() ?: continue
                 if (store.shouldMaintainBackgroundConnection() && isNetworkAvailable && !store.isBridgeConnected) {
                     val wakeLock = acquireBriefWakeLockIfScreenOff()
@@ -283,7 +305,7 @@ class BridgeForegroundService : Service() {
         private const val EXTRA_TITLE = "extra_title"
         private const val EXTRA_SUBTITLE = "extra_subtitle"
         private const val EXTRA_SHOW_RECONNECT = "extra_show_reconnect"
-        private const val CONNECTED_SANITY_INTERVAL_MS = 300_000L
+        private const val IDLE_SANITY_INTERVAL_MS = 1_800_000L
         private val WATCHDOG_RETRY_BACKOFFS_MS = longArrayOf(30_000L, 60_000L, 120_000L, 300_000L)
 
         var isRunning by mutableStateOf(false)
@@ -293,8 +315,21 @@ class BridgeForegroundService : Service() {
         private var isStopping: Boolean = false
 
         @Volatile
+        private var lastPostedStatus: KeepAliveStatus? = null
+
+        private val networkAvailableFlow = MutableStateFlow(true)
+
+        @Volatile
         var isNetworkAvailable: Boolean = true
             private set
+
+        private fun setNetworkAvailable(available: Boolean) {
+            isNetworkAvailable = available
+            networkAvailableFlow.value = available
+        }
+
+        internal fun shouldSkipStatusNotificationUpdate(status: KeepAliveStatus): Boolean =
+            isRunning && !isStopping && lastPostedStatus == status
 
         fun startOrUpdate(context: Context, status: KeepAliveStatus) {
             if (!status.shouldRunService) {
@@ -302,6 +337,10 @@ class BridgeForegroundService : Service() {
                 return
             }
             if (isRunning && !isStopping) {
+                if (lastPostedStatus == status) {
+                    return
+                }
+                lastPostedStatus = status
                 val notification = BridgeNotificationManager.buildStatusNotification(
                     context = context,
                     title = status.title,
@@ -340,6 +379,7 @@ class BridgeForegroundService : Service() {
 
         fun stop(context: Context) {
             isStopping = true
+            lastPostedStatus = null
             val intent = Intent(context, BridgeForegroundService::class.java).apply {
                 action = ACTION_STOP
             }

@@ -85,18 +85,18 @@ data class AppPreferencesState(
     val customMessageSummaryEnabled: Boolean = false,
     val customMessageSummary: String = "",
 ) {
-    val effectiveComposerPlaceholder: String
-        get() = composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
+    val effectiveComposerPlaceholder: String =
+        composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
 
-    val effectiveCustomMessageSummary: String?
-        get() = if (customMessageSummaryEnabled) {
+    val effectiveCustomMessageSummary: String? =
+        if (customMessageSummaryEnabled) {
             customMessageSummary.trim().takeIf { it.isNotEmpty() }
         } else {
             null
         }
 
-    val chatTextDisplayOptions: ChatTextDisplayOptions
-        get() = ChatTextDisplayOptions(
+    val chatTextDisplayOptions: ChatTextDisplayOptions =
+        ChatTextDisplayOptions(
             panguEnabled = panguEnabled,
             blockedWords = blockedWords,
         )
@@ -122,6 +122,10 @@ class AppPreferences(
         } else {
             appContext.getSharedPreferences("hikaria_prefs_$accountId", Context.MODE_PRIVATE)
         }
+
+    private val saveLock = Any()
+    @Volatile
+    private var lastSavedState: AppPreferencesState? = null
 
     fun load(): AppPreferencesState = AppPreferencesState(
         themeMode = ThemeMode.fromId(globalPrefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.id)),
@@ -183,65 +187,115 @@ class AppPreferences(
         customMessageSummary = BridgeJsonMapper.sanitizeCustomMessageSummary(
             accountPrefs.getString(KEY_CUSTOM_MESSAGE_SUMMARY, "") ?: "",
         ),
-    )
+    ).also { loaded ->
+        synchronized(saveLock) {
+            lastSavedState = loaded
+        }
+    }
 
-    fun save(state: AppPreferencesState) {
-        globalPrefs.edit()
-            .putString(KEY_THEME_MODE, state.themeMode.id)
-            .putString(KEY_COLOR_SOURCE, state.colorSource.id)
-            .putInt(KEY_SEED_COLOR, state.seedColor)
-            .putBoolean(KEY_LIQUID_GLASS, state.liquidGlassEnabled)
-            .putBoolean(KEY_BACKGROUND_KEEP_ALIVE, state.backgroundKeepAlive)
-            .putBoolean(KEY_NOTIFICATIONS_ENABLED, state.notificationsEnabled)
-            .putBoolean(KEY_NOTIFY_FOREGROUND_OTHER_ROOM, state.notifyWhenAppForegroundOtherRoom)
-            .putBoolean(KEY_SHOW_FETCH_MESSAGE_TOAST, state.showFetchMessageToast)
-            .putBoolean(KEY_AUTO_START_ON_BOOT, state.autoStartOnBoot)
-            .putBoolean(KEY_HAS_PROMPTED_NOTIF_PERM, state.hasPromptedNotificationPermission)
-            .putString(KEY_KEEP_MEDIA, state.keepMediaPeriod.id)
-            .putString(KEY_MAX_CACHE_SIZE, state.maxCacheSize.id)
-            .putBoolean(KEY_SHOW_SELF_AVATAR_IN_CHAT, state.showSelfAvatarInChat)
-            .putFloat(KEY_CHAT_FONT_SIZE_SP, state.chatFontSizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP))
-            .putFloat(KEY_UI_SCALE, state.uiScale.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE))
-            .putBoolean(KEY_ENTER_TO_SEND, state.enterToSend)
-            .putFloat(KEY_VOICE_PLAYBACK_SPEED, normalizeVoiceSpeed(state.voicePlaybackSpeed))
-            .putBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, state.loadOriginalImagesByDefault)
-            .putFloat(KEY_TWO_PANE_LEFT_RATIO, sanitizeTwoPaneLeftRatio(state.twoPaneLeftRatio))
-            .putFloat(KEY_EMOJI_PANEL_HEIGHT_DP, sanitizeEmojiPanelHeightDp(state.emojiPanelHeightDp))
-            .putBoolean(KEY_EMOJI_PANEL_PINNED, state.emojiPanelPinned)
-            .putBoolean(KEY_SHOW_MESSAGE_SECONDS, state.showMessageSeconds)
-            .putString(KEY_COMPOSER_PLACEHOLDER, sanitizeComposerPlaceholder(state.composerPlaceholder))
-            .putBoolean(KEY_PANGU_ENABLED, state.panguEnabled)
-            .putBoolean(KEY_ANIMATED_EMOJI_ENABLED, state.animatedEmojiEnabled)
-            .putBoolean(KEY_DIM_CHAT_WALLPAPER_IN_DARK_MODE, state.dimChatWallpaperInDarkMode)
-            .apply()
+    fun save(state: AppPreferencesState) = synchronized(saveLock) {
+        val prev = lastSavedState
+        if (prev == state) return@synchronized
 
-        accountPrefs.edit()
-            .apply {
-                if (state.notificationMode != null) putString(KEY_NOTIFICATION_MODE, state.notificationMode.id)
-                else remove(KEY_NOTIFICATION_MODE)
-            }
-            .putInt(KEY_NOTIFY_PRIORITY, state.notifyPriority.coerceIn(1, 5))
-            .putBoolean(KEY_DISABLE_AT_ALL, state.disableAtAll)
-            .putBoolean(KEY_REMOVE_GROUP_EMOTES, state.removeGroupEmotes)
-            .putBoolean(KEY_NOTIFY_SYSTEM_REQUESTS, state.notifySystemRequests)
-            .putString(KEY_SERVER_URL, state.bridgeConfig.serverUrl)
-            .putString(KEY_SERVER_URLS, BridgeEndpointPolicy.encodeUrls(state.bridgeConfig.extraServerUrls))
-            .putString(KEY_PINNED_SERVER_URL, state.bridgeConfig.pinnedServerUrl)
-            .putString(KEY_PRIVATE_KEY, state.bridgeConfig.privateKey)
-            .putLong(KEY_LAST_CACHE_CLEANUP_MS, state.lastCacheCleanupMs)
-            .putBoolean(KEY_ANTI_RECALL_ENABLED, state.antiRecallEnabled)
-            .putString(KEY_GLOBAL_CHAT_WALLPAPER, state.globalChatWallpaper.toJson().toString())
-            .putString(KEY_ROOM_CHAT_WALLPAPERS, ChatWallpaper.encodeRoomMap(state.roomChatWallpapers))
-            .putString(KEY_PLAYED_VOICE_IDS, encodePlayedVoiceIds(state.playedVoiceIds))
-            .putString(KEY_RECENT_REACTION_KEYS, encodeRecentReactionKeys(state.recentReactionKeys))
-            .putBoolean(KEY_BRIDGE_STICKER_SYNC, state.bridgeStickerSync)
-            .putString(KEY_BLOCKED_WORDS, encodeBlockedWords(state.blockedWords))
-            .putBoolean(KEY_CUSTOM_MESSAGE_SUMMARY_ENABLED, state.customMessageSummaryEnabled)
-            .putString(
-                KEY_CUSTOM_MESSAGE_SUMMARY,
-                BridgeJsonMapper.sanitizeCustomMessageSummary(state.customMessageSummary),
-            )
-            .apply()
+        val normFont = state.chatFontSizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP)
+        val normScale = state.uiScale.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE)
+        val normVoiceSpeed = normalizeVoiceSpeed(state.voicePlaybackSpeed)
+        val normTwoPane = sanitizeTwoPaneLeftRatio(state.twoPaneLeftRatio)
+        val normEmojiHeight = sanitizeEmojiPanelHeightDp(state.emojiPanelHeightDp)
+        val normPlaceholder = sanitizeComposerPlaceholder(state.composerPlaceholder)
+
+        var globalEditor: SharedPreferences.Editor? = null
+        fun gEdit(): SharedPreferences.Editor = globalEditor ?: globalPrefs.edit().also { globalEditor = it }
+
+        if (prev == null || prev.themeMode != state.themeMode) gEdit().putString(KEY_THEME_MODE, state.themeMode.id)
+        if (prev == null || prev.colorSource != state.colorSource) gEdit().putString(KEY_COLOR_SOURCE, state.colorSource.id)
+        if (prev == null || prev.seedColor != state.seedColor) gEdit().putInt(KEY_SEED_COLOR, state.seedColor)
+        if (prev == null || prev.liquidGlassEnabled != state.liquidGlassEnabled) gEdit().putBoolean(KEY_LIQUID_GLASS, state.liquidGlassEnabled)
+        if (prev == null || prev.backgroundKeepAlive != state.backgroundKeepAlive) gEdit().putBoolean(KEY_BACKGROUND_KEEP_ALIVE, state.backgroundKeepAlive)
+        if (prev == null || prev.notificationsEnabled != state.notificationsEnabled) gEdit().putBoolean(KEY_NOTIFICATIONS_ENABLED, state.notificationsEnabled)
+        if (prev == null || prev.notifyWhenAppForegroundOtherRoom != state.notifyWhenAppForegroundOtherRoom) gEdit().putBoolean(KEY_NOTIFY_FOREGROUND_OTHER_ROOM, state.notifyWhenAppForegroundOtherRoom)
+        if (prev == null || prev.showFetchMessageToast != state.showFetchMessageToast) gEdit().putBoolean(KEY_SHOW_FETCH_MESSAGE_TOAST, state.showFetchMessageToast)
+        if (prev == null || prev.autoStartOnBoot != state.autoStartOnBoot) gEdit().putBoolean(KEY_AUTO_START_ON_BOOT, state.autoStartOnBoot)
+        if (prev == null || prev.hasPromptedNotificationPermission != state.hasPromptedNotificationPermission) gEdit().putBoolean(KEY_HAS_PROMPTED_NOTIF_PERM, state.hasPromptedNotificationPermission)
+        if (prev == null || prev.keepMediaPeriod != state.keepMediaPeriod) gEdit().putString(KEY_KEEP_MEDIA, state.keepMediaPeriod.id)
+        if (prev == null || prev.maxCacheSize != state.maxCacheSize) gEdit().putString(KEY_MAX_CACHE_SIZE, state.maxCacheSize.id)
+        if (prev == null || prev.showSelfAvatarInChat != state.showSelfAvatarInChat) gEdit().putBoolean(KEY_SHOW_SELF_AVATAR_IN_CHAT, state.showSelfAvatarInChat)
+        if (prev == null || prev.chatFontSizeSp != normFont) gEdit().putFloat(KEY_CHAT_FONT_SIZE_SP, normFont)
+        if (prev == null || prev.uiScale != normScale) gEdit().putFloat(KEY_UI_SCALE, normScale)
+        if (prev == null || prev.enterToSend != state.enterToSend) gEdit().putBoolean(KEY_ENTER_TO_SEND, state.enterToSend)
+        if (prev == null || prev.voicePlaybackSpeed != normVoiceSpeed) gEdit().putFloat(KEY_VOICE_PLAYBACK_SPEED, normVoiceSpeed)
+        if (prev == null || prev.loadOriginalImagesByDefault != state.loadOriginalImagesByDefault) gEdit().putBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, state.loadOriginalImagesByDefault)
+        if (prev == null || prev.twoPaneLeftRatio != normTwoPane) gEdit().putFloat(KEY_TWO_PANE_LEFT_RATIO, normTwoPane)
+        if (prev == null || prev.emojiPanelHeightDp != normEmojiHeight) gEdit().putFloat(KEY_EMOJI_PANEL_HEIGHT_DP, normEmojiHeight)
+        if (prev == null || prev.emojiPanelPinned != state.emojiPanelPinned) gEdit().putBoolean(KEY_EMOJI_PANEL_PINNED, state.emojiPanelPinned)
+        if (prev == null || prev.showMessageSeconds != state.showMessageSeconds) gEdit().putBoolean(KEY_SHOW_MESSAGE_SECONDS, state.showMessageSeconds)
+        if (prev == null || prev.composerPlaceholder != normPlaceholder) gEdit().putString(KEY_COMPOSER_PLACEHOLDER, normPlaceholder)
+        if (prev == null || prev.panguEnabled != state.panguEnabled) gEdit().putBoolean(KEY_PANGU_ENABLED, state.panguEnabled)
+        if (prev == null || prev.animatedEmojiEnabled != state.animatedEmojiEnabled) gEdit().putBoolean(KEY_ANIMATED_EMOJI_ENABLED, state.animatedEmojiEnabled)
+        if (prev == null || prev.dimChatWallpaperInDarkMode != state.dimChatWallpaperInDarkMode) gEdit().putBoolean(KEY_DIM_CHAT_WALLPAPER_IN_DARK_MODE, state.dimChatWallpaperInDarkMode)
+
+        val samePrefsFile = accountPrefs === globalPrefs
+        var accountEditor: SharedPreferences.Editor? = if (samePrefsFile) globalEditor else null
+        fun aEdit(): SharedPreferences.Editor = accountEditor ?: (if (samePrefsFile) gEdit() else accountPrefs.edit()).also { accountEditor = it }
+
+        if (prev == null || prev.notificationMode != state.notificationMode) {
+            if (state.notificationMode != null) aEdit().putString(KEY_NOTIFICATION_MODE, state.notificationMode.id)
+            else aEdit().remove(KEY_NOTIFICATION_MODE)
+        }
+        val normPriority = state.notifyPriority.coerceIn(1, 5)
+        if (prev == null || prev.notifyPriority != normPriority) aEdit().putInt(KEY_NOTIFY_PRIORITY, normPriority)
+        if (prev == null || prev.disableAtAll != state.disableAtAll) aEdit().putBoolean(KEY_DISABLE_AT_ALL, state.disableAtAll)
+        if (prev == null || prev.removeGroupEmotes != state.removeGroupEmotes) aEdit().putBoolean(KEY_REMOVE_GROUP_EMOTES, state.removeGroupEmotes)
+        if (prev == null || prev.notifySystemRequests != state.notifySystemRequests) aEdit().putBoolean(KEY_NOTIFY_SYSTEM_REQUESTS, state.notifySystemRequests)
+        if (prev == null || prev.bridgeConfig.serverUrl != state.bridgeConfig.serverUrl) aEdit().putString(KEY_SERVER_URL, state.bridgeConfig.serverUrl)
+        if (prev == null || prev.bridgeConfig.extraServerUrls != state.bridgeConfig.extraServerUrls) {
+            aEdit().putString(KEY_SERVER_URLS, BridgeEndpointPolicy.encodeUrls(state.bridgeConfig.extraServerUrls))
+        }
+        if (prev == null || prev.bridgeConfig.pinnedServerUrl != state.bridgeConfig.pinnedServerUrl) {
+            aEdit().putString(KEY_PINNED_SERVER_URL, state.bridgeConfig.pinnedServerUrl)
+        }
+        if (prev == null || prev.bridgeConfig.privateKey != state.bridgeConfig.privateKey) {
+            aEdit().putString(KEY_PRIVATE_KEY, state.bridgeConfig.privateKey)
+        }
+        if (prev == null || prev.lastCacheCleanupMs != state.lastCacheCleanupMs) {
+            aEdit().putLong(KEY_LAST_CACHE_CLEANUP_MS, state.lastCacheCleanupMs)
+        }
+        if (prev == null || prev.antiRecallEnabled != state.antiRecallEnabled) {
+            aEdit().putBoolean(KEY_ANTI_RECALL_ENABLED, state.antiRecallEnabled)
+        }
+        if (prev == null || prev.globalChatWallpaper != state.globalChatWallpaper) {
+            aEdit().putString(KEY_GLOBAL_CHAT_WALLPAPER, state.globalChatWallpaper.toJson().toString())
+        }
+        if (prev == null || prev.roomChatWallpapers != state.roomChatWallpapers) {
+            aEdit().putString(KEY_ROOM_CHAT_WALLPAPERS, ChatWallpaper.encodeRoomMap(state.roomChatWallpapers))
+        }
+        if (prev == null || prev.playedVoiceIds != state.playedVoiceIds) {
+            aEdit().putString(KEY_PLAYED_VOICE_IDS, encodePlayedVoiceIds(state.playedVoiceIds))
+        }
+        if (prev == null || prev.recentReactionKeys != state.recentReactionKeys) {
+            aEdit().putString(KEY_RECENT_REACTION_KEYS, encodeRecentReactionKeys(state.recentReactionKeys))
+        }
+        if (prev == null || prev.bridgeStickerSync != state.bridgeStickerSync) {
+            aEdit().putBoolean(KEY_BRIDGE_STICKER_SYNC, state.bridgeStickerSync)
+        }
+        if (prev == null || prev.blockedWords != state.blockedWords) {
+            aEdit().putString(KEY_BLOCKED_WORDS, encodeBlockedWords(state.blockedWords))
+        }
+        if (prev == null || prev.customMessageSummaryEnabled != state.customMessageSummaryEnabled) {
+            aEdit().putBoolean(KEY_CUSTOM_MESSAGE_SUMMARY_ENABLED, state.customMessageSummaryEnabled)
+        }
+        val normSummary = BridgeJsonMapper.sanitizeCustomMessageSummary(state.customMessageSummary)
+        if (prev == null || prev.customMessageSummary != normSummary) {
+            aEdit().putString(KEY_CUSTOM_MESSAGE_SUMMARY, normSummary)
+        }
+
+        if (samePrefsFile) {
+            (accountEditor ?: globalEditor)?.apply()
+        } else {
+            globalEditor?.apply()
+            accountEditor?.apply()
+        }
+        lastSavedState = state
     }
 
     private fun normalizeVoiceSpeed(speed: Float): Float = when {
@@ -319,7 +373,10 @@ class AppPreferences(
         }.toString()
 
     fun saveLastCacheCleanupMs(ts: Long) {
-        accountPrefs.edit().putLong(KEY_LAST_CACHE_CLEANUP_MS, ts).apply()
+        synchronized(saveLock) {
+            lastSavedState = lastSavedState?.copy(lastCacheCleanupMs = ts)
+            accountPrefs.edit().putLong(KEY_LAST_CACHE_CLEANUP_MS, ts).apply()
+        }
     }
 
     companion object {

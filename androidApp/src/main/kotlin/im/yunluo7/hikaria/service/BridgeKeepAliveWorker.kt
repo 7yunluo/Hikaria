@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.service
 
 import android.content.Context
+import android.os.Looper
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -20,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class BridgeKeepAliveWorker(
@@ -64,47 +66,74 @@ class BridgeKeepAliveWorker(
         @Volatile
         private var periodicEnqueued = false
 
+        private val workScheduleExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "hikaria-wm-sched").apply {
+                isDaemon = true
+                priority = Thread.NORM_PRIORITY - 1
+            }
+        }
+
+        private fun runOffMain(block: () -> Unit) {
+            val onMain = runCatching { Looper.myLooper() != null && Looper.myLooper() == Looper.getMainLooper() }
+                .getOrDefault(false)
+            if (onMain) {
+                workScheduleExecutor.execute(block)
+            } else {
+                block()
+            }
+        }
+
         fun enqueuePeriodic(context: Context) {
             if (periodicEnqueued) return
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val request = PeriodicWorkRequestBuilder<BridgeKeepAliveWorker>(15, TimeUnit.MINUTES)
-                .setConstraints(constraints)
-                .build()
-            runCatching {
-                WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
-                    PERIODIC_WORK_NAME,
-                    ExistingPeriodicWorkPolicy.KEEP,
-                    request,
-                )
-                periodicEnqueued = true
+            val appCtx = context.applicationContext
+            runOffMain {
+                if (periodicEnqueued) return@runOffMain
+                val constraints = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+                val request = PeriodicWorkRequestBuilder<BridgeKeepAliveWorker>(15, TimeUnit.MINUTES)
+                    .setConstraints(constraints)
+                    .build()
+                runCatching {
+                    WorkManager.getInstance(appCtx).enqueueUniquePeriodicWork(
+                        PERIODIC_WORK_NAME,
+                        ExistingPeriodicWorkPolicy.KEEP,
+                        request,
+                    )
+                    periodicEnqueued = true
+                }
             }
         }
 
         fun enqueueOneShot(context: Context) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val request = OneTimeWorkRequestBuilder<BridgeKeepAliveWorker>()
-                .setConstraints(constraints)
-                .setInitialDelay(5, TimeUnit.SECONDS)
-                .build()
-            runCatching {
-                WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-                    ONESHOT_WORK_NAME,
-                    ExistingWorkPolicy.REPLACE,
-                    request,
-                )
+            val appCtx = context.applicationContext
+            runOffMain {
+                val constraints = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+                val request = OneTimeWorkRequestBuilder<BridgeKeepAliveWorker>()
+                    .setConstraints(constraints)
+                    .setInitialDelay(5, TimeUnit.SECONDS)
+                    .build()
+                runCatching {
+                    WorkManager.getInstance(appCtx).enqueueUniqueWork(
+                        ONESHOT_WORK_NAME,
+                        ExistingWorkPolicy.REPLACE,
+                        request,
+                    )
+                }
             }
         }
 
         fun cancel(context: Context) {
             periodicEnqueued = false
-            runCatching {
-                val wm = WorkManager.getInstance(context.applicationContext)
-                wm.cancelUniqueWork(PERIODIC_WORK_NAME)
-                wm.cancelUniqueWork(ONESHOT_WORK_NAME)
+            val appCtx = context.applicationContext
+            runOffMain {
+                runCatching {
+                    val wm = WorkManager.getInstance(appCtx)
+                    wm.cancelUniqueWork(PERIODIC_WORK_NAME)
+                    wm.cancelUniqueWork(ONESHOT_WORK_NAME)
+                }
             }
         }
     }

@@ -35,7 +35,54 @@ data class CachedSnapshot(
     val roamingStamps: List<StickerItem> = emptyList(),
 )
 
+data class FastStartupSnapshot(
+    val rooms: List<Room> = emptyList(),
+    val chatGroups: List<ChatGroup> = emptyList(),
+    val drafts: Map<Long, String> = emptyMap(),
+)
+
+data class SecondaryStartupSnapshot(
+    val contacts: List<ContactItem> = emptyList(),
+    val messagesByRoom: Map<Long, List<Message>> = emptyMap(),
+    val roamingStamps: List<StickerItem> = emptyList(),
+)
+
 object LocalCacheCodec {
+
+    private fun optIntOrNull(obj: JSONObject, key: String): Int? = when (val raw = obj.opt(key)) {
+        null, JSONObject.NULL -> null
+        is Number -> raw.toInt()
+        is String -> raw.toIntOrNull()
+        else -> null
+    }
+
+    private fun optLongOrNull(obj: JSONObject, key: String): Long? = when (val raw = obj.opt(key)) {
+        null, JSONObject.NULL -> null
+        is Number -> raw.toLong()
+        is String -> raw.toLongOrNull()
+        else -> null
+    }
+
+    private fun optBooleanOrNull(obj: JSONObject, key: String): Boolean? = when (val raw = obj.opt(key)) {
+        null, JSONObject.NULL -> null
+        is Boolean -> raw
+        is String -> raw.toBooleanStrictOrNull()
+        else -> null
+    }
+
+    private fun optNonEmptyString(obj: JSONObject, key: String): String? {
+        val raw = obj.opt(key)
+        if (raw == null || raw === JSONObject.NULL) return null
+        val str = raw as? String ?: raw.toString()
+        return str.takeIf { it.isNotEmpty() }
+    }
+
+    private fun optNonBlankString(obj: JSONObject, key: String): String? {
+        val raw = obj.opt(key)
+        if (raw == null || raw === JSONObject.NULL) return null
+        val str = raw as? String ?: raw.toString()
+        return str.takeIf { it.isNotBlank() }
+    }
 
     fun encodeRooms(rooms: List<Room>): String = JSONArray().apply {
         for (room in rooms) {
@@ -48,9 +95,9 @@ object LocalCacheCodec {
                     put("priority", room.priority)
                     put("notifyMode", room.notifyMode.code)
                     put("utime", room.utime)
-                    put("mention", room.mention.name)
+                    if (room.mention != MentionType.NONE) put("mention", room.mention.name)
                     room.atMessageId?.let { put("atMessageId", it) }
-                    put("memberCount", room.memberCount)
+                    if (room.memberCount != 0) put("memberCount", room.memberCount)
                     room.online?.let { put("online", it) }
                     put(
                         "lastMessage",
@@ -68,20 +115,26 @@ object LocalCacheCodec {
 
     fun decodeRooms(json: String): List<Room> = runCatching {
         val arr = JSONArray(json)
-        buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
+        val len = arr.length()
+        if (len == 0) return@runCatching emptyList()
+        buildList(len) {
+            for (i in 0 until len) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val lastObj = obj.optJSONObject("lastMessage")
                 val roomId = obj.optLong("roomId", 0L)
                 val isGroup = roomId < 0L
-                val mentionName = obj.optString("mention", MentionType.NONE.name)
                 val mention = if (isGroup) {
-                    runCatching { MentionType.valueOf(mentionName) }.getOrDefault(MentionType.NONE)
+                    val mentionName = optNonEmptyString(obj, "mention")
+                    if (mentionName == null || mentionName == MentionType.NONE.name) {
+                        MentionType.NONE
+                    } else {
+                        runCatching { MentionType.valueOf(mentionName) }.getOrDefault(MentionType.NONE)
+                    }
                 } else {
                     MentionType.NONE
                 }
                 val priority = obj.optInt("priority", 3).coerceIn(1, 5)
-                val rawNotifyMode = if (obj.has("notifyMode") && !obj.isNull("notifyMode")) obj.optInt("notifyMode") else null
+                val rawNotifyMode = optIntOrNull(obj, "notifyMode")
                 add(
                     Room(
                         roomId = roomId,
@@ -92,19 +145,19 @@ object LocalCacheCodec {
                         notifyMode = RoomNotifyMode.fromCode(rawNotifyMode, isGroup = isGroup, fallbackPriority = priority),
                         utime = obj.optLong("utime", 0L),
                         mention = mention,
-                        atMessageId = if (isGroup) obj.optString("atMessageId", "").takeIf { it.isNotEmpty() } else null,
-                        lastMessage = LastMessage(
-                            content = lastObj?.optString("content", "").orEmpty(),
-                            timestamp = lastObj?.optString("timestamp", "").orEmpty(),
-                            username = lastObj?.optString("username", "").orEmpty(),
-                            userId = if (lastObj != null && lastObj.has("userId") && !lastObj.isNull("userId")) {
-                                lastObj.optLong("userId")
-                            } else {
-                                null
-                            },
-                        ),
+                        atMessageId = if (isGroup) optNonEmptyString(obj, "atMessageId") else null,
+                        lastMessage = if (lastObj != null) {
+                            LastMessage(
+                                content = lastObj.optString("content", ""),
+                                timestamp = lastObj.optString("timestamp", ""),
+                                username = lastObj.optString("username", ""),
+                                userId = optLongOrNull(lastObj, "userId"),
+                            )
+                        } else {
+                            LastMessage()
+                        },
                         memberCount = obj.optInt("memberCount", 0),
-                        online = if (obj.has("online") && !obj.isNull("online")) obj.optBoolean("online") else null,
+                        online = optBooleanOrNull(obj, "online"),
                     ),
                 )
             }
@@ -166,8 +219,10 @@ object LocalCacheCodec {
 
     fun decodeContacts(json: String): List<ContactItem> = runCatching {
         val arr = JSONArray(json)
-        buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
+        val len = arr.length()
+        if (len == 0) return@runCatching emptyList()
+        buildList(len) {
+            for (i in 0 until len) {
                 val obj = arr.optJSONObject(i) ?: continue
                 add(
                     ContactItem(
@@ -177,7 +232,7 @@ object LocalCacheCodec {
                         category = obj.optString("category", ""),
                         isGroup = obj.optBoolean("isGroup", false),
                         memberCount = obj.optInt("memberCount", 0),
-                        online = if (obj.has("online") && !obj.isNull("online")) obj.optBoolean("online") else null,
+                        online = optBooleanOrNull(obj, "online"),
                         signature = obj.optString("signature", ""),
                     ),
                 )
@@ -264,11 +319,11 @@ object LocalCacheCodec {
         put("timestamp", msg.timestamp)
         put("date", msg.date)
         put("time", msg.time)
-        put("isSelf", msg.isSelf)
+        if (msg.isSelf) put("isSelf", true)
         msg.role?.let { put("role", it) }
         msg.title?.let { put("title", it) }
-        put("deleted", msg.deleted)
-        put("system", msg.system)
+        if (msg.deleted) put("deleted", true)
+        if (msg.system) put("system", true)
         msg.recallInfo?.let { put("recallInfo", it) }
         msg.code?.let { put("code", it) }
         if (msg.isMarkdown) put("isMarkdown", true)
@@ -319,30 +374,34 @@ object LocalCacheCodec {
                 },
             )
         }
-        put(
-            "files",
-            JSONArray().apply {
-                for (file in msg.files) {
-                    put(fileToJson(file))
-                }
-            },
-        )
-        put(
-            "reactions",
-            JSONArray().apply {
-                for (reaction in msg.reactions) {
-                    put(
-                        JSONObject().apply {
-                            put("id", reaction.id)
-                            put("type", reaction.type)
-                            put("emoji", reaction.emoji)
-                            put("count", reaction.count)
-                            put("isClicked", reaction.isClicked)
-                        },
-                    )
-                }
-            },
-        )
+        if (msg.files.isNotEmpty()) {
+            put(
+                "files",
+                JSONArray().apply {
+                    for (file in msg.files) {
+                        put(fileToJson(file))
+                    }
+                },
+            )
+        }
+        if (msg.reactions.isNotEmpty()) {
+            put(
+                "reactions",
+                JSONArray().apply {
+                    for (reaction in msg.reactions) {
+                        put(
+                            JSONObject().apply {
+                                put("id", reaction.id)
+                                put("type", reaction.type)
+                                put("emoji", reaction.emoji)
+                                put("count", reaction.count)
+                                if (reaction.isClicked) put("isClicked", true)
+                            },
+                        )
+                    }
+                },
+            )
+        }
     }
 
     private fun fileToJson(file: MessageFile): JSONObject = JSONObject().apply {
@@ -355,7 +414,7 @@ object LocalCacheCodec {
         file.durationSec?.let { put("durationSec", it) }
         file.width?.let { put("width", it) }
         file.height?.let { put("height", it) }
-        put("isFace", file.isFace)
+        if (file.isFace) put("isFace", true)
         file.picSubType?.let { put("picSubType", it) }
         file.summary?.takeIf { it.isNotBlank() }?.let { put("summary", it) }
         if (file.waveform.isNotEmpty()) {
@@ -373,16 +432,16 @@ object LocalCacheCodec {
         return MessageFile(
             type = f.optString("type", "application/octet-stream"),
             url = f.optString("url", ""),
-            order = if (f.has("order") && !f.isNull("order")) f.optInt("order") else null,
-            size = if (f.has("size") && !f.isNull("size")) f.optLong("size") else null,
-            name = f.optString("name", "").takeIf { it.isNotEmpty() },
-            fid = f.optString("fid", "").takeIf { it.isNotEmpty() },
-            durationSec = if (f.has("durationSec") && !f.isNull("durationSec")) f.optInt("durationSec") else null,
-            width = if (f.has("width") && !f.isNull("width")) f.optInt("width") else null,
-            height = if (f.has("height") && !f.isNull("height")) f.optInt("height") else null,
+            order = optIntOrNull(f, "order"),
+            size = optLongOrNull(f, "size"),
+            name = optNonEmptyString(f, "name"),
+            fid = optNonEmptyString(f, "fid"),
+            durationSec = optIntOrNull(f, "durationSec"),
+            width = optIntOrNull(f, "width"),
+            height = optIntOrNull(f, "height"),
             isFace = f.optBoolean("isFace", false),
-            picSubType = if (f.has("picSubType") && !f.isNull("picSubType")) f.optInt("picSubType") else null,
-            summary = f.optString("summary", "").takeIf { it.isNotBlank() },
+            picSubType = optIntOrNull(f, "picSubType"),
+            summary = optNonBlankString(f, "summary"),
             waveform = waveform,
         )
     }
@@ -391,34 +450,38 @@ object LocalCacheCodec {
         val replyObj = obj.optJSONObject("replyTo")
         val reply = replyObj?.let {
             val replyFilesArr = it.optJSONArray("files")
-            val replyFiles = buildList {
-                if (replyFilesArr != null) {
+            val replyFiles = if (replyFilesArr != null && replyFilesArr.length() > 0) {
+                buildList(replyFilesArr.length()) {
                     for (j in 0 until replyFilesArr.length()) {
                         replyFilesArr.optJSONObject(j)?.let { f -> add(jsonToFile(f)) }
                     }
                 }
+            } else {
+                emptyList()
             }
             ReplyPreview(
                 messageId = it.optString("messageId", ""),
                 username = it.optString("username", ""),
                 content = it.optString("content", ""),
-                senderId = if (it.has("senderId") && !it.isNull("senderId")) it.optLong("senderId") else null,
+                senderId = optLongOrNull(it, "senderId"),
                 files = replyFiles,
-                code = it.optString("code", "").takeIf { c -> c.isNotEmpty() },
+                code = optNonEmptyString(it, "code"),
                 deleted = it.optBoolean("deleted", false),
             )
         }
         val filesArr = obj.optJSONArray("files")
-        val files = buildList {
-            if (filesArr != null) {
+        val files = if (filesArr != null && filesArr.length() > 0) {
+            buildList(filesArr.length()) {
                 for (j in 0 until filesArr.length()) {
                     filesArr.optJSONObject(j)?.let { f -> add(jsonToFile(f)) }
                 }
             }
+        } else {
+            emptyList()
         }
         val reactionsArr = obj.optJSONArray("reactions")
-        val reactions = buildList {
-            if (reactionsArr != null) {
+        val reactions = if (reactionsArr != null && reactionsArr.length() > 0) {
+            buildList(reactionsArr.length()) {
                 for (j in 0 until reactionsArr.length()) {
                     val r = reactionsArr.optJSONObject(j) ?: continue
                     add(
@@ -432,13 +495,15 @@ object LocalCacheCodec {
                     )
                 }
             }
+        } else {
+            emptyList()
         }
         val buttonRowsArr = obj.optJSONArray("buttonRows")
-        val buttonRows = buildList {
-            if (buttonRowsArr != null) {
+        val buttonRows = if (buttonRowsArr != null && buttonRowsArr.length() > 0) {
+            buildList(buttonRowsArr.length()) {
                 for (rIdx in 0 until buttonRowsArr.length()) {
                     val rowArr = buttonRowsArr.optJSONArray(rIdx) ?: continue
-                    val row = buildList {
+                    val row = buildList(rowArr.length()) {
                         for (bIdx in 0 until rowArr.length()) {
                             val bObj = rowArr.optJSONObject(bIdx) ?: continue
                             val label = bObj.optString("label", "")
@@ -447,7 +512,7 @@ object LocalCacheCodec {
                                 add(
                                     MessageButton(
                                         label = label,
-                                        visitedLabel = bObj.optString("visitedLabel", "").takeIf { it.isNotEmpty() },
+                                        visitedLabel = optNonEmptyString(bObj, "visitedLabel"),
                                         url = url,
                                     ),
                                 )
@@ -457,6 +522,8 @@ object LocalCacheCodec {
                     if (row.isNotEmpty()) add(row)
                 }
             }
+        } else {
+            emptyList()
         }
         val roomId = obj.optLong("roomId", 0L)
         return Message(
@@ -469,22 +536,24 @@ object LocalCacheCodec {
             date = obj.optString("date", ""),
             time = obj.optLong("time", 0L),
             isSelf = obj.optBoolean("isSelf", false),
-            role = obj.optString("role", "").takeIf { it.isNotEmpty() },
-            title = obj.optString("title", "").takeIf { it.isNotEmpty() },
+            role = optNonEmptyString(obj, "role"),
+            title = optNonEmptyString(obj, "title"),
             files = files,
             replyTo = reply,
             reactions = reactions,
             deleted = obj.optBoolean("deleted", false),
             system = obj.optBoolean("system", false),
-            recallInfo = obj.optString("recallInfo", "").takeIf { it.isNotEmpty() },
-            code = obj.optString("code", "").takeIf { it.isNotEmpty() },
+            recallInfo = optNonEmptyString(obj, "recallInfo"),
+            code = optNonEmptyString(obj, "code"),
             buttonRows = buttonRows,
             isMarkdown = obj.optBoolean("isMarkdown", false),
-            roomName = obj.optString("roomName", "").takeIf { it.isNotEmpty() },
+            roomName = optNonEmptyString(obj, "roomName"),
             mention = if (roomId < 0L) {
-                obj.optString("mention", "")
-                    .takeIf { it.isNotEmpty() }
-                    ?.let { raw -> runCatching { MentionType.valueOf(raw) }.getOrNull() }
+                optNonEmptyString(obj, "mention")
+                    ?.let { raw ->
+                        if (raw == MentionType.NONE.name) MentionType.NONE
+                        else runCatching { MentionType.valueOf(raw) }.getOrNull()
+                    }
                     ?: MentionType.NONE
             } else {
                 MentionType.NONE
@@ -510,6 +579,10 @@ class LocalCacheStore(
         runCatching { db.rawQuery("PRAGMA synchronous=NORMAL", null).use { it.moveToFirst() } }
         runCatching { db.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToFirst() } }
         runCatching { db.rawQuery("PRAGMA temp_store=MEMORY", null).use { it.moveToFirst() } }
+        runCatching { db.rawQuery("PRAGMA cache_size=-8192", null).use { it.moveToFirst() } }
+        runCatching { db.rawQuery("PRAGMA mmap_size=33554432", null).use { it.moveToFirst() } }
+        runCatching { db.rawQuery("PRAGMA journal_size_limit=16777216", null).use { it.moveToFirst() } }
+        runCatching { db.rawQuery("PRAGMA wal_autocheckpoint=1000", null).use { it.moveToFirst() } }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -556,6 +629,20 @@ class LocalCacheStore(
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source_url_lru ON media_cache_index(source_url, last_accessed_at DESC)")
             }
         }
+        if (oldVersion < 6) {
+            runCatching {
+                // Drop prefix-redundant indexes covered by composite/partial indexes to reduce write amplification
+                db.execSQL("DROP INDEX IF EXISTS idx_messages_room_time")
+                db.execSQL("DROP INDEX IF EXISTS idx_messages_room_sender")
+                db.execSQL("DROP INDEX IF EXISTS idx_messages_room_image")
+                db.execSQL("DROP INDEX IF EXISTS idx_media_room")
+                db.execSQL("DROP INDEX IF EXISTS idx_media_source_url")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_sender_active ON messages(room_id, sender_id, time DESC) WHERE deleted = 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_image_active ON messages(room_id, time DESC) WHERE deleted = 0 AND has_image = 1")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_time_active ON messages(time DESC) WHERE deleted = 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_room_category ON media_cache_index(room_id, category)")
+            }
+        }
     }
 
     private fun repairOversizedRows(db: SQLiteDatabase) {
@@ -592,10 +679,10 @@ class LocalCacheStore(
             )
             """.trimIndent(),
         )
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, time DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_time_id ON messages(room_id, time DESC, message_id DESC)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_sender ON messages(room_id, sender_id, time DESC)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_image ON messages(room_id, has_image, time DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_sender_active ON messages(room_id, sender_id, time DESC) WHERE deleted = 0")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_room_image_active ON messages(room_id, time DESC) WHERE deleted = 0 AND has_image = 1")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_time_active ON messages(time DESC) WHERE deleted = 0")
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS media_cache_index (
@@ -613,11 +700,102 @@ class LocalCacheStore(
             )
             """.trimIndent(),
         )
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_room ON media_cache_index(room_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_room_category ON media_cache_index(room_id, category)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_category ON media_cache_index(category)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_lru ON media_cache_index(last_accessed_at ASC)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source_url ON media_cache_index(source_url)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source_url_lru ON media_cache_index(source_url, last_accessed_at DESC)")
+    }
+
+    fun loadFastStartupSnapshot(): FastStartupSnapshot = runCatching {
+        val db = readableDatabase
+        var roomsJson: String? = null
+        var groupsJson: String? = null
+        var draftsJson: String? = null
+        db.rawQuery(
+            "SELECT k, v FROM kv_cache WHERE k IN (?, ?, ?)",
+            arrayOf(KEY_ROOMS, KEY_CHAT_GROUPS, KEY_DRAFTS),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                when (cursor.getString(0)) {
+                    KEY_ROOMS -> roomsJson = cursor.getString(1)
+                    KEY_CHAT_GROUPS -> groupsJson = cursor.getString(1)
+                    KEY_DRAFTS -> draftsJson = cursor.getString(1)
+                }
+            }
+        }
+        FastStartupSnapshot(
+            rooms = roomsJson?.let(LocalCacheCodec::decodeRooms).orEmpty(),
+            chatGroups = groupsJson?.let(LocalCacheCodec::decodeChatGroups).orEmpty(),
+            drafts = draftsJson?.let(LocalCacheCodec::decodeDrafts).orEmpty(),
+        )
+    }.getOrDefault(FastStartupSnapshot())
+
+    fun loadSecondaryStartupSnapshot(
+        rooms: List<Room>,
+        priorityRoomId: Long? = null,
+    ): SecondaryStartupSnapshot = runCatching {
+        val db = readableDatabase
+        var contactsJson: String? = null
+        var stampsJson: String? = null
+        db.rawQuery(
+            "SELECT k, v FROM kv_cache WHERE k IN (?, ?)",
+            arrayOf(KEY_CONTACTS, KEY_ROAMING_STAMPS),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                when (cursor.getString(0)) {
+                    KEY_CONTACTS -> contactsJson = cursor.getString(1)
+                    KEY_ROAMING_STAMPS -> stampsJson = cursor.getString(1)
+                }
+            }
+        }
+        val roomIdsToHydrate = selectRoomIdsToHydrate(db, rooms, priorityRoomId, INITIAL_HYDRATE_ROOMS)
+        val messagesMap = LinkedHashMap<Long, List<Message>>(roomIdsToHydrate.size)
+        for (roomId in roomIdsToHydrate) {
+            val msgs = loadRecentMessagesFromDb(db, roomId, INITIAL_MEMORY_MESSAGES_PER_ROOM)
+            if (msgs.isNotEmpty()) {
+                messagesMap[roomId] = msgs
+            }
+        }
+        SecondaryStartupSnapshot(
+            contacts = contactsJson?.let(LocalCacheCodec::decodeContacts).orEmpty(),
+            messagesByRoom = messagesMap,
+            roamingStamps = stampsJson?.let(LocalCacheCodec::decodeStamps).orEmpty(),
+        )
+    }.getOrDefault(SecondaryStartupSnapshot())
+
+    private fun selectRoomIdsToHydrate(
+        db: SQLiteDatabase,
+        rooms: List<Room>,
+        priorityRoomId: Long?,
+        limit: Int,
+    ): List<Long> {
+        val result = ArrayList<Long>(limit)
+        val seen = HashSet<Long>(limit * 2)
+        if (priorityRoomId != null && priorityRoomId != 0L && seen.add(priorityRoomId)) {
+            result.add(priorityRoomId)
+        }
+        if (rooms.isNotEmpty()) {
+            val remaining = limit - result.size
+            if (remaining > 0) {
+                rooms.sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
+                    .forEach { room ->
+                        if (result.size < limit && seen.add(room.roomId)) {
+                            result.add(room.roomId)
+                        }
+                    }
+            }
+        } else if (result.size < limit) {
+            db.rawQuery(
+                "SELECT room_id FROM messages GROUP BY room_id ORDER BY MAX(time) DESC LIMIT ?",
+                arrayOf(limit.toString()),
+            ).use { cursor ->
+                while (cursor.moveToNext() && result.size < limit) {
+                    val rid = cursor.getLong(0)
+                    if (seen.add(rid)) result.add(rid)
+                }
+            }
+        }
+        return result
     }
 
     fun loadSnapshot(): CachedSnapshot = runCatching {
@@ -639,26 +817,11 @@ class LocalCacheStore(
             }
         }
         val rooms = roomsJson?.let(LocalCacheCodec::decodeRooms).orEmpty()
-        val roomIdsToHydrate = if (rooms.isNotEmpty()) {
-            rooms.sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
-                .take(INITIAL_HYDRATE_ROOMS)
-                .map { it.roomId }
-        } else {
-            buildList {
-                db.rawQuery(
-                    "SELECT room_id FROM messages GROUP BY room_id ORDER BY MAX(time) DESC LIMIT ?",
-                    arrayOf(INITIAL_HYDRATE_ROOMS.toString()),
-                ).use { cursor ->
-                    while (cursor.moveToNext()) {
-                        add(cursor.getLong(0))
-                    }
-                }
-            }
-        }
+        val roomIdsToHydrate = selectRoomIdsToHydrate(db, rooms, priorityRoomId = null, limit = INITIAL_HYDRATE_ROOMS)
 
-        val messagesMap = LinkedHashMap<Long, List<Message>>()
+        val messagesMap = LinkedHashMap<Long, List<Message>>(roomIdsToHydrate.size)
         for (roomId in roomIdsToHydrate) {
-            val msgs = loadRecentMessages(roomId, INITIAL_MEMORY_MESSAGES_PER_ROOM)
+            val msgs = loadRecentMessagesFromDb(db, roomId, INITIAL_MEMORY_MESSAGES_PER_ROOM)
             if (msgs.isNotEmpty()) {
                 messagesMap[roomId] = msgs
             }
@@ -734,16 +897,30 @@ class LocalCacheStore(
     }
 
     fun upsertRoomMessages(roomId: Long, messages: List<Message>) {
-        val persistable = messages.filter { it.id.isNotBlank() && !it.id.startsWith("pending-") }
-        if (persistable.isEmpty()) return
+        if (messages.isEmpty()) return
+        upsertMessagesBatch(mapOf(roomId to messages))
+    }
+
+    fun upsertMessagesBatch(messagesByRoom: Map<Long, List<Message>>) {
+        if (messagesByRoom.isEmpty()) return
         runCatching {
-            val db = writableDatabase
-            db.beginTransactionNonExclusive()
+            val readDb = readableDatabase
+            val allPrepared = ArrayList<PreparedDbMessage>()
+            for ((roomId, messages) in messagesByRoom) {
+                if (messages.isEmpty()) continue
+                val prepared = prepareMergedDbMessages(readDb, roomId, messages)
+                if (prepared.isNotEmpty()) {
+                    allPrepared.addAll(prepared)
+                }
+            }
+            if (allPrepared.isEmpty()) return
+            val writeDb = writableDatabase
+            writeDb.beginTransactionNonExclusive()
             try {
-                insertMessagesIntoDb(db, roomId, persistable)
-                db.setTransactionSuccessful()
+                insertPreparedMessagesIntoDb(writeDb, allPrepared)
+                writeDb.setTransactionSuccessful()
             } finally {
-                db.endTransaction()
+                writeDb.endTransaction()
             }
         }
     }
@@ -753,37 +930,55 @@ class LocalCacheStore(
         if (targetIds.isEmpty()) return
         runCatching {
             val db = writableDatabase
+            val roomIdStr = roomId.toString()
             db.beginTransactionNonExclusive()
             try {
-                val exactRemoved = HashSet<String>()
-                for (id in targetIds) {
-                    val count = db.delete(
-                        "messages",
-                        "room_id = ? AND message_id = ?",
-                        arrayOf(roomId.toString(), id),
-                    )
-                    if (count > 0) exactRemoved.add(id)
-                }
-                val unresolved = targetIds.filter { it !in exactRemoved }
-                if (unresolved.isNotEmpty()) {
-                    val extraIds = mutableListOf<String>()
-                    db.rawQuery(
-                        "SELECT message_id FROM messages WHERE room_id = ?",
-                        arrayOf(roomId.toString()),
-                    ).use { cursor ->
-                        while (cursor.moveToNext()) {
-                            val candidate = cursor.getString(0) ?: continue
-                            if (unresolved.any { MessageIdMatcher.isDuplicateMessageId(candidate, it) }) {
-                                extraIds.add(candidate)
+                val exactRemoved = HashSet<String>(targetIds.size)
+                val needsFallbackCandidate = targetIds.any { MessageIdMatcher.privateDedupSignature(it) != null }
+                if (!needsFallbackCandidate && targetIds.size > 1) {
+                    for (chunk in targetIds.chunked(200)) {
+                        val placeholders = chunk.joinToString(",") { "?" }
+                        val args = Array(chunk.size + 1) { idx ->
+                            if (idx == 0) roomIdStr else chunk[idx - 1]
+                        }
+                        db.delete("messages", "room_id = ? AND message_id IN ($placeholders)", args)
+                    }
+                } else {
+                    val deleteStmt = db.compileStatement("DELETE FROM messages WHERE room_id = ? AND message_id = ?")
+                    try {
+                        for (id in targetIds) {
+                            deleteStmt.clearBindings()
+                            deleteStmt.bindLong(1, roomId)
+                            deleteStmt.bindString(2, id)
+                            if (deleteStmt.executeUpdateDelete() > 0) {
+                                exactRemoved.add(id)
                             }
                         }
-                    }
-                    for (id in extraIds) {
-                        db.delete(
-                            "messages",
-                            "room_id = ? AND message_id = ?",
-                            arrayOf(roomId.toString(), id),
-                        )
+                        val unresolvedPrivate = targetIds.filter {
+                            it !in exactRemoved && MessageIdMatcher.privateDedupSignature(it) != null
+                        }
+                        if (unresolvedPrivate.isNotEmpty()) {
+                            val extraIds = mutableListOf<String>()
+                            db.rawQuery(
+                                "SELECT message_id FROM messages WHERE room_id = ?",
+                                arrayOf(roomIdStr),
+                            ).use { cursor ->
+                                while (cursor.moveToNext()) {
+                                    val candidate = cursor.getString(0) ?: continue
+                                    if (unresolvedPrivate.any { MessageIdMatcher.isDuplicateMessageId(candidate, it) }) {
+                                        extraIds.add(candidate)
+                                    }
+                                }
+                            }
+                            for (id in extraIds) {
+                                deleteStmt.clearBindings()
+                                deleteStmt.bindLong(1, roomId)
+                                deleteStmt.bindString(2, id)
+                                deleteStmt.executeUpdateDelete()
+                            }
+                        }
+                    } finally {
+                        deleteStmt.close()
                     }
                 }
                 db.setTransactionSuccessful()
@@ -854,14 +1049,28 @@ class LocalCacheStore(
         }.getOrDefault(emptyMap())
     }
 
-    private fun insertMessagesIntoDb(db: SQLiteDatabase, roomId: Long, messages: List<Message>) {
-        val imageIds = messages.asSequence()
-            .filter { it.id.isNotBlank() && !it.id.startsWith("pending-") && it.files.any { f -> f.isImage } }
-            .map { it.id }
-            .distinct()
-            .toList()
-        val existingById = if (imageIds.isNotEmpty()) {
-            runCatching { loadExistingMessagesByIds(db, roomId, imageIds) }.getOrDefault(emptyMap())
+    private fun prepareMergedDbMessages(
+        db: SQLiteDatabase,
+        roomId: Long,
+        messages: List<Message>,
+    ): List<PreparedDbMessage> {
+        var imageIds: MutableList<String>? = null
+        var seenImageIds: HashSet<String>? = null
+        var hasPersistable = false
+        for (msg in messages) {
+            if (msg.id.isBlank() || msg.id.startsWith("pending-")) continue
+            hasPersistable = true
+            if (msg.files.any { it.isImage }) {
+                val seen = seenImageIds ?: HashSet<String>().also { seenImageIds = it }
+                if (seen.add(msg.id)) {
+                    (imageIds ?: ArrayList<String>().also { imageIds = it }).add(msg.id)
+                }
+            }
+        }
+        if (!hasPersistable) return emptyList()
+        val idsToLookup = imageIds
+        val existingById = if (!idsToLookup.isNullOrEmpty()) {
+            runCatching { loadExistingMessagesByIds(db, roomId, idsToLookup) }.getOrDefault(emptyMap())
         } else {
             emptyMap()
         }
@@ -873,7 +1082,11 @@ class LocalCacheStore(
                 if (existing != null) MessageVisualClassifier.preserveRichFileMetadata(msg, existing) else msg
             }
         }
-        val prepared = prepareDbMessages(roomId, mergedMessages)
+        return prepareDbMessages(roomId, mergedMessages)
+    }
+
+    private fun insertMessagesIntoDb(db: SQLiteDatabase, roomId: Long, messages: List<Message>) {
+        val prepared = prepareMergedDbMessages(db, roomId, messages)
         if (prepared.isEmpty()) return
         insertPreparedMessagesIntoDb(db, prepared)
     }
@@ -901,7 +1114,10 @@ class LocalCacheStore(
     }
 
     fun loadRecentMessages(roomId: Long, limit: Int = 60): List<Message> = runCatching {
-        val db = readableDatabase
+        loadRecentMessagesFromDb(readableDatabase, roomId, limit)
+    }.getOrDefault(emptyList())
+
+    private fun loadRecentMessagesFromDb(db: SQLiteDatabase, roomId: Long, limit: Int): List<Message> {
         val list = ArrayList<Message>(limit)
         db.rawQuery(
             "SELECT payload_json FROM messages WHERE room_id = ? ORDER BY time DESC, message_id DESC LIMIT ?",
@@ -912,8 +1128,8 @@ class LocalCacheStore(
             }
         }
         list.reverse()
-        list
-    }.getOrDefault(emptyList())
+        return list
+    }
 
     fun loadMessagesBefore(
         roomId: Long,
@@ -1199,21 +1415,52 @@ class LocalCacheStore(
 
     fun touchMediaEntry(cacheKey: String, nowMs: Long) {
         runCatching {
-            val values = ContentValues().apply {
+            val values = ContentValues(1).apply {
                 put("last_accessed_at", nowMs)
             }
             writableDatabase.update("media_cache_index", values, "cache_key = ?", arrayOf(cacheKey))
         }
     }
 
-    fun deleteMediaEntries(cacheKeys: Collection<String>) {
-        if (cacheKeys.isEmpty()) return
+    fun touchMediaEntriesBatch(touches: Map<String, Long>) {
+        if (touches.isEmpty()) return
+        if (touches.size == 1) {
+            val entry = touches.entries.first()
+            touchMediaEntry(entry.key, entry.value)
+            return
+        }
         runCatching {
             val db = writableDatabase
             db.beginTransactionNonExclusive()
             try {
-                for (key in cacheKeys) {
-                    db.delete("media_cache_index", "cache_key = ?", arrayOf(key))
+                val stmt = db.compileStatement("UPDATE media_cache_index SET last_accessed_at = ? WHERE cache_key = ?")
+                try {
+                    for ((key, ts) in touches) {
+                        stmt.clearBindings()
+                        stmt.bindLong(1, ts)
+                        stmt.bindString(2, key)
+                        stmt.executeUpdateDelete()
+                    }
+                } finally {
+                    stmt.close()
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
+    fun deleteMediaEntries(cacheKeys: Collection<String>) {
+        if (cacheKeys.isEmpty()) return
+        val keyList = if (cacheKeys is List<String>) cacheKeys else cacheKeys.toList()
+        runCatching {
+            val db = writableDatabase
+            db.beginTransactionNonExclusive()
+            try {
+                for (chunk in keyList.chunked(200)) {
+                    val placeholders = chunk.joinToString(",") { "?" }
+                    db.delete("media_cache_index", "cache_key IN ($placeholders)", chunk.toTypedArray())
                 }
                 db.setTransactionSuccessful()
             } finally {
@@ -1294,9 +1541,60 @@ class LocalCacheStore(
         lastAccessedAt = cursor.getLong(10),
     )
 
+    fun flushCloseBatch(
+        rooms: List<Room>?,
+        drafts: Map<Long, String>?,
+        messagesByRoom: Map<Long, List<Message>>,
+    ) {
+        runCatching {
+            val kvEntries = LinkedHashMap<String, String>(2)
+            if (!rooms.isNullOrEmpty()) {
+                kvEntries[KEY_ROOMS] = LocalCacheCodec.encodeRooms(rooms)
+            }
+            if (!drafts.isNullOrEmpty()) {
+                kvEntries[KEY_DRAFTS] = LocalCacheCodec.encodeDrafts(drafts)
+            }
+            val readDb = readableDatabase
+            val allPrepared = ArrayList<PreparedDbMessage>()
+            for ((roomId, batch) in messagesByRoom) {
+                if (batch.isEmpty()) continue
+                val prepared = prepareMergedDbMessages(readDb, roomId, batch)
+                if (prepared.isNotEmpty()) allPrepared.addAll(prepared)
+            }
+            if (kvEntries.isEmpty() && allPrepared.isEmpty()) return
+            val db = writableDatabase
+            val now = System.currentTimeMillis()
+            db.beginTransactionNonExclusive()
+            try {
+                if (kvEntries.isNotEmpty()) {
+                    val kvStmt = db.compileStatement(
+                        "INSERT OR REPLACE INTO kv_cache(k, v, updated_at) VALUES(?, ?, ?)",
+                    )
+                    try {
+                        for ((k, v) in kvEntries) {
+                            kvStmt.clearBindings()
+                            kvStmt.bindString(1, k)
+                            kvStmt.bindString(2, v)
+                            kvStmt.bindLong(3, now)
+                            kvStmt.executeInsert()
+                        }
+                    } finally {
+                        kvStmt.close()
+                    }
+                }
+                if (allPrepared.isNotEmpty()) {
+                    insertPreparedMessagesIntoDb(db, allPrepared)
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
     private fun saveKv(key: String, value: String) {
         runCatching {
-            val values = ContentValues().apply {
+            val values = ContentValues(3).apply {
                 put("k", key)
                 put("v", value)
                 put("updated_at", System.currentTimeMillis())
@@ -1307,14 +1605,14 @@ class LocalCacheStore(
 
     companion object {
         const val DB_NAME = "hikaria_cache.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
         private const val MAX_MESSAGE_PAYLOAD_LENGTH = 524_288
         private const val KEY_ROOMS = "rooms"
         private const val KEY_CHAT_GROUPS = "chat_groups"
         private const val KEY_CONTACTS = "contacts"
         private const val KEY_DRAFTS = "drafts"
         private const val KEY_ROAMING_STAMPS = "roaming_stamps"
-        private const val INITIAL_HYDRATE_ROOMS = 30
+        private const val INITIAL_HYDRATE_ROOMS = 20
         private const val INITIAL_MEMORY_MESSAGES_PER_ROOM = 40
     }
 }

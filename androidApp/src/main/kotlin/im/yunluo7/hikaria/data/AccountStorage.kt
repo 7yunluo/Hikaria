@@ -27,8 +27,8 @@ class AndroidAccountPaths(
     val cacheDbName: String
         get() = if (isLegacy) LocalCacheStore.DB_NAME else "hikaria_cache_$accountId.db"
 
-    val mediaCacheDir: File
-        get() = if (isLegacy) {
+    val mediaCacheDir: File by lazy {
+        if (isLegacy) {
             File(appContext.cacheDir, "media_cache")
         } else {
             val target = File(appContext.cacheDir, "media_cache_accounts/$accountId")
@@ -39,24 +39,31 @@ class AndroidAccountPaths(
             }
             target
         }
+    }
 
-    val accountFilesDir: File
-        get() = if (isLegacy) appContext.filesDir else File(appContext.filesDir, "accounts/$accountId")
+    val accountFilesDir: File by lazy {
+        if (isLegacy) appContext.filesDir else File(appContext.filesDir, "accounts/$accountId")
+    }
 
-    val wallpapersDir: File
-        get() = File(accountFilesDir, "wallpapers")
+    val wallpapersDir: File by lazy {
+        File(accountFilesDir, "wallpapers")
+    }
 
-    val stickersDir: File
-        get() = if (isLegacy) resolveAndroidStickersDir(appContext) else File(accountFilesDir, "local_stickers")
+    val stickersDir: File by lazy {
+        if (isLegacy) resolveAndroidStickersDir(appContext) else File(accountFilesDir, "local_stickers")
+    }
 
-    val legacyStickersDir: File?
-        get() = if (isLegacy) File(appContext.filesDir, "local_stickers") else null
+    val legacyStickersDir: File? by lazy {
+        if (isLegacy) File(appContext.filesDir, "local_stickers") else null
+    }
 
-    val stickerStateFile: File
-        get() = File(accountFilesDir, "local_sticker_state.json")
+    val stickerStateFile: File by lazy {
+        File(accountFilesDir, "local_sticker_state.json")
+    }
 
-    val stickerSyncBaselineFile: File
-        get() = File(accountFilesDir, "local_sticker_sync_baseline.json")
+    val stickerSyncBaselineFile: File by lazy {
+        File(accountFilesDir, "local_sticker_sync_baseline.json")
+    }
 
     companion object {
         fun deleteAccountStorage(context: Context, accountId: String) {
@@ -89,11 +96,20 @@ class AndroidAccountRegistryStore(
     private val appContext: Context = context.applicationContext
     private val prefs = appContext.getSharedPreferences(REGISTRY_PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
+    private var cachedRawJson: String? = null
+    private var cachedState: AccountRegistryState? = null
 
     fun load(): AccountRegistryState = synchronized(lock) {
         val raw = prefs.getString(KEY_REGISTRY_JSON, null)
         if (!raw.isNullOrBlank()) {
-            return@synchronized AccountRegistryCodec.decode(raw)
+            val cached = cachedState
+            if (cached != null && cachedRawJson == raw) {
+                return@synchronized cached
+            }
+            val decoded = AccountRegistryCodec.decode(raw)
+            cachedRawJson = raw
+            cachedState = decoded
+            return@synchronized decoded
         }
         val legacyPrefs = appContext.getSharedPreferences(AppPreferences.LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
         val legacyUrl = legacyPrefs.getString("bridge_server_url", null)?.trim().orEmpty()
@@ -108,7 +124,11 @@ class AndroidAccountRegistryStore(
     }
 
     fun save(state: AccountRegistryState) = synchronized(lock) {
-        prefs.edit().putString(KEY_REGISTRY_JSON, AccountRegistryCodec.encode(state)).apply()
+        val encoded = AccountRegistryCodec.encode(state)
+        if (cachedRawJson == encoded && cachedState == state) return@synchronized
+        cachedRawJson = encoded
+        cachedState = state
+        prefs.edit().putString(KEY_REGISTRY_JSON, encoded).apply()
     }
 
     private companion object {

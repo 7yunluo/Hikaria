@@ -93,6 +93,8 @@ object BridgeNotificationManager {
     private const val MAX_IMAGES_PER_MESSAGE = 3
     private const val MAX_NOTIFICATION_IMAGE_BYTES = 4L * 1024L * 1024L
     private const val MAX_NOTIFICATION_IMAGE_DIM_PX = 1024
+    private const val SHORTCUT_PUSH_TTL_MS = 10L * 60_000L
+    private const val MAX_CACHED_SHORTCUTS = 64
 
     const val GROUP_KEY_MESSAGES = "im.yunluo7.hikaria.MESSAGES"
     const val EXTRA_ACCOUNT_ID = "extra_account_id"
@@ -113,12 +115,27 @@ object BridgeNotificationManager {
         val imageFiles: List<MessageFile>,
     )
 
+    private data class ShortcutSignature(
+        val title: String,
+        val isGroup: Boolean,
+        val avatarIdentityHash: Int,
+        val participantKeys: List<String>,
+    )
+
+    private data class CachedShortcut(
+        val shortcut: ShortcutInfoCompat,
+        val signature: ShortcutSignature,
+        val pushedAtMs: Long,
+    )
+
     private val groupEmoteRegex = Regex("""<[$%&][\u0000-\u01ff]{1,4}>""")
     private val trailingImagePlaceholderRegex = Regex("""(?:\s*\[(?:图片|表情|Image|Sticker)])+$""")
     private val conversationBuffer = NotificationConversationBuffer()
     private val roomMetaById = ConcurrentHashMap<AccountRoomKey, RoomNotificationMeta>()
     private val roomNotifyJobs = ConcurrentHashMap<AccountRoomKey, Job>()
     private val pendingImageJobs = ConcurrentHashMap<String, Job>()
+    private val pushedShortcuts = ConcurrentHashMap<AccountRoomKey, CachedShortcut>()
+    private val canonicalDirPathCache = ConcurrentHashMap<String, String>()
     private val avatarCache = object : LruCache<String, Bitmap>(AVATAR_CACHE_MAX_BYTES) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
     }
@@ -127,10 +144,28 @@ object BridgeNotificationManager {
     @Volatile
     private var channelsInitialized = false
 
+    @Volatile
+    private var summaryNotificationActive = false
+
     fun evictAvatar(url: String) {
         if (url.isBlank()) return
         synchronized(avatarCache) {
             avatarCache.remove(url)
+        }
+    }
+
+    fun trimAvatarCache(aggressive: Boolean = false) {
+        synchronized(avatarCache) {
+            runCatching {
+                if (aggressive) {
+                    avatarCache.evictAll()
+                } else {
+                    avatarCache.trimToSize(AVATAR_CACHE_MAX_BYTES / 2)
+                }
+            }
+        }
+        if (aggressive) {
+            pushedShortcuts.clear()
         }
     }
 
@@ -732,6 +767,7 @@ object BridgeNotificationManager {
         }
         val metaRooms = roomMetaById.keys.filter { it.accountId == accountId }.map { it.roomId }
         roomMetaById.keys.removeIf { it.accountId == accountId }
+        pushedShortcuts.keys.removeIf { it.accountId == accountId }
         val clearedRooms = conversationBuffer.clearAccount(accountId) + metaRooms
         runCatching {
             val nm = NotificationManagerCompat.from(context)
@@ -983,6 +1019,26 @@ object BridgeNotificationManager {
         participants: List<Person>,
         intent: Intent,
     ): ShortcutInfoCompat? = runCatching {
+        val key = AccountRoomKey(accountId, roomId)
+        val participantKeys = if (isGroup && participants.isNotEmpty()) {
+            participants.map { it.key.orEmpty() }
+        } else {
+            emptyList()
+        }
+        val signature = ShortcutSignature(
+            title = title,
+            isGroup = isGroup,
+            avatarIdentityHash = if (roomAvatar != null) System.identityHashCode(roomAvatar) else 0,
+            participantKeys = participantKeys,
+        )
+        val nowMs = System.currentTimeMillis()
+        val cached = pushedShortcuts[key]
+        if (cached != null &&
+            cached.signature == signature &&
+            nowMs - cached.pushedAtMs < SHORTCUT_PUSH_TTL_MS
+        ) {
+            return@runCatching cached.shortcut
+        }
         val shortcutId = conversationShortcutId(roomId, accountId)
         val shortcutIntent = Intent(intent).apply {
             if (action == null) action = Intent.ACTION_VIEW
@@ -1003,18 +1059,26 @@ object BridgeNotificationManager {
         }
         val shortcut = builder.build()
         ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
+        if (pushedShortcuts.size >= MAX_CACHED_SHORTCUTS) {
+            val oldestKey = pushedShortcuts.entries.minByOrNull { it.value.pushedAtMs }?.key
+            if (oldestKey != null) pushedShortcuts.remove(oldestKey)
+        }
+        pushedShortcuts[key] = CachedShortcut(shortcut, signature, nowMs)
         shortcut
     }.getOrNull()
 
     private fun updateSummaryNotification(context: Context) {
         val activeKeys = conversationBuffer.activeKeys()
-        val nm = NotificationManagerCompat.from(context)
         if (activeKeys.size < 2) {
-            runCatching { nm.cancel(SUMMARY_NOTIFICATION_ID) }
+            if (summaryNotificationActive) {
+                summaryNotificationActive = false
+                runCatching { NotificationManagerCompat.from(context).cancel(SUMMARY_NOTIFICATION_ID) }
+            }
             return
         }
         if (!KeepAliveHelper.hasNotificationPermission(context)) return
 
+        val nm = NotificationManagerCompat.from(context)
         val inbox = NotificationCompat.InboxStyle()
         var totalMessages = 0
         var activeRooms = 0
@@ -1035,7 +1099,10 @@ object BridgeNotificationManager {
             inbox.addLine("$title: $snippet")
         }
         if (activeRooms < 2 || totalMessages == 0) {
-            runCatching { nm.cancel(SUMMARY_NOTIFICATION_ID) }
+            if (summaryNotificationActive) {
+                summaryNotificationActive = false
+                runCatching { nm.cancel(SUMMARY_NOTIFICATION_ID) }
+            }
             return
         }
 
@@ -1054,6 +1121,7 @@ object BridgeNotificationManager {
             .build()
         runCatching {
             nm.notify(SUMMARY_NOTIFICATION_ID, summaryNotification)
+            summaryNotificationActive = true
         }
     }
 
@@ -1223,9 +1291,12 @@ object BridgeNotificationManager {
     }
 
     private fun isFileUnderDir(file: File, dir: File): Boolean = runCatching {
-        val dirPath = dir.canonicalFile.path
+        val dirPath = canonicalDirPathCache.computeIfAbsent(dir.path) {
+            val canonical = dir.canonicalFile.path
+            if (canonical.endsWith(File.separator)) canonical else "$canonical${File.separator}"
+        }
         val filePath = file.canonicalFile.path
-        filePath.startsWith(if (dirPath.endsWith(File.separator)) dirPath else "$dirPath${File.separator}")
+        filePath.startsWith(dirPath)
     }.getOrDefault(false)
 
     private fun downscaleImageToJpegBytes(file: File, maxDimPx: Int): ByteArray? = runCatching {

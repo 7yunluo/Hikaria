@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -155,6 +156,7 @@ data class ChatWallpaper(
     }
 }
 
+@Immutable
 data class ChatWallpaperPreset(
     val id: String,
     val name: String,
@@ -248,8 +250,10 @@ object ChatWallpaperPresets {
         ),
     )
 
+    private val presetsById: Map<String, ChatWallpaperPreset> = all.associateBy { it.id }
+
     fun displayName(wallpaper: ChatWallpaper): String {
-        val byPreset = wallpaper.presetId?.let { pid -> all.firstOrNull { it.id == pid }?.name }
+        val byPreset = wallpaper.presetId?.let { presetsById[it]?.name }
         if (byPreset != null) return byPreset
         return when (wallpaper.type) {
             ChatWallpaperType.DEFAULT -> "跟随主题"
@@ -365,6 +369,7 @@ fun computeWallpaperPresetColumns(
     return raw.coerceIn(safeMin, safeMax)
 }
 
+@Immutable
 data class WallpaperCropRect(
     val left: Int,
     val top: Int,
@@ -543,6 +548,7 @@ object ChatWallpaperStorage {
     private const val DIR_NAME = "wallpapers"
     private const val MAX_DIMENSION_PX = 2048
     private const val MAX_SOURCE_DIMENSION_PX = 2560
+    private val SAFE_SCOPE_TAG_REGEX = Regex("[^a-zA-Z0-9_-]")
 
     fun importFromUri(
         context: Context,
@@ -641,7 +647,7 @@ object ChatWallpaperStorage {
         quality: Int = 92,
     ): String? {
         val dir = wallpapersDir.apply { mkdirs() }
-        val safeTag = scopeTag.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val safeTag = scopeTag.replace(SAFE_SCOPE_TAG_REGEX, "_")
         val unique = UUID.randomUUID().toString().take(6)
         val destFile = File(dir, "${prefix}_${safeTag}_${System.currentTimeMillis()}_${unique}.jpg")
         val longest = maxOf(bitmap.width, bitmap.height)
@@ -654,7 +660,7 @@ object ChatWallpaperStorage {
             bitmap
         }
         return try {
-            FileOutputStream(destFile).use { out ->
+            BufferedOutputStream(FileOutputStream(destFile), 32 * 1024).use { out ->
                 if (!outputBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
                     error("JPEG compress failed")
                 }
@@ -712,7 +718,7 @@ fun handleComposerDraftChange(
             prefix++
         }
         val inserted = next[prefix]
-        val suffixMatches = previous.substring(prefix) == next.substring(prefix + 1)
+        val suffixMatches = previous.regionMatches(prefix, next, prefix + 1, previous.length - prefix)
         if (suffixMatches && inserted == '\n') {
             return if (previous.isNotBlank() || hasPendingAttachments) ComposerDraftResult.Send else ComposerDraftResult.Ignore
         }

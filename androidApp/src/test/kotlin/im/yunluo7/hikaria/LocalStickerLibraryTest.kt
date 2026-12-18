@@ -225,7 +225,13 @@ class LocalStickerLibraryTest {
             File(animeDir, "01.png").writeBytes(png)
 
             val symlinkPath = File(tempDir, "hikaria_local_stickers").toPath()
-            Files.createSymbolicLink(symlinkPath, externalIcalinguaDir.toPath())
+            try {
+                Files.createSymbolicLink(symlinkPath, externalIcalinguaDir.toPath())
+            } catch (e: java.nio.file.FileSystemException) {
+                org.junit.Assume.assumeNoException("Symbolic links require elevated privilege on this OS", e)
+            } catch (e: UnsupportedOperationException) {
+                org.junit.Assume.assumeNoException("Symbolic links not supported on this filesystem", e)
+            }
 
             val lib = LocalStickerLibrary(symlinkPath.toFile(), File(tempDir, "local_sticker_state.json"))
             val idx = lib.loadIndex()
