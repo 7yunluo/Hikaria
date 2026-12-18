@@ -47,6 +47,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -264,20 +265,20 @@ fun WindowScope.RoomsPane(
     modifier: Modifier = Modifier,
 ) {
     val clockState = rememberDesktopRoomListClockState()
-    val allAssistantRooms by remember(store) {
-        derivedStateOf { store.groupAssistantRooms() }
-    }
-    val entries by remember(store) {
+    val allAssistantRooms = remember(store) {
+        derivedStateOf(referentialEqualityPolicy()) { store.groupAssistantRooms() }
+    }.value
+    val entries = remember(store) {
         derivedStateOf {
             val filteredRooms = store.filteredRooms()
             val assistantRooms = filterAssistantRoomsForList(
-                allAssistantRooms,
+                store.groupAssistantRooms(),
                 store.selectedFilter,
                 store.roomQuery,
             )
             buildRoomListEntries(filteredRooms, assistantRooms)
         }
-    }
+    }.value
 
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()

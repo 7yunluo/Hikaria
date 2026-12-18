@@ -506,9 +506,9 @@ fun ChatScreen(
     val listTopPadding = (if (showTopBar) topBarInsetPadding + 68.dp else externalTopPadding + 8.dp) +
         (if (showVoicePlayerBar) 44.dp else 0.dp)
 
-    val allMessages by remember(store, room.roomId) {
+    val allMessages = remember(store, room.roomId) {
         derivedStateOf(referentialEqualityPolicy()) { store.messagesFor(room.roomId) }
-    }
+    }.value
     val roomMessagesById = remember(allMessages) { allMessages.associateBy { it.id } }
     val selfAccount = store.selfAccount
     val showSelfAvatarInChat by remember(store) {
@@ -1043,9 +1043,9 @@ fun ChatScreen(
     }
 
     val searchFriendRemarks = if (showSearch) store.friendRemarksByUserId else emptyMap()
-    val groupMembers by remember(store, room.roomId) {
+    val groupMembers = remember(store, room.roomId) {
         derivedStateOf(referentialEqualityPolicy()) { store.groupMembersByRoom[room.roomId].orEmpty() }
-    }
+    }.value
     val groupMembersById = remember(groupMembers) { groupMembers.associateBy { it.userId } }
     val hasAnySearchFilter = searchQuery.isNotBlank() ||
         selectedSearchTimeRange != SearchTimeRange.ALL ||

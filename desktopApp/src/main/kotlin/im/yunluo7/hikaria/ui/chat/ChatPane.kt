@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -442,24 +443,26 @@ fun WindowScope.ChatPane(
     val currentOnSetShowSessionSearch by rememberUpdatedState(onSetShowSessionSearch)
     val currentOnSetShowStickerPanel by rememberUpdatedState(onSetShowStickerPanel)
 
-    val messages by remember(store, room.roomId) {
-        derivedStateOf { store.messagesFor(room.roomId) }
-    }
+    // 使用普通 val 快照读取 derivedStateOf.value，避免 Kotlin 属性委托在 LazyColumn 内部
+    // derivedStateOf 提前重算时与 messageItemMetas / roomMessagesById 发生长度错位导致越界崩溃。
+    val messages = remember(store, room.roomId) {
+        derivedStateOf(referentialEqualityPolicy()) { store.messagesFor(room.roomId) }
+    }.value
     val roomMessagesById = remember(messages) {
         messages.associateBy { it.id }
     }
     val messageItemMetas = remember(messages, store) {
         buildDesktopMessageItemMetas(messages, store)
     }
-    val windowState by remember(store, room.roomId) {
+    val windowState = remember(store, room.roomId) {
         derivedStateOf { store.windowStateFor(room.roomId) }
-    }
-    val isLoadingHistoryForRoom by remember(store, room.roomId) {
+    }.value
+    val isLoadingHistoryForRoom = remember(store, room.roomId) {
         derivedStateOf { store.loadingHistoryRoomId == room.roomId }
-    }
-    val isFetchingCloudForRoom by remember(store, room.roomId) {
+    }.value
+    val isFetchingCloudForRoom = remember(store, room.roomId) {
         derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
-    }
+    }.value
     val mediaCache = LocalMediaCache.current
     val plusOneMessageIdsState = remember(room.roomId) {
         mutableStateOf(
@@ -469,12 +472,12 @@ fun WindowScope.ChatPane(
             ),
         )
     }
-    val groupMembers by remember(store, room.roomId, room.isGroup) {
-        derivedStateOf { if (room.isGroup) store.groupMembersByRoom[room.roomId] else null }
-    }
-    val selfUin by remember(store) {
+    val groupMembers = remember(store, room.roomId, room.isGroup) {
+        derivedStateOf(referentialEqualityPolicy()) { if (room.isGroup) store.groupMembersByRoom[room.roomId] else null }
+    }.value
+    val selfUin = remember(store) {
         derivedStateOf { store.selfAccount?.uin ?: 0L }
-    }
+    }.value
     val groupMembersById = remember(room.isGroup, groupMembers) {
         if (room.isGroup) {
             groupMembers.orEmpty().associateBy { it.userId }
