@@ -2840,8 +2840,10 @@ fun ChatScreen(
                 }
             }
             }
+        }
 
-            NonInlineBoxSection {
+        // 必须放在 .layerBackdrop(backdrop) 容器之外：ChatFloatingDateOverlay 通过 glassPillSurface -> drawBackdrop 采样 backdrop，同层嵌套会形成 RenderNode 递归环路导致 RenderThread 栈溢出崩溃
+        NonInlineBoxSection {
                 ChatFloatingDateOverlay(
                     listState = listState,
                     displayedMessagesState = displayedMessagesState,
@@ -2985,7 +2987,6 @@ fun ChatScreen(
                         },
                         modifier = Modifier,
                     )
-                }
                 }
             }
 
