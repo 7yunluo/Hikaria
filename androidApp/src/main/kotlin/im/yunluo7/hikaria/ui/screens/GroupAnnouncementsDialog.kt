@@ -204,6 +204,9 @@ fun GroupAnnouncementsDialog(
         title = "群公告 · $groupName",
         summary = if (canEdit) "点击查看详情，长按管理公告" else "点击公告可查看完整内容与确认收到",
         onDismissRequest = onDismiss,
+        footer = {
+            TextButton(text = "关闭", onClick = onDismiss)
+        },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -283,6 +286,7 @@ fun GroupAnnouncementsDialog(
                     state = announcementsListState,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = 420.dp)
                         .verticalScrollbar(announcementsListState, compact = true),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -436,11 +440,6 @@ fun GroupAnnouncementsDialog(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(text = "关闭", onClick = onDismiss)
-        }
     }
 
     val activeDetail = detailAnnouncement
@@ -450,111 +449,103 @@ fun GroupAnnouncementsDialog(
             title = "公告详情",
             summary = "${activeDetail.senderName.ifBlank { activeDetail.senderUin.toString() }} · ${formatAnnouncementTime(activeDetail.publishTimeSec)}",
             onDismissRequest = { detailAnnouncement = null },
-        ) {
-            val detailScrollState = rememberScrollState()
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScrollbar(detailScrollState, compact = true)
-                    .verticalScroll(detailScrollState),
-            ) {
-                Row(
+            scrollableBody = true,
+            footer = {
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (activeDetail.pinned) AndroidAnnouncementBadge("置顶", MiuixTheme.colorScheme.primary)
-                    if (activeDetail.isNewMemberNotice) AndroidAnnouncementBadge("入群须知", Color(0xFF4CAF50))
-                    if (activeDetail.settings.confirmRequired) {
-                        AndroidAnnouncementBadge(
-                            if (activeDetail.isRead) "已确认" else "需确认",
-                            if (activeDetail.isRead) Color(0xFF4CAF50) else Color(0xFFFF9800),
+                    if (activeDetail.settings.confirmRequired && !activeDetail.isRead && activeDetail.senderUin != selfUin) {
+                        TextButton(
+                            text = if (confirmingFid == activeDetail.fid) "确认中…" else "确认收到",
+                            enabled = confirmingFid == null,
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            onClick = { confirmRead(activeDetail) },
                         )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = "${activeDetail.readCount} 人已读",
-                        fontSize = 11.sp,
-                        color = MiuixTheme.colorScheme.onBackgroundVariant,
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                SelectionContainer {
-                    Text(
-                        text = activeDetail.text,
-                        fontSize = 14.sp,
-                        lineHeight = 21.sp,
-                        color = MiuixTheme.colorScheme.onSurface,
-                    )
-                }
-
-                if (activeDetail.images.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        activeDetail.images.forEachIndexed { idx, img ->
-                            AsyncImage(
-                                model = CachedMediaImage(
-                                    cacheKey = "announce_${roomId}_${activeDetail.fid}_${img.id}",
-                                    roomId = roomId,
-                                    messageId = activeDetail.fid,
-                                    category = MediaCacheCategory.PHOTOS,
-                                    url = img.previewUrl,
-                                ),
-                                contentDescription = "公告配图",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 120.dp, max = 280.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        onPreviewImage(activeDetail.images.map { it.originalUrl }, idx)
-                                    },
-                            )
-                        }
+                    TextButton(text = "复制内容", onClick = { copyAnnouncement(activeDetail) })
+                    if (canEdit) {
+                        TextButton(
+                            text = if (activeDetail.pinned) "取消置顶" else "置顶",
+                            enabled = pinningFid == null,
+                            onClick = { togglePinned(activeDetail) },
+                        )
+                        TextButton(
+                            text = "编辑",
+                            onClick = {
+                                detailAnnouncement = null
+                                editorState = AndroidAnnouncementEditorTarget(original = activeDetail)
+                            },
+                        )
+                        TextButton(
+                            text = "删除",
+                            onClick = {
+                                detailAnnouncement = null
+                                deletingTarget = activeDetail
+                            },
+                        )
                     }
+                    TextButton(text = "关闭", onClick = { detailAnnouncement = null })
                 }
+            },
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (activeDetail.pinned) AndroidAnnouncementBadge("置顶", MiuixTheme.colorScheme.primary)
+                if (activeDetail.isNewMemberNotice) AndroidAnnouncementBadge("入群须知", Color(0xFF4CAF50))
+                if (activeDetail.settings.confirmRequired) {
+                    AndroidAnnouncementBadge(
+                        if (activeDetail.isRead) "已确认" else "需确认",
+                        if (activeDetail.isRead) Color(0xFF4CAF50) else Color(0xFFFF9800),
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = "${activeDetail.readCount} 人已读",
+                    fontSize = 11.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (activeDetail.settings.confirmRequired && !activeDetail.isRead && activeDetail.senderUin != selfUin) {
-                    TextButton(
-                        text = if (confirmingFid == activeDetail.fid) "确认中…" else "确认收到",
-                        enabled = confirmingFid == null,
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        onClick = { confirmRead(activeDetail) },
-                    )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            SelectionContainer {
+                Text(
+                    text = activeDetail.text,
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+            }
+
+            if (activeDetail.images.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    activeDetail.images.forEachIndexed { idx, img ->
+                        AsyncImage(
+                            model = CachedMediaImage(
+                                cacheKey = "announce_${roomId}_${activeDetail.fid}_${img.id}",
+                                roomId = roomId,
+                                messageId = activeDetail.fid,
+                                category = MediaCacheCategory.PHOTOS,
+                                url = img.previewUrl,
+                            ),
+                            contentDescription = "公告配图",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp, max = 280.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onPreviewImage(activeDetail.images.map { it.originalUrl }, idx)
+                                },
+                        )
+                    }
                 }
-                TextButton(text = "复制内容", onClick = { copyAnnouncement(activeDetail) })
-                if (canEdit) {
-                    TextButton(
-                        text = if (activeDetail.pinned) "取消置顶" else "置顶",
-                        enabled = pinningFid == null,
-                        onClick = { togglePinned(activeDetail) },
-                    )
-                    TextButton(
-                        text = "编辑",
-                        onClick = {
-                            detailAnnouncement = null
-                            editorState = AndroidAnnouncementEditorTarget(original = activeDetail)
-                        },
-                    )
-                    TextButton(
-                        text = "删除",
-                        onClick = {
-                            detailAnnouncement = null
-                            deletingTarget = activeDetail
-                        },
-                    )
-                }
-                TextButton(text = "关闭", onClick = { detailAnnouncement = null })
             }
         }
     }
@@ -566,6 +557,10 @@ fun GroupAnnouncementsDialog(
             title = "公告操作",
             summary = activeMenuTarget.text.take(60),
             onDismissRequest = { actionAnnouncement = null },
+            scrollableBody = true,
+            footer = {
+                TextButton(text = "取消", onClick = { actionAnnouncement = null })
+            },
         ) {
             BasicComponent(
                 title = "查看详情",
@@ -642,22 +637,13 @@ fun GroupAnnouncementsDialog(
             title = "删除群公告",
             summary = "删除后群成员将无法继续查看此条公告，是否确认删除？",
             onDismissRequest = { if (!isDeleting) deletingTarget = null },
-        ) {
-            Text(
-                text = targetDelete.text,
-                fontSize = 13.sp,
-                color = MiuixTheme.colorScheme.onBackgroundVariant,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            scrollableBody = true,
+            footer = {
                 TextButton(
                     text = "取消",
                     enabled = !isDeleting,
                     onClick = { deletingTarget = null },
                 )
-                Spacer(modifier = Modifier.width(8.dp))
                 TextButton(
                     text = if (isDeleting) "删除中…" else "删除",
                     enabled = !isDeleting,
@@ -678,7 +664,15 @@ fun GroupAnnouncementsDialog(
                         }
                     },
                 )
-            }
+            },
+        ) {
+            Text(
+                text = targetDelete.text,
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -755,14 +749,53 @@ private fun AndroidAnnouncementEditorDialog(
         title = if (isEditing) "编辑群公告" else "发布群公告",
         summary = if (isEditing) "修改正文、配图、入群须知或确认设置后将重新通知群成员" else "支持正文、配图与公告提醒设置",
         onDismissRequest = { if (!isSubmitting) onDismiss() },
+        scrollableBody = true,
+        footer = {
+            TextButton(
+                text = "取消",
+                enabled = !isSubmitting,
+                onClick = onDismiss,
+            )
+            TextButton(
+                text = if (isSubmitting) "提交中…" else if (isEditing) "保存" else "发布",
+                enabled = !isSubmitting && textInput.isNotBlank(),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = {
+                    val draft = GroupAnnouncementDraft(
+                        fid = original?.fid,
+                        text = textInput,
+                        pinned = pinned,
+                        isNewMemberNotice = isNewMemberNotice,
+                        settings = GroupAnnouncementSettings(
+                            isShowEditCard = isShowEditCard,
+                            tipWindowType = if (tipWindowEnabled) 1 else 0,
+                            confirmRequired = confirmRequired,
+                        ),
+                        existingImage = existingImage,
+                        removedExistingImage = removedExistingImage,
+                        newImageBytes = newImageBytes,
+                        newImageName = newImageName,
+                        newImageWidth = newImageWidth,
+                        newImageHeight = newImageHeight,
+                    )
+                    isSubmitting = true
+                    scope.launch {
+                        store.saveGroupAnnouncement(roomId, draft, original)
+                            .onSuccess {
+                                Toast.makeText(context, if (isEditing) "已更新群公告" else "已发布群公告", Toast.LENGTH_SHORT).show()
+                                onSaved()
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(context, err.message ?: "发布群公告失败", Toast.LENGTH_SHORT).show()
+                            }
+                        isSubmitting = false
+                    }
+                },
+            )
+        },
     ) {
-        val editorScrollState = rememberScrollState()
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 440.dp)
-                .verticalScrollbar(editorScrollState, compact = true)
-                .verticalScroll(editorScrollState),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             TextField(
@@ -851,52 +884,6 @@ private fun AndroidAnnouncementEditorDialog(
                 AndroidAnnouncementSwitchRow("需群成员确认收到", confirmRequired) { confirmRequired = it }
                 AndroidAnnouncementSwitchRow("引导成员修改群昵称", isShowEditCard) { isShowEditCard = it }
             }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(
-                text = "取消",
-                enabled = !isSubmitting,
-                onClick = onDismiss,
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            TextButton(
-                text = if (isSubmitting) "提交中…" else if (isEditing) "保存" else "发布",
-                enabled = !isSubmitting && textInput.isNotBlank(),
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = {
-                    val draft = GroupAnnouncementDraft(
-                        fid = original?.fid,
-                        text = textInput,
-                        pinned = pinned,
-                        isNewMemberNotice = isNewMemberNotice,
-                        settings = GroupAnnouncementSettings(
-                            isShowEditCard = isShowEditCard,
-                            tipWindowType = if (tipWindowEnabled) 1 else 0,
-                            confirmRequired = confirmRequired,
-                        ),
-                        existingImage = existingImage,
-                        removedExistingImage = removedExistingImage,
-                        newImageBytes = newImageBytes,
-                        newImageName = newImageName,
-                        newImageWidth = newImageWidth,
-                        newImageHeight = newImageHeight,
-                    )
-                    isSubmitting = true
-                    scope.launch {
-                        store.saveGroupAnnouncement(roomId, draft, original)
-                            .onSuccess {
-                                Toast.makeText(context, if (isEditing) "已更新群公告" else "已发布群公告", Toast.LENGTH_SHORT).show()
-                                onSaved()
-                            }
-                            .onFailure { err ->
-                                Toast.makeText(context, err.message ?: "发布群公告失败", Toast.LENGTH_SHORT).show()
-                            }
-                        isSubmitting = false
-                    }
-                },
-            )
         }
     }
 }

@@ -956,6 +956,13 @@ fun SenderMessagesDialog(
         title = "${senderName.ifBlank { senderId.toString() }} 的发言记录",
         summary = "点击消息可定位到聊天上下文",
         onDismissRequest = onDismiss,
+        footer = {
+            TextButton(
+                text = "关闭",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = onDismiss,
+            )
+        },
     ) {
         if (errorText != null) {
             Text(
@@ -979,7 +986,8 @@ fun SenderMessagesDialog(
                 state = senderListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 340.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 380.dp)
                     .verticalScrollbar(senderListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1052,14 +1060,6 @@ fun SenderMessagesDialog(
                     }
                 }
             }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(
-                text = "关闭",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = onDismiss,
-            )
         }
     }
 }

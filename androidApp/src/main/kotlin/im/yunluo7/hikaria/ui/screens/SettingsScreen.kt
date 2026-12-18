@@ -474,6 +474,14 @@ fun SettingsScreen(
             show = true,
             title = "开源组件",
             onDismissRequest = { showLicensesDialog = false },
+            scrollableBody = true,
+            footer = {
+                TextButton(
+                    text = "关闭",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = { showLicensesDialog = false },
+                )
+            },
         ) {
             listOf(
                 "compose-miuix-ui/miuix" to "Apache 2.0",
@@ -495,14 +503,6 @@ fun SettingsScreen(
                         color = MiuixTheme.colorScheme.onBackgroundVariant,
                     )
                 }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(
-                    text = "关闭",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = { showLicensesDialog = false },
-                )
             }
         }
     }

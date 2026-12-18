@@ -400,6 +400,13 @@ fun ChatWallpaperScreen(
             title = "选择会话",
             summary = "为指定好友或群聊单独设置聊天背景",
             onDismissRequest = { showRoomPicker = false },
+            footer = {
+                TextButton(
+                    text = "关闭",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = { showRoomPicker = false },
+                )
+            },
         ) {
             if (store.rooms.isEmpty()) {
                 Text(
@@ -413,7 +420,8 @@ fun ChatWallpaperScreen(
                     state = roomPickerState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp)
+                        .weight(1f, fill = false)
+                        .heightIn(max = 380.dp)
                         .verticalScrollbar(roomPickerState, compact = true),
                 ) {
                     items(store.rooms, key = { it.roomId }) { room ->
@@ -465,14 +473,6 @@ fun ChatWallpaperScreen(
                         }
                     }
                 }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(
-                    text = "关闭",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = { showRoomPicker = false },
-                )
             }
         }
     }

@@ -10,17 +10,24 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -36,12 +43,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import im.yunluo7.hikaria.ui.liquid.GlassSurface
 import im.yunluo7.hikaria.ui.liquid.LiquidGlassCircleButton
 import im.yunluo7.hikaria.ui.liquid.LiquidToggle
@@ -454,42 +463,125 @@ fun BackButton(onClick: () -> Unit, backdrop: LayerBackdrop? = null) {
     }
 }
 
+internal const val CENTERED_DIALOG_MAX_WIDTH_DP = 480f
+internal const val CENTERED_DIALOG_HORIZONTAL_MARGIN_DP = 16f
+internal const val CENTERED_DIALOG_VERTICAL_MARGIN_DP = 12f
+internal const val CENTERED_DIALOG_MIN_WIDTH_DP = 220f
+internal const val CENTERED_DIALOG_MIN_HEIGHT_DP = 160f
+
+internal fun resolveCenteredDialogWidthDp(availableWidthDp: Float): Float {
+    val safeAvail = availableWidthDp.coerceAtLeast(CENTERED_DIALOG_MIN_WIDTH_DP)
+    val usable = (safeAvail - CENTERED_DIALOG_HORIZONTAL_MARGIN_DP * 2f)
+        .coerceAtLeast(CENTERED_DIALOG_MIN_WIDTH_DP)
+    return minOf(CENTERED_DIALOG_MAX_WIDTH_DP, usable, safeAvail)
+}
+
+internal fun resolveCenteredDialogMaxHeightDp(availableHeightDp: Float): Float {
+    val safeAvail = availableHeightDp.coerceAtLeast(CENTERED_DIALOG_MIN_HEIGHT_DP)
+    val usable = (safeAvail - CENTERED_DIALOG_VERTICAL_MARGIN_DP * 2f)
+        .coerceAtLeast(CENTERED_DIALOG_MIN_HEIGHT_DP)
+    return minOf(usable, safeAvail)
+}
+
 @Composable
 fun CenteredDialog(
     show: Boolean = true,
     title: String,
     summary: String? = null,
     onDismissRequest: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
+    scrollableBody: Boolean = false,
+    footer: (@Composable RowScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit = {},
 ) {
     if (!show) return
-    Dialog(onDismissRequest = onDismissRequest) {
-        GlassCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 16.dp),
+    val configuration = LocalConfiguration.current
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        BoxWithConstraints(
+            contentAlignment = Alignment.Center,
         ) {
-            Column(
+            val availableWidth = if (constraints.hasBoundedWidth) {
+                maxWidth.value
+            } else {
+                configuration.screenWidthDp.toFloat()
+            }
+            val availableHeight = if (constraints.hasBoundedHeight) {
+                maxHeight.value
+            } else {
+                configuration.screenHeightDp.toFloat()
+            }
+            val cardWidth = resolveCenteredDialogWidthDp(availableWidth).dp
+            val cardMaxHeight = resolveCenteredDialogMaxHeightDp(availableHeight).dp
+
+            GlassCard(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
+                    .width(cardWidth)
+                    .heightIn(max = cardMaxHeight),
             ) {
-                Text(
-                    text = title,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MiuixTheme.colorScheme.onSurface,
-                )
-                if (!summary.isNullOrEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                ) {
                     Text(
-                        text = summary,
-                        fontSize = 13.sp,
-                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                        text = title,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (!summary.isNullOrEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = summary,
+                            fontSize = 13.sp,
+                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    if (footer != null) {
+                        val bodyScrollState = if (scrollableBody) rememberScrollState() else null
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .then(
+                                    if (bodyScrollState != null) {
+                                        Modifier
+                                            .verticalScrollbar(bodyScrollState, compact = true)
+                                            .verticalScroll(bodyScrollState)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            content = content,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                            content = footer,
+                        )
+                    } else if (scrollableBody) {
+                        val bodyScrollState = rememberScrollState()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScrollbar(bodyScrollState, compact = true)
+                                .verticalScroll(bodyScrollState),
+                            content = content,
+                        )
+                    } else {
+                        content()
+                    }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
-                content()
             }
         }
     }

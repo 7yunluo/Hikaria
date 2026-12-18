@@ -411,6 +411,25 @@ fun AddAccountDialog(
         title = "添加账号",
         summary = "每个账号将使用独立的本地存储与 Bridge 凭证",
         onDismissRequest = onDismiss,
+        scrollableBody = true,
+        footer = {
+            TextButton(text = "取消", onClick = onDismiss)
+            TextButton(
+                text = "添加并切换",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = {
+                    val cleanUrl = urlInput.trim()
+                    val cleanKey = keyInput.trim()
+                    when {
+                        cleanUrl.isEmpty() -> errorText = "请输入 Bridge 服务器地址"
+                        cleanKey.isNotEmpty() && !Ed25519Auth.isValidPrivateKeyHex(cleanKey) -> {
+                            errorText = "私钥格式无效，请输入 64 位十六进制 Ed25519 私钥"
+                        }
+                        else -> onAdd(cleanUrl, cleanKey, labelInput)
+                    }
+                },
+            )
+        },
     ) {
         TextField(
             value = labelInput,
@@ -477,28 +496,6 @@ fun AddAccountDialog(
                 text = errorText.orEmpty(),
                 fontSize = 12.sp,
                 color = Color(0xFFE53935),
-            )
-        }
-        Spacer(modifier = Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            TextButton(text = "取消", onClick = onDismiss)
-            TextButton(
-                text = "添加并切换",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = {
-                    val cleanUrl = urlInput.trim()
-                    val cleanKey = keyInput.trim()
-                    when {
-                        cleanUrl.isEmpty() -> errorText = "请输入 Bridge 服务器地址"
-                        cleanKey.isNotEmpty() && !Ed25519Auth.isValidPrivateKeyHex(cleanKey) -> {
-                            errorText = "私钥格式无效，请输入 64 位十六进制 Ed25519 私钥"
-                        }
-                        else -> onAdd(cleanUrl, cleanKey, labelInput)
-                    }
-                },
             )
         }
     }

@@ -98,6 +98,9 @@ fun GroupHonorDialog(
         title = "群荣誉 · $groupName",
         summary = selectedCategory.subtitle,
         onDismissRequest = onDismiss,
+        footer = {
+            TextButton(text = "关闭", colors = ButtonDefaults.textButtonColorsPrimary(), onClick = onDismiss)
+        },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -116,8 +119,6 @@ fun GroupHonorDialog(
                     onOpenWebApp(QqWebAppCatalog.groupHonor(rawGroupId))
                 },
             )
-            Spacer(modifier = Modifier.weight(1f))
-            TextButton(text = "关闭", onClick = onDismiss)
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -180,6 +181,7 @@ fun GroupHonorDialog(
                     state = honorListState,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = 420.dp)
                         .verticalScrollbar(honorListState, compact = true),
                     verticalArrangement = Arrangement.spacedBy(8.dp),

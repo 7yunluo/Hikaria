@@ -86,6 +86,18 @@ fun ChatGroupManagerDialog(
         title = "自定义会话分组",
         summary = "长按消息列表会话也可快捷加入或移出分组",
         onDismissRequest = onDismiss,
+        footer = {
+            TextButton(
+                text = "+ 新建分组",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = { isCreating = true },
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            TextButton(
+                text = "完成",
+                onClick = onDismiss,
+            )
+        },
     ) {
         if (store.chatGroups.isEmpty()) {
             Text(
@@ -100,7 +112,8 @@ fun ChatGroupManagerDialog(
                 state = groupsListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 300.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 360.dp)
                     .verticalScrollbar(groupsListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -144,22 +157,6 @@ fun ChatGroupManagerDialog(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(
-                text = "+ 新建分组",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = { isCreating = true },
-            )
-            TextButton(
-                text = "完成",
-                onClick = onDismiss,
-            )
-        }
     }
 }
 
@@ -197,6 +194,15 @@ private fun ChatGroupEditorDialog(
         show = true,
         title = if (initialGroup == null) "新建会话分组" else "编辑分组「${initialGroup.name}」",
         onDismissRequest = onCancel,
+        footer = {
+            TextButton(text = "取消", onClick = onCancel)
+            TextButton(
+                text = "保存",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                enabled = name.isNotBlank(),
+                onClick = { onSave(name, includeAllPersonal, selectedIds.toList()) },
+            )
+        },
     ) {
         TextField(
             value = name,
@@ -236,7 +242,8 @@ private fun ChatGroupEditorDialog(
             state = editorRoomsListState,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 220.dp)
+                .weight(1f, fill = false)
+                .heightIn(max = 260.dp)
                 .verticalScrollbar(editorRoomsListState, compact = true),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -289,17 +296,6 @@ private fun ChatGroupEditorDialog(
                     }
                 }
             }
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(text = "取消", onClick = onCancel)
-            Spacer(modifier = Modifier.width(6.dp))
-            TextButton(
-                text = "保存",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                enabled = name.isNotBlank(),
-                onClick = { onSave(name, includeAllPersonal, selectedIds.toList()) },
-            )
         }
     }
 }

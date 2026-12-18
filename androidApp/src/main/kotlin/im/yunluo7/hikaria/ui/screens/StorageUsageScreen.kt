@@ -396,6 +396,19 @@ fun StorageUsageScreen(
             title = roomUsage.roomName,
             summary = "共占用 ${formatStorageSize(roomUsage.totalBytes)} (${roomUsage.fileCount} 项缓存)",
             onDismissRequest = { inspectingRoom = null },
+            scrollableBody = true,
+            footer = {
+                TextButton(text = "取消", onClick = { inspectingRoom = null })
+                TextButton(
+                    text = if (chosenBytes > 0L) "清理 (${formatStorageSize(chosenBytes)})" else "清理",
+                    enabled = chosenBytes > 0L,
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        store.clearRoomMediaCache(roomUsage.roomId, chosen)
+                        inspectingRoom = null
+                    },
+                )
+            },
         ) {
             roomUsage.byCategory.entries
                 .sortedByDescending { it.value.bytes }
@@ -410,22 +423,6 @@ fun StorageUsageScreen(
                         onToggle = { roomSelected[cat] = !checked },
                     )
                 }
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(text = "取消", onClick = { inspectingRoom = null })
-                TextButton(
-                    text = if (chosenBytes > 0L) "清理 (${formatStorageSize(chosenBytes)})" else "清理",
-                    enabled = chosenBytes > 0L,
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        store.clearRoomMediaCache(roomUsage.roomId, chosen)
-                        inspectingRoom = null
-                    },
-                )
-            }
         }
     }
 
@@ -435,11 +432,7 @@ fun StorageUsageScreen(
             title = "清理本地消息数据库？",
             summary = "将清空本地存储的历史聊天记录与会话快照，重新连接 Bridge 后可再次同步。",
             onDismissRequest = { showConfirmClearDb = false },
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
+            footer = {
                 TextButton(text = "取消", onClick = { showConfirmClearDb = false })
                 TextButton(
                     text = "确定清理",
@@ -449,8 +442,8 @@ fun StorageUsageScreen(
                         store.clearLocalDatabase()
                     },
                 )
-            }
-        }
+            },
+        )
     }
 }
 

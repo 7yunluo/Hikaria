@@ -28,19 +28,17 @@ class RightSidePanelActionsTest {
                 "群打卡",
                 "群作业",
                 "幸运字符",
-                "搜消息",
                 "图片墙",
                 "拉取历史",
                 "取消置顶",
                 "正常提醒",
-                "改备注",
             ),
             partitioned.secondary.map { it.label },
         )
     }
 
     @Test
-    fun `private room keeps personal actions visible and folds shared session actions`() {
+    fun `private room keeps only session actions without duplicating profile entries`() {
         val partitioned = buildRightPanelActions(
             isGroup = false,
             isPinned = false,
@@ -48,13 +46,10 @@ class RightSidePanelActionsTest {
         )
 
         assertEquals(
-            listOf("个人资料", "TA 的空间", "拍一拍"),
+            listOf("图片墙", "拉取历史", "置顶", "优先级 3"),
             partitioned.primary.map { it.label },
         )
-        assertEquals(
-            listOf("搜消息", "图片墙", "拉取历史", "置顶", "优先级 3", "改备注"),
-            partitioned.secondary.map { it.label },
-        )
+        assertEquals(emptyList<String>(), partitioned.secondary.map { it.label })
     }
 
     @Test

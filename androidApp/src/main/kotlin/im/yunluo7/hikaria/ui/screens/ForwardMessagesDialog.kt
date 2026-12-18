@@ -77,6 +77,7 @@ import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
@@ -929,12 +930,27 @@ fun ForwardMessagesDialog(
                 title = "卡片原始源码",
                 summary = "长按文本可选择复制片段，或点击下方一键复制完整内容",
                 onDismissRequest = { viewingCardSource = null },
+                footer = {
+                    TextButton(
+                        text = "复制全部",
+                        onClick = {
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("card_source", prettySource))
+                            Toast.makeText(context, "已复制卡片源码", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                    TextButton(
+                        text = "关闭",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = { viewingCardSource = null },
+                    )
+                },
             ) {
                 val cardSourceScrollState = rememberScrollState()
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 340.dp)
+                        .weight(1f, fill = false)
+                        .heightIn(min = 100.dp, max = 380.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                         .verticalScrollbar(cardSourceScrollState, compact = true)
@@ -950,23 +966,6 @@ fun ForwardMessagesDialog(
                             color = MiuixTheme.colorScheme.onSurface,
                         )
                     }
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(
-                        text = "复制全部",
-                        onClick = {
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("card_source", prettySource))
-                            Toast.makeText(context, "已复制卡片源码", Toast.LENGTH_SHORT).show()
-                        },
-                    )
-                    TextButton(
-                        text = "关闭",
-                        onClick = { viewingCardSource = null },
-                    )
                 }
             }
         }

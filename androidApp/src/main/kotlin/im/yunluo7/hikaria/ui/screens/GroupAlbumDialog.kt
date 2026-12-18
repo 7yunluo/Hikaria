@@ -199,12 +199,7 @@ fun GroupAlbumDialog(
             "共 ${activeAlbum.photoCount.coerceAtLeast(photos.size)} 张照片"
         },
         onDismissRequest = onDismiss,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        footer = {
             if (activeAlbum != null) {
                 TextButton(
                     text = "返回列表",
@@ -214,6 +209,17 @@ fun GroupAlbumDialog(
                         photoError = null
                     },
                 )
+                Spacer(modifier = Modifier.weight(1f))
+            }
+            TextButton(text = "关闭", colors = ButtonDefaults.textButtonColorsPrimary(), onClick = onDismiss)
+        },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (activeAlbum != null) {
                 TextButton(
                     text = "刷新",
                     enabled = !isLoadingPhotos,
@@ -242,8 +248,6 @@ fun GroupAlbumDialog(
                     onOpenWebApp(QqWebAppCatalog.groupAlbum(rawGroupId))
                 },
             )
-            Spacer(modifier = Modifier.weight(1f))
-            TextButton(text = "关闭", onClick = onDismiss)
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -282,6 +286,7 @@ fun GroupAlbumDialog(
                         columns = GridCells.Fixed(2),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .weight(1f, fill = false)
                             .heightIn(max = 460.dp)
                             .verticalScrollbar(albumGridState, compact = true),
                         contentPadding = PaddingValues(2.dp),
@@ -413,6 +418,7 @@ fun GroupAlbumDialog(
                         columns = GridCells.Fixed(3),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .weight(1f, fill = false)
                             .heightIn(max = 460.dp)
                             .verticalScrollbar(photoGridState, compact = true),
                         contentPadding = PaddingValues(2.dp),
@@ -510,6 +516,10 @@ fun GroupAlbumDialog(
             title = photo.name.ifBlank { "相册照片" },
             summary = if (photo.uploaderName.isNotBlank()) "上传者：${photo.uploaderName}" else null,
             onDismissRequest = { actionPhoto = null },
+            scrollableBody = true,
+            footer = {
+                TextButton(text = "取消", onClick = { actionPhoto = null })
+            },
         ) {
             BasicComponent(
                 title = "查看大图",
@@ -563,28 +573,9 @@ fun GroupAlbumDialog(
             show = true,
             title = "新建群相册",
             onDismissRequest = { if (!isCreatingAlbum) showCreateAlbumDialog = false },
-        ) {
-            TextField(
-                value = newAlbumName,
-                onValueChange = { newAlbumName = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "相册名称",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            TextField(
-                value = newAlbumDesc,
-                onValueChange = { newAlbumDesc = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "相册简介（可选）",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            scrollableBody = true,
+            footer = {
                 TextButton(text = "取消", enabled = !isCreatingAlbum, onClick = { showCreateAlbumDialog = false })
-                Spacer(modifier = Modifier.width(6.dp))
                 TextButton(
                     text = if (isCreatingAlbum) "创建中…" else "创建",
                     enabled = !isCreatingAlbum && newAlbumName.isNotBlank(),
@@ -605,7 +596,25 @@ fun GroupAlbumDialog(
                         }
                     },
                 )
-            }
+            },
+        ) {
+            TextField(
+                value = newAlbumName,
+                onValueChange = { newAlbumName = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "相册名称",
+                useLabelAsPlaceholder = true,
+                singleLine = true,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            TextField(
+                value = newAlbumDesc,
+                onValueChange = { newAlbumDesc = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "相册简介（可选）",
+                useLabelAsPlaceholder = true,
+                singleLine = true,
+            )
         }
     }
 
@@ -616,10 +625,8 @@ fun GroupAlbumDialog(
             title = "删除群相册照片",
             summary = "删除后无法恢复，是否确认删除此照片？",
             onDismissRequest = { if (!isDeletingPhoto) deletingPhoto = null },
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            footer = {
                 TextButton(text = "取消", enabled = !isDeletingPhoto, onClick = { deletingPhoto = null })
-                Spacer(modifier = Modifier.width(6.dp))
                 TextButton(
                     text = if (isDeletingPhoto) "删除中…" else "确认删除",
                     enabled = !isDeletingPhoto,
@@ -640,8 +647,8 @@ fun GroupAlbumDialog(
                         }
                     },
                 )
-            }
-        }
+            },
+        )
     }
 }
 

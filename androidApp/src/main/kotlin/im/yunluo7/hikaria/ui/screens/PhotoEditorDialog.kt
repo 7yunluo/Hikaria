@@ -1537,17 +1537,11 @@ fun PhotoEditorDialog(
                 title = "放弃图片修改？",
                 summary = "当前裁剪、涂鸦、文字或调色改动尚未保存。",
                 onDismissRequest = { showDiscardConfirm = false },
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                footer = {
                     TextButton(
                         text = "继续编辑",
                         onClick = { showDiscardConfirm = false },
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
                     TextButton(
                         text = "放弃",
                         colors = ButtonDefaults.textButtonColors(
@@ -1559,8 +1553,8 @@ fun PhotoEditorDialog(
                             onDismiss()
                         },
                     )
-                }
-            }
+                },
+            )
         }
     }
 }

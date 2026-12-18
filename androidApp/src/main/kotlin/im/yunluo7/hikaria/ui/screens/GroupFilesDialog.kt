@@ -266,6 +266,24 @@ fun GroupFilesDialog(
                 onDismiss()
             }
         },
+        footer = {
+            if (dirStack.size > 1) {
+                TextButton(
+                    text = "返回上级",
+                    onClick = {
+                        val nextStack = dirStack.dropLast(1)
+                        dirStack = nextStack
+                        val client = gfsClient ?: return@TextButton
+                        scope.launch { loadDirectory(client, nextStack.last().first) }
+                    },
+                )
+            }
+            TextButton(
+                text = "关闭",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = onDismiss,
+            )
+        },
     ) {
         // Breadcrumbs + toolbar
         val breadcrumbScrollState = rememberScrollState()
@@ -432,7 +450,8 @@ fun GroupFilesDialog(
                 state = filesListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 340.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 380.dp)
                     .verticalScrollbar(filesListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -550,29 +569,6 @@ fun GroupFilesDialog(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            if (dirStack.size > 1) {
-                TextButton(
-                    text = "返回上级",
-                    onClick = {
-                        val nextStack = dirStack.dropLast(1)
-                        dirStack = nextStack
-                        val client = gfsClient ?: return@TextButton
-                        scope.launch { loadDirectory(client, nextStack.last().first) }
-                    },
-                )
-            }
-            TextButton(
-                text = "关闭",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = onDismiss,
-            )
-        }
     }
 
     if (showMkdirDialog) {
@@ -581,17 +577,8 @@ fun GroupFilesDialog(
             title = "新建群文件夹",
             summary = if (currentFid != "/") "注：Bridge 协议将在群根目录创建此文件夹" else "输入新建文件夹名称",
             onDismissRequest = { showMkdirDialog = false },
-        ) {
-            TextField(
-                value = mkdirInput,
-                onValueChange = { mkdirInput = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "文件夹名称",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            scrollableBody = true,
+            footer = {
                 TextButton(text = "取消", onClick = { showMkdirDialog = false })
                 TextButton(
                     text = "创建",
@@ -616,7 +603,16 @@ fun GroupFilesDialog(
                         }
                     },
                 )
-            }
+            },
+        ) {
+            TextField(
+                value = mkdirInput,
+                onValueChange = { mkdirInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "文件夹名称",
+                useLabelAsPlaceholder = true,
+                singleLine = true,
+            )
         }
     }
 
@@ -626,6 +622,10 @@ fun GroupFilesDialog(
             title = target.name,
             summary = if (target.isDir) "文件夹操作" else formatStorageSize(target.size),
             onDismissRequest = { actionEntry = null },
+            scrollableBody = true,
+            footer = {
+                TextButton(text = "取消", onClick = { actionEntry = null })
+            },
         ) {
             if (!target.isDir) {
                 BasicComponent(
@@ -670,10 +670,6 @@ fun GroupFilesDialog(
                     deletingEntry = target
                 },
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(text = "取消", onClick = { actionEntry = null })
-            }
         }
     }
 
@@ -683,17 +679,8 @@ fun GroupFilesDialog(
             title = "重命名",
             summary = target.name,
             onDismissRequest = { renamingEntry = null },
-        ) {
-            TextField(
-                value = renameInput,
-                onValueChange = { renameInput = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "新名称",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            scrollableBody = true,
+            footer = {
                 TextButton(text = "取消", onClick = { renamingEntry = null })
                 TextButton(
                     text = "确定",
@@ -713,7 +700,16 @@ fun GroupFilesDialog(
                         }
                     },
                 )
-            }
+            },
+        ) {
+            TextField(
+                value = renameInput,
+                onValueChange = { renameInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "新名称",
+                useLabelAsPlaceholder = true,
+                singleLine = true,
+            )
         }
     }
 
@@ -729,6 +725,9 @@ fun GroupFilesDialog(
             title = "移动文件",
             summary = "选择「${target.name}」的目标文件夹",
             onDismissRequest = { movingEntry = null },
+            footer = {
+                TextButton(text = "取消", onClick = { movingEntry = null })
+            },
         ) {
             if (destinations.isEmpty()) {
                 Text(
@@ -742,7 +741,9 @@ fun GroupFilesDialog(
                 LazyColumn(
                     state = destListState,
                     modifier = Modifier
-                        .heightIn(max = 260.dp)
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = 300.dp)
                         .verticalScrollbar(destListState, compact = true),
                 ) {
                     items(destinations, key = { it.first }) { (dirFid, dirName) ->
@@ -765,10 +766,6 @@ fun GroupFilesDialog(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(text = "取消", onClick = { movingEntry = null })
-            }
         }
     }
 
@@ -778,8 +775,7 @@ fun GroupFilesDialog(
             title = "确认删除",
             summary = "确定删除「${target.name}」？此操作不可撤销。",
             onDismissRequest = { deletingEntry = null },
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            footer = {
                 TextButton(text = "取消", onClick = { deletingEntry = null })
                 TextButton(
                     text = "删除",
@@ -797,8 +793,8 @@ fun GroupFilesDialog(
                         }
                     },
                 )
-            }
-        }
+            },
+        )
     }
 }
 

@@ -546,10 +546,6 @@ fun ChatScreen(
     var showGroupProfileDialog by remember { mutableStateOf(false) }
     var showGroupMembersDialog by remember { mutableStateOf(false) }
     var showInviteFriendsDialog by remember(room.roomId) { mutableStateOf(false) }
-    var showGroupNickDialog by remember { mutableStateOf(false) }
-    var groupNickInput by remember { mutableStateOf("") }
-    var showRemarkDialog by remember { mutableStateOf(false) }
-    var remarkInput by remember { mutableStateOf("") }
     var showConfirmLeaveGroup by remember { mutableStateOf(false) }
     var showConfirmIgnoreRoom by remember { mutableStateOf(false) }
     var managingMember by remember { mutableStateOf<GroupMember?>(null) }
@@ -4409,6 +4405,9 @@ fun ChatScreen(
                 title = "按群成员筛选",
                 summary = "选择要检索的发言成员（支持备注 / 群名片 / 昵称 / QQ）",
                 onDismissRequest = { showSearchSenderPicker = false },
+                footer = {
+                    TextButton(text = "关闭", colors = ButtonDefaults.textButtonColorsPrimary(), onClick = { showSearchSenderPicker = false })
+                },
             ) {
                 var senderPickerQuery by remember(room.roomId, showSearchSenderPicker) { mutableStateOf("") }
                 val filteredPickerMembers = remember(groupMembers, senderPickerQuery, friendRemarks) {
@@ -4427,7 +4426,9 @@ fun ChatScreen(
                 LazyColumn(
                     state = senderPickerState,
                     modifier = Modifier
-                        .heightIn(max = 280.dp)
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = 320.dp)
                         .verticalScrollbar(senderPickerState, compact = true),
                 ) {
                     if (senderPickerQuery.isBlank()) {
@@ -4479,10 +4480,6 @@ fun ChatScreen(
                         )
                         GroupDivider()
                     }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(text = "关闭", onClick = { showSearchSenderPicker = false })
                 }
             }
         }
@@ -4745,12 +4742,28 @@ fun ChatScreen(
                 title = "卡片原始源码",
                 summary = "长按文本可选择复制片段，或点击下方一键复制完整内容",
                 onDismissRequest = { viewingCardSource = null },
+                footer = {
+                    TextButton(
+                        text = "复制源码",
+                        onClick = {
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("card_source", prettySource))
+                            Toast.makeText(context, "已复制卡片源码", Toast.LENGTH_SHORT).show()
+                            viewingCardSource = null
+                        },
+                    )
+                    TextButton(
+                        text = "关闭",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = { viewingCardSource = null },
+                    )
+                },
             ) {
                 val cardSourceScrollState = rememberScrollState()
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 340.dp)
+                        .weight(1f, fill = false)
+                        .heightIn(min = 100.dp, max = 380.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                         .verticalScrollbar(cardSourceScrollState, compact = true)
@@ -4767,25 +4780,6 @@ fun ChatScreen(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(
-                        text = "复制源码",
-                        onClick = {
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("card_source", prettySource))
-                            Toast.makeText(context, "已复制卡片源码", Toast.LENGTH_SHORT).show()
-                            viewingCardSource = null
-                        },
-                    )
-                    TextButton(
-                        text = "关闭",
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        onClick = { viewingCardSource = null },
-                    )
-                }
             }
         }
 
@@ -4795,11 +4789,7 @@ fun ChatScreen(
                 title = "打开外部链接",
                 summary = targetUrl,
                 onDismissRequest = { pendingExternalButtonUrl = null },
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
+                footer = {
                     TextButton(text = "取消", onClick = { pendingExternalButtonUrl = null })
                     TextButton(
                         text = "打开",
@@ -4810,8 +4800,8 @@ fun ChatScreen(
                             openExternalUrl(context, url)
                         },
                     )
-                }
-            }
+                },
+            )
         }
 
         pendingDeleteMessages?.let { targets ->
@@ -4825,12 +4815,7 @@ fun ChatScreen(
                     "确定删除选中的 $count 条消息吗？删除后将从本地和服务端记录中彻底移除且无法恢复（不会撤回对方已收到的消息）。"
                 },
                 onDismissRequest = { pendingDeleteMessages = null },
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                footer = {
                     TextButton(text = "取消", onClick = { pendingDeleteMessages = null })
                     TextButton(
                         text = "删除",
@@ -4851,276 +4836,133 @@ fun ChatScreen(
                             }
                         },
                     )
-                }
-            }
+                },
+            )
         }
     }
 
     NonInlineSection {
         if (showRoomInfo) {
             val effectiveMemberCount = maxOf(room.memberCount, groupMembers.size)
-            CenteredDialog(
-                show = true,
-                title = room.roomName,
-                summary = if (room.isGroup) {
-                    val countLabel = if (effectiveMemberCount > 0) "$effectiveMemberCount 名成员" else "群成员加载中"
-                    "群号 ${abs(room.roomId)} · $countLabel"
-                } else {
-                    "QQ ${room.roomId}"
-                },
-                onDismissRequest = { showRoomInfo = false },
-            ) {
-                val roomInfoScrollState = rememberScrollState()
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScrollbar(roomInfoScrollState, compact = true)
-                        .verticalScroll(roomInfoScrollState),
-                ) {
-                    BasicComponent(
-                        title = if (room.isPinned) "取消置顶" else "置顶会话",
-                        onClick = {
-                            store.togglePinRoom(room.roomId)
-                            showRoomInfo = false
-                        },
-                    )
-                    GroupDivider()
-                    if (store.effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
-                        RoomNotifyModeSection(
-                            room = room,
-                            onSelectMode = { mode -> store.setRoomNotifyMode(room.roomId, mode) },
-                        )
-                    } else {
-                        RoomPrioritySection(
-                            room = room,
-                            onSelectPriority = { priority -> store.setRoomPriority(room.roomId, priority) },
-                        )
-                    }
-                    if (room.isGroup) {
-                        GroupDivider()
-                        BasicComponent(
-                            title = "群成员与戳一戳",
-                            summary = if (groupMembers.isNotEmpty()) "已加载 ${groupMembers.size} 位成员" else "查看群成员列表",
-                            onClick = {
-                                store.loadGroupMembersIfNeeded(room.roomId)
-                                showRoomInfo = false
-                                showGroupMembersDialog = true
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "邀请好友进群",
-                            summary = "从好友列表中选择并邀请加入本群",
-                            onClick = {
-                                store.loadGroupMembersIfNeeded(room.roomId)
-                                showRoomInfo = false
-                                showInviteFriendsDialog = true
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "群管理",
-                            summary = "群名、全员禁言、成员禁言/踢人/名片/头衔/管理员",
-                            onClick = {
-                                store.loadGroupMembersIfNeeded(room.roomId)
-                                showRoomInfo = false
-                                showGroupManagementDialog = true
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "群公告",
-                            summary = "查看、发布与编辑群公告",
-                            onClick = {
-                                showRoomInfo = false
-                                showGroupAnnouncementsDialog = true
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "群精华消息",
-                            summary = "查看与管理本群精华消息",
-                            onClick = {
-                                showRoomInfo = false
-                                showGroupEssenceDialog = true
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "群相册",
-                            summary = "浏览、新建与管理群相册照片",
-                            onClick = {
-                                showRoomInfo = false
-                                showGroupAlbumDialog = true
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "群荣誉",
-                            summary = "龙王、群聊之火、炽焰、春笋与快乐源泉",
-                            onClick = {
-                                showRoomInfo = false
-                                showGroupHonorDialog = true
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "成员活跃数据",
-                            summary = "活跃度统计与发言排行",
-                            onClick = {
-                                showRoomInfo = false
-                                showGroupActiveDataDialog = true
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "群文件",
-                            summary = "浏览、下载、上传与管理群文件",
-                            onClick = {
-                                showRoomInfo = false
-                                showGroupFilesDialog = true
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "群作业",
-                            summary = "在内置浏览器中打开群作业",
-                            onClick = {
-                                showRoomInfo = false
-                                activeWebAppTarget = QqWebAppCatalog.groupHomework(abs(room.roomId))
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "群幸运字符",
-                            summary = "查看与抽取本群幸运字符",
-                            onClick = {
-                                showRoomInfo = false
-                                activeWebAppTarget = QqWebAppCatalog.groupLuckyWord(abs(room.roomId))
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "群打卡",
-                            summary = "向当前群发送每日签到",
-                            onClick = {
-                                store.sendGroupSign(room.roomId)
-                                showRoomInfo = false
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
-                            title = "修改我的群昵称",
-                            onClick = {
-                                groupNickInput = ""
-                                showRoomInfo = false
-                                showGroupNickDialog = true
-                            },
-                        )
-                    } else {
-                        GroupDivider()
-                        BasicComponent(
-                            title = "TA 的 QQ 空间",
-                            summary = "在内置浏览器中查看好友空间",
-                            onClick = {
-                                showRoomInfo = false
-                                activeWebAppTarget = QqWebAppCatalog.qzoneUser(
-                                    room.roomId,
-                                    "${room.roomName} 的空间",
-                                )
-                            },
-                        )
-                    }
-                    GroupDivider()
-                    BasicComponent(
-                        title = "修改备注",
-                        summary = "设置当前好友或群聊备注名",
-                        onClick = {
-                            remarkInput = room.roomName
-                            showRoomInfo = false
-                            showRemarkDialog = true
-                        },
-                    )
-                    GroupDivider()
-                    val customRoomWallpaper = store.prefsState.roomChatWallpapers[room.roomId]
-                    val wallpaperSummary = if (customRoomWallpaper != null) {
-                        "当前会话专属 · ${ChatWallpaperPresets.displayName(customRoomWallpaper)}"
-                    } else {
-                        "跟随全局 · ${ChatWallpaperPresets.displayName(store.prefsState.globalChatWallpaper)}"
-                    }
-                    BasicComponent(
-                        title = "聊天背景",
-                        summary = wallpaperSummary,
-                        onClick = {
-                            showRoomInfo = false
-                            onOpenRoomWallpaper(room.roomId)
-                        },
-                    )
-                    GroupDivider()
-                    BasicComponent(
-                        title = "会话图片墙",
-                        summary = "浏览本会话历史图片与表情",
-                        onClick = {
-                            showRoomInfo = false
-                            roomMediaWallMode = RoomMediaWallMode.ALL
-                        },
-                    )
-                    GroupDivider()
-                    BasicComponent(
-                        title = if (isFetchingCloudHistory) "正在补拉云端历史…" else "补拉本会话云端历史",
-                        summary = "从 QQ 服务器同步本会话漏收的历史消息",
-                        onClick = {
-                            showRoomInfo = false
-                            store.fetchRoomCloudHistory(
-                                roomId = room.roomId,
-                                mode = CloudHistoryFetchMode.LATEST,
-                            )
-                        },
-                    )
-                    GroupDivider()
-                    BasicComponent(
-                        title = "移出会话列表",
-                        summary = "仅从消息列表隐藏，收到新消息时会恢复",
-                        onClick = {
-                            store.removeRoom(room.roomId)
-                            showRoomInfo = false
-                        },
-                    )
-                    GroupDivider()
-                    BasicComponent(
-                        title = "忽略该会话",
-                        summary = "隐藏并不再提醒，可在设置「已忽略的会话」中恢复",
-                        onClick = {
-                            showRoomInfo = false
-                            showConfirmIgnoreRoom = true
-                        },
-                    )
-                    if (room.isGroup) {
-                        val infoSelfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
-                            ?: store.selfAccount?.uin
-                            ?: 0L
-                        val isOwnerInRoom = GroupManagementPolicy.resolveSelfRole(groupMembers, infoSelfUin) == GroupRoleRank.OWNER
-                        GroupDivider()
-                        BasicComponent(
-                            title = if (isOwnerInRoom) "解散本群" else "退出群聊",
-                            summary = if (isOwnerInRoom) "解散该群并从会话列表移除" else "退出该群并从会话列表移除",
-                            onClick = {
-                                showRoomInfo = false
-                                showConfirmLeaveGroup = true
-                            },
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(
-                        text = "关闭",
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        onClick = { showRoomInfo = false },
-                    )
-                }
+            val customRoomWallpaper = store.prefsState.roomChatWallpapers[room.roomId]
+            val wallpaperSummary = if (customRoomWallpaper != null) {
+                "当前会话专属 · ${ChatWallpaperPresets.displayName(customRoomWallpaper)}"
+            } else {
+                "跟随全局 · ${ChatWallpaperPresets.displayName(store.prefsState.globalChatWallpaper)}"
             }
+            val infoSelfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
+                ?: store.selfAccount?.uin
+                ?: 0L
+            val isOwnerInRoom = room.isGroup &&
+                GroupManagementPolicy.resolveSelfRole(groupMembers, infoSelfUin) == GroupRoleRank.OWNER
+            RoomInfoDialog(
+                room = room,
+                effectiveMemberCount = effectiveMemberCount,
+                notificationMode = store.effectiveNotificationMode,
+                wallpaperSummary = wallpaperSummary,
+                isFetchingCloudHistory = isFetchingCloudHistory,
+                isGroupOwner = isOwnerInRoom,
+                onDismiss = { showRoomInfo = false },
+                onOpenProfile = when {
+                    room.isGroup && room.roomId < 0L -> {
+                        {
+                            showRoomInfo = false
+                            showGroupProfileDialog = true
+                        }
+                    }
+                    !room.isGroup && room.roomId > 0L -> {
+                        {
+                            showRoomInfo = false
+                            userProfileTarget = UserProfileTarget(
+                                userId = room.roomId,
+                                nameHint = room.roomName,
+                            )
+                        }
+                    }
+                    else -> null
+                },
+                onTogglePin = { store.togglePinRoom(room.roomId) },
+                onSelectNotifyMode = { mode -> store.setRoomNotifyMode(room.roomId, mode) },
+                onSelectPriority = { priority -> store.setRoomPriority(room.roomId, priority) },
+                onOpenWallpaper = {
+                    showRoomInfo = false
+                    onOpenRoomWallpaper(room.roomId)
+                },
+                onOpenMediaWall = {
+                    showRoomInfo = false
+                    roomMediaWallMode = RoomMediaWallMode.ALL
+                },
+                onFetchCloudHistory = {
+                    showRoomInfo = false
+                    store.fetchRoomCloudHistory(
+                        roomId = room.roomId,
+                        mode = CloudHistoryFetchMode.LATEST,
+                    )
+                },
+                onRemoveFromList = {
+                    store.removeRoom(room.roomId)
+                    showRoomInfo = false
+                },
+                onIgnoreRoom = {
+                    showRoomInfo = false
+                    showConfirmIgnoreRoom = true
+                },
+                onLeaveOrDismissGroup = {
+                    showRoomInfo = false
+                    showConfirmLeaveGroup = true
+                },
+                onOpenGroupMembers = {
+                    store.loadGroupMembersIfNeeded(room.roomId)
+                    showRoomInfo = false
+                    showGroupMembersDialog = true
+                },
+                onInviteFriends = {
+                    store.loadGroupMembersIfNeeded(room.roomId)
+                    showRoomInfo = false
+                    showInviteFriendsDialog = true
+                },
+                onOpenGroupManagement = {
+                    store.loadGroupMembersIfNeeded(room.roomId)
+                    showRoomInfo = false
+                    showGroupManagementDialog = true
+                },
+                onOpenGroupAnnouncements = {
+                    showRoomInfo = false
+                    showGroupAnnouncementsDialog = true
+                },
+                onOpenGroupEssence = {
+                    showRoomInfo = false
+                    showGroupEssenceDialog = true
+                },
+                onOpenGroupAlbum = {
+                    showRoomInfo = false
+                    showGroupAlbumDialog = true
+                },
+                onOpenGroupHonor = {
+                    showRoomInfo = false
+                    showGroupHonorDialog = true
+                },
+                onOpenGroupActiveData = {
+                    showRoomInfo = false
+                    showGroupActiveDataDialog = true
+                },
+                onOpenGroupFiles = {
+                    showRoomInfo = false
+                    showGroupFilesDialog = true
+                },
+                onOpenGroupHomework = {
+                    showRoomInfo = false
+                    activeWebAppTarget = QqWebAppCatalog.groupHomework(abs(room.roomId))
+                },
+                onOpenGroupLuckyWord = {
+                    showRoomInfo = false
+                    activeWebAppTarget = QqWebAppCatalog.groupLuckyWord(abs(room.roomId))
+                },
+                onGroupSign = {
+                    store.sendGroupSign(room.roomId)
+                    showRoomInfo = false
+                },
+            )
         }
 
         if (showGroupMembersDialog) {
@@ -5129,6 +4971,21 @@ fun ChatScreen(
                 title = "群成员",
                 summary = "点击成员可直接 @，点击「拍一拍」发送双击头像",
                 onDismissRequest = { showGroupMembersDialog = false },
+                footer = {
+                    TextButton(
+                        text = "邀请好友进群",
+                        onClick = {
+                            showGroupMembersDialog = false
+                            showInviteFriendsDialog = true
+                        },
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    TextButton(
+                        text = "关闭",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = { showGroupMembersDialog = false },
+                    )
+                },
             ) {
                 if (groupMembers.isEmpty()) {
                     Text(
@@ -5164,7 +5021,8 @@ fun ChatScreen(
                             state = memberDialogListState,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 320.dp)
+                                .weight(1f, fill = false)
+                                .heightIn(max = 360.dp)
                                 .verticalScrollbar(memberDialogListState, compact = true),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -5265,61 +5123,11 @@ fun ChatScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(
-                        text = "邀请好友进群",
-                        onClick = {
-                            showGroupMembersDialog = false
-                            showInviteFriendsDialog = true
-                        },
-                    )
-                    TextButton(
-                        text = "关闭",
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        onClick = { showGroupMembersDialog = false },
-                    )
-                }
             }
         }
     }
 
     NonInlineSection {
-        if (showGroupNickDialog) {
-            CenteredDialog(
-                show = true,
-                title = "修改我的群昵称",
-                summary = room.roomName,
-                onDismissRequest = { showGroupNickDialog = false },
-            ) {
-                TextField(
-                    value = groupNickInput,
-                    onValueChange = { groupNickInput = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = "输入新的群名片",
-                    useLabelAsPlaceholder = true,
-                    singleLine = true,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(text = "取消", onClick = { showGroupNickDialog = false })
-                    TextButton(
-                        text = "保存",
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        enabled = groupNickInput.isNotBlank(),
-                        onClick = {
-                            store.setGroupNick(room.roomId, groupNickInput)
-                            showGroupNickDialog = false
-                        },
-                    )
-                }
-            }
-        }
-
         if (showGroupProfileDialog && room.isGroup) {
             GroupProfileDialog(
                 roomId = room.roomId,
@@ -5332,52 +5140,14 @@ fun ChatScreen(
                     showGroupProfileDialog = false
                     userProfileTarget = tgt
                 },
-                onOpenSearch = {
-                    showGroupProfileDialog = false
-                    showSearch = true
-                    pendingImeAfterStickerPanel = false
-                    closeStickerPanel(immediately = false)
-                    showAttachPanel = false
-                    searchListViewMode = false
-                    showSearchTimeFilter = false
-                },
                 onOpenGroupMembers = {
                     store.loadGroupMembersIfNeeded(room.roomId)
                     showGroupProfileDialog = false
                     showGroupMembersDialog = true
                 },
-                onOpenGroupManagement = {
-                    store.loadGroupMembersIfNeeded(room.roomId)
-                    showGroupProfileDialog = false
-                    showGroupManagementDialog = true
-                },
                 onOpenGroupAnnouncements = {
                     showGroupProfileDialog = false
                     showGroupAnnouncementsDialog = true
-                },
-                onOpenGroupEssence = {
-                    showGroupProfileDialog = false
-                    showGroupEssenceDialog = true
-                },
-                onOpenGroupAlbum = {
-                    showGroupProfileDialog = false
-                    showGroupAlbumDialog = true
-                },
-                onOpenGroupHonor = {
-                    showGroupProfileDialog = false
-                    showGroupHonorDialog = true
-                },
-                onOpenGroupActiveData = {
-                    showGroupProfileDialog = false
-                    showGroupActiveDataDialog = true
-                },
-                onOpenGroupFiles = {
-                    showGroupProfileDialog = false
-                    showGroupFilesDialog = true
-                },
-                onOpenRoomSettings = {
-                    showGroupProfileDialog = false
-                    showRoomInfo = true
                 },
             )
         }
@@ -5386,11 +5156,6 @@ fun ChatScreen(
             GroupManagementDialog(
                 room = room,
                 store = store,
-                onOpenAnnouncements = { showGroupAnnouncementsDialog = true },
-                onOpenEssence = { showGroupEssenceDialog = true },
-                onOpenAlbum = { showGroupAlbumDialog = true },
-                onOpenHonor = { showGroupHonorDialog = true },
-                onOpenActiveData = { showGroupActiveDataDialog = true },
                 onOpenUserProfile = { tgt ->
                     showGroupManagementDialog = false
                     userProfileTarget = tgt
@@ -5612,45 +5377,13 @@ fun ChatScreen(
             )
         }
 
-        if (showRemarkDialog) {
-            CenteredDialog(
-                show = true,
-                title = if (room.isGroup) "修改群备注" else "修改好友备注",
-                summary = room.roomName,
-                onDismissRequest = { showRemarkDialog = false },
-            ) {
-                TextField(
-                    value = remarkInput,
-                    onValueChange = { remarkInput = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = "输入新的备注名",
-                    useLabelAsPlaceholder = true,
-                    singleLine = true,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(text = "取消", onClick = { showRemarkDialog = false })
-                    TextButton(
-                        text = "保存",
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        enabled = remarkInput.isNotBlank(),
-                        onClick = {
-                            store.setRoomRemark(room.roomId, remarkInput)
-                            showRemarkDialog = false
-                        },
-                    )
-                }
-            }
-        }
-
         if (showConfirmIgnoreRoom) {
             CenteredDialog(
                 show = true,
                 title = "忽略该会话？",
                 summary = "「${room.roomName}」将加入忽略名单，后续可在设置中恢复。",
                 onDismissRequest = { showConfirmIgnoreRoom = false },
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                footer = {
                     TextButton(text = "取消", onClick = { showConfirmIgnoreRoom = false })
                     TextButton(
                         text = "确定忽略",
@@ -5660,8 +5393,8 @@ fun ChatScreen(
                             showConfirmIgnoreRoom = false
                         },
                     )
-                }
-            }
+                },
+            )
         }
 
         if (showConfirmLeaveGroup) {
@@ -5678,8 +5411,7 @@ fun ChatScreen(
                     "确定退出「${room.roomName}」（群号 ${abs(room.roomId)}）吗？此操作不可撤销。"
                 },
                 onDismissRequest = { showConfirmLeaveGroup = false },
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                footer = {
                     TextButton(text = "取消", onClick = { showConfirmLeaveGroup = false })
                     TextButton(
                         text = if (isOwner) "确定解散" else "确定退群",
@@ -5692,8 +5424,8 @@ fun ChatScreen(
                             }
                         },
                     )
-                }
-            }
+                },
+            )
         }
 
         managingMember?.let { member ->
@@ -5768,14 +5500,6 @@ fun ChatScreen(
                             managingMember = targetMember
                         }
                     } else null
-                } else {
-                    null
-                },
-                onOpenRoomSettings = if (!room.isGroup && room.roomId == target.userId) {
-                    {
-                        userProfileTarget = null
-                        showRoomInfo = true
-                    }
                 } else {
                     null
                 },

@@ -52,6 +52,13 @@ fun SystemRequestsDialog(
         title = "验证消息",
         summary = "好友添加请求与群聊邀请/入群审批",
         onDismissRequest = onDismiss,
+        footer = {
+            TextButton(
+                text = "关闭",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = onDismiss,
+            )
+        },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -87,7 +94,8 @@ fun SystemRequestsDialog(
                 state = reqListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 340.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 380.dp)
                     .verticalScrollbar(reqListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -100,14 +108,6 @@ fun SystemRequestsDialog(
                     )
                 }
             }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(
-                text = "关闭",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = onDismiss,
-            )
         }
     }
 }

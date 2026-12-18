@@ -1524,13 +1524,8 @@ fun main() {
                                 onToggleWindowMaximize = { toggleWindowMaximize() },
                                 onRestoreBeforeDrag = { restoreWindowBeforeDrag() },
                                 onOpenGroupProfile = { gid -> groupProfileRoomId = gid },
-                                onOpenGroupManagement = { gid -> groupManagementRoomId = gid },
                                 onManageGroupMember = { gid, member -> managingGroupMember = gid to member },
                                 onCustomMuteGroupMember = { gid, member -> customMuteGroupMember = gid to member },
-                                onOpenGroupAnnouncements = { gid -> groupAnnouncementsRoomId = gid },
-                                onOpenGroupEssence = { gid -> groupEssenceRoomId = gid },
-                                onOpenGroupAlbum = { gid -> groupAlbumRoomId = gid },
-                                onOpenGroupFiles = { gid -> groupFilesRoomId = gid },
                                 onOpenMediaGallery = { gid -> mediaGalleryRoomId = gid },
                                 onOpenImageViewer = { urls, idx -> viewerState = urls to idx },
                                 onOpenVideoViewer = { target -> videoViewerTarget = target },
@@ -1590,9 +1585,7 @@ fun main() {
                                     onOpenGroupActiveData = { gid -> groupActiveDataRoomId = gid },
                                     onOpenGroupFiles = { gid -> groupFilesRoomId = gid },
                                     onOpenMediaGallery = { gid -> mediaGalleryRoomId = gid },
-                                    onOpenSessionSearch = { showSessionSearch = true },
                                     onOpenUserProfile = { tgt -> profileTarget = tgt },
-                                    onOpenImageViewer = { urls, idx -> viewerState = urls to idx },
                                     onMentionMember = { member ->
                                         mentionSeq += 1
                                         externalMentionRequest = mentionSeq.toLong() to member
@@ -1785,11 +1778,6 @@ fun main() {
                             GroupManagementDialog(
                                 room = activeManageRoom,
                                 store = store,
-                                onOpenAnnouncements = { groupAnnouncementsRoomId = activeManageRoom.roomId },
-                                onOpenEssence = { groupEssenceRoomId = activeManageRoom.roomId },
-                                onOpenAlbum = { groupAlbumRoomId = activeManageRoom.roomId },
-                                onOpenHonor = { groupHonorRoomId = activeManageRoom.roomId },
-                                onOpenActiveData = { groupActiveDataRoomId = activeManageRoom.roomId },
                                 onOpenUserProfile = { tgt -> profileTarget = tgt },
                                 onDismiss = { groupManagementRoomId = null },
                             )
@@ -1946,6 +1934,10 @@ fun main() {
                             UserProfileDialog(
                                 target = profTgt,
                                 store = store,
+                                isAlreadyInPrivateChat = selectedRoom != null &&
+                                    !selectedRoom.isGroup &&
+                                    selectedRoom.roomId == profTgt.userId &&
+                                    profTgt.sourceGroupId == null,
                                 onStartPrivateChat = { uid, nick -> store.openPrivateChat(uid, nick) },
                                 onMentionInGroup = if (selectedRoom != null && selectedRoom.roomId == profTgt.sourceGroupId) {
                                     { uid, nick ->
@@ -1969,13 +1961,12 @@ fun main() {
                                 roomId = activeGroupProfileRoomId,
                                 nameHint = groupRoom?.roomName.orEmpty(),
                                 store = store,
+                                isAlreadyInGroupChat = selectedRoom != null &&
+                                    selectedRoom.isGroup &&
+                                    selectedRoom.roomId == activeGroupProfileRoomId,
                                 onOpenGroupChat = { gid -> store.openRoom(gid) },
                                 onOpenUserProfile = { tgt -> profileTarget = tgt },
-                                onOpenGroupManagement = { gid -> groupManagementRoomId = gid },
                                 onOpenGroupAnnouncements = { gid -> groupAnnouncementsRoomId = gid },
-                                onOpenGroupEssence = { gid -> groupEssenceRoomId = gid },
-                                onOpenGroupAlbum = { gid -> groupAlbumRoomId = gid },
-                                onOpenGroupFiles = { gid -> groupFilesRoomId = gid },
                                 onOpenImageViewer = { urls, idx -> viewerState = urls to idx },
                                 onDismiss = { groupProfileRoomId = null },
                             )

@@ -161,13 +161,8 @@ import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Favorites
-import top.yukonga.miuix.kmp.icon.extended.Folder
-import top.yukonga.miuix.kmp.icon.extended.Image
-import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.icon.extended.Sidebar
-import top.yukonga.miuix.kmp.icon.extended.Tune
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.time.Instant
 import java.time.ZoneId
@@ -250,13 +245,8 @@ fun WindowScope.ChatPane(
     onToggleWindowMaximize: () -> Unit,
     onRestoreBeforeDrag: () -> Unit = {},
     onOpenGroupProfile: (Long) -> Unit = {},
-    onOpenGroupManagement: (Long) -> Unit = {},
     onManageGroupMember: (Long, GroupMember) -> Unit = { _, _ -> },
     onCustomMuteGroupMember: (Long, GroupMember) -> Unit = { _, _ -> },
-    onOpenGroupAnnouncements: (Long) -> Unit = {},
-    onOpenGroupEssence: (Long) -> Unit = {},
-    onOpenGroupAlbum: (Long) -> Unit = {},
-    onOpenGroupFiles: (Long) -> Unit,
     onOpenMediaGallery: (Long) -> Unit = {},
     onOpenImageViewer: (urls: List<String>, initialIndex: Int) -> Unit,
     onOpenVideoViewer: (DesktopVideoViewerTarget) -> Unit = {},
@@ -294,11 +284,6 @@ fun WindowScope.ChatPane(
                 onRestoreBeforeDrag = onRestoreBeforeDrag,
                 onOpenRoomProfile = {},
                 onToggleSearch = {},
-                onOpenGroupManagement = {},
-                onOpenGroupAnnouncements = {},
-                onOpenGroupEssence = {},
-                onOpenGroupAlbum = {},
-                onOpenGroupFiles = {},
                 onToggleRightPanel = onToggleRightPanel,
             )
             Box(
@@ -1691,11 +1676,6 @@ fun WindowScope.ChatPane(
                             }
                         },
                         onToggleSearch = { onSetShowSessionSearch(!showSessionSearch) },
-                        onOpenGroupManagement = { onOpenGroupManagement(room.roomId) },
-                        onOpenGroupAnnouncements = { onOpenGroupAnnouncements(room.roomId) },
-                        onOpenGroupEssence = { onOpenGroupEssence(room.roomId) },
-                        onOpenGroupAlbum = { onOpenGroupAlbum(room.roomId) },
-                        onOpenGroupFiles = { onOpenGroupFiles(room.roomId) },
                         onToggleRightPanel = onToggleRightPanel,
                     )
 
@@ -2457,11 +2437,6 @@ private fun WindowScope.TransparentChatHeader(
     onRestoreBeforeDrag: () -> Unit,
     onOpenRoomProfile: () -> Unit = {},
     onToggleSearch: () -> Unit,
-    onOpenGroupManagement: () -> Unit,
-    onOpenGroupAnnouncements: () -> Unit,
-    onOpenGroupEssence: () -> Unit,
-    onOpenGroupAlbum: () -> Unit,
-    onOpenGroupFiles: () -> Unit,
     onToggleRightPanel: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -2564,33 +2539,6 @@ private fun WindowScope.TransparentChatHeader(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (room.isGroup) {
-                                HeaderGhostButton(
-                                    icon = MiuixIcons.Tune,
-                                    contentDescription = "群管理",
-                                    onClick = onOpenGroupManagement,
-                                )
-                                HeaderGhostButton(
-                                    icon = MiuixIcons.Info,
-                                    contentDescription = "群公告",
-                                    onClick = onOpenGroupAnnouncements,
-                                )
-                                HeaderGhostButton(
-                                    icon = MiuixIcons.Favorites,
-                                    contentDescription = "群精华",
-                                    onClick = onOpenGroupEssence,
-                                )
-                                HeaderGhostButton(
-                                    icon = MiuixIcons.Image,
-                                    contentDescription = "群相册",
-                                    onClick = onOpenGroupAlbum,
-                                )
-                                HeaderGhostButton(
-                                    icon = MiuixIcons.Folder,
-                                    contentDescription = "群文件",
-                                    onClick = onOpenGroupFiles,
-                                )
-                            }
                             HeaderGhostButton(
                                 icon = MiuixIcons.Search,
                                 contentDescription = "搜索本会话 (${DesktopPlatform.shortcutLabel("F")})",

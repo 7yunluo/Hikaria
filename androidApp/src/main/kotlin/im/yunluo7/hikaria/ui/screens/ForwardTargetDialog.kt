@@ -142,6 +142,34 @@ fun ForwardTargetDialog(
         title = title,
         summary = previewText,
         onDismissRequest = onDismiss,
+        footer = {
+            if (selectedTargets.isNotEmpty()) {
+                Text(
+                    text = "已选 ${selectedTargets.size} 个",
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+            TextButton(
+                text = "取消",
+                onClick = onDismiss,
+            )
+            TextButton(
+                text = if (selectedTargets.isEmpty()) confirmLabel else "$confirmLabel (${selectedTargets.size})",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                enabled = selectedTargets.isNotEmpty(),
+                onClick = {
+                    if (selectedTargets.isNotEmpty()) {
+                        onConfirmTargets(selectedTargets.map { it.roomId to it.name })
+                    }
+                },
+            )
+        },
     ) {
         TextField(
             value = query,
@@ -220,7 +248,8 @@ fun ForwardTargetDialog(
                 state = targetListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 300.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 360.dp)
                     .verticalScrollbar(targetListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -269,37 +298,6 @@ fun ForwardTargetDialog(
                     }
                 }
             }
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (selectedTargets.isNotEmpty()) {
-                Text(
-                    text = "已选 ${selectedTargets.size} 个",
-                    fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onBackgroundVariant,
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                Spacer(modifier = Modifier.weight(1f))
-            }
-            TextButton(
-                text = "取消",
-                onClick = onDismiss,
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            TextButton(
-                text = if (selectedTargets.isEmpty()) confirmLabel else "$confirmLabel (${selectedTargets.size})",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                enabled = selectedTargets.isNotEmpty(),
-                onClick = {
-                    if (selectedTargets.isNotEmpty()) {
-                        onConfirmTargets(selectedTargets.map { it.roomId to it.name })
-                    }
-                },
-            )
         }
     }
 }

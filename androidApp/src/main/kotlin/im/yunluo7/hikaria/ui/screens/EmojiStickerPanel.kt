@@ -1060,9 +1060,13 @@ internal fun EmojiStickerPanel(
             summary = if (targetPack != null) {
                 "选择图片、ZIP 压缩包或本地目录追加到当前表情包"
             } else {
-                "支持多选图片、ZIP 压缩包（如 TG/FunBox 导出包）或文件夹一键导入"
+                "支持多选图片、ZIP 压缩包或文件夹一键导入"
             },
             onDismissRequest = { showImportDialog = false },
+            scrollableBody = true,
+            footer = {
+                TextButton(text = "取消", onClick = { showImportDialog = false })
+            },
         ) {
             if (targetPack == null) {
                 TextField(
@@ -1107,10 +1111,6 @@ internal fun EmojiStickerPanel(
                     },
                 )
             }
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(text = "取消", onClick = { showImportDialog = false })
-            }
         }
     }
 
@@ -1122,6 +1122,27 @@ internal fun EmojiStickerPanel(
             title = "管理「${activeManagePack.name}」",
             summary = "共 ${activeManagePack.stickers.size} 个本地表情",
             onDismissRequest = { managingPackId = null },
+            scrollableBody = true,
+            footer = {
+                TextButton(
+                    text = "删除",
+                    onClick = {
+                        onDeleteLocalPack(activeManagePack.id)
+                        managingPackId = null
+                    },
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(text = "关闭", onClick = { managingPackId = null })
+                TextButton(
+                    text = "保存",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    enabled = activeManagePack.id.isNotEmpty() && renamePackInput.isNotBlank(),
+                    onClick = {
+                        onRenameLocalPack(activeManagePack.id, renamePackInput)
+                        managingPackId = null
+                    },
+                )
+            },
         ) {
             TextField(
                 value = renamePackInput,
@@ -1179,32 +1200,6 @@ internal fun EmojiStickerPanel(
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    text = "删除表情包",
-                    onClick = {
-                        onDeleteLocalPack(activeManagePack.id)
-                        managingPackId = null
-                    },
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(text = "关闭", onClick = { managingPackId = null })
-                    TextButton(
-                        text = "保存名称",
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        enabled = activeManagePack.id.isNotEmpty() && renamePackInput.isNotBlank(),
-                        onClick = {
-                            onRenameLocalPack(activeManagePack.id, renamePackInput)
-                            managingPackId = null
-                        },
-                    )
-                }
-            }
         }
     }
 
@@ -1213,6 +1208,25 @@ internal fun EmojiStickerPanel(
             show = true,
             title = "表情预览",
             onDismissRequest = { previewRemoteSticker = null },
+            scrollableBody = true,
+            footer = {
+                TextButton(text = "取消", onClick = { previewRemoteSticker = null })
+                TextButton(
+                    text = "存到表情库",
+                    onClick = {
+                        pendingSaveRemoteSticker = sticker
+                        previewRemoteSticker = null
+                    },
+                )
+                TextButton(
+                    text = "发送",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        onSendSticker(sticker)
+                        previewRemoteSticker = null
+                    },
+                )
+            },
         ) {
             Box(
                 modifier = Modifier
@@ -1228,30 +1242,6 @@ internal fun EmojiStickerPanel(
                     isAnimatingAllowed = true,
                     fallbackIconSize = 32.dp,
                     modifier = Modifier.size(132.dp),
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(text = "取消", onClick = { previewRemoteSticker = null })
-                Spacer(modifier = Modifier.width(6.dp))
-                TextButton(
-                    text = "存到表情库",
-                    onClick = {
-                        pendingSaveRemoteSticker = sticker
-                        previewRemoteSticker = null
-                    },
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                TextButton(
-                    text = "发送",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        onSendSticker(sticker)
-                        previewRemoteSticker = null
-                    },
                 )
             }
         }
@@ -1282,6 +1272,26 @@ internal fun EmojiStickerPanel(
             show = true,
             title = pack.name,
             onDismissRequest = { previewLocalSticker = null },
+            scrollableBody = true,
+            footer = {
+                TextButton(
+                    text = "移出",
+                    onClick = {
+                        onDeleteLocalSticker(pack.id, entry.id)
+                        previewLocalSticker = null
+                    },
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(text = "取消", onClick = { previewLocalSticker = null })
+                TextButton(
+                    text = "发送",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        onSendLocalSticker(pack, entry)
+                        previewLocalSticker = null
+                    },
+                )
+            },
         ) {
             Box(
                 modifier = Modifier
@@ -1300,30 +1310,6 @@ internal fun EmojiStickerPanel(
                     modifier = Modifier.size(132.dp),
                 )
             }
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                TextButton(
-                    text = "移出表情包",
-                    onClick = {
-                        onDeleteLocalSticker(pack.id, entry.id)
-                        previewLocalSticker = null
-                    },
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(text = "取消", onClick = { previewLocalSticker = null })
-                    TextButton(
-                        text = "发送",
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        onClick = {
-                            onSendLocalSticker(pack, entry)
-                            previewLocalSticker = null
-                        },
-                    )
-                }
-            }
         }
     }
 
@@ -1334,6 +1320,35 @@ internal fun EmojiStickerPanel(
                     show = true,
                     title = "最近使用的表情",
                     onDismissRequest = { previewRecentSticker = null },
+                    scrollableBody = true,
+                    footer = {
+                        TextButton(
+                            text = "移出",
+                            onClick = {
+                                onRemoveRecentSticker(entry.key)
+                                previewRecentSticker = null
+                            },
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        TextButton(
+                            text = "存表情库",
+                            onClick = {
+                                pendingSaveRemoteSticker = StickerItem(
+                                    url = entry.url,
+                                    thumbnailUrl = entry.thumbnailUrl,
+                                )
+                                previewRecentSticker = null
+                            },
+                        )
+                        TextButton(
+                            text = "发送",
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            onClick = {
+                                onSendSticker(StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl))
+                                previewRecentSticker = null
+                            },
+                        )
+                    },
                 ) {
                     Box(
                         modifier = Modifier
@@ -1351,39 +1366,6 @@ internal fun EmojiStickerPanel(
                             modifier = Modifier.size(132.dp),
                         )
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        TextButton(
-                            text = "移出最近",
-                            onClick = {
-                                onRemoveRecentSticker(entry.key)
-                                previewRecentSticker = null
-                            },
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton(
-                                text = "存到表情库",
-                                onClick = {
-                                    pendingSaveRemoteSticker = StickerItem(
-                                        url = entry.url,
-                                        thumbnailUrl = entry.thumbnailUrl,
-                                    )
-                                    previewRecentSticker = null
-                                },
-                            )
-                            TextButton(
-                                text = "发送",
-                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                onClick = {
-                                    onSendSticker(StickerItem(url = entry.url, thumbnailUrl = entry.thumbnailUrl))
-                                    previewRecentSticker = null
-                                },
-                            )
-                        }
-                    }
                 }
             }
 
@@ -1395,6 +1377,29 @@ internal fun EmojiStickerPanel(
                     show = true,
                     title = pack?.name ?: "最近使用的表情",
                     onDismissRequest = { previewRecentSticker = null },
+                    scrollableBody = true,
+                    footer = {
+                        TextButton(
+                            text = "移出",
+                            onClick = {
+                                onRemoveRecentSticker(entry.key)
+                                previewRecentSticker = null
+                            },
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        TextButton(text = "取消", onClick = { previewRecentSticker = null })
+                        TextButton(
+                            text = "发送",
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            enabled = pack != null && stickerEntry != null,
+                            onClick = {
+                                if (pack != null && stickerEntry != null) {
+                                    onSendLocalSticker(pack, stickerEntry)
+                                }
+                                previewRecentSticker = null
+                            },
+                        )
+                    },
                 ) {
                     Box(
                         modifier = Modifier
@@ -1414,33 +1419,6 @@ internal fun EmojiStickerPanel(
                             modifier = Modifier.size(132.dp),
                         )
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        TextButton(
-                            text = "移出最近",
-                            onClick = {
-                                onRemoveRecentSticker(entry.key)
-                                previewRecentSticker = null
-                            },
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton(text = "取消", onClick = { previewRecentSticker = null })
-                            TextButton(
-                                text = "发送",
-                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                enabled = pack != null && stickerEntry != null,
-                                onClick = {
-                                    if (pack != null && stickerEntry != null) {
-                                        onSendLocalSticker(pack, stickerEntry)
-                                    }
-                                    previewRecentSticker = null
-                                },
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -1452,13 +1430,8 @@ internal fun EmojiStickerPanel(
             title = "清空最近使用",
             summary = "清空后不会删除收藏或本地表情包中的原图",
             onDismissRequest = { showClearRecentDialog = false },
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
+            footer = {
                 TextButton(text = "取消", onClick = { showClearRecentDialog = false })
-                Spacer(modifier = Modifier.width(6.dp))
                 TextButton(
                     text = "清空",
                     colors = ButtonDefaults.textButtonColorsPrimary(),
@@ -1467,8 +1440,8 @@ internal fun EmojiStickerPanel(
                         showClearRecentDialog = false
                     },
                 )
-            }
-        }
+            },
+        )
     }
 }
 
@@ -2427,6 +2400,26 @@ internal fun SaveToLocalStickerPackDialog(
         title = "存到表情库",
         summary = "选择要保存到的表情包合集",
         onDismissRequest = onDismiss,
+        footer = {
+            if (showCreateNewPack) {
+                TextButton(text = "取消", onClick = onDismiss)
+                TextButton(
+                    text = "新建并保存",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        val cleanName = newPackNameInput.trim().ifEmpty { "默认收藏" }
+                        onCreatePackAndSave(cleanName, prependToHead)
+                    },
+                )
+            } else {
+                TextButton(
+                    text = "+ 新建表情包",
+                    onClick = { showCreateNewPack = true },
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(text = "取消", onClick = onDismiss)
+            }
+        },
     ) {
         Row(
             modifier = Modifier
@@ -2466,7 +2459,8 @@ internal fun SaveToLocalStickerPackDialog(
                 state = packsListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 240.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 260.dp)
                     .verticalScrollbar(packsListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -2536,8 +2530,8 @@ internal fun SaveToLocalStickerPackDialog(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
         if (showCreateNewPack) {
+            Spacer(modifier = Modifier.height(10.dp))
             TextField(
                 value = newPackNameInput,
                 onValueChange = { newPackNameInput = it },
@@ -2545,35 +2539,6 @@ internal fun SaveToLocalStickerPackDialog(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(text = "取消", onClick = onDismiss)
-                Spacer(modifier = Modifier.width(6.dp))
-                TextButton(
-                    text = "新建并保存",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        val cleanName = newPackNameInput.trim().ifEmpty { "默认收藏" }
-                        onCreatePackAndSave(cleanName, prependToHead)
-                    },
-                )
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    text = "+ 新建表情包",
-                    onClick = { showCreateNewPack = true },
-                )
-                TextButton(text = "取消", onClick = onDismiss)
-            }
         }
     }
 }

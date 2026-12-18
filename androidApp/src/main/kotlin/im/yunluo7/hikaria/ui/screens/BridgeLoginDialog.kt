@@ -137,15 +137,70 @@ fun BridgeLoginDialog(
             else -> "使用 QQ 号与密码登录（如遇风控将自动弹出验证）"
         },
         onDismissRequest = onDismiss,
+        scrollableBody = true,
+        footer = {
+            if (smsChallenge == null) {
+                TextButton(
+                    text = "换设备",
+                    onClick = { onRandomDevice(uin) },
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            TextButton(text = "稍后", onClick = onDismiss)
+            if (smsChallenge == null) {
+                val actionLabel = when {
+                    state.isSubmitting -> "处理中…"
+                    loginTabIndex == 0 && state.qrCodeBase64 != null -> "刷新二维码"
+                    loginTabIndex == 0 -> "获取二维码"
+                    else -> "登录"
+                }
+                TextButton(
+                    text = actionLabel,
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        val resolvedProtocol = if (isCustomCategory) {
+                            val parsed = customProtocolText.trim().toIntOrNull()
+                            if (parsed == null) {
+                                localError = "自定义协议号必须是整数（如 -1 或 66）"
+                                return@TextButton
+                            }
+                            parsed
+                        } else {
+                            protocol
+                        }
+                        if (resolvedProtocol == -1) {
+                            val jsonErr = BridgeProtocolCatalog.validateApkInfoJson(apkInfoText)
+                            if (jsonErr != null) {
+                                localError = jsonErr
+                                return@TextButton
+                            }
+                        }
+                        if (loginTabIndex == 1 && password.isBlank()) {
+                            localError = "请输入 QQ 密码"
+                            return@TextButton
+                        }
+                        localError = null
+                        val nextPassword = if (loginTabIndex == 0) "" else password
+                        onSubmitLogin(
+                            saved.copy(
+                                username = uin.trim(),
+                                password = nextPassword,
+                                protocol = resolvedProtocol,
+                                autologin = autologin,
+                                useNT = useNT,
+                                signAPIAddress = signApiAddress.trim(),
+                                signAPIKey = signApiKey.trim(),
+                                forceAlgoT544 = forceAlgoT544,
+                                forceWt = forceWt,
+                                apkInfo = if (resolvedProtocol == -1) apkInfoText.trim() else saved.apkInfo.orEmpty(),
+                            ),
+                        )
+                    },
+                )
+            }
+        },
     ) {
-        val formScrollState = rememberScrollState()
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 520.dp)
-                .verticalScrollbar(formScrollState, compact = true)
-                .verticalScroll(formScrollState),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             if (smsChallenge != null) {
                 if (smsChallenge.isNtVerify) {
                     Text(
@@ -455,76 +510,6 @@ fun BridgeLoginDialog(
                     color = MiuixTheme.colorScheme.error,
                 )
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (smsChallenge == null) {
-                    TextButton(
-                        text = "换设备",
-                        onClick = { onRandomDevice(uin) },
-                    )
-                } else {
-                    Spacer(modifier = Modifier.width(1.dp))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(text = "稍后", onClick = onDismiss)
-                    if (smsChallenge == null) {
-                        val actionLabel = when {
-                            state.isSubmitting -> "处理中…"
-                            loginTabIndex == 0 && state.qrCodeBase64 != null -> "刷新二维码"
-                            loginTabIndex == 0 -> "获取二维码"
-                            else -> "登录"
-                        }
-                        TextButton(
-                            text = actionLabel,
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            onClick = {
-                                val resolvedProtocol = if (isCustomCategory) {
-                                    val parsed = customProtocolText.trim().toIntOrNull()
-                                    if (parsed == null) {
-                                        localError = "自定义协议号必须是整数（如 -1 或 66）"
-                                        return@TextButton
-                                    }
-                                    parsed
-                                } else {
-                                    protocol
-                                }
-                                if (resolvedProtocol == -1) {
-                                    val jsonErr = BridgeProtocolCatalog.validateApkInfoJson(apkInfoText)
-                                    if (jsonErr != null) {
-                                        localError = jsonErr
-                                        return@TextButton
-                                    }
-                                }
-                                if (loginTabIndex == 1 && password.isBlank()) {
-                                    localError = "请输入 QQ 密码"
-                                    return@TextButton
-                                }
-                                localError = null
-                                val nextPassword = if (loginTabIndex == 0) "" else password
-                                onSubmitLogin(
-                                    saved.copy(
-                                        username = uin.trim(),
-                                        password = nextPassword,
-                                        protocol = resolvedProtocol,
-                                        autologin = autologin,
-                                        useNT = useNT,
-                                        signAPIAddress = signApiAddress.trim(),
-                                        signAPIKey = signApiKey.trim(),
-                                        forceAlgoT544 = forceAlgoT544,
-                                        forceWt = forceWt,
-                                        apkInfo = if (resolvedProtocol == -1) apkInfoText.trim() else saved.apkInfo.orEmpty(),
-                                    ),
-                                )
-                            },
-                        )
-                    }
-                }
-            }
         }
     }
 
@@ -660,14 +645,13 @@ private fun AndroidProtocolPickerDialog(
         show = true,
         title = title,
         onDismissRequest = onDismiss,
+        scrollableBody = true,
+        footer = {
+            TextButton(text = "取消", onClick = onDismiss)
+        },
     ) {
-        val scrollState = rememberScrollState()
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 360.dp)
-                .verticalScrollbar(scrollState, compact = true)
-                .verticalScroll(scrollState),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             items.forEach { (key, label) ->
@@ -700,10 +684,6 @@ private fun AndroidProtocolPickerDialog(
                     }
                 }
             }
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(text = "取消", onClick = onDismiss)
         }
     }
 }

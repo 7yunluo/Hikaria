@@ -292,7 +292,12 @@ fun ForwardTargetDialog(
             }
         } else {
             val targetListState = rememberLazyListState()
-            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .heightIn(max = 350.dp),
+            ) {
                 LazyColumn(
                     state = targetListState,
                     modifier = Modifier.fillMaxWidth(),

@@ -150,14 +150,56 @@ fun AddFriendDialog(
             "输入 QQ 号查询用户并发送好友验证申请"
         },
         onDismissRequest = { if (!isSubmitting) onDismiss() },
+        scrollableBody = true,
+        footer = {
+            TextButton(
+                text = "取消",
+                enabled = !isSubmitting,
+                onClick = onDismiss,
+            )
+            if (isAlreadyFriend && activeTargetUin != null) {
+                TextButton(
+                    text = "发起私聊",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        val name = lookedUpProfile?.primaryName ?: activeTargetUin.toString()
+                        onDismiss()
+                        store.openPrivateChat(activeTargetUin, name)
+                    },
+                )
+            } else {
+                TextButton(
+                    text = if (isSubmitting) "发送中…" else "发送申请",
+                    enabled = !isSubmitting &&
+                        activeTargetUin != null &&
+                        !isSelfTarget &&
+                        store.isBridgeConnected,
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        val uid = activeTargetUin ?: return@TextButton
+                        errorMessage = null
+                        isSubmitting = true
+                        scope.launch {
+                            store.addFriend(
+                                userId = uid,
+                                groupId = selectedSourceGroupId,
+                                comment = commentInput,
+                            ).onSuccess {
+                                onDismiss()
+                            }.onFailure { err ->
+                                val msg = err.message ?: "发送好友申请失败"
+                                errorMessage = msg
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                            isSubmitting = false
+                        }
+                    },
+                )
+            }
+        },
     ) {
-        val scrollState = rememberScrollState()
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 420.dp)
-                .verticalScrollbar(scrollState, compact = true)
-                .verticalScroll(scrollState),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (!lockedTarget) {
@@ -363,59 +405,6 @@ fun AddFriendDialog(
                 )
             }
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(
-                text = "取消",
-                enabled = !isSubmitting,
-                onClick = onDismiss,
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            if (isAlreadyFriend && activeTargetUin != null) {
-                TextButton(
-                    text = "发起私聊",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        val name = lookedUpProfile?.primaryName ?: activeTargetUin.toString()
-                        onDismiss()
-                        store.openPrivateChat(activeTargetUin, name)
-                    },
-                )
-            } else {
-                TextButton(
-                    text = if (isSubmitting) "发送中…" else "发送申请",
-                    enabled = !isSubmitting &&
-                        activeTargetUin != null &&
-                        !isSelfTarget &&
-                        store.isBridgeConnected,
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        val uid = activeTargetUin ?: return@TextButton
-                        errorMessage = null
-                        isSubmitting = true
-                        scope.launch {
-                            store.addFriend(
-                                userId = uid,
-                                groupId = selectedSourceGroupId,
-                                comment = commentInput,
-                            ).onSuccess {
-                                onDismiss()
-                            }.onFailure { err ->
-                                val msg = err.message ?: "发送好友申请失败"
-                                errorMessage = msg
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            }
-                            isSubmitting = false
-                        }
-                    },
-                )
-            }
-        }
     }
 }
 
@@ -437,6 +426,40 @@ fun DeleteFriendConfirmDialog(
         title = "删除好友？",
         summary = "确定要将「$displayName」（QQ $userId）从好友列表中删除吗？删除后将同时移出好友列表与私聊会话。",
         onDismissRequest = { if (!isSubmitting) onDismiss() },
+        scrollableBody = true,
+        footer = {
+            TextButton(
+                text = "取消",
+                enabled = !isSubmitting,
+                onClick = onDismiss,
+            )
+            TextButton(
+                text = if (isSubmitting) "删除中…" else "确认删除",
+                enabled = !isSubmitting && store.isBridgeConnected,
+                colors = ButtonDefaults.textButtonColors(
+                    color = Color(0x28FF596A),
+                    textColor = Color(0xFFFF596A),
+                ),
+                onClick = {
+                    isSubmitting = true
+                    scope.launch {
+                        store.deleteFriend(userId = userId, block = blockUser)
+                            .onSuccess {
+                                onDeleted()
+                                onDismiss()
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(
+                                    context,
+                                    err.message ?: "删除好友失败",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        isSubmitting = false
+                    }
+                },
+            )
+        },
     ) {
         Row(
             modifier = Modifier
@@ -465,46 +488,6 @@ fun DeleteFriendConfirmDialog(
                 checked = blockUser,
                 onCheckedChange = { if (!isSubmitting) blockUser = it },
                 enabled = !isSubmitting,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(
-                text = "取消",
-                enabled = !isSubmitting,
-                onClick = onDismiss,
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            TextButton(
-                text = if (isSubmitting) "删除中…" else "确认删除",
-                enabled = !isSubmitting && store.isBridgeConnected,
-                colors = ButtonDefaults.textButtonColors(
-                    color = Color(0x28FF596A),
-                    textColor = Color(0xFFFF596A),
-                ),
-                onClick = {
-                    isSubmitting = true
-                    scope.launch {
-                        store.deleteFriend(userId = userId, block = blockUser)
-                            .onSuccess {
-                                onDeleted()
-                                onDismiss()
-                            }
-                            .onFailure { err ->
-                                Toast.makeText(
-                                    context,
-                                    err.message ?: "删除好友失败",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        isSubmitting = false
-                    }
-                },
             )
         }
     }
@@ -553,6 +536,46 @@ fun InviteFriendsToGroupDialog(
         title = "邀请好友进群",
         summary = "群「$groupName」（群号 $rawGroupId）· 可邀请 ${invitableFriends.size} 位好友",
         onDismissRequest = { if (!isSubmitting) onDismiss() },
+        footer = {
+            Text(
+                text = if (selectedFriendIds.isEmpty()) "请选择好友" else "已选 ${selectedFriendIds.size} 位",
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                text = "取消",
+                enabled = !isSubmitting,
+                onClick = onDismiss,
+            )
+            TextButton(
+                text = if (isSubmitting) "邀请中…" else "发送邀请",
+                enabled = !isSubmitting && selectedFriendIds.isNotEmpty() && store.isBridgeConnected,
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = {
+                    isSubmitting = true
+                    val targets = selectedFriendIds.toList()
+                    scope.launch {
+                        store.inviteFriendsToGroup(normalizedRoomId, targets)
+                            .onSuccess { batch ->
+                                if (batch.hasAnySuccess || batch.failedByUserId.isEmpty()) {
+                                    onDismiss()
+                                }
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(
+                                    context,
+                                    err.message ?: "邀请好友进群失败",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        isSubmitting = false
+                    }
+                },
+            )
+        },
     ) {
         TextField(
             value = query,
@@ -586,7 +609,8 @@ fun InviteFriendsToGroupDialog(
                 state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 360.dp)
                     .verticalScrollbar(listState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -668,51 +692,6 @@ fun InviteFriendsToGroupDialog(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = if (selectedFriendIds.isEmpty()) "请选择要邀请的好友" else "已选 ${selectedFriendIds.size} 位好友",
-                fontSize = 12.sp,
-                color = MiuixTheme.colorScheme.onBackgroundVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    text = "取消",
-                    enabled = !isSubmitting,
-                    onClick = onDismiss,
-                )
-                TextButton(
-                    text = if (isSubmitting) "邀请中…" else "发送邀请",
-                    enabled = !isSubmitting && selectedFriendIds.isNotEmpty() && store.isBridgeConnected,
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        isSubmitting = true
-                        val targets = selectedFriendIds.toList()
-                        scope.launch {
-                            store.inviteFriendsToGroup(normalizedRoomId, targets)
-                                .onSuccess { batch ->
-                                    if (batch.hasAnySuccess || batch.failedByUserId.isEmpty()) {
-                                        onDismiss()
-                                    }
-                                }
-                                .onFailure { err ->
-                                    Toast.makeText(
-                                        context,
-                                        err.message ?: "邀请好友进群失败",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                            isSubmitting = false
-                        }
-                    },
-                )
-            }
-        }
     }
 }
 
@@ -743,6 +722,13 @@ fun InviteFriendToGroupPickerDialog(
         title = "邀请「$displayName」进群",
         summary = "选择要邀请加入的群聊（QQ $userId）",
         onDismissRequest = { if (submittingRoomId == null) onDismiss() },
+        footer = {
+            TextButton(
+                text = "关闭",
+                enabled = submittingRoomId == null,
+                onClick = onDismiss,
+            )
+        },
     ) {
         TextField(
             value = query,
@@ -771,7 +757,8 @@ fun InviteFriendToGroupPickerDialog(
                 state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 360.dp)
                     .verticalScrollbar(listState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -841,15 +828,6 @@ fun InviteFriendToGroupPickerDialog(
                     }
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(
-                text = "关闭",
-                enabled = submittingRoomId == null,
-                onClick = onDismiss,
-            )
         }
     }
 }

@@ -543,20 +543,8 @@ fun AccountsSettingsScreen(
             title = "重命名账号",
             summary = "留空将自动使用 QQ 昵称或 QQ 号显示",
             onDismissRequest = { renamingAccount = null },
-        ) {
-            TextField(
-                value = labelInput,
-                onValueChange = { labelInput = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "账号备注名（可选）",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
+            scrollableBody = true,
+            footer = {
                 TextButton(text = "取消", onClick = { renamingAccount = null })
                 TextButton(
                     text = "保存",
@@ -566,7 +554,16 @@ fun AccountsSettingsScreen(
                         renamingAccount = null
                     },
                 )
-            }
+            },
+        ) {
+            TextField(
+                value = labelInput,
+                onValueChange = { labelInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "账号备注名（可选）",
+                useLabelAsPlaceholder = true,
+                singleLine = true,
+            )
         }
     }
 
@@ -577,11 +574,7 @@ fun AccountsSettingsScreen(
             title = "删除账号",
             summary = "确定删除「${deleteTarget.displayName}」？该账号的本地缓存与凭证将被清理且不可恢复。",
             onDismissRequest = { deletingAccount = null },
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
+            footer = {
                 TextButton(text = "取消", onClick = { deletingAccount = null })
                 TextButton(
                     text = "删除",
@@ -591,8 +584,8 @@ fun AccountsSettingsScreen(
                         deletingAccount = null
                     },
                 )
-            }
-        }
+            },
+        )
     }
 }
 
@@ -1178,31 +1171,8 @@ private fun BridgeEndpointEditDialog(
         title = if (isEditing) "编辑连接地址" else "添加连接地址",
         summary = "支持多个使用同一私钥的 Bridge 地址，系统会自动择优连接",
         onDismissRequest = onDismiss,
-    ) {
-        TextField(
-            value = urlInput,
-            onValueChange = {
-                urlInput = it
-                errorText = null
-            },
-            modifier = Modifier.fillMaxWidth(),
-            label = "Bridge 地址 (如 https://bridge.example.com)",
-            useLabelAsPlaceholder = true,
-            singleLine = true,
-        )
-        if (!errorText.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = errorText.orEmpty(),
-                fontSize = 12.sp,
-                color = Color(0xFFE53935),
-            )
-        }
-        Spacer(modifier = Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        scrollableBody = true,
+        footer = {
             if (isEditing && canDelete) {
                 TextButton(
                     text = "删除",
@@ -1221,6 +1191,26 @@ private fun BridgeEndpointEditDialog(
                         errorText = err
                     }
                 },
+            )
+        },
+    ) {
+        TextField(
+            value = urlInput,
+            onValueChange = {
+                urlInput = it
+                errorText = null
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = "Bridge 地址 (如 https://bridge.example.com)",
+            useLabelAsPlaceholder = true,
+            singleLine = true,
+        )
+        if (!errorText.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = errorText.orEmpty(),
+                fontSize = 12.sp,
+                color = Color(0xFFE53935),
             )
         }
     }
@@ -1244,6 +1234,20 @@ private fun BridgePrivateKeyDialog(
         title = "配置 Ed25519 私钥",
         summary = "用于与 Bridge 服务端建立安全鉴权连接",
         onDismissRequest = onDismiss,
+        scrollableBody = true,
+        footer = {
+            TextButton(
+                text = if (showKey) "隐藏私钥" else "显示私钥",
+                onClick = { showKey = !showKey },
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            TextButton(text = "取消", onClick = onDismiss)
+            TextButton(
+                text = "保存",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = { onSave(keyInput.trim()) },
+            )
+        },
     ) {
         TextField(
             value = keyInput,
@@ -1271,23 +1275,6 @@ private fun BridgePrivateKeyDialog(
                         Toast.makeText(context, "已复制公钥", Toast.LENGTH_SHORT).show()
                     }
                     .padding(vertical = 4.dp),
-            )
-        }
-        Spacer(modifier = Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(
-                text = if (showKey) "隐藏私钥" else "显示私钥",
-                onClick = { showKey = !showKey },
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            TextButton(text = "取消", onClick = onDismiss)
-            TextButton(
-                text = "保存",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = { onSave(keyInput.trim()) },
             )
         }
     }
@@ -1948,6 +1935,7 @@ fun NotificationSettingsScreen(
         show = showModeDialog,
         title = "选择通知模式",
         onDismissRequest = { showModeDialog = false },
+        scrollableBody = true,
     ) {
         NotificationMode.entries.forEachIndexed { idx, mode ->
             if (idx > 0) GroupDivider()
@@ -1982,6 +1970,7 @@ fun NotificationSettingsScreen(
         title = "全局通知优先级",
         summary = "大等于所选优先级的会话会弹出通知",
         onDismissRequest = { showPriorityDialog = false },
+        scrollableBody = true,
     ) {
         val current = prefs.notifyPriority.coerceIn(1, 5)
         (1..5).forEach { level ->

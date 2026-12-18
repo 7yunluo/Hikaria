@@ -89,6 +89,32 @@ fun SelfProfileDialog(
         title = "个人资料",
         summary = "QQ ${account.uin}",
         onDismissRequest = { if (!busy) onDismiss() },
+        scrollableBody = true,
+        footer = {
+            if (onOpenWebApp != null && account.uin > 0L) {
+                TextButton(
+                    text = "QQ 空间",
+                    enabled = !busy,
+                    onClick = { onOpenWebApp(QqWebAppCatalog.qzoneUser(account.uin, "我的 QQ 空间")) },
+                )
+                Spacer(modifier = Modifier.weight(1f))
+            }
+            TextButton(
+                text = "取消",
+                enabled = !busy,
+                onClick = onDismiss,
+            )
+            TextButton(
+                text = if (store.isUpdatingSelfProfile) "保存中…" else "保存",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                enabled = !busy && nickInput.trim().isNotEmpty(),
+                onClick = {
+                    store.updateSelfProfile(nickInput, sigInput) { ok ->
+                        if (ok) onDismiss()
+                    }
+                },
+            )
+        },
     ) {
         Column(
             modifier = Modifier
@@ -140,35 +166,6 @@ fun SelfProfileDialog(
             maxLines = 3,
             enabled = !busy,
         )
-        Spacer(modifier = Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            if (onOpenWebApp != null && account.uin > 0L) {
-                TextButton(
-                    text = "QQ 空间",
-                    enabled = !busy,
-                    onClick = { onOpenWebApp(QqWebAppCatalog.qzoneUser(account.uin, "我的 QQ 空间")) },
-                )
-                Spacer(modifier = Modifier.weight(1f))
-            }
-            TextButton(
-                text = "取消",
-                enabled = !busy,
-                onClick = onDismiss,
-            )
-            TextButton(
-                text = if (store.isUpdatingSelfProfile) "保存中…" else "保存",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                enabled = !busy && nickInput.trim().isNotEmpty(),
-                onClick = {
-                    store.updateSelfProfile(nickInput, sigInput) { ok ->
-                        if (ok) onDismiss()
-                    }
-                },
-            )
-        }
     }
 
     val cropUri = pendingAvatarUri

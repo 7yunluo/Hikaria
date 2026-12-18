@@ -45,6 +45,7 @@ import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
@@ -131,6 +132,9 @@ fun GroupActiveDataDialog(
         title = "成员活跃数据 · $groupName",
         summary = "基于群成员最近发言、入群时间与群等级统计",
         onDismissRequest = onDismiss,
+        footer = {
+            TextButton(text = "关闭", colors = ButtonDefaults.textButtonColorsPrimary(), onClick = onDismiss)
+        },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -148,8 +152,6 @@ fun GroupActiveDataDialog(
                     onOpenWebApp(QqWebAppCatalog.groupActiveData(rawGroupId))
                 },
             )
-            Spacer(modifier = Modifier.weight(1f))
-            TextButton(text = "关闭", onClick = onDismiss)
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -232,7 +234,8 @@ fun GroupActiveDataDialog(
                 state = activeListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 380.dp)
                     .verticalScrollbar(activeListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {

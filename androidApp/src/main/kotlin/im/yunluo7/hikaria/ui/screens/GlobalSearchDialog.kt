@@ -144,6 +144,13 @@ fun GlobalSearchDialog(
         title = "全局消息搜索",
         summary = "跨全部群聊与私聊检索历史记录，点击结果定位上下文",
         onDismissRequest = onDismiss,
+        footer = {
+            TextButton(
+                text = "关闭",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = onDismiss,
+            )
+        },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -358,7 +365,8 @@ fun GlobalSearchDialog(
                 state = resultsListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 380.dp)
                     .verticalScrollbar(resultsListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -390,15 +398,6 @@ fun GlobalSearchDialog(
                     }
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(
-                text = "关闭",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = onDismiss,
-            )
         }
     }
 }

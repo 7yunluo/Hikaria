@@ -56,11 +56,17 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 
+internal fun shouldShowDesktopUserProfileSendMessage(
+    isSelf: Boolean,
+    isAlreadyInPrivateChat: Boolean,
+): Boolean = !isSelf && !isAlreadyInPrivateChat
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UserProfileDialog(
     target: UserProfileTarget,
     store: AppStore,
+    isAlreadyInPrivateChat: Boolean = false,
     onStartPrivateChat: (userId: Long, displayName: String) -> Unit,
     onMentionInGroup: ((userId: Long, displayName: String) -> Unit)? = null,
     onManageGroupMember: ((roomId: Long, member: GroupMember) -> Unit)? = null,
@@ -247,14 +253,16 @@ fun UserProfileDialog(
                             onClick = { showAddFriendDialog = true },
                         )
                     }
-                    TextButton(
-                        text = "发消息",
-                        colors = if (profile.isFriend) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
-                        onClick = {
-                            onStartPrivateChat(profile.userId, profile.primaryName)
-                            onDismiss()
-                        },
-                    )
+                    if (shouldShowDesktopUserProfileSendMessage(profile.isSelf, isAlreadyInPrivateChat)) {
+                        TextButton(
+                            text = "发消息",
+                            colors = if (profile.isFriend) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
+                            onClick = {
+                                onStartPrivateChat(profile.userId, profile.primaryName)
+                                onDismiss()
+                            },
+                        )
+                    }
                     if (onMentionInGroup != null && target.sourceGroupId != null) {
                         TextButton(
                             text = "@TA",
@@ -387,7 +395,9 @@ fun UserProfileDialog(
                     text = "保存",
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     onClick = {
-                        store.setRoomRemark(profile.userId, remarkInput)
+                        val nextRemark = remarkInput.trim()
+                        store.setRoomRemark(profile.userId, nextRemark)
+                        profile = profile.copy(remark = nextRemark)
                         showRemarkEditor = false
                     },
                 )

@@ -76,11 +76,6 @@ private enum class AndroidMemberFilterMode(val label: String) {
 fun GroupManagementDialog(
     room: Room,
     store: AppStore,
-    onOpenAnnouncements: () -> Unit,
-    onOpenEssence: () -> Unit = {},
-    onOpenAlbum: () -> Unit = {},
-    onOpenHonor: () -> Unit = {},
-    onOpenActiveData: () -> Unit = {},
     onOpenUserProfile: (UserProfileTarget) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -105,13 +100,7 @@ fun GroupManagementDialog(
     var showRenameGroupDialog by remember(room.roomId) { mutableStateOf(false) }
     var groupNameInput by remember(room.roomId) { mutableStateOf(room.roomName) }
     var isSubmittingRename by remember(room.roomId) { mutableStateOf(false) }
-    var showSelfCardDialog by remember(room.roomId) { mutableStateOf(false) }
-    var selfCardInput by remember(room.roomId) { mutableStateOf("") }
-    var isSubmittingSelfCard by remember(room.roomId) { mutableStateOf(false) }
-    var showLeaveOrDismissDialog by remember(room.roomId) { mutableStateOf(false) }
-    var isSubmittingLeave by remember(room.roomId) { mutableStateOf(false) }
     var isTogglingWholeMute by remember(room.roomId) { mutableStateOf(false) }
-    var showInviteFriendsDialog by remember(room.roomId) { mutableStateOf(false) }
 
     val friendRemarks = store.friendRemarksByUserId
     val nowMs = System.currentTimeMillis()
@@ -153,40 +142,15 @@ fun GroupManagementDialog(
         title = "群管理 · ${room.roomName}",
         summary = "群号 $rawGroupId · 我的身份：${selfRole.label}",
         onDismissRequest = onDismiss,
+        footer = {
+            TextButton(text = "关闭", colors = ButtonDefaults.textButtonColorsPrimary(), onClick = onDismiss)
+        },
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            AndroidManageChip("邀请好友", accent = true) {
-                showInviteFriendsDialog = true
-            }
-            AndroidManageChip("修改我的名片") {
-                val selfMember = members.firstOrNull { it.userId == selfUin }
-                selfCardInput = selfMember?.card.orEmpty()
-                showSelfCardDialog = true
-            }
-            AndroidManageChip("群公告") {
-                onDismiss()
-                onOpenAnnouncements()
-            }
-            AndroidManageChip("群精华") {
-                onDismiss()
-                onOpenEssence()
-            }
-            AndroidManageChip("群相册") {
-                onDismiss()
-                onOpenAlbum()
-            }
-            AndroidManageChip("群荣誉") {
-                onDismiss()
-                onOpenHonor()
-            }
-            AndroidManageChip("活跃数据") {
-                onDismiss()
-                onOpenActiveData()
-            }
             AndroidManageChip("刷新成员") {
                 store.loadGroupMembersIfNeeded(room.roomId, force = true)
             }
@@ -217,12 +181,6 @@ fun GroupManagementDialog(
                         isTogglingWholeMute = false
                     }
                 }
-            }
-            AndroidManageChip(
-                label = if (selfRole == GroupRoleRank.OWNER) "解散本群" else "退出群聊",
-                destructive = true,
-            ) {
-                showLeaveOrDismissDialog = true
             }
         }
 
@@ -289,7 +247,8 @@ fun GroupManagementDialog(
                 state = membersListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 360.dp)
                     .verticalScrollbar(membersListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -395,11 +354,6 @@ fun GroupManagementDialog(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(text = "关闭", onClick = onDismiss)
-        }
     }
 
     val targetMember = managingMember
@@ -419,23 +373,13 @@ fun GroupManagementDialog(
             title = "修改群名称",
             summary = room.roomName,
             onDismissRequest = { if (!isSubmittingRename) showRenameGroupDialog = false },
-        ) {
-            TextField(
-                value = groupNameInput,
-                onValueChange = { groupNameInput = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "输入新群名称",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            scrollableBody = true,
+            footer = {
                 TextButton(
                     text = "取消",
                     enabled = !isSubmittingRename,
                     onClick = { showRenameGroupDialog = false },
                 )
-                Spacer(modifier = Modifier.width(8.dp))
                 TextButton(
                     text = if (isSubmittingRename) "保存中…" else "保存",
                     enabled = !isSubmittingRename && groupNameInput.isNotBlank(),
@@ -450,109 +394,16 @@ fun GroupManagementDialog(
                         }
                     },
                 )
-            }
-        }
-    }
-
-    if (showSelfCardDialog) {
-        CenteredDialog(
-            show = true,
-            title = "修改我的群名片",
-            summary = room.roomName,
-            onDismissRequest = { if (!isSubmittingSelfCard) showSelfCardDialog = false },
+            },
         ) {
             TextField(
-                value = selfCardInput,
-                onValueChange = { selfCardInput = it },
+                value = groupNameInput,
+                onValueChange = { groupNameInput = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = "输入新群名片（留空恢复昵称）",
+                label = "输入新群名称",
                 useLabelAsPlaceholder = true,
                 singleLine = true,
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(
-                    text = "取消",
-                    enabled = !isSubmittingSelfCard,
-                    onClick = { showSelfCardDialog = false },
-                )
-                TextButton(
-                    text = "清空",
-                    enabled = !isSubmittingSelfCard && selfUin > 0L,
-                    onClick = {
-                        isSubmittingSelfCard = true
-                        scope.launch {
-                            store.setGroupMemberCard(room.roomId, selfUin, "")
-                                .onSuccess { showSelfCardDialog = false }
-                                .onFailure { Toast.makeText(context, it.message ?: "清空失败", Toast.LENGTH_SHORT).show() }
-                            isSubmittingSelfCard = false
-                        }
-                    },
-                )
-                TextButton(
-                    text = if (isSubmittingSelfCard) "保存中…" else "保存",
-                    enabled = !isSubmittingSelfCard && selfUin > 0L,
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        isSubmittingSelfCard = true
-                        scope.launch {
-                            store.setGroupMemberCard(room.roomId, selfUin, selfCardInput)
-                                .onSuccess { showSelfCardDialog = false }
-                                .onFailure { Toast.makeText(context, it.message ?: "修改失败", Toast.LENGTH_SHORT).show() }
-                            isSubmittingSelfCard = false
-                        }
-                    },
-                )
-            }
-        }
-    }
-
-    if (showInviteFriendsDialog) {
-        InviteFriendsToGroupDialog(
-            roomId = room.roomId,
-            groupName = room.roomName,
-            store = store,
-            onDismiss = { showInviteFriendsDialog = false },
-        )
-    }
-
-    if (showLeaveOrDismissDialog) {
-        val isOwner = selfRole == GroupRoleRank.OWNER
-        CenteredDialog(
-            show = true,
-            title = if (isOwner) "解散群聊？" else "退出群聊？",
-            summary = if (isOwner) {
-                "确定要解散「${room.roomName}」（群号 $rawGroupId）吗？此操作不可撤销。"
-            } else {
-                "确定要退出「${room.roomName}」（群号 $rawGroupId）吗？"
-            },
-            onDismissRequest = { if (!isSubmittingLeave) showLeaveOrDismissDialog = false },
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(
-                    text = "取消",
-                    enabled = !isSubmittingLeave,
-                    onClick = { showLeaveOrDismissDialog = false },
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                TextButton(
-                    text = if (isSubmittingLeave) "处理中…" else if (isOwner) "确定解散" else "确定退群",
-                    enabled = !isSubmittingLeave,
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        isSubmittingLeave = true
-                        scope.launch {
-                            store.leaveOrDismissGroup(room.roomId, isDismiss = isOwner)
-                                .onSuccess {
-                                    showLeaveOrDismissDialog = false
-                                    onDismiss()
-                                }
-                                .onFailure { Toast.makeText(context, it.message ?: "操作失败", Toast.LENGTH_SHORT).show() }
-                            isSubmittingLeave = false
-                        }
-                    },
-                )
-            }
         }
     }
 }
@@ -603,14 +454,13 @@ fun GroupMemberManageDialog(
             (if (!liveMember.title.isNullOrBlank()) " · 头衔「${liveMember.title}」" else "") +
             (if (isMuted) " · 禁言至 ${formatMuteUntil(liveMember.shutupTime)}" else ""),
         onDismissRequest = { if (!isBusy) onDismiss() },
+        scrollableBody = true,
+        footer = {
+            TextButton(text = "关闭", colors = ButtonDefaults.textButtonColorsPrimary(), enabled = !isBusy, onClick = onDismiss)
+        },
     ) {
-        val manageDetailScrollState = rememberScrollState()
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 440.dp)
-                .verticalScrollbar(manageDetailScrollState, compact = true)
-                .verticalScroll(manageDetailScrollState),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (!canEditCard && !canSetTitle && !canSetAdmin && !canMute && !canKick) {
@@ -845,11 +695,6 @@ fun GroupMemberManageDialog(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(text = "关闭", enabled = !isBusy, onClick = onDismiss)
-        }
     }
 
     if (showConfirmKick) {
@@ -859,14 +704,12 @@ fun GroupMemberManageDialog(
             summary = "确定将「${liveMember.displayName} (${liveMember.userId})」移出本群吗？" +
                 if (rejectAddRequest) "（同时拒绝再次加群）" else "",
             onDismissRequest = { if (!isBusy) showConfirmKick = false },
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            footer = {
                 TextButton(
                     text = "取消",
                     enabled = !isBusy,
                     onClick = { showConfirmKick = false },
                 )
-                Spacer(modifier = Modifier.width(8.dp))
                 TextButton(
                     text = if (isBusy) "处理中…" else "确定移出",
                     enabled = !isBusy,
@@ -884,8 +727,8 @@ fun GroupMemberManageDialog(
                         }
                     },
                 )
-            }
-        }
+            },
+        )
     }
 }
 
@@ -922,14 +765,27 @@ fun GroupMemberCustomMuteDialog(
         title = "自定义禁言时长",
         summary = "$groupName · ${liveMember.displayName} (QQ ${liveMember.userId})",
         onDismissRequest = { if (!isBusy) onDismiss() },
+        scrollableBody = true,
+        footer = {
+            TextButton(text = "取消", enabled = !isBusy, onClick = onDismiss)
+            TextButton(
+                text = if (isBusy) "提交中…" else "确认禁言",
+                enabled = !isBusy && previewSec > 0,
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = {
+                    isBusy = true
+                    scope.launch {
+                        store.muteGroupMember(roomId, liveMember.userId, previewSec)
+                            .onSuccess { onDismiss() }
+                            .onFailure { Toast.makeText(context, it.message ?: "禁言失败", Toast.LENGTH_SHORT).show() }
+                        isBusy = false
+                    }
+                },
+            )
+        },
     ) {
-        val customMuteScrollState = rememberScrollState()
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 420.dp)
-                .verticalScrollbar(customMuteScrollState, compact = true)
-                .verticalScroll(customMuteScrollState),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (isMuted) {
@@ -1021,26 +877,6 @@ fun GroupMemberCustomMuteDialog(
                     }
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(text = "取消", enabled = !isBusy, onClick = onDismiss)
-            Spacer(modifier = Modifier.width(8.dp))
-            TextButton(
-                text = if (isBusy) "提交中…" else "确认禁言",
-                enabled = !isBusy && previewSec > 0,
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = {
-                    isBusy = true
-                    scope.launch {
-                        store.muteGroupMember(roomId, liveMember.userId, previewSec)
-                            .onSuccess { onDismiss() }
-                            .onFailure { Toast.makeText(context, it.message ?: "禁言失败", Toast.LENGTH_SHORT).show() }
-                        isBusy = false
-                    }
-                },
-            )
         }
     }
 }

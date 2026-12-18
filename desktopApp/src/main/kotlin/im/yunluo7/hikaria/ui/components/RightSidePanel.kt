@@ -70,16 +70,11 @@ import im.yunluo7.hikaria.protocol.GroupMentionPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.dialogs.AddFriendDialog
-import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.InviteFriendsToGroupDialog
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
-import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.ChevronForward
 import top.yukonga.miuix.kmp.icon.extended.ContactsCircle
@@ -105,10 +100,8 @@ fun WindowScope.RightSidePanel(
     onOpenGroupHonor: (Long) -> Unit = {},
     onOpenGroupActiveData: (Long) -> Unit = {},
     onOpenGroupFiles: (Long) -> Unit,
-    onOpenSessionSearch: () -> Unit,
     onOpenMediaGallery: (Long) -> Unit,
     onOpenUserProfile: (UserProfileTarget) -> Unit,
-    onOpenImageViewer: (urls: List<String>, initialIndex: Int) -> Unit = { _, _ -> },
     onMentionMember: (GroupMember) -> Unit,
     isUndecorated: Boolean = false,
     onToggleWindowMaximize: () -> Unit = {},
@@ -116,12 +109,9 @@ fun WindowScope.RightSidePanel(
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
-    val chatColors = LocalChatColors.current
     val rawUin = abs(room.roomId)
 
     var memberQuery by remember(room.roomId) { mutableStateOf("") }
-    var showRemarkDialog by remember(room.roomId) { mutableStateOf(false) }
-    var remarkInput by remember(room.roomId) { mutableStateOf(room.roomName) }
     var moreActionsExpanded by remember(room.roomId) { mutableStateOf(false) }
     var showInviteFriendsDialog by remember(room.roomId) { mutableStateOf(false) }
     var addFriendMemberTarget by remember(room.roomId) { mutableStateOf<GroupMember?>(null) }
@@ -296,15 +286,6 @@ fun WindowScope.RightSidePanel(
                     DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.groupLuckyWord(rawUin).url)
                     store.emitLocalToast("已在浏览器中打开群幸运字符")
                 },
-                onOpenUserProfile = {
-                    onOpenUserProfile(UserProfileTarget(userId = room.roomId, nameHint = room.roomName))
-                },
-                onOpenQzone = {
-                    DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.qzoneUser(rawUin).url)
-                    store.emitLocalToast("已在浏览器中打开 QQ 空间")
-                },
-                onSendPoke = { store.sendPoke(room.roomId, room.roomId) },
-                onOpenSessionSearch = onOpenSessionSearch,
                 onOpenMediaGallery = { onOpenMediaGallery(room.roomId) },
                 isFetchingCloudHistory = room.roomId in store.fetchingCloudHistoryRoomIds,
                 onFetchCloudHistory = {
@@ -312,10 +293,6 @@ fun WindowScope.RightSidePanel(
                 },
                 onTogglePin = { store.togglePinRoom(room.roomId) },
                 onToggleNotify = onToggleNotify,
-                onOpenRemarkDialog = {
-                    remarkInput = room.roomName
-                    showRemarkDialog = true
-                },
             )
 
             RightSidePanelActionSection(
@@ -607,34 +584,6 @@ fun WindowScope.RightSidePanel(
         }
     }
 
-    if (showRemarkDialog) {
-        DesktopModalDialog(
-            title = "修改会话备注",
-            subtitle = "将同步至会话列表与本地缓存",
-            onDismiss = { showRemarkDialog = false },
-            width = 380.dp,
-            footer = {
-                TextButton(text = "取消", onClick = { showRemarkDialog = false })
-                Spacer(modifier = Modifier.width(8.dp))
-                TextButton(
-                    text = "保存",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        store.setRoomRemark(room.roomId, remarkInput)
-                        showRemarkDialog = false
-                    },
-                )
-            },
-        ) {
-            DesktopCompactTextField(
-                value = remarkInput,
-                onValueChange = { remarkInput = it },
-                placeholder = "备注名称",
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-
     if (showInviteFriendsDialog && room.isGroup) {
         InviteFriendsToGroupDialog(
             roomId = room.roomId,
@@ -679,17 +628,14 @@ internal fun buildRightPanelActions(
     onSendGroupSign: () -> Unit = {},
     onOpenGroupHomework: () -> Unit = {},
     onOpenGroupLuckyWord: () -> Unit = {},
-    onOpenUserProfile: () -> Unit = {},
-    onOpenQzone: () -> Unit = {},
-    onSendPoke: () -> Unit = {},
-    onOpenSessionSearch: () -> Unit = {},
     onOpenMediaGallery: () -> Unit = {},
     isFetchingCloudHistory: Boolean = false,
     onFetchCloudHistory: () -> Unit = {},
     onTogglePin: () -> Unit = {},
     onToggleNotify: () -> Unit = {},
-    onOpenRemarkDialog: () -> Unit = {},
 ): PartitionedPanelActions {
+    val fetchHistoryLabel = if (isFetchingCloudHistory) "拉取中…" else "拉取历史"
+    val pinLabel = if (isPinned) "取消置顶" else "置顶"
     val primary = if (isGroup) {
         listOf(
             PanelActionSpec("群管理", onOpenGroupManagement),
@@ -698,27 +644,28 @@ internal fun buildRightPanelActions(
         )
     } else {
         listOf(
-            PanelActionSpec("个人资料", onOpenUserProfile),
-            PanelActionSpec("TA 的空间", onOpenQzone),
-            PanelActionSpec("拍一拍", onSendPoke),
+            PanelActionSpec("图片墙", onOpenMediaGallery),
+            PanelActionSpec(fetchHistoryLabel, onFetchCloudHistory),
+            PanelActionSpec(pinLabel, onTogglePin),
+            PanelActionSpec(notifyLabel, onToggleNotify),
         )
     }
-    val secondary = buildList {
-        if (isGroup) {
-            add(PanelActionSpec("群精华", onOpenGroupEssence))
-            add(PanelActionSpec("群相册", onOpenGroupAlbum))
-            add(PanelActionSpec("群荣誉", onOpenGroupHonor))
-            add(PanelActionSpec("活跃数据", onOpenGroupActiveData))
-            add(PanelActionSpec("群打卡", onSendGroupSign))
-            add(PanelActionSpec("群作业", onOpenGroupHomework))
-            add(PanelActionSpec("幸运字符", onOpenGroupLuckyWord))
-        }
-        add(PanelActionSpec("搜消息", onOpenSessionSearch))
-        add(PanelActionSpec("图片墙", onOpenMediaGallery))
-        add(PanelActionSpec(if (isFetchingCloudHistory) "拉取中…" else "拉取历史", onFetchCloudHistory))
-        add(PanelActionSpec(if (isPinned) "取消置顶" else "置顶", onTogglePin))
-        add(PanelActionSpec(notifyLabel, onToggleNotify))
-        add(PanelActionSpec("改备注", onOpenRemarkDialog))
+    val secondary = if (isGroup) {
+        listOf(
+            PanelActionSpec("群精华", onOpenGroupEssence),
+            PanelActionSpec("群相册", onOpenGroupAlbum),
+            PanelActionSpec("群荣誉", onOpenGroupHonor),
+            PanelActionSpec("活跃数据", onOpenGroupActiveData),
+            PanelActionSpec("群打卡", onSendGroupSign),
+            PanelActionSpec("群作业", onOpenGroupHomework),
+            PanelActionSpec("幸运字符", onOpenGroupLuckyWord),
+            PanelActionSpec("图片墙", onOpenMediaGallery),
+            PanelActionSpec(fetchHistoryLabel, onFetchCloudHistory),
+            PanelActionSpec(pinLabel, onTogglePin),
+            PanelActionSpec(notifyLabel, onToggleNotify),
+        )
+    } else {
+        emptyList()
     }
     return PartitionedPanelActions(primary = primary, secondary = secondary)
 }

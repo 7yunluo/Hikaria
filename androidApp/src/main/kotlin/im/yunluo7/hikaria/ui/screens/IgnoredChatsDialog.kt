@@ -50,6 +50,12 @@ fun IgnoredChatsDialog(
         title = "已忽略的会话",
         summary = "取消忽略后，下次收到消息或重新添加会话将恢复显示",
         onDismissRequest = onDismiss,
+        footer = {
+            TextButton(
+                text = "关闭",
+                onClick = onDismiss,
+            )
+        },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -85,7 +91,8 @@ fun IgnoredChatsDialog(
                 state = ignoredListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = 360.dp)
                     .verticalScrollbar(ignoredListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -128,13 +135,6 @@ fun IgnoredChatsDialog(
                     }
                 }
             }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(
-                text = "关闭",
-                onClick = onDismiss,
-            )
         }
     }
 }

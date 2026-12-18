@@ -179,6 +179,9 @@ fun GroupEssenceDialog(
         title = "群精华消息 · $groupName",
         summary = if (items.isNotEmpty()) "已加载 ${items.size} 条精华消息" else "查看与管理本群精华消息",
         onDismissRequest = onDismiss,
+        footer = {
+            TextButton(text = "关闭", colors = ButtonDefaults.textButtonColorsPrimary(), onClick = onDismiss)
+        },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -197,8 +200,6 @@ fun GroupEssenceDialog(
                     onOpenWebApp(QqWebAppCatalog.groupEssence(rawGroupId))
                 },
             )
-            Spacer(modifier = Modifier.weight(1f))
-            TextButton(text = "关闭", onClick = onDismiss)
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -250,6 +251,7 @@ fun GroupEssenceDialog(
                     state = essenceListState,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = 460.dp)
                         .verticalScrollbar(essenceListState, compact = true),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -519,22 +521,13 @@ fun GroupEssenceDialog(
             title = "移出群精华",
             summary = "确定将此条消息从群精华列表中移除吗？",
             onDismissRequest = { if (!isRemoving) removingTarget = null },
-        ) {
-            Text(
-                text = buildAndroidEssencePlainText(targetRemove).ifBlank { "[多媒体精华消息]" },
-                fontSize = 13.sp,
-                color = MiuixTheme.colorScheme.onBackgroundVariant,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            scrollableBody = true,
+            footer = {
                 TextButton(
                     text = "取消",
                     enabled = !isRemoving,
                     onClick = { removingTarget = null },
                 )
-                Spacer(modifier = Modifier.width(6.dp))
                 TextButton(
                     text = if (isRemoving) "移出中…" else "确认移出",
                     enabled = !isRemoving,
@@ -556,7 +549,15 @@ fun GroupEssenceDialog(
                         }
                     },
                 )
-            }
+            },
+        ) {
+            Text(
+                text = buildAndroidEssencePlainText(targetRemove).ifBlank { "[多媒体精华消息]" },
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

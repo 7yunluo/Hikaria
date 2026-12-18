@@ -1927,15 +1927,16 @@ private fun RoomActionDialog(
             "当前通知优先级：级别 ${room.priority}"
         },
         onDismissRequest = onDismiss,
+        scrollableBody = true,
+        footer = {
+            TextButton(
+                text = "关闭",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = onDismiss,
+            )
+        },
     ) {
-        val actionScrollState = rememberScrollState()
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScrollbar(actionScrollState, compact = true)
-                .verticalScroll(actionScrollState),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             BasicComponent(
                 title = if (room.isPinned) "取消置顶" else "置顶该会话",
                 onClick = onTogglePin,
@@ -2003,14 +2004,6 @@ private fun RoomActionDialog(
             BasicComponent(
                 title = "忽略该会话",
                 onClick = onIgnoreRoom,
-            )
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(
-                text = "关闭",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = onDismiss,
             )
         }
     }

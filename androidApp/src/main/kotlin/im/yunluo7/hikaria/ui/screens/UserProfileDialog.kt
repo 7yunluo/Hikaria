@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -75,6 +76,8 @@ import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.GroupDivider
+import im.yunluo7.hikaria.ui.components.resolveCenteredDialogMaxHeightDp
+import im.yunluo7.hikaria.ui.components.resolveCenteredDialogWidthDp
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
@@ -333,6 +336,157 @@ internal data class ProfileTileAction(
     val onClick: () -> Unit,
 )
 
+internal fun buildUserProfileTileActions(
+    isSelf: Boolean,
+    hasSelfAccount: Boolean,
+    hasSourceGroup: Boolean,
+    isAlreadyInPrivateChat: Boolean,
+    canEditRemark: Boolean,
+    canOpenQzone: Boolean,
+    hasMentionInGroup: Boolean,
+    hasViewGroupMessages: Boolean,
+    onEditSelfProfile: () -> Unit,
+    onStartPrivateChat: () -> Unit,
+    onMentionInGroup: () -> Unit,
+    onPoke: () -> Unit,
+    onViewGroupMessages: () -> Unit,
+    onEditRemark: () -> Unit,
+    onOpenQzone: () -> Unit,
+    onCopyQq: () -> Unit,
+): List<ProfileTileAction> = buildList {
+    if (isSelf) {
+        if (hasSelfAccount) {
+            add(
+                ProfileTileAction(
+                    label = "编辑资料",
+                    icon = ProfileEditIcon,
+                    onClick = onEditSelfProfile,
+                ),
+            )
+        }
+        if (hasSourceGroup) {
+            add(
+                ProfileTileAction(
+                    label = "拍一拍",
+                    icon = ProfilePokeIcon,
+                    onClick = onPoke,
+                ),
+            )
+        } else if (!isAlreadyInPrivateChat) {
+            add(
+                ProfileTileAction(
+                    label = "消息",
+                    icon = ProfileMessageIcon,
+                    onClick = onStartPrivateChat,
+                ),
+            )
+        }
+        if (hasViewGroupMessages) {
+            add(
+                ProfileTileAction(
+                    label = "发言",
+                    icon = MiuixIcons.Messages,
+                    onClick = onViewGroupMessages,
+                ),
+            )
+        }
+        if (canOpenQzone) {
+            add(
+                ProfileTileAction(
+                    label = "QQ 空间",
+                    icon = MiuixIcons.Info,
+                    onClick = onOpenQzone,
+                ),
+            )
+        } else {
+            add(
+                ProfileTileAction(
+                    label = "复制QQ",
+                    icon = MiuixIcons.Copy,
+                    onClick = onCopyQq,
+                ),
+            )
+        }
+    } else if (hasSourceGroup) {
+        add(
+            ProfileTileAction(
+                label = "消息",
+                icon = ProfileMessageIcon,
+                onClick = onStartPrivateChat,
+            ),
+        )
+        if (hasMentionInGroup) {
+            add(
+                ProfileTileAction(
+                    label = "@TA",
+                    icon = ProfileAtIcon,
+                    onClick = onMentionInGroup,
+                ),
+            )
+        }
+        add(
+            ProfileTileAction(
+                label = "拍一拍",
+                icon = ProfilePokeIcon,
+                onClick = onPoke,
+            ),
+        )
+        if (hasViewGroupMessages) {
+            add(
+                ProfileTileAction(
+                    label = "发言",
+                    icon = MiuixIcons.Messages,
+                    onClick = onViewGroupMessages,
+                ),
+            )
+        }
+    } else {
+        if (!isAlreadyInPrivateChat) {
+            add(
+                ProfileTileAction(
+                    label = "消息",
+                    icon = ProfileMessageIcon,
+                    onClick = onStartPrivateChat,
+                ),
+            )
+        }
+        add(
+            ProfileTileAction(
+                label = "拍一拍",
+                icon = ProfilePokeIcon,
+                onClick = onPoke,
+            ),
+        )
+        if (canEditRemark) {
+            add(
+                ProfileTileAction(
+                    label = "备注",
+                    icon = ProfileEditIcon,
+                    onClick = onEditRemark,
+                ),
+            )
+        }
+        if (canOpenQzone) {
+            add(
+                ProfileTileAction(
+                    label = "QQ 空间",
+                    icon = MiuixIcons.Info,
+                    onClick = onOpenQzone,
+                ),
+            )
+        }
+        if (size < 3) {
+            add(
+                ProfileTileAction(
+                    label = "复制QQ",
+                    icon = MiuixIcons.Copy,
+                    onClick = onCopyQq,
+                ),
+            )
+        }
+    }
+}.take(4)
+
 @Composable
 fun UserProfileDialog(
     target: UserProfileTarget,
@@ -343,7 +497,6 @@ fun UserProfileDialog(
     onMentionInGroup: ((userId: Long, displayName: String) -> Unit)? = null,
     onViewGroupMessages: ((userId: Long, displayName: String) -> Unit)? = null,
     onManageMember: ((userId: Long, displayName: String) -> Unit)? = null,
-    onOpenRoomSettings: (() -> Unit)? = null,
     onOpenWebApp: ((QqWebAppTarget) -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -356,7 +509,6 @@ fun UserProfileDialog(
     var profile by remember(target.userId, target.sourceGroupId) {
         mutableStateOf(store.buildInitialUserProfile(target))
     }
-    var showMoreMenu by remember { mutableStateOf(false) }
     var showRemarkDialog by remember { mutableStateOf(false) }
     var remarkInput by remember { mutableStateOf("") }
     var showAvatarPreview by remember { mutableStateOf(false) }
@@ -370,24 +522,6 @@ fun UserProfileDialog(
 
     val existingPrivateRoom = store.rooms.firstOrNull { !it.isGroup && it.roomId == profile.userId }
     val canEditRemark = !profile.isSelf && (profile.isFriend || existingPrivateRoom != null)
-    val effectiveNotificationMode = store.effectiveNotificationMode
-    val notifyPriority = store.prefsState.notifyPriority.coerceIn(1, 5)
-    val isPrivateMuted = existingPrivateRoom?.isMutedIn(effectiveNotificationMode, notifyPriority) == true
-
-    fun togglePrivateMute() {
-        if (effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
-            val nextMode = if (isPrivateMuted) RoomNotifyMode.NOTIFY else RoomNotifyMode.RECEIVE_NO_NOTIFY
-            store.setRoomNotifyMode(profile.userId, nextMode)
-        } else {
-            val nextPriority = if (isPrivateMuted) maxOf(4, notifyPriority) else 1
-            store.setRoomPriority(profile.userId, nextPriority)
-        }
-        Toast.makeText(
-            context,
-            if (isPrivateMuted) "已开启消息提醒" else "已静音该会话",
-            Toast.LENGTH_SHORT,
-        ).show()
-    }
 
     fun copyWithToast(label: String, value: String) {
         clipboard?.setPrimaryClip(ClipData.newPlainText(label, value))
@@ -412,156 +546,54 @@ fun UserProfileDialog(
     }
 
     val pokeRoomId = profile.sourceGroupId ?: profile.userId
-    val pokeAction: () -> Unit = {
-        store.sendPoke(pokeRoomId, profile.userId)
-    }
+    val canOpenQzone = onOpenWebApp != null && profile.userId > 0L
 
-    val tileActions = buildList {
-        if (profile.isSelf) {
-            if (store.selfAccount != null) {
-                add(
-                    ProfileTileAction(
-                        label = "编辑资料",
-                        icon = ProfileEditIcon,
-                        onClick = { showSelfProfileEditor = true },
-                    ),
-                )
-            }
-            if (profile.sourceGroupId != null) {
-                add(
-                    ProfileTileAction(
-                        label = "拍一拍",
-                        icon = ProfilePokeIcon,
-                        onClick = pokeAction,
-                    ),
-                )
-            } else if (!isAlreadyInPrivateChat) {
-                add(
-                    ProfileTileAction(
-                        label = "消息",
-                        icon = ProfileMessageIcon,
-                        onClick = { onStartPrivateChat(profile.userId, profile.primaryName) },
-                    ),
-                )
-            }
-            if (onViewGroupMessages != null) {
-                add(
-                    ProfileTileAction(
-                        label = "发言",
-                        icon = MiuixIcons.Messages,
-                        onClick = { onViewGroupMessages(profile.userId, profile.primaryName) },
-                    ),
-                )
-            }
-            add(
-                ProfileTileAction(
-                    label = "复制QQ",
-                    icon = MiuixIcons.Copy,
-                    onClick = { copyWithToast("QQ 号", profile.userId.toString()) },
+    val tileActions = buildUserProfileTileActions(
+        isSelf = profile.isSelf,
+        hasSelfAccount = store.selfAccount != null,
+        hasSourceGroup = profile.sourceGroupId != null,
+        isAlreadyInPrivateChat = isAlreadyInPrivateChat,
+        canEditRemark = canEditRemark,
+        canOpenQzone = canOpenQzone,
+        hasMentionInGroup = onMentionInGroup != null,
+        hasViewGroupMessages = onViewGroupMessages != null,
+        onEditSelfProfile = { showSelfProfileEditor = true },
+        onStartPrivateChat = { onStartPrivateChat(profile.userId, profile.primaryName) },
+        onMentionInGroup = { onMentionInGroup?.invoke(profile.userId, profile.primaryName) },
+        onPoke = { store.sendPoke(pokeRoomId, profile.userId) },
+        onViewGroupMessages = { onViewGroupMessages?.invoke(profile.userId, profile.primaryName) },
+        onEditRemark = {
+            remarkInput = profile.remark.ifBlank { profile.primaryName }
+            showRemarkDialog = true
+        },
+        onOpenQzone = {
+            onOpenWebApp?.invoke(
+                QqWebAppCatalog.qzoneUser(
+                    profile.userId,
+                    if (profile.isSelf) "我的 QQ 空间" else "${profile.primaryName} 的空间",
                 ),
             )
-        } else if (profile.sourceGroupId != null) {
-            add(
-                ProfileTileAction(
-                    label = "消息",
-                    icon = ProfileMessageIcon,
-                    onClick = { onStartPrivateChat(profile.userId, profile.primaryName) },
-                ),
-            )
-            if (onMentionInGroup != null) {
-                add(
-                    ProfileTileAction(
-                        label = "@TA",
-                        icon = ProfileAtIcon,
-                        onClick = { onMentionInGroup(profile.userId, profile.primaryName) },
-                    ),
-                )
-            }
-            add(
-                ProfileTileAction(
-                    label = "拍一拍",
-                    icon = ProfilePokeIcon,
-                    onClick = pokeAction,
-                ),
-            )
-            if (onViewGroupMessages != null) {
-                add(
-                    ProfileTileAction(
-                        label = "发言",
-                        icon = MiuixIcons.Messages,
-                        onClick = { onViewGroupMessages(profile.userId, profile.primaryName) },
-                    ),
-                )
-            }
-        } else {
-            add(
-                ProfileTileAction(
-                    label = "消息",
-                    icon = ProfileMessageIcon,
-                    onClick = { onStartPrivateChat(profile.userId, profile.primaryName) },
-                ),
-            )
-            if (existingPrivateRoom != null) {
-                add(
-                    ProfileTileAction(
-                        label = if (isPrivateMuted) "取消静音" else "静音",
-                        icon = if (isPrivateMuted) ProfileBellIcon else ProfileBellOffIcon,
-                        onClick = { togglePrivateMute() },
-                    ),
-                )
-            } else {
-                add(
-                    ProfileTileAction(
-                        label = "复制QQ",
-                        icon = MiuixIcons.Copy,
-                        onClick = { copyWithToast("QQ 号", profile.userId.toString()) },
-                    ),
-                )
-            }
-            add(
-                ProfileTileAction(
-                    label = "拍一拍",
-                    icon = ProfilePokeIcon,
-                    onClick = pokeAction,
-                ),
-            )
-            if (canEditRemark) {
-                add(
-                    ProfileTileAction(
-                        label = "备注",
-                        icon = ProfileEditIcon,
-                        onClick = {
-                            remarkInput = profile.remark.ifBlank { profile.primaryName }
-                            showRemarkDialog = true
-                        },
-                    ),
-                )
-            } else {
-                add(
-                    ProfileTileAction(
-                        label = "复制QQ",
-                        icon = MiuixIcons.Copy,
-                        onClick = { copyWithToast("QQ 号", profile.userId.toString()) },
-                    ),
-                )
-            }
-        }
-    }.take(4)
-
-    val dialogWidthDp = resolveProfileDialogWidthDp(configuration.screenWidthDp).dp
-    val maxHeightDp = (configuration.screenHeightDp * 0.86f).coerceAtLeast(360f).dp
+        },
+        onCopyQq = { copyWithToast("QQ 号", profile.userId.toString()) },
+    )
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(
-            modifier = Modifier
-                .width(dialogWidthDp)
-                .heightIn(max = maxHeightDp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(MiuixTheme.colorScheme.background),
-        ) {
+        BoxWithConstraints(contentAlignment = Alignment.Center) {
+            val availWidth = if (constraints.hasBoundedWidth) maxWidth.value else configuration.screenWidthDp.toFloat()
+            val availHeight = if (constraints.hasBoundedHeight) maxHeight.value else configuration.screenHeightDp.toFloat()
+            val dialogWidthDp = resolveCenteredDialogWidthDp(availWidth).dp
+            val maxHeightDp = resolveCenteredDialogMaxHeightDp(availHeight).dp
+
+            Box(
+                modifier = Modifier
+                    .width(dialogWidthDp)
+                    .heightIn(max = maxHeightDp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(MiuixTheme.colorScheme.background),
+            ) {
             val profileScrollState = rememberScrollState()
             Column(
                 modifier = Modifier
@@ -618,18 +650,13 @@ fun UserProfileDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.Start,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             HeaderIconCircleButton(
                                 icon = MiuixIcons.Back,
                                 contentDescription = "返回",
                                 onClick = onDismiss,
-                            )
-                            HeaderIconCircleButton(
-                                icon = ProfileMoreVertIcon,
-                                contentDescription = "更多操作",
-                                onClick = { showMoreMenu = true },
                             )
                         }
 
@@ -760,6 +787,18 @@ fun UserProfileDialog(
                                 value = profile.nickname,
                                 label = "QQ 昵称",
                                 onClick = { copyWithToast("QQ 昵称", profile.nickname) },
+                            )
+                        }
+                        if (canEditRemark) {
+                            GroupDivider()
+                            ProfileInfoRow(
+                                value = profile.remark.ifBlank { "未设置" },
+                                label = "好友备注",
+                                trailingIcon = ProfileEditIcon,
+                                onClick = {
+                                    remarkInput = profile.remark.ifBlank { profile.primaryName }
+                                    showRemarkDialog = true
+                                },
                             )
                         }
                         profile.normalizedSexLabel?.let { sexLabel ->
@@ -895,12 +934,11 @@ fun UserProfileDialog(
 
                     val canAddFriend = !profile.isSelf && !profile.isFriend && profile.userId > 0L
                     val canDeleteFriend = !profile.isSelf && profile.isFriend && profile.userId > 0L
-                    val showQuickActionsCard = (!profile.isSelf && !isAlreadyInPrivateChat) ||
-                        canAddFriend ||
+                    val showQzoneInCard = profile.sourceGroupId != null && !profile.isSelf && canOpenQzone
+                    val showQuickActionsCard = canAddFriend ||
                         canDeleteFriend ||
                         onManageMember != null ||
-                        onOpenRoomSettings != null ||
-                        (onOpenWebApp != null && profile.userId > 0L)
+                        showQzoneInCard
                     if (showQuickActionsCard) {
                         var hasRows = false
                         ProfileSectionCard {
@@ -924,33 +962,12 @@ fun UserProfileDialog(
                                     onClick = { showAddFriendDialog = true },
                                 )
                             }
-                            if (!profile.isSelf && !isAlreadyInPrivateChat) {
-                                if (hasRows) GroupDivider()
-                                hasRows = true
-                                BasicComponent(
-                                    title = "发送私聊消息",
-                                    summary = if (existingPrivateRoom != null) {
-                                        "打开与 ${profile.primaryName} 的私聊会话"
-                                    } else {
-                                        "创建并进入与 ${profile.primaryName} 的私聊"
-                                    },
-                                    startAction = {
-                                        Icon(
-                                            imageVector = ProfileMessageIcon,
-                                            contentDescription = null,
-                                            tint = MiuixTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    },
-                                    onClick = { onStartPrivateChat(profile.userId, profile.primaryName) },
-                                )
-                            }
-                            if (onOpenWebApp != null && profile.userId > 0L) {
+                            if (showQzoneInCard && onOpenWebApp != null) {
                                 if (hasRows) GroupDivider()
                                 hasRows = true
                                 BasicComponent(
                                     title = "QQ 空间",
-                                    summary = if (profile.isSelf) "在内置浏览器中打开我的 QQ 空间" else "查看 ${profile.primaryName} 的 QQ 空间",
+                                    summary = "查看 ${profile.primaryName} 的 QQ 空间",
                                     startAction = {
                                         Icon(
                                             imageVector = MiuixIcons.Info,
@@ -986,23 +1003,6 @@ fun UserProfileDialog(
                                     onClick = { onManageMember(profile.userId, profile.primaryName) },
                                 )
                             }
-                            if (onOpenRoomSettings != null) {
-                                if (hasRows) GroupDivider()
-                                hasRows = true
-                                BasicComponent(
-                                    title = "会话详情设置",
-                                    summary = "置顶、提醒模式、聊天背景与图片墙",
-                                    startAction = {
-                                        Icon(
-                                            imageVector = MiuixIcons.Info,
-                                            contentDescription = null,
-                                            tint = MiuixTheme.colorScheme.onBackgroundVariant,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    },
-                                    onClick = onOpenRoomSettings,
-                                )
-                            }
                             if (canDeleteFriend) {
                                 if (hasRows) GroupDivider()
                                 BasicComponent(
@@ -1026,104 +1026,6 @@ fun UserProfileDialog(
                     }
                 }
             }
-        }
-    }
-
-    if (showMoreMenu) {
-        CenteredDialog(
-            show = true,
-            title = profile.primaryName,
-            summary = "QQ ${profile.userId}",
-            onDismissRequest = { showMoreMenu = false },
-        ) {
-            BasicComponent(
-                title = "复制 QQ 号",
-                onClick = {
-                    showMoreMenu = false
-                    copyWithToast("QQ 号", profile.userId.toString())
-                },
-            )
-            if (canEditRemark) {
-                GroupDivider()
-                BasicComponent(
-                    title = "修改好友备注",
-                    onClick = {
-                        showMoreMenu = false
-                        remarkInput = profile.remark.ifBlank { profile.primaryName }
-                        showRemarkDialog = true
-                    },
-                )
-            }
-            if (!profile.isSelf && existingPrivateRoom != null) {
-                GroupDivider()
-                BasicComponent(
-                    title = if (isPrivateMuted) "开启私聊消息提醒" else "静音该私聊会话",
-                    onClick = {
-                        showMoreMenu = false
-                        togglePrivateMute()
-                    },
-                )
-            }
-            if (profile.isSelf && store.selfAccount != null) {
-                GroupDivider()
-                BasicComponent(
-                    title = "编辑个人资料",
-                    onClick = {
-                        showMoreMenu = false
-                        showSelfProfileEditor = true
-                    },
-                )
-            }
-            if (onManageMember != null && !profile.isSelf) {
-                GroupDivider()
-                BasicComponent(
-                    title = "管理群成员",
-                    onClick = {
-                        showMoreMenu = false
-                        onManageMember(profile.userId, profile.primaryName)
-                    },
-                )
-            }
-            if (onOpenRoomSettings != null) {
-                GroupDivider()
-                BasicComponent(
-                    title = "会话详情设置",
-                    onClick = {
-                        showMoreMenu = false
-                        onOpenRoomSettings()
-                    },
-                )
-            }
-            if (!profile.isSelf && !profile.isFriend && profile.userId > 0L) {
-                GroupDivider()
-                BasicComponent(
-                    title = "添加好友",
-                    onClick = {
-                        showMoreMenu = false
-                        showAddFriendDialog = true
-                    },
-                )
-            }
-            if (!profile.isSelf && profile.isFriend && profile.userId > 0L) {
-                GroupDivider()
-                BasicComponent(
-                    title = "删除好友",
-                    titleColor = top.yukonga.miuix.kmp.basic.BasicComponentDefaults.titleColor(
-                        color = Color(0xFFFF596A),
-                    ),
-                    onClick = {
-                        showMoreMenu = false
-                        showDeleteFriendDialog = true
-                    },
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(
-                    text = "关闭",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = { showMoreMenu = false },
-                )
             }
         }
     }
@@ -1134,17 +1036,8 @@ fun UserProfileDialog(
             title = "修改好友备注",
             summary = "QQ ${profile.userId}",
             onDismissRequest = { showRemarkDialog = false },
-        ) {
-            TextField(
-                value = remarkInput,
-                onValueChange = { remarkInput = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "输入新的备注名",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            scrollableBody = true,
+            footer = {
                 TextButton(text = "取消", onClick = { showRemarkDialog = false })
                 TextButton(
                     text = "保存",
@@ -1157,7 +1050,16 @@ fun UserProfileDialog(
                         showRemarkDialog = false
                     },
                 )
-            }
+            },
+        ) {
+            TextField(
+                value = remarkInput,
+                onValueChange = { remarkInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "输入新的备注名",
+                useLabelAsPlaceholder = true,
+                singleLine = true,
+            )
         }
     }
 

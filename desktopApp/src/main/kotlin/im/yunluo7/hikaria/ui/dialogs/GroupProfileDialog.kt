@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.GroupAnnouncement
-import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
@@ -52,19 +51,40 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal enum class DesktopGroupProfileAction(val label: String) {
+    OPEN_CHAT("发消息"),
+    EDIT_REMARK("修改备注"),
+    EDIT_SELF_CARD("我的群名片"),
+    EDIT_GROUP_NAME("修改群名"),
+}
+
+internal fun buildDesktopGroupProfileActions(
+    isAlreadyInGroupChat: Boolean,
+    hasSelfUin: Boolean,
+    canManageGroup: Boolean,
+): List<DesktopGroupProfileAction> = buildList {
+    if (!isAlreadyInGroupChat) {
+        add(DesktopGroupProfileAction.OPEN_CHAT)
+    }
+    add(DesktopGroupProfileAction.EDIT_REMARK)
+    if (hasSelfUin) {
+        add(DesktopGroupProfileAction.EDIT_SELF_CARD)
+    }
+    if (canManageGroup) {
+        add(DesktopGroupProfileAction.EDIT_GROUP_NAME)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GroupProfileDialog(
     roomId: Long,
     nameHint: String = "",
     store: AppStore,
+    isAlreadyInGroupChat: Boolean = false,
     onOpenGroupChat: (Long) -> Unit,
     onOpenUserProfile: (UserProfileTarget) -> Unit,
-    onOpenGroupManagement: (Long) -> Unit,
     onOpenGroupAnnouncements: (Long) -> Unit,
-    onOpenGroupEssence: (Long) -> Unit,
-    onOpenGroupAlbum: (Long) -> Unit,
-    onOpenGroupFiles: (Long) -> Unit,
     onOpenImageViewer: (urls: List<String>, initialIndex: Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -85,7 +105,6 @@ fun GroupProfileDialog(
     var showGroupNameEditor by remember { mutableStateOf(false) }
     var groupNameInput by remember { mutableStateOf("") }
     var isSubmittingGroupName by remember { mutableStateOf(false) }
-    var showInviteFriendsDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(normalizedRoomId, store.isBridgeConnected) {
         profile = store.loadGroupProfileDetail(normalizedRoomId, nameHint)
@@ -315,113 +334,59 @@ fun GroupProfileDialog(
                 }
             }
 
-            // 消息提醒方式切换
-            if (activeRoom != null) {
-                Text("消息提醒", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = liuli.onGlassSecondary)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    RoomNotifyMode.optionsFor(isGroup = true).forEach { mode ->
-                        val selected = activeRoom.effectiveNotifyMode == mode
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) liuli.brand else liuli.hoverOverlay)
-                                .clickable { store.setRoomNotifyMode(profile.roomId, mode) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = mode.shortLabel,
-                                fontSize = 12.sp,
-                                color = if (selected) liuli.onBrand else liuli.onGlass,
-                            )
-                        }
-                    }
-                }
+            // 资料操作区（群工具与提醒设置统一收口在右侧边栏）
+            val profileActions = remember(isAlreadyInGroupChat, selfUin, canManageGroup) {
+                buildDesktopGroupProfileActions(
+                    isAlreadyInGroupChat = isAlreadyInGroupChat,
+                    hasSelfUin = selfUin > 0L,
+                    canManageGroup = canManageGroup,
+                )
             }
-
-            // 操作区
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TextButton(
-                    text = "发消息",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        onOpenGroupChat(profile.roomId)
-                        onDismiss()
-                    },
-                )
-                TextButton(
-                    text = "邀请好友",
-                    onClick = { showInviteFriendsDialog = true },
-                )
-                TextButton(
-                    text = "群打卡",
-                    onClick = { store.sendGroupSign(profile.roomId) },
-                )
-                TextButton(
-                    text = "修改备注",
-                    onClick = {
-                        remarkInput = profile.remark.ifBlank { displayTitle }
-                        showRemarkEditor = true
-                    },
-                )
-                if (selfUin > 0L) {
-                    TextButton(
-                        text = "我的群名片",
-                        onClick = {
-                            selfCardInput = selfMember?.card.orEmpty()
-                            showSelfCardEditor = true
-                        },
-                    )
+                profileActions.forEach { action ->
+                    when (action) {
+                        DesktopGroupProfileAction.OPEN_CHAT -> {
+                            TextButton(
+                                text = action.label,
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                onClick = {
+                                    onOpenGroupChat(profile.roomId)
+                                    onDismiss()
+                                },
+                            )
+                        }
+                        DesktopGroupProfileAction.EDIT_REMARK -> {
+                            TextButton(
+                                text = action.label,
+                                onClick = {
+                                    remarkInput = profile.remark.ifBlank { displayTitle }
+                                    showRemarkEditor = true
+                                },
+                            )
+                        }
+                        DesktopGroupProfileAction.EDIT_SELF_CARD -> {
+                            TextButton(
+                                text = action.label,
+                                onClick = {
+                                    selfCardInput = selfMember?.card.orEmpty()
+                                    showSelfCardEditor = true
+                                },
+                            )
+                        }
+                        DesktopGroupProfileAction.EDIT_GROUP_NAME -> {
+                            TextButton(
+                                text = action.label,
+                                onClick = {
+                                    groupNameInput = profile.groupName.ifBlank { displayTitle }
+                                    showGroupNameEditor = true
+                                },
+                            )
+                        }
+                    }
                 }
-                if (canManageGroup) {
-                    TextButton(
-                        text = "修改群名",
-                        onClick = {
-                            groupNameInput = profile.groupName.ifBlank { displayTitle }
-                            showGroupNameEditor = true
-                        },
-                    )
-                }
-                TextButton(
-                    text = "群公告",
-                    onClick = {
-                        onDismiss()
-                        onOpenGroupAnnouncements(profile.roomId)
-                    },
-                )
-                TextButton(
-                    text = "群文件",
-                    onClick = {
-                        onDismiss()
-                        onOpenGroupFiles(profile.roomId)
-                    },
-                )
-                TextButton(
-                    text = "群精华",
-                    onClick = {
-                        onDismiss()
-                        onOpenGroupEssence(profile.roomId)
-                    },
-                )
-                TextButton(
-                    text = "群相册",
-                    onClick = {
-                        onDismiss()
-                        onOpenGroupAlbum(profile.roomId)
-                    },
-                )
-                TextButton(
-                    text = "群管理",
-                    onClick = {
-                        onDismiss()
-                        onOpenGroupManagement(profile.roomId)
-                    },
-                )
             }
             }
             DesktopVerticalScrollbarOverlay(scrollState = profileScrollState)
@@ -467,6 +432,20 @@ fun GroupProfileDialog(
                     text = "取消",
                     enabled = !isSubmittingSelfCard,
                     onClick = { showSelfCardEditor = false },
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(
+                    text = "清空",
+                    enabled = !isSubmittingSelfCard,
+                    onClick = {
+                        isSubmittingSelfCard = true
+                        scope.launch {
+                            store.setGroupMemberCard(profile.roomId, selfUin, "")
+                                .onSuccess { showSelfCardEditor = false }
+                                .onFailure { store.emitLocalToast(it.message ?: "清空群名片失败") }
+                            isSubmittingSelfCard = false
+                        }
+                    },
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 TextButton(
@@ -537,15 +516,6 @@ fun GroupProfileDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-    }
-
-    if (showInviteFriendsDialog) {
-        InviteFriendsToGroupDialog(
-            roomId = profile.roomId,
-            groupName = displayTitle,
-            store = store,
-            onDismiss = { showInviteFriendsDialog = false },
-        )
     }
 }
 

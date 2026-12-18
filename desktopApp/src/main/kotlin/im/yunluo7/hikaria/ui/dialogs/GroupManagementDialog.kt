@@ -82,11 +82,6 @@ private enum class MemberFilterMode(val label: String) {
 fun GroupManagementDialog(
     room: Room,
     store: AppStore,
-    onOpenAnnouncements: () -> Unit,
-    onOpenEssence: () -> Unit = {},
-    onOpenAlbum: () -> Unit = {},
-    onOpenHonor: () -> Unit = {},
-    onOpenActiveData: () -> Unit = {},
     onOpenUserProfile: (UserProfileTarget) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -112,13 +107,9 @@ fun GroupManagementDialog(
     var showRenameGroupDialog by remember(room.roomId) { mutableStateOf(false) }
     var groupNameInput by remember(room.roomId) { mutableStateOf(room.roomName) }
     var isSubmittingGroupRename by remember(room.roomId) { mutableStateOf(false) }
-    var showSelfCardDialog by remember(room.roomId) { mutableStateOf(false) }
-    var selfCardInput by remember(room.roomId) { mutableStateOf("") }
-    var isSubmittingSelfCard by remember(room.roomId) { mutableStateOf(false) }
     var showLeaveOrDismissDialog by remember(room.roomId) { mutableStateOf(false) }
     var isSubmittingLeave by remember(room.roomId) { mutableStateOf(false) }
     var isTogglingWholeMute by remember(room.roomId) { mutableStateOf(false) }
-    var showInviteFriendsDialog by remember(room.roomId) { mutableStateOf(false) }
 
     val friendRemarks = store.friendRemarksByUserId
     val nowMs = System.currentTimeMillis()
@@ -178,7 +169,7 @@ fun GroupManagementDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "群设置与快捷操作",
+                text = "群管理操作",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = liuli.onGlassSecondary,
@@ -187,34 +178,6 @@ fun GroupManagementDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ManagementChip("邀请好友", accent = true) {
-                    showInviteFriendsDialog = true
-                }
-                ManagementChip("修改我的群名片") {
-                    val selfMember = members.firstOrNull { it.userId == selfUin }
-                    selfCardInput = selfMember?.card.orEmpty()
-                    showSelfCardDialog = true
-                }
-                ManagementChip("群公告") {
-                    onDismiss()
-                    onOpenAnnouncements()
-                }
-                ManagementChip("群精华") {
-                    onDismiss()
-                    onOpenEssence()
-                }
-                ManagementChip("群相册") {
-                    onDismiss()
-                    onOpenAlbum()
-                }
-                ManagementChip("群荣誉") {
-                    onDismiss()
-                    onOpenHonor()
-                }
-                ManagementChip("活跃数据") {
-                    onDismiss()
-                    onOpenActiveData()
-                }
                 if (canManageGroup) {
                     ManagementChip("修改群名称") {
                         groupNameInput = room.roomName
@@ -310,6 +273,7 @@ fun GroupManagementDialog(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f, fill = false)
                     .heightIn(max = 380.dp),
             ) {
                 LazyColumn(
@@ -548,67 +512,6 @@ fun GroupManagementDialog(
         }
     }
 
-    if (showSelfCardDialog) {
-        DesktopModalDialog(
-            title = "修改我的群名片",
-            subtitle = room.roomName,
-            onDismiss = { if (!isSubmittingSelfCard) showSelfCardDialog = false },
-            width = 400.dp,
-            footer = {
-                TextButton(
-                    text = "取消",
-                    enabled = !isSubmittingSelfCard,
-                    onClick = { showSelfCardDialog = false },
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                TextButton(
-                    text = "清空",
-                    enabled = !isSubmittingSelfCard && selfUin > 0L,
-                    onClick = {
-                        isSubmittingSelfCard = true
-                        scope.launch {
-                            store.setGroupMemberCard(room.roomId, selfUin, "")
-                                .onSuccess { showSelfCardDialog = false }
-                                .onFailure { store.emitLocalToast(it.message ?: "清空群名片失败") }
-                            isSubmittingSelfCard = false
-                        }
-                    },
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                TextButton(
-                    text = if (isSubmittingSelfCard) "保存中…" else "保存",
-                    enabled = !isSubmittingSelfCard && selfUin > 0L,
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = {
-                        isSubmittingSelfCard = true
-                        scope.launch {
-                            store.setGroupMemberCard(room.roomId, selfUin, selfCardInput)
-                                .onSuccess { showSelfCardDialog = false }
-                                .onFailure { store.emitLocalToast(it.message ?: "修改群名片失败") }
-                            isSubmittingSelfCard = false
-                        }
-                    },
-                )
-            },
-        ) {
-            DesktopCompactTextField(
-                value = selfCardInput,
-                onValueChange = { selfCardInput = it },
-                placeholder = "输入我在本群的群名片（留空可恢复昵称）",
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-
-    if (showInviteFriendsDialog) {
-        InviteFriendsToGroupDialog(
-            roomId = room.roomId,
-            groupName = room.roomName,
-            store = store,
-            onDismiss = { showInviteFriendsDialog = false },
-        )
-    }
-
     if (showLeaveOrDismissDialog) {
         val isOwner = selfRole == GroupRoleRank.OWNER
         DesktopModalDialog(
@@ -708,6 +611,7 @@ fun GroupMemberManageDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f, fill = false)
                 .heightIn(max = 500.dp),
         ) {
             Column(
