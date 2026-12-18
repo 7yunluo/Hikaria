@@ -299,6 +299,7 @@ fun StickerPanel(
     onInsertFaceToken: (String) -> Unit,
     onBackspace: () -> Unit = {},
     onSendSuperEmoji: (Int) -> Unit = {},
+    onAfterSendSticker: () -> Unit = {},
     onClose: () -> Unit,
     onPanelPress: () -> Unit = {},
     isVisible: Boolean = true,
@@ -586,6 +587,7 @@ fun StickerPanel(
     val currentRoomId by rememberUpdatedState(roomId)
     val currentOnClose by rememberUpdatedState(onClose)
     val currentOnSendSuperEmoji by rememberUpdatedState(onSendSuperEmoji)
+    val currentOnAfterSendSticker by rememberUpdatedState(onAfterSendSticker)
 
     fun sendRemoteSticker(sticker: StickerItem) {
         val targetUrl = sticker.url.ifBlank { sticker.thumbnailUrl }
@@ -594,6 +596,7 @@ fun StickerPanel(
             if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
                 currentOnClose()
             }
+            currentOnAfterSendSticker()
         }
     }
 
@@ -602,6 +605,7 @@ fun StickerPanel(
             if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
                 currentOnClose()
             }
+            currentOnAfterSendSticker()
         }
     }
 

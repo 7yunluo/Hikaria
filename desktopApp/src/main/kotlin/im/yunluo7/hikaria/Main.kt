@@ -1313,7 +1313,12 @@ fun main() {
                         when {
                             videoViewerTarget != null -> videoViewerTarget = null
                             viewerState != null -> viewerState = null
-                            showStickerPanel -> showStickerPanel = false
+                            showStickerPanel -> {
+                                showStickerPanel = false
+                                if (store.selectedRoomId != null && !hasAnyModalOpen() && !showSessionSearch) {
+                                    focusComposerSeq += 1L
+                                }
+                            }
                             showSessionSearch -> showSessionSearch = false
                             showGroupAssistant -> showGroupAssistant = false
                             else -> Unit
@@ -1868,12 +1873,15 @@ fun main() {
                                                 val lottieCode = QqFaceCatalog.buildSuperEmojiMessage(faceId)
                                                 if (lottieCode != null) {
                                                     store.recordRecentQqFace(faceId)
-                                                    store.sendMessage(stickerRoom.roomId, lottieCode)
-                                                    if (!store.prefsState.emojiPanelPinned) {
-                                                        onClose()
+                                                    if (store.sendMessage(stickerRoom.roomId, lottieCode)) {
+                                                        if (!store.prefsState.emojiPanelPinned) {
+                                                            onClose()
+                                                        }
+                                                        focusComposerSeq += 1L
                                                     }
                                                 }
                                             },
+                                            onAfterSendSticker = { focusComposerSeq += 1L },
                                             onClose = onClose,
                                             onPanelPress = { stickerPanelPressInside = true },
                                         )

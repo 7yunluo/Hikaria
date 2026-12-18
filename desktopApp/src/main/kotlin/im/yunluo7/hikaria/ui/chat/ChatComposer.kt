@@ -542,15 +542,15 @@ fun ChatComposer(
         val hasLocalTrigger = localFocusSeq != handledLocalFocusSeq
         val hasExternalTrigger = canAutoFocus && externalFocusRequest != handledExternalFocusSeq
         if (!hasLocalTrigger && !hasExternalTrigger) return@LaunchedEffect
+        withFrameNanos { }
+        if (voiceRecorder.mode != VoiceRecordingMode.IDLE) return@LaunchedEffect
+        if (!hasLocalTrigger && !canAutoFocus) return@LaunchedEffect
         if (hasLocalTrigger) {
             handledLocalFocusSeq = localFocusSeq
         }
         if (hasExternalTrigger) {
             handledExternalFocusSeq = externalFocusRequest
         }
-        withFrameNanos { }
-        if (voiceRecorder.mode != VoiceRecordingMode.IDLE) return@LaunchedEffect
-        if (!hasLocalTrigger && !canAutoFocus) return@LaunchedEffect
         DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow, inputFieldBoundsInRoot)
         runCatching { inputFocusRequester.requestFocus() }
         withFrameNanos { }
@@ -706,11 +706,10 @@ fun ChatComposer(
 
     fun pasteClipboardMedia() {
         showAttachPanel = false
-        if (tryPasteClipboardMediaToAttachments(pendingAttachments)) {
-            requestComposerFocus()
-        } else {
+        if (!tryPasteClipboardMediaToAttachments(pendingAttachments)) {
             store.emitLocalToast("剪贴板中没有图片或文件")
         }
+        requestComposerFocus()
     }
 
     fun clearPendingAttachmentsWithCleanup() {
@@ -850,6 +849,7 @@ fun ChatComposer(
         }
         if (!store.isBridgeConnected) {
             store.emitLocalToast("Bridge 未连接，无法发送语音")
+            requestComposerFocus()
             return
         }
         DesktopVoicePlaybackController.stop()
@@ -1053,6 +1053,7 @@ fun ChatComposer(
         if (attachments.isEmpty() && text.isEmpty()) return
         if (!store.isBridgeConnected) {
             store.emitLocalToast("Bridge 未连接，无法发送消息")
+            requestComposerFocus()
             return
         }
 
@@ -1110,6 +1111,7 @@ fun ChatComposer(
             replaceComposerText("", 0)
             selectedMentions.clear()
             store.updateDraft(room.roomId, "")
+            requestComposerFocus()
             return
         }
 
@@ -1152,6 +1154,7 @@ fun ChatComposer(
                     reply = replySnapshot,
                     animatedEmojiEnabled = store.prefsState.animatedEmojiEnabled,
                 )
+                requestComposerFocus()
             }
         }
     }
@@ -1535,7 +1538,12 @@ fun ChatComposer(
                             ) {
                                 ComposerToggleButton(
                                     active = showStickerPanel,
-                                    onClick = onToggleStickerPanel,
+                                    onClick = {
+                                        if (showStickerPanel) {
+                                            requestComposerFocus()
+                                        }
+                                        onToggleStickerPanel()
+                                    },
                                 ) {
                                     if (showStickerPanel) {
                                         ComposerKeyboardIcon(
@@ -1721,6 +1729,8 @@ fun ChatComposer(
                                         showAttachPanel = opening
                                         if (opening && showStickerPanel) {
                                             onToggleStickerPanel()
+                                        } else if (!opening) {
+                                            requestComposerFocus()
                                         }
                                     },
                                 ) {
@@ -2401,7 +2411,10 @@ private fun ComposerAboveOverlayHost(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.clickable(onClick = onToggleSendOriginalImages),
+                                    modifier = Modifier.clickable {
+                                        onToggleSendOriginalImages()
+                                        onRequestFocus()
+                                    },
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -2428,7 +2441,10 @@ private fun ComposerAboveOverlayHost(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.clickable(
                                         enabled = ffmpegAvailable,
-                                        onClick = onToggleSendOriginalVideos,
+                                        onClick = {
+                                            onToggleSendOriginalVideos()
+                                            onRequestFocus()
+                                        },
                                     ),
                                 ) {
                                     Box(
