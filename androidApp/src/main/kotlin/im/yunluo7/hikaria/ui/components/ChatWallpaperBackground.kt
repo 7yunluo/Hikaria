@@ -28,8 +28,10 @@ import coil3.request.crossfade
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.ChatWallpaperType
 import im.yunluo7.hikaria.data.argbLuminance
+import im.yunluo7.hikaria.data.effectiveWallpaperDimAlpha
 import im.yunluo7.hikaria.data.resolveWallpaperIsDark
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import im.yunluo7.hikaria.ui.theme.LocalDimChatWallpaperInDarkMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -64,24 +66,19 @@ internal fun resolveWallpaperEdgeFadeColors(
     fallbackColor: Color,
     sampledTopArgb: Int? = null,
     sampledBottomArgb: Int? = null,
-): Pair<Color, Color> = when (wallpaper.type) {
-    ChatWallpaperType.DEFAULT -> fallbackColor to fallbackColor
-
-    ChatWallpaperType.SOLID -> {
-        val c = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else fallbackColor
-        c to c
-    }
-
-    ChatWallpaperType.GRADIENT -> {
-        val start = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else fallbackColor
-        val end = if (wallpaper.secondaryColor != 0) Color(wallpaper.secondaryColor) else start
-        start to end
-    }
-
-    ChatWallpaperType.IMAGE -> {
-        val dim = wallpaper.dimAlpha.coerceIn(0f, 0.7f)
-        val factor = 1f - dim
-        val darken: (Color) -> Color = { base ->
+    isDarkTheme: Boolean = false,
+    dimInDarkModeEnabled: Boolean = wallpaper.dimInDarkMode,
+): Pair<Color, Color> {
+    val effectiveDim = effectiveWallpaperDimAlpha(
+        wallpaper = wallpaper,
+        isDarkTheme = isDarkTheme,
+        dimInDarkModeEnabled = dimInDarkModeEnabled,
+    )
+    val factor = (1f - effectiveDim).coerceIn(0f, 1f)
+    val darken: (Color) -> Color = { base ->
+        if (effectiveDim <= 0.0001f) {
+            base
+        } else {
             Color(
                 red = (base.red * factor).coerceIn(0f, 1f),
                 green = (base.green * factor).coerceIn(0f, 1f),
@@ -89,10 +86,28 @@ internal fun resolveWallpaperEdgeFadeColors(
                 alpha = 1f,
             )
         }
-        val fallbackDimmed = darken(fallbackColor)
-        val top = sampledTopArgb?.let { darken(Color(it)) } ?: fallbackDimmed
-        val bottom = sampledBottomArgb?.let { darken(Color(it)) } ?: fallbackDimmed
-        top to bottom
+    }
+    return when (wallpaper.type) {
+        ChatWallpaperType.DEFAULT -> fallbackColor to fallbackColor
+
+        ChatWallpaperType.SOLID -> {
+            val raw = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else fallbackColor
+            val c = darken(raw)
+            c to c
+        }
+
+        ChatWallpaperType.GRADIENT -> {
+            val rawStart = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else fallbackColor
+            val rawEnd = if (wallpaper.secondaryColor != 0) Color(wallpaper.secondaryColor) else rawStart
+            darken(rawStart) to darken(rawEnd)
+        }
+
+        ChatWallpaperType.IMAGE -> {
+            val fallbackDimmed = darken(fallbackColor)
+            val top = sampledTopArgb?.let { darken(Color(it)) } ?: fallbackDimmed
+            val bottom = sampledBottomArgb?.let { darken(Color(it)) } ?: fallbackDimmed
+            top to bottom
+        }
     }
 }
 
@@ -185,7 +200,10 @@ private fun computeWallpaperImageMetrics(file: File): WallpaperImageMetrics? {
 }
 
 @Composable
-fun rememberChatWallpaperStyle(wallpaper: ChatWallpaper): ChatWallpaperStyle {
+fun rememberChatWallpaperStyle(
+    wallpaper: ChatWallpaper,
+    dimInDarkMode: Boolean = LocalDimChatWallpaperInDarkMode.current,
+): ChatWallpaperStyle {
     val themeIsDark = LocalChatColors.current.isDark
     val fallbackBg = MiuixTheme.colorScheme.background
     val defaultVariant = MiuixTheme.colorScheme.onBackgroundVariant
@@ -220,17 +238,21 @@ fun rememberChatWallpaperStyle(wallpaper: ChatWallpaper): ChatWallpaperStyle {
     }
 
     val hasActiveImage = wallpaper.type == ChatWallpaperType.IMAGE && imageFile != null
-    val isDarkBackdrop = remember(wallpaper, themeIsDark, imageMetrics) {
+    val isDarkBackdrop = remember(wallpaper, themeIsDark, dimInDarkMode, imageMetrics) {
         resolveWallpaperIsDark(
             wallpaper = wallpaper,
             fallbackIsDark = themeIsDark,
             rawImageLuminance = imageMetrics?.luminance,
+            isDarkTheme = themeIsDark,
+            dimInDarkModeEnabled = dimInDarkMode,
         )
     }
     val (topEdgeFadeColor, bottomEdgeFadeColor) = remember(
         wallpaper,
         hasActiveImage,
         isDarkBackdrop,
+        themeIsDark,
+        dimInDarkMode,
         fallbackBg,
         imageMetrics,
     ) {
@@ -242,6 +264,8 @@ fun rememberChatWallpaperStyle(wallpaper: ChatWallpaper): ChatWallpaperStyle {
                 fallbackColor = if (hasActiveImage && isDarkBackdrop) Color.Black else fallbackBg,
                 sampledTopArgb = imageMetrics?.topArgb,
                 sampledBottomArgb = imageMetrics?.bottomArgb,
+                isDarkTheme = themeIsDark,
+                dimInDarkModeEnabled = dimInDarkMode,
             )
         }
     }
@@ -337,7 +361,14 @@ fun ChatWallpaperBackground(
     wallpaper: ChatWallpaper,
     fallbackColor: Color,
     modifier: Modifier = Modifier,
+    isDarkTheme: Boolean = LocalChatColors.current.isDark,
+    dimInDarkMode: Boolean = LocalDimChatWallpaperInDarkMode.current,
 ) {
+    val scrimAlpha = effectiveWallpaperDimAlpha(
+        wallpaper = wallpaper,
+        isDarkTheme = isDarkTheme,
+        dimInDarkModeEnabled = dimInDarkMode,
+    )
     when (wallpaper.type) {
         ChatWallpaperType.DEFAULT -> {
             Box(modifier = modifier.background(fallbackColor))
@@ -345,7 +376,15 @@ fun ChatWallpaperBackground(
 
         ChatWallpaperType.SOLID -> {
             val color = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else fallbackColor
-            Box(modifier = modifier.background(color))
+            Box(modifier = modifier.background(color)) {
+                if (scrimAlpha > 0.005f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = scrimAlpha)),
+                    )
+                }
+            }
         }
 
         ChatWallpaperType.GRADIENT -> {
@@ -357,7 +396,15 @@ fun ChatWallpaperBackground(
                     .background(
                         Brush.verticalGradient(colors = listOf(start, end)),
                     ),
-            )
+            ) {
+                if (scrimAlpha > 0.005f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = scrimAlpha)),
+                    )
+                }
+            }
         }
 
         ChatWallpaperType.IMAGE -> {
@@ -392,7 +439,6 @@ fun ChatWallpaperBackground(
                             .fillMaxSize()
                             .then(if (wallpaper.blurDp > 0.5f) Modifier.blur(wallpaper.blurDp.dp) else Modifier),
                     )
-                    val scrimAlpha = wallpaper.dimAlpha.coerceIn(0f, 0.7f)
                     if (scrimAlpha > 0.005f) {
                         Box(
                             modifier = Modifier

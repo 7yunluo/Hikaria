@@ -336,10 +336,34 @@ object OutgoingImageOptimizer {
         }
     }
 
-    fun rotateBitmap90(src: Bitmap): Bitmap {
-        val matrix = Matrix().apply { postRotate(90f) }
+    fun decodeEditableBitmapFromFile(
+        file: java.io.File,
+        maxEdgePx: Int = 2048,
+    ): Result<Bitmap> = runCatching {
+        if (!file.exists() || !file.isFile) error("图片文件不存在")
+        val source = ImageDecoder.createSource(file)
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val w = info.size.width
+            val h = info.size.height
+            val longest = maxOf(w, h)
+            if (longest > maxEdgePx && w > 0 && h > 0) {
+                val scale = maxEdgePx.toFloat() / longest.toFloat()
+                val targetW = (w * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (h * scale).roundToInt().coerceAtLeast(1)
+                decoder.setTargetSize(targetW, targetH)
+            }
+        }
+    }
+
+    fun rotateBitmap(src: Bitmap, degrees: Int): Bitmap {
+        val normalized = ((degrees % 360) + 360) % 360
+        if (normalized == 0) return src
+        val matrix = Matrix().apply { postRotate(normalized.toFloat()) }
         return Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
     }
+
+    fun rotateBitmap90(src: Bitmap): Bitmap = rotateBitmap(src, 90)
 
     fun cropAndEncodeAvatar(
         bitmap: Bitmap,

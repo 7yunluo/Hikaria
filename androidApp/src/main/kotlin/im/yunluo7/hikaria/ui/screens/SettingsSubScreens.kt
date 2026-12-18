@@ -1326,6 +1326,14 @@ fun ChatSettingsScreen(
                     onClick = onOpenWallpaper,
                 )
                 GroupDivider()
+                GlassSwitchPreference(
+                    title = "深色模式自动压暗背景",
+                    summary = "深色模式下自动压暗自定义聊天背景避免刺眼，浅色模式保持原样",
+                    startAction = { SettingIcon(MiuixIcons.Theme) },
+                    checked = prefs.dimChatWallpaperInDarkMode,
+                    onCheckedChange = store::setDimChatWallpaperInDarkMode,
+                )
+                GroupDivider()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

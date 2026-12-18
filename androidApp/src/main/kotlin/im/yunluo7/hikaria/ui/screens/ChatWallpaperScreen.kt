@@ -11,12 +11,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -29,15 +29,15 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,20 +47,21 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.ChatWallpaperPreset
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
-import im.yunluo7.hikaria.data.ChatWallpaperStorage
 import im.yunluo7.hikaria.data.ChatWallpaperType
+import im.yunluo7.hikaria.data.MAX_WALLPAPER_DIM_ALPHA
+import im.yunluo7.hikaria.data.MIN_WALLPAPER_DIM_ALPHA
+import im.yunluo7.hikaria.data.computeWallpaperPresetColumns
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.ChatWallpaperBackground
+import im.yunluo7.hikaria.ui.components.GlassSwitchPreference
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.SectionGroup
 import im.yunluo7.hikaria.ui.components.SettingIcon
 import im.yunluo7.hikaria.ui.components.ValueText
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.themeSliderColors
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
@@ -68,13 +69,15 @@ import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Edit
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.Ok
 import top.yukonga.miuix.kmp.icon.extended.Refresh
+import top.yukonga.miuix.kmp.icon.extended.Theme
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.io.File
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatWallpaperScreen(
     store: AppStore,
@@ -83,50 +86,82 @@ fun ChatWallpaperScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val prefs = store.prefsState
+    val isDarkTheme = LocalChatColors.current.isDark
 
     var selectedRoomId by remember(initialRoomId) { mutableStateOf(initialRoomId) }
-    var draft by remember(initialRoomId) {
-        mutableStateOf(
-            initialRoomId?.let { prefs.effectiveWallpaperFor(it) } ?: prefs.globalChatWallpaper,
-        )
-    }
+    var pendingSliderWallpaper by remember(initialRoomId) { mutableStateOf<ChatWallpaper?>(null) }
     var showRoomPicker by remember { mutableStateOf(false) }
+    var editorSource by remember { mutableStateOf<WallpaperEditorSource?>(null) }
 
+    val persistedWallpaper = selectedRoomId?.let { prefs.effectiveWallpaperFor(it) } ?: prefs.globalChatWallpaper
+    val currentWallpaper = pendingSliderWallpaper ?: persistedWallpaper
     val selectedRoom = selectedRoomId?.let { rid -> store.rooms.firstOrNull { it.roomId == rid } }
     val hasRoomOverride = selectedRoomId != null && selectedRoomId in prefs.roomChatWallpapers
+
+    fun commitWallpaper(targetRoomId: Long?, next: ChatWallpaper) {
+        pendingSliderWallpaper = null
+        if (targetRoomId != null) {
+            store.setRoomChatWallpaper(targetRoomId, next)
+        } else {
+            store.setGlobalChatWallpaper(next, clearRoomOverrides = false)
+        }
+    }
+
+    fun flushPendingSlider(targetRoomId: Long?) {
+        val pending = pendingSliderWallpaper ?: return
+        commitWallpaper(targetRoomId, pending)
+    }
+
+    val latestSelectedRoomId by rememberUpdatedState(selectedRoomId)
+    val latestPendingSlider by rememberUpdatedState(pendingSliderWallpaper)
+    DisposableEffect(Unit) {
+        onDispose {
+            val pending = latestPendingSlider ?: return@onDispose
+            val targetRoomId = latestSelectedRoomId
+            if (targetRoomId != null) {
+                store.setRoomChatWallpaper(targetRoomId, pending)
+            } else {
+                store.setGlobalChatWallpaper(pending, clearRoomOverrides = false)
+            }
+        }
+    }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val tag = selectedRoomId?.toString() ?: "global"
-            val savedPath = withContext(Dispatchers.IO) {
-                val targetDir = store.wallpapersDir ?: java.io.File(context.filesDir, "wallpapers")
-                ChatWallpaperStorage.importFromUri(context, uri, tag, targetDir)
-            }
-            if (savedPath != null) {
-                draft = ChatWallpaper(
-                    type = ChatWallpaperType.IMAGE,
-                    imagePath = savedPath,
-                    dimAlpha = if (draft.type == ChatWallpaperType.IMAGE) draft.dimAlpha else 0.18f,
-                    blurDp = if (draft.type == ChatWallpaperType.IMAGE) draft.blurDp else 0f,
-                )
-            } else {
-                Toast.makeText(context, "读取图片失败，请重试", Toast.LENGTH_SHORT).show()
-            }
-        }
+        flushPendingSlider(selectedRoomId)
+        editorSource = WallpaperEditorSource.NewUri(uri)
+    }
+
+    val currentImageExists = remember(currentWallpaper.type, currentWallpaper.imagePath, currentWallpaper.sourceImagePath) {
+        currentWallpaper.type == ChatWallpaperType.IMAGE && (
+            currentWallpaper.sourceImagePath?.takeIf { it.isNotBlank() }?.let { File(it).exists() } == true ||
+                currentWallpaper.imagePath?.takeIf { it.isNotBlank() }?.let { File(it).exists() } == true
+            )
+    }
+
+    val previewHint = if (
+        isDarkTheme &&
+        prefs.dimChatWallpaperInDarkMode &&
+        currentWallpaper.type != ChatWallpaperType.DEFAULT
+    ) {
+        "深色模式已自动压暗"
+    } else {
+        null
     }
 
     SettingsSubPageScaffold(
         title = "聊天背景",
         insets = insets,
-        onBack = onBack,
+        onBack = {
+            flushPendingSlider(selectedRoomId)
+            onBack()
+        },
     ) {
         item(key = "wallpaper_scope") {
-            SectionGroup(title = "生效范围") {
+            SectionGroup(title = "生效范围", hint = "修改自动保存") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -137,15 +172,14 @@ fun ChatWallpaperScreen(
                         options = listOf("所有聊天", "单个聊天"),
                         selectedIndex = if (selectedRoomId == null) 0 else 1,
                         onSelect = { idx ->
+                            flushPendingSlider(selectedRoomId)
                             if (idx == 0) {
                                 selectedRoomId = null
-                                draft = prefs.globalChatWallpaper
                             } else {
                                 if (selectedRoomId == null) {
                                     val firstRoom = store.rooms.firstOrNull()
                                     if (firstRoom != null) {
                                         selectedRoomId = firstRoom.roomId
-                                        draft = prefs.effectiveWallpaperFor(firstRoom.roomId)
                                     }
                                 }
                                 showRoomPicker = true
@@ -164,14 +198,14 @@ fun ChatWallpaperScreen(
                         ) {
                             ChatAvatar(
                                 id = selectedRoomId ?: 0L,
-                                name = selectedRoom?.roomName ?: "会话 ${selectedRoomId}",
+                                name = selectedRoom?.roomName ?: "会话 $selectedRoomId",
                                 isGroup = selectedRoom?.isGroup ?: false,
                                 size = 32.dp,
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = selectedRoom?.roomName ?: "会话 ${selectedRoomId}",
+                                    text = selectedRoom?.roomName ?: "会话 $selectedRoomId",
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
@@ -179,7 +213,11 @@ fun ChatWallpaperScreen(
                                     color = MiuixTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = if (hasRoomOverride) "当前已设置独立背景" else "当前跟随全局背景",
+                                    text = if (hasRoomOverride) {
+                                        "已设置独立背景 · 修改即时生效"
+                                    } else {
+                                        "当前跟随全局 · 修改后自动单独保存"
+                                    },
                                     fontSize = 12.sp,
                                     color = MiuixTheme.colorScheme.onBackgroundVariant,
                                 )
@@ -192,10 +230,10 @@ fun ChatWallpaperScreen(
         }
 
         item(key = "wallpaper_preview") {
-            SectionGroup(title = "实时预览") {
+            SectionGroup(title = "实时预览", hint = previewHint) {
                 Box(modifier = Modifier.padding(12.dp)) {
                     ChatPreviewCard(
-                        wallpaper = draft,
+                        wallpaper = currentWallpaper,
                         fontSizeSp = prefs.chatFontSizeSp,
                     )
                 }
@@ -204,67 +242,137 @@ fun ChatWallpaperScreen(
 
         item(key = "wallpaper_presets") {
             SectionGroup(title = "预设与图片") {
-                Column(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    FlowRow(
+                    val horizontalSpacing = 10.dp
+                    val columns = computeWallpaperPresetColumns(
+                        availableWidthDp = maxWidth.value,
+                        minTileWidthDp = 82f,
+                        horizontalSpacingDp = horizontalSpacing.value,
+                        minColumns = 2,
+                        maxColumns = ChatWallpaperPresets.all.size,
+                    )
+                    val presetRows = remember(columns) { ChatWallpaperPresets.all.chunked(columns) }
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
-                        maxItemsInEachRow = 3,
                     ) {
-                        ChatWallpaperPresets.all.forEach { preset ->
-                            val isSelected = isPresetSelected(draft, preset)
-                            WallpaperPresetTile(
-                                preset = preset,
-                                selected = isSelected,
-                                onClick = { draft = preset.wallpaper },
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
+                        presetRows.forEach { rowPresets ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+                            ) {
+                                rowPresets.forEach { preset ->
+                                    val isSelected = isPresetSelected(currentWallpaper, preset)
+                                    WallpaperPresetTile(
+                                        preset = preset,
+                                        dimInDarkMode = prefs.dimChatWallpaperInDarkMode,
+                                        selected = isSelected,
+                                        onClick = {
+                                            commitWallpaper(selectedRoomId, preset.wallpaper)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                repeat(columns - rowPresets.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
                 }
                 GroupDivider()
                 BasicComponent(
                     title = "从相册选择图片",
-                    summary = if (draft.type == ChatWallpaperType.IMAGE) "已选择自定义图片，点击可更换" else "挑选本地照片作为聊天壁纸",
+                    summary = if (currentWallpaper.type == ChatWallpaperType.IMAGE) {
+                        "已选择自定义图片，选择后可缩放裁剪并自动保存"
+                    } else {
+                        "挑选本地照片并调整缩放与位置"
+                    },
                     startAction = { SettingIcon(MiuixIcons.Image) },
-                    endActions = { ValueText("相册") },
+                    endActions = { ValueText(if (currentWallpaper.type == ChatWallpaperType.IMAGE) "更换" else "相册") },
                     onClick = { imagePickerLauncher.launch("image/*") },
                 )
+                if (currentImageExists) {
+                    GroupDivider()
+                    BasicComponent(
+                        title = "调整图片缩放与位置",
+                        summary = "双指缩放、拖动构图或旋转当前背景图片",
+                        startAction = { SettingIcon(MiuixIcons.Edit) },
+                        endActions = { ValueText("编辑") },
+                        onClick = {
+                            flushPendingSlider(selectedRoomId)
+                            val sourceFilePath = currentWallpaper.sourceImagePath
+                                ?.takeIf { it.isNotBlank() && File(it).exists() }
+                            val fallbackPath = currentWallpaper.imagePath
+                                ?.takeIf { it.isNotBlank() && File(it).exists() }
+                            if (sourceFilePath != null) {
+                                editorSource = WallpaperEditorSource.ExistingFile(
+                                    filePath = sourceFilePath,
+                                    initialScale = currentWallpaper.imageScale,
+                                    initialOffsetX = currentWallpaper.imageOffsetX,
+                                    initialOffsetY = currentWallpaper.imageOffsetY,
+                                    initialRotation = currentWallpaper.imageRotation,
+                                )
+                            } else if (fallbackPath != null) {
+                                editorSource = WallpaperEditorSource.ExistingFile(
+                                    filePath = fallbackPath,
+                                    initialScale = 1f,
+                                    initialOffsetX = 0f,
+                                    initialOffsetY = 0f,
+                                    initialRotation = 0,
+                                )
+                            }
+                        },
+                    )
+                }
             }
         }
 
-        if (draft.type == ChatWallpaperType.IMAGE) {
-            item(key = "wallpaper_image_tuning") {
-                SectionGroup(title = "图片效果调整") {
+        item(key = "wallpaper_tuning") {
+            SectionGroup(title = "背景效果调整") {
+                if (currentWallpaper.type == ChatWallpaperType.IMAGE) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                text = "暗角遮罩深度",
+                                text = "深色遮罩",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MiuixTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
-                            ValueText("${(draft.dimAlpha * 100f).roundToInt()}%")
+                            ValueText("${(currentWallpaper.dimAlpha * 100f).roundToInt()}%")
                         }
                         Slider(
-                            value = draft.dimAlpha,
-                            onValueChange = { draft = draft.copy(dimAlpha = it.coerceIn(0f, 0.6f)) },
-                            valueRange = 0f..0.6f,
+                            value = currentWallpaper.dimAlpha.coerceIn(
+                                MIN_WALLPAPER_DIM_ALPHA,
+                                MAX_WALLPAPER_DIM_ALPHA,
+                            ),
+                            onValueChange = { next ->
+                                pendingSliderWallpaper = currentWallpaper.copy(
+                                    dimAlpha = next.coerceIn(MIN_WALLPAPER_DIM_ALPHA, MAX_WALLPAPER_DIM_ALPHA),
+                                )
+                            },
+                            onValueChangeFinished = { flushPendingSlider(selectedRoomId) },
+                            valueRange = MIN_WALLPAPER_DIM_ALPHA..MAX_WALLPAPER_DIM_ALPHA,
                             colors = themeSliderColors(),
                         )
                         Spacer(modifier = Modifier.height(4.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
                                 text = "背景高斯模糊",
                                 fontSize = 14.sp,
@@ -272,79 +380,73 @@ fun ChatWallpaperScreen(
                                 color = MiuixTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
-                            ValueText("${draft.blurDp.roundToInt()} dp")
+                            ValueText("${currentWallpaper.blurDp.roundToInt()} dp")
                         }
                         Slider(
-                            value = draft.blurDp,
-                            onValueChange = { draft = draft.copy(blurDp = it.roundToInt().toFloat().coerceIn(0f, 16f)) },
+                            value = currentWallpaper.blurDp.coerceIn(0f, 16f),
+                            onValueChange = { next ->
+                                pendingSliderWallpaper = currentWallpaper.copy(
+                                    blurDp = next.roundToInt().toFloat().coerceIn(0f, 16f),
+                                )
+                            },
+                            onValueChangeFinished = { flushPendingSlider(selectedRoomId) },
                             valueRange = 0f..16f,
                             steps = 15,
                             colors = themeSliderColors(),
                         )
                     }
+                    GroupDivider()
                 }
+                GlassSwitchPreference(
+                    title = "深色模式自动压暗",
+                    summary = "深色模式下自动压暗聊天背景避免刺眼，浅色模式保持原样",
+                    startAction = { SettingIcon(MiuixIcons.Theme) },
+                    checked = prefs.dimChatWallpaperInDarkMode,
+                    onCheckedChange = store::setDimChatWallpaperInDarkMode,
+                )
             }
         }
 
-        item(key = "wallpaper_apply") {
-            SectionGroup(title = "应用设置") {
-                if (selectedRoomId != null) {
-                    val rid = selectedRoomId!!
-                    val roomLabel = selectedRoom?.roomName ?: "该会话"
-                    BasicComponent(
-                        title = "应用到此聊天",
-                        summary = "仅将当前背景应用到「$roomLabel」",
-                        startAction = { SettingIcon(MiuixIcons.Ok, tint = MiuixTheme.colorScheme.primary) },
-                        onClick = {
-                            store.setRoomChatWallpaper(rid, draft)
-                            Toast.makeText(context, "已为「$roomLabel」设置聊天背景", Toast.LENGTH_SHORT).show()
-                        },
-                    )
-                    GroupDivider()
-                    BasicComponent(
-                        title = "应用到所有聊天",
-                        summary = "设为全局默认背景，并清除所有会话的单独设置",
-                        startAction = { SettingIcon(MiuixIcons.Image) },
-                        onClick = {
-                            store.setGlobalChatWallpaper(draft, clearRoomOverrides = true)
-                            Toast.makeText(context, "已应用到所有聊天", Toast.LENGTH_SHORT).show()
-                        },
-                    )
-                    if (hasRoomOverride) {
-                        GroupDivider()
+        val showMoreActions = selectedRoomId != null || prefs.roomChatWallpapers.isNotEmpty()
+        if (showMoreActions) {
+            item(key = "wallpaper_actions") {
+                SectionGroup(title = "更多操作") {
+                    if (selectedRoomId != null) {
+                        val rid = selectedRoomId!!
+                        val roomLabel = selectedRoom?.roomName ?: "该会话"
                         BasicComponent(
-                            title = "恢复跟随全局背景",
-                            summary = "移除「$roomLabel」的单独背景设置",
-                            startAction = { SettingIcon(MiuixIcons.Refresh) },
+                            title = "应用到所有聊天",
+                            summary = "将当前背景同步设为全局默认，并清除所有单独设置",
+                            startAction = { SettingIcon(MiuixIcons.Image) },
                             onClick = {
-                                store.setRoomChatWallpaper(rid, null)
-                                draft = store.prefsState.globalChatWallpaper
-                                Toast.makeText(context, "已恢复跟随全局背景", Toast.LENGTH_SHORT).show()
+                                val target = pendingSliderWallpaper ?: persistedWallpaper
+                                pendingSliderWallpaper = null
+                                store.setGlobalChatWallpaper(target, clearRoomOverrides = true)
+                                Toast.makeText(context, "已应用到所有聊天", Toast.LENGTH_SHORT).show()
                             },
                         )
-                    }
-                } else {
-                    BasicComponent(
-                        title = "应用到所有聊天",
-                        summary = if (prefs.roomChatWallpapers.isNotEmpty()) {
-                            "更新全局默认背景（已单独设置的 ${prefs.roomChatWallpapers.size} 个会话保持独立）"
-                        } else {
-                            "将当前背景设置为全局默认背景"
-                        },
-                        startAction = { SettingIcon(MiuixIcons.Ok, tint = MiuixTheme.colorScheme.primary) },
-                        onClick = {
-                            store.setGlobalChatWallpaper(draft, clearRoomOverrides = false)
-                            Toast.makeText(context, "已更新全局聊天背景", Toast.LENGTH_SHORT).show()
-                        },
-                    )
-                    if (prefs.roomChatWallpapers.isNotEmpty()) {
-                        GroupDivider()
+                        if (hasRoomOverride) {
+                            GroupDivider()
+                            BasicComponent(
+                                title = "恢复跟随全局背景",
+                                summary = "移除「$roomLabel」的单独背景设置",
+                                startAction = { SettingIcon(MiuixIcons.Refresh) },
+                                onClick = {
+                                    pendingSliderWallpaper = null
+                                    store.setRoomChatWallpaper(rid, null)
+                                    Toast.makeText(context, "已恢复跟随全局背景", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                        }
+                    } else if (prefs.roomChatWallpapers.isNotEmpty()) {
                         BasicComponent(
-                            title = "应用并覆盖所有单独设置",
-                            summary = "设为全局背景并重置全部 ${prefs.roomChatWallpapers.size} 个已单独设置的会话",
+                            title = "覆盖所有单独设置",
+                            summary = "将当前全局背景同步到全部 ${prefs.roomChatWallpapers.size} 个已单独设置的会话",
                             startAction = { SettingIcon(MiuixIcons.Refresh) },
                             onClick = {
-                                store.setGlobalChatWallpaper(draft, clearRoomOverrides = true)
+                                val target = pendingSliderWallpaper ?: persistedWallpaper
+                                pendingSliderWallpaper = null
+                                store.setGlobalChatWallpaper(target, clearRoomOverrides = true)
                                 Toast.makeText(context, "已覆盖全部聊天背景", Toast.LENGTH_SHORT).show()
                             },
                         )
@@ -384,14 +486,61 @@ fun ChatWallpaperScreen(
                                 )
                             },
                             onClick = {
+                                flushPendingSlider(selectedRoomId)
                                 selectedRoomId = rid
-                                draft = roomWp
                             },
                         )
                     }
                 }
             }
         }
+    }
+
+    val activeEditorSource = editorSource
+    if (activeEditorSource != null) {
+        val targetRoomId = selectedRoomId
+        val targetDir = store.wallpapersDir ?: File(context.filesDir, "wallpapers")
+        val scopeTag = targetRoomId?.toString() ?: "global"
+        val isReplacingWithNewImage = activeEditorSource is WallpaperEditorSource.NewUri
+        val editorPreviewDimAlpha = if (isReplacingWithNewImage && currentWallpaper.type != ChatWallpaperType.IMAGE) {
+            0f
+        } else if (currentWallpaper.type == ChatWallpaperType.IMAGE) {
+            currentWallpaper.dimAlpha
+        } else {
+            0f
+        }
+        ChatWallpaperEditorDialog(
+            source = activeEditorSource,
+            wallpapersDir = targetDir,
+            scopeTag = scopeTag,
+            previewDimAlpha = editorPreviewDimAlpha,
+            previewDimInDarkMode = prefs.dimChatWallpaperInDarkMode,
+            previewFontSizeSp = prefs.chatFontSizeSp,
+            onDismiss = { editorSource = null },
+            onConfirm = { exported ->
+                val nextWallpaper = ChatWallpaper(
+                    type = ChatWallpaperType.IMAGE,
+                    imagePath = exported.croppedPath,
+                    sourceImagePath = exported.sourcePath,
+                    dimAlpha = editorPreviewDimAlpha,
+                    blurDp = if (currentWallpaper.type == ChatWallpaperType.IMAGE) currentWallpaper.blurDp else 0f,
+                    dimInDarkMode = prefs.dimChatWallpaperInDarkMode,
+                    imageScale = exported.scale,
+                    imageOffsetX = exported.normOffsetX,
+                    imageOffsetY = exported.normOffsetY,
+                    imageRotation = exported.rotationDegrees,
+                )
+                commitWallpaper(targetRoomId, nextWallpaper)
+                editorSource = null
+                val msg = if (targetRoomId != null) {
+                    val label = store.rooms.firstOrNull { it.roomId == targetRoomId }?.roomName ?: "该会话"
+                    "已保存「$label」的聊天背景"
+                } else {
+                    "已保存全局聊天背景"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
+        )
     }
 
     if (showRoomPicker) {
@@ -431,8 +580,8 @@ fun ChatWallpaperScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
+                                    flushPendingSlider(selectedRoomId)
                                     selectedRoomId = room.roomId
-                                    draft = prefs.effectiveWallpaperFor(room.roomId)
                                     showRoomPicker = false
                                 }
                                 .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -481,6 +630,7 @@ fun ChatWallpaperScreen(
 @Composable
 private fun WallpaperPresetTile(
     preset: ChatWallpaperPreset,
+    dimInDarkMode: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -488,7 +638,7 @@ private fun WallpaperPresetTile(
     val ring = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.7f)
     Column(
         modifier = modifier
-            .width(92.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -496,7 +646,7 @@ private fun WallpaperPresetTile(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(66.dp)
+                .aspectRatio(1.38f)
                 .clip(RoundedCornerShape(12.dp))
                 .border(
                     width = if (selected) 2.2.dp else 0.8.dp,
@@ -508,6 +658,7 @@ private fun WallpaperPresetTile(
             ChatWallpaperBackground(
                 wallpaper = preset.wallpaper,
                 fallbackColor = MiuixTheme.colorScheme.background,
+                dimInDarkMode = dimInDarkMode,
                 modifier = Modifier.matchParentSize(),
             )
             if (selected) {

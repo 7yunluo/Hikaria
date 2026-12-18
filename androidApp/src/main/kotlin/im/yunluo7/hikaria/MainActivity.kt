@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
                 chatTextDisplayOptions = prefs.chatTextDisplayOptions,
                 loadOriginalImagesByDefault = prefs.loadOriginalImagesByDefault,
                 animatedEmojiEnabled = prefs.animatedEmojiEnabled,
+                dimChatWallpaperInDarkMode = prefs.dimChatWallpaperInDarkMode,
             ) {
                 key(activeCtx.accountId) {
                     MainScreen(store = store)

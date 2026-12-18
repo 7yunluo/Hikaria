@@ -62,6 +62,9 @@ val LocalShowMessageSeconds = compositionLocalOf { true }
 val LocalChatTextDisplayOptions = compositionLocalOf { ChatTextDisplayOptions() }
 val LocalAnimatedEmojiEnabled = compositionLocalOf { true }
 
+/** 深色模式下是否自动压暗自定义聊天背景。 */
+val LocalDimChatWallpaperInDarkMode = compositionLocalOf { true }
+
 /** 列表与看图是否默认加载原图（Android 默认关闭，按需点击加载原图）。 */
 val LocalLoadOriginalImagesByDefault = compositionLocalOf { false }
 
@@ -191,6 +194,7 @@ fun HikariaTheme(
     chatTextDisplayOptions: ChatTextDisplayOptions = ChatTextDisplayOptions(),
     loadOriginalImagesByDefault: Boolean = false,
     animatedEmojiEnabled: Boolean = true,
+    dimChatWallpaperInDarkMode: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -251,6 +255,7 @@ fun HikariaTheme(
                 LocalChatTextDisplayOptions provides chatTextDisplayOptions,
                 LocalLoadOriginalImagesByDefault provides loadOriginalImagesByDefault,
                 LocalAnimatedEmojiEnabled provides animatedEmojiEnabled,
+                LocalDimChatWallpaperInDarkMode provides dimChatWallpaperInDarkMode,
             ) {
                 content()
             }

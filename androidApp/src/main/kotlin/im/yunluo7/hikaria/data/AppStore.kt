@@ -8301,6 +8301,9 @@ class AppStore(
         return resultFile
     }
 
+    fun setDimChatWallpaperInDarkMode(enabled: Boolean) =
+        updatePrefs { it.copy(dimChatWallpaperInDarkMode = enabled) }
+
     fun setGlobalChatWallpaper(wallpaper: ChatWallpaper, clearRoomOverrides: Boolean = false) {
         updatePrefs { current ->
             current.copy(
@@ -8329,8 +8332,10 @@ class AppStore(
         val snapshot = prefsState
         val activePaths = buildSet {
             snapshot.globalChatWallpaper.imagePath?.takeIf { it.isNotBlank() }?.let(::add)
+            snapshot.globalChatWallpaper.sourceImagePath?.takeIf { it.isNotBlank() }?.let(::add)
             snapshot.roomChatWallpapers.values.forEach { wp ->
                 wp.imagePath?.takeIf { it.isNotBlank() }?.let(::add)
+                wp.sourceImagePath?.takeIf { it.isNotBlank() }?.let(::add)
             }
         }
         ioScope.launch {

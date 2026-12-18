@@ -68,6 +68,7 @@ data class AppPreferencesState(
     val enterToSend: Boolean = false,
     val globalChatWallpaper: ChatWallpaper = ChatWallpaper(),
     val roomChatWallpapers: Map<Long, ChatWallpaper> = emptyMap(),
+    val dimChatWallpaperInDarkMode: Boolean = true,
     val voicePlaybackSpeed: Float = 1.0f,
     val playedVoiceIds: Set<String> = emptySet(),
     val loadOriginalImagesByDefault: Boolean = false,
@@ -160,6 +161,7 @@ class AppPreferences(
             ?.let { raw -> runCatching { ChatWallpaper.fromJson(JSONObject(raw)) }.getOrNull() }
             ?: ChatWallpaper(),
         roomChatWallpapers = ChatWallpaper.decodeRoomMap(accountPrefs.getString(KEY_ROOM_CHAT_WALLPAPERS, null)),
+        dimChatWallpaperInDarkMode = globalPrefs.getBoolean(KEY_DIM_CHAT_WALLPAPER_IN_DARK_MODE, true),
         voicePlaybackSpeed = normalizeVoiceSpeed(globalPrefs.getFloat(KEY_VOICE_PLAYBACK_SPEED, 1.0f)),
         playedVoiceIds = decodePlayedVoiceIds(accountPrefs.getString(KEY_PLAYED_VOICE_IDS, null)),
         loadOriginalImagesByDefault = globalPrefs.getBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, false),
@@ -210,6 +212,7 @@ class AppPreferences(
             .putString(KEY_COMPOSER_PLACEHOLDER, sanitizeComposerPlaceholder(state.composerPlaceholder))
             .putBoolean(KEY_PANGU_ENABLED, state.panguEnabled)
             .putBoolean(KEY_ANIMATED_EMOJI_ENABLED, state.animatedEmojiEnabled)
+            .putBoolean(KEY_DIM_CHAT_WALLPAPER_IN_DARK_MODE, state.dimChatWallpaperInDarkMode)
             .apply()
 
         accountPrefs.edit()
@@ -354,6 +357,7 @@ class AppPreferences(
         private const val KEY_ENTER_TO_SEND = "enter_to_send"
         private const val KEY_GLOBAL_CHAT_WALLPAPER = "global_chat_wallpaper"
         private const val KEY_ROOM_CHAT_WALLPAPERS = "room_chat_wallpapers"
+        private const val KEY_DIM_CHAT_WALLPAPER_IN_DARK_MODE = "dim_chat_wallpaper_in_dark_mode"
         private const val KEY_VOICE_PLAYBACK_SPEED = "voice_playback_speed"
         private const val KEY_PLAYED_VOICE_IDS = "played_voice_ids"
         private const val KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT = "load_original_images_by_default"
