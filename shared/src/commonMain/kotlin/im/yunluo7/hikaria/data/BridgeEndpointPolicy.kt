@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.data
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 
 enum class BridgeEndpointStatus {
@@ -14,11 +15,13 @@ enum class BridgeEndpointStatus {
     UNKNOWN,
 }
 
+@Immutable
 data class BridgeEndpointLatencyBadge(
     val status: BridgeEndpointStatus,
     val label: String,
 )
 
+@Immutable
 data class BridgeEndpointMutation(
     val serverUrls: List<String>,
     val pinnedServerUrl: String,
@@ -190,10 +193,12 @@ object BridgeEndpointPolicy {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
-            val out = ArrayList<String>(arr.length())
-            for (i in 0 until arr.length()) {
+            val len = arr.length()
+            val out = ArrayList<String>(len)
+            val seen = HashSet<String>(len * 2)
+            for (i in 0 until len) {
                 val url = arr.optString(i, "").trim()
-                if (url.isNotEmpty() && url !in out) out.add(url)
+                if (url.isNotEmpty() && seen.add(url)) out.add(url)
             }
             out
         }.getOrDefault(emptyList())

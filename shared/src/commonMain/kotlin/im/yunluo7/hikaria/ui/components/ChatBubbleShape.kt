@@ -34,6 +34,11 @@ data class MessageBubbleGrouping(
     val showTail: Boolean get() = !sameSenderAsNext
 }
 
+private val GROUPING_NONE = MessageBubbleGrouping(sameSenderAsPrev = false, sameSenderAsNext = false)
+private val GROUPING_PREV_ONLY = MessageBubbleGrouping(sameSenderAsPrev = true, sameSenderAsNext = false)
+private val GROUPING_NEXT_ONLY = MessageBubbleGrouping(sameSenderAsPrev = false, sameSenderAsNext = true)
+private val GROUPING_BOTH = MessageBubbleGrouping(sameSenderAsPrev = true, sameSenderAsNext = true)
+
 fun computeMessageGrouping(
     prev: Message?,
     current: Message,
@@ -43,20 +48,21 @@ fun computeMessageGrouping(
     nextShowsDateHeader: Boolean,
 ): MessageBubbleGrouping {
     val currentIsBubble = isBubble(current)
+    if (!currentIsBubble) return GROUPING_NONE
     val sameSenderAsPrev = prev != null &&
         !showDateHeader &&
-        currentIsBubble &&
         isBubble(prev) &&
         ((prev.isSelf && current.isSelf) || (!prev.isSelf && !current.isSelf && prev.senderId == current.senderId))
     val sameSenderAsNext = next != null &&
         !nextShowsDateHeader &&
-        currentIsBubble &&
         isBubble(next) &&
         ((next.isSelf && current.isSelf) || (!next.isSelf && !current.isSelf && next.senderId == current.senderId))
-    return MessageBubbleGrouping(
-        sameSenderAsPrev = sameSenderAsPrev,
-        sameSenderAsNext = sameSenderAsNext,
-    )
+    return when {
+        sameSenderAsPrev && sameSenderAsNext -> GROUPING_BOTH
+        sameSenderAsPrev -> GROUPING_PREV_ONLY
+        sameSenderAsNext -> GROUPING_NEXT_ONLY
+        else -> GROUPING_NONE
+    }
 }
 
 @Immutable
@@ -70,6 +76,16 @@ class ChatBubbleShape(
     val tailWidth: Dp = CHAT_BUBBLE_TAIL_WIDTH_DP.dp,
 ) : Shape {
 
+    private class CachedOutline(
+        val width: Float,
+        val height: Float,
+        val density: Float,
+        val outline: Outline,
+    )
+
+    @Volatile
+    private var cachedOutline: CachedOutline? = null
+
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
@@ -77,132 +93,146 @@ class ChatBubbleShape(
     ): Outline {
         val w = size.width
         val h = size.height
-        if (w <= 0f || h <= 0f) return Outline.Generic(Path())
+        if (w <= 0f || h <= 0f) return EMPTY_OUTLINE
 
-        val tailW = with(density) { tailWidth.toPx() }.coerceIn(0f, w * 0.25f)
+        val d = density.density
+        val cached = cachedOutline
+        if (cached != null && cached.width == w && cached.height == h && cached.density == d) {
+            return cached.outline
+        }
+
+        val tailW = (tailWidth.value * d).coerceIn(0f, w * 0.25f)
         val bodyW = (w - tailW).coerceAtLeast(1f)
         val maxR = min(bodyW * 0.5f, h * 0.5f)
-        val rad = with(density) { cornerRadius.toPx() }.coerceIn(0f, maxR)
-        val nearRad = with(density) { nearCornerRadius.toPx() }.coerceIn(0f, maxR)
+        val rad = (cornerRadius.value * d).coerceIn(0f, maxR)
+        val nearRad = (nearCornerRadius.value * d).coerceIn(0f, maxR)
 
         val bodyLeft = if (isSelf) 0f else tailW
         val bodyRight = if (isSelf) w - tailW else w
 
-        val path = Path()
-        if (!hasTail || tailW <= 0.5f) {
+        val outline: Outline = if (!hasTail || tailW <= 0.5f) {
             val tl = if (!isSelf && isTopNear) nearRad else rad
             val tr = if (isSelf && isTopNear) nearRad else rad
             val br = if (isSelf && isBottomNear) nearRad else rad
             val bl = if (!isSelf && isBottomNear) nearRad else rad
-            path.addRoundRect(
+            Outline.Rounded(
                 RoundRect(
-                    rect = Rect(bodyLeft, 0f, bodyRight, h),
-                    topLeft = CornerRadius(tl),
-                    topRight = CornerRadius(tr),
-                    bottomRight = CornerRadius(br),
-                    bottomLeft = CornerRadius(bl),
+                    left = bodyLeft,
+                    top = 0f,
+                    right = bodyRight,
+                    bottom = h,
+                    topLeftCornerRadius = CornerRadius(tl),
+                    topRightCornerRadius = CornerRadius(tr),
+                    bottomRightCornerRadius = CornerRadius(br),
+                    bottomLeftCornerRadius = CornerRadius(bl),
                 ),
             )
-            return Outline.Generic(path)
-        }
-
-        val tipDrop = min(with(density) { 0.5.dp.toPx() }, h * 0.05f)
-        val tipInset = min(with(density) { 0.9.dp.toPx() }, tailW * 0.25f)
-        val tailSideTopR = if (isTopNear) nearRad else rad
-        val rx = tailW
-        val ry = min(with(density) { 10.dp.toPx() }, (h - tailSideTopR - tipDrop).coerceAtLeast(0f))
-
-        if (isSelf) {
-            val tl = rad
-            val tr = if (isTopNear) nearRad else rad
-            val bl = rad
-
-            path.moveTo(w - tipInset, h)
-            path.lineTo(bodyLeft + bl, h)
-            if (bl > 0f) {
-                path.arcTo(
-                    rect = Rect(bodyLeft, h - bl * 2f, bodyLeft + bl * 2f, h),
-                    startAngleDegrees = 90f,
-                    sweepAngleDegrees = 90f,
-                    forceMoveTo = false,
-                )
-            }
-            path.lineTo(bodyLeft, tl)
-            if (tl > 0f) {
-                path.arcTo(
-                    rect = Rect(bodyLeft, 0f, bodyLeft + tl * 2f, tl * 2f),
-                    startAngleDegrees = 180f,
-                    sweepAngleDegrees = 90f,
-                    forceMoveTo = false,
-                )
-            }
-            path.lineTo(bodyRight - tr, 0f)
-            if (tr > 0f) {
-                path.arcTo(
-                    rect = Rect(bodyRight - tr * 2f, 0f, bodyRight, tr * 2f),
-                    startAngleDegrees = 270f,
-                    sweepAngleDegrees = 90f,
-                    forceMoveTo = false,
-                )
-            }
-            path.lineTo(bodyRight, h - ry - tipDrop)
-            if (ry > 0.5f) {
-                path.arcTo(
-                    rect = Rect(bodyRight, h - ry * 2f - tipDrop, bodyRight + rx * 2f, h - tipDrop),
-                    startAngleDegrees = 180f,
-                    sweepAngleDegrees = -84f,
-                    forceMoveTo = false,
-                )
-            }
-            path.quadraticTo(w, h, w - tipInset, h)
-            path.close()
         } else {
-            val tl = if (isTopNear) nearRad else rad
-            val tr = rad
-            val br = rad
+            val path = Path()
+            val tipDrop = min(0.5f * d, h * 0.05f)
+            val tipInset = min(0.9f * d, tailW * 0.25f)
+            val tailSideTopR = if (isTopNear) nearRad else rad
+            val rx = tailW
+            val ry = min(10f * d, (h - tailSideTopR - tipDrop).coerceAtLeast(0f))
 
-            path.moveTo(tipInset, h)
-            path.lineTo(bodyRight - br, h)
-            if (br > 0f) {
-                path.arcTo(
-                    rect = Rect(bodyRight - br * 2f, h - br * 2f, bodyRight, h),
-                    startAngleDegrees = 90f,
-                    sweepAngleDegrees = -90f,
-                    forceMoveTo = false,
-                )
+            if (isSelf) {
+                val tl = rad
+                val tr = if (isTopNear) nearRad else rad
+                val bl = rad
+
+                path.moveTo(w - tipInset, h)
+                path.lineTo(bodyLeft + bl, h)
+                if (bl > 0f) {
+                    path.arcTo(
+                        rect = Rect(bodyLeft, h - bl * 2f, bodyLeft + bl * 2f, h),
+                        startAngleDegrees = 90f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                }
+                path.lineTo(bodyLeft, tl)
+                if (tl > 0f) {
+                    path.arcTo(
+                        rect = Rect(bodyLeft, 0f, bodyLeft + tl * 2f, tl * 2f),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                }
+                path.lineTo(bodyRight - tr, 0f)
+                if (tr > 0f) {
+                    path.arcTo(
+                        rect = Rect(bodyRight - tr * 2f, 0f, bodyRight, tr * 2f),
+                        startAngleDegrees = 270f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                }
+                path.lineTo(bodyRight, h - ry - tipDrop)
+                if (ry > 0.5f) {
+                    path.arcTo(
+                        rect = Rect(bodyRight, h - ry * 2f - tipDrop, bodyRight + rx * 2f, h - tipDrop),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = -84f,
+                        forceMoveTo = false,
+                    )
+                }
+                path.quadraticTo(w, h, w - tipInset, h)
+                path.close()
+            } else {
+                val tl = if (isTopNear) nearRad else rad
+                val tr = rad
+                val br = rad
+
+                path.moveTo(tipInset, h)
+                path.lineTo(bodyRight - br, h)
+                if (br > 0f) {
+                    path.arcTo(
+                        rect = Rect(bodyRight - br * 2f, h - br * 2f, bodyRight, h),
+                        startAngleDegrees = 90f,
+                        sweepAngleDegrees = -90f,
+                        forceMoveTo = false,
+                    )
+                }
+                path.lineTo(bodyRight, tr)
+                if (tr > 0f) {
+                    path.arcTo(
+                        rect = Rect(bodyRight - tr * 2f, 0f, bodyRight, tr * 2f),
+                        startAngleDegrees = 0f,
+                        sweepAngleDegrees = -90f,
+                        forceMoveTo = false,
+                    )
+                }
+                path.lineTo(bodyLeft + tl, 0f)
+                if (tl > 0f) {
+                    path.arcTo(
+                        rect = Rect(bodyLeft, 0f, bodyLeft + tl * 2f, tl * 2f),
+                        startAngleDegrees = 270f,
+                        sweepAngleDegrees = -90f,
+                        forceMoveTo = false,
+                    )
+                }
+                path.lineTo(bodyLeft, h - ry - tipDrop)
+                if (ry > 0.5f) {
+                    path.arcTo(
+                        rect = Rect(bodyLeft - rx * 2f, h - ry * 2f - tipDrop, bodyLeft, h - tipDrop),
+                        startAngleDegrees = 0f,
+                        sweepAngleDegrees = 84f,
+                        forceMoveTo = false,
+                    )
+                }
+                path.quadraticTo(0f, h, tipInset, h)
+                path.close()
             }
-            path.lineTo(bodyRight, tr)
-            if (tr > 0f) {
-                path.arcTo(
-                    rect = Rect(bodyRight - tr * 2f, 0f, bodyRight, tr * 2f),
-                    startAngleDegrees = 0f,
-                    sweepAngleDegrees = -90f,
-                    forceMoveTo = false,
-                )
-            }
-            path.lineTo(bodyLeft + tl, 0f)
-            if (tl > 0f) {
-                path.arcTo(
-                    rect = Rect(bodyLeft, 0f, bodyLeft + tl * 2f, tl * 2f),
-                    startAngleDegrees = 270f,
-                    sweepAngleDegrees = -90f,
-                    forceMoveTo = false,
-                )
-            }
-            path.lineTo(bodyLeft, h - ry - tipDrop)
-            if (ry > 0.5f) {
-                path.arcTo(
-                    rect = Rect(bodyLeft - rx * 2f, h - ry * 2f - tipDrop, bodyLeft, h - tipDrop),
-                    startAngleDegrees = 0f,
-                    sweepAngleDegrees = 84f,
-                    forceMoveTo = false,
-                )
-            }
-            path.quadraticTo(0f, h, tipInset, h)
-            path.close()
+            Outline.Generic(path)
         }
 
-        return Outline.Generic(path)
+        cachedOutline = CachedOutline(w, h, d, outline)
+        return outline
+    }
+
+    companion object {
+        private val EMPTY_OUTLINE: Outline = Outline.Rectangle(Rect.Zero)
     }
 
     override fun equals(other: Any?): Boolean {
@@ -229,19 +259,27 @@ class ChatBubbleShape(
     }
 }
 
+private val ChatPhotoShapeCache: Array<RoundedCornerShape> = Array(8) { bits ->
+    val isSelf = (bits and 4) != 0
+    val isTopNear = (bits and 2) != 0
+    val isBottomNear = (bits and 1) != 0
+    val far = 16.dp
+    val nearTop = if (isTopNear) CHAT_BUBBLE_NEAR_RADIUS_DP.dp else far
+    val nearBottom = if (isBottomNear) CHAT_BUBBLE_NEAR_RADIUS_DP.dp else far
+    if (isSelf) {
+        RoundedCornerShape(topStart = far, topEnd = nearTop, bottomStart = far, bottomEnd = nearBottom)
+    } else {
+        RoundedCornerShape(topStart = nearTop, topEnd = far, bottomStart = nearBottom, bottomEnd = far)
+    }
+}
+
 fun chatPhotoShape(
     isSelf: Boolean,
     isTopNear: Boolean,
     isBottomNear: Boolean,
 ): RoundedCornerShape {
-    val far = 16.dp
-    val nearTop = if (isTopNear) CHAT_BUBBLE_NEAR_RADIUS_DP.dp else far
-    val nearBottom = if (isBottomNear) CHAT_BUBBLE_NEAR_RADIUS_DP.dp else far
-    return if (isSelf) {
-        RoundedCornerShape(topStart = far, topEnd = nearTop, bottomStart = far, bottomEnd = nearBottom)
-    } else {
-        RoundedCornerShape(topStart = nearTop, topEnd = far, bottomStart = nearBottom, bottomEnd = far)
-    }
+    val index = (if (isSelf) 4 else 0) or (if (isTopNear) 2 else 0) or (if (isBottomNear) 1 else 0)
+    return ChatPhotoShapeCache[index]
 }
 
 private val ChatSenderColorsLight = listOf(

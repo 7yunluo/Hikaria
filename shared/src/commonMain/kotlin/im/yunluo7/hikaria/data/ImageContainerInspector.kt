@@ -5,7 +5,6 @@ package im.yunluo7.hikaria.data
 
 import java.io.File
 import java.io.FileInputStream
-import java.util.Locale
 
 enum class ImageContainerKind(
     val canonicalExtension: String,
@@ -26,11 +25,25 @@ enum class ImageContainerKind(
 }
 
 object ImageContainerInspector {
+    private const val FAST_HEADER_PROBE_BYTES = 512
     private const val MAX_HEADER_PROBE_BYTES = 64 * 1024
+    private val EMPTY_BYTES = ByteArray(0)
+
+    private const val TAG_ANIM = 0x414E494D // "ANIM"
+    private const val TAG_ACTL = 0x6163544C // "acTL"
+    private const val TAG_IDAT = 0x49444154 // "IDAT"
+    private const val TAG_IEND = 0x49454E44 // "IEND"
+
+    private const val PNG_STATUS_STATIC = 0
+    private const val PNG_STATUS_APNG = 1
+    private const val PNG_STATUS_INCONCLUSIVE = 2
 
     fun readFilePrefix(file: File, maxBytes: Int = MAX_HEADER_PROBE_BYTES): ByteArray {
-        if (!file.exists() || !file.isFile || maxBytes <= 0) return ByteArray(0)
-        val buf = ByteArray(maxBytes)
+        if (!file.exists() || !file.isFile || maxBytes <= 0) return EMPTY_BYTES
+        val fileLen = file.length()
+        val targetSize = if (fileLen > 0L) minOf(fileLen, maxBytes.toLong()).toInt() else maxBytes
+        if (targetSize <= 0) return EMPTY_BYTES
+        val buf = ByteArray(targetSize)
         val n = runCatching {
             FileInputStream(file).use { input ->
                 var total = 0
@@ -42,14 +55,59 @@ object ImageContainerInspector {
                 total
             }
         }.getOrDefault(0)
-        if (n <= 0) return ByteArray(0)
+        if (n <= 0) return EMPTY_BYTES
         return if (n == buf.size) buf else buf.copyOf(n)
     }
 
     fun inspectFile(file: File): ImageContainerKind {
-        val prefix = readFilePrefix(file, MAX_HEADER_PROBE_BYTES)
-        if (prefix.isEmpty()) return ImageContainerKind.UNKNOWN
-        return inspectBytes(prefix, prefix.size)
+        if (!file.exists() || !file.isFile) return ImageContainerKind.UNKNOWN
+        val fileLen = file.length()
+        val fastSize = if (fileLen > 0L) minOf(fileLen, FAST_HEADER_PROBE_BYTES.toLong()).toInt() else FAST_HEADER_PROBE_BYTES
+        if (fastSize <= 0) return ImageContainerKind.UNKNOWN
+        val fastBuf = ByteArray(fastSize)
+        val fastRead = runCatching {
+            FileInputStream(file).use { input ->
+                var total = 0
+                while (total < fastBuf.size) {
+                    val read = input.read(fastBuf, total, fastBuf.size - total)
+                    if (read <= 0) break
+                    total += read
+                }
+                total
+            }
+        }.getOrDefault(0)
+        if (fastRead <= 0) return ImageContainerKind.UNKNOWN
+        val readWholeFile = fileLen in 1L..FAST_HEADER_PROBE_BYTES.toLong() || fastRead < FAST_HEADER_PROBE_BYTES
+
+        if (isPngHeader(fastBuf, fastRead)) {
+            return when (probePngApngStatus(fastBuf, fastRead)) {
+                PNG_STATUS_APNG -> ImageContainerKind.APNG
+                PNG_STATUS_STATIC -> ImageContainerKind.STATIC_PNG
+                else -> if (readWholeFile) {
+                    ImageContainerKind.STATIC_PNG
+                } else {
+                    val fullPrefix = readFilePrefix(file, MAX_HEADER_PROBE_BYTES)
+                    if (fullPrefix.isEmpty()) ImageContainerKind.STATIC_PNG
+                    else if (hasApngAnimationControl(fullPrefix, fullPrefix.size)) ImageContainerKind.APNG
+                    else ImageContainerKind.STATIC_PNG
+                }
+            }
+        }
+        if (isWebpHeader(fastBuf, fastRead)) {
+            if (isAnimatedWebpHeader(fastBuf, fastRead)) {
+                return ImageContainerKind.ANIMATED_WEBP
+            }
+            if (readWholeFile) {
+                return ImageContainerKind.STATIC_WEBP
+            }
+            val fullPrefix = readFilePrefix(file, MAX_HEADER_PROBE_BYTES)
+            return if (fullPrefix.isNotEmpty() && isAnimatedWebpHeader(fullPrefix, fullPrefix.size)) {
+                ImageContainerKind.ANIMATED_WEBP
+            } else {
+                ImageContainerKind.STATIC_WEBP
+            }
+        }
+        return inspectBytes(fastBuf, fastRead)
     }
 
     fun inspectBytes(bytes: ByteArray, length: Int = bytes.size): ImageContainerKind {
@@ -89,13 +147,18 @@ object ImageContainerInspector {
             bytes[6] == 'y'.code.toByte() &&
             bytes[7] == 'p'.code.toByte()
         ) {
-            val brand = String(bytes, 8, 4, Charsets.US_ASCII).lowercase(Locale.US)
-            return if (brand == "msf1" || brand == "hevc" || brand == "hevx") {
-                ImageContainerKind.ANIMATED_HEIF
-            } else if (brand == "heic" || brand == "heix" || brand == "mif1" || brand == "avif") {
-                ImageContainerKind.HEIF
-            } else {
-                ImageContainerKind.UNKNOWN
+            val brand = readLowerFourCC(bytes, 8)
+            return when (brand) {
+                0x6D736631, // "msf1"
+                0x68657663, // "hevc"
+                0x68657678, // "hevx"
+                -> ImageContainerKind.ANIMATED_HEIF
+                0x68656963, // "heic"
+                0x68656978, // "heix"
+                0x6D696631, // "mif1"
+                0x61766966, // "avif"
+                -> ImageContainerKind.HEIF
+                else -> ImageContainerKind.UNKNOWN
             }
         }
         return ImageContainerKind.UNKNOWN
@@ -176,8 +239,15 @@ object ImageContainerInspector {
     }
 
     fun isAnimatedMime(mimeType: String?): Boolean {
-        val clean = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
-        return clean == "image/gif" || clean == "image/apng"
+        if (mimeType.isNullOrEmpty()) return false
+        var end = mimeType.indexOf(';')
+        if (end < 0) end = mimeType.length
+        var start = 0
+        while (start < end && mimeType[start] <= ' ') start++
+        while (end > start && mimeType[end - 1] <= ' ') end--
+        val len = end - start
+        return (len == 9 && mimeType.regionMatches(start, "image/gif", 0, 9, ignoreCase = true)) ||
+            (len == 10 && mimeType.regionMatches(start, "image/apng", 0, 10, ignoreCase = true))
     }
 
     private fun isAnimatedWebpHeader(bytes: ByteArray, n: Int): Boolean {
@@ -192,8 +262,7 @@ object ImageContainerInspector {
         // Fallback scan of initial RIFF chunks in case chunk ordering is non-standard.
         var pos = 12
         while (pos + 8 <= n) {
-            val tag = String(bytes, pos, 4, Charsets.US_ASCII)
-            if (tag == "ANIM") return true
+            if (readInt32BE(bytes, pos) == TAG_ANIM) return true
             val chunkSize = readUInt32LE(bytes, pos + 4)
             if (chunkSize < 0) break
             val step = 8L + chunkSize + (chunkSize and 1L)
@@ -203,28 +272,49 @@ object ImageContainerInspector {
         return false
     }
 
-    private fun hasApngAnimationControl(bytes: ByteArray, n: Int): Boolean {
+    private fun probePngApngStatus(bytes: ByteArray, n: Int): Int {
         var pos = 8
         while (pos + 12 <= n) {
             val len = readUInt32BE(bytes, pos)
-            if (len < 0) return false
-            val type = String(bytes, pos + 4, 4, Charsets.US_ASCII)
+            if (len < 0) return PNG_STATUS_STATIC
+            val tag = readInt32BE(bytes, pos + 4)
             val dataStart = pos + 8
-            if (type == "acTL") {
-                if (dataStart + 4 <= n) {
-                    val numFrames = readUInt32BE(bytes, dataStart)
-                    return numFrames > 1L
+            if (tag == TAG_ACTL) {
+                return if (dataStart + 4 <= n) {
+                    if (readUInt32BE(bytes, dataStart) > 1L) PNG_STATUS_APNG else PNG_STATUS_STATIC
+                } else {
+                    PNG_STATUS_INCONCLUSIVE
                 }
-                return false
             }
-            if (type == "IDAT" || type == "IEND") {
-                return false
+            if (tag == TAG_IDAT || tag == TAG_IEND) {
+                return PNG_STATUS_STATIC
             }
             val next = dataStart.toLong() + len + 4L
-            if (next <= pos || next > n) return false
+            if (next <= pos) return PNG_STATUS_STATIC
+            if (next > n) return PNG_STATUS_INCONCLUSIVE
             pos = next.toInt()
         }
-        return false
+        return PNG_STATUS_INCONCLUSIVE
+    }
+
+    private fun hasApngAnimationControl(bytes: ByteArray, n: Int): Boolean =
+        probePngApngStatus(bytes, n) == PNG_STATUS_APNG
+
+    private fun readInt32BE(bytes: ByteArray, offset: Int): Int =
+        ((bytes[offset].toInt() and 0xFF) shl 24) or
+            ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
+            ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
+            (bytes[offset + 3].toInt() and 0xFF)
+
+    private fun readLowerFourCC(bytes: ByteArray, offset: Int): Int {
+        fun lowerByte(b: Byte): Int {
+            val v = b.toInt() and 0xFF
+            return if (v in 65..90) v + 32 else v
+        }
+        return (lowerByte(bytes[offset]) shl 24) or
+            (lowerByte(bytes[offset + 1]) shl 16) or
+            (lowerByte(bytes[offset + 2]) shl 8) or
+            lowerByte(bytes[offset + 3])
     }
 
     internal fun readUInt32BE(bytes: ByteArray, offset: Int): Long =

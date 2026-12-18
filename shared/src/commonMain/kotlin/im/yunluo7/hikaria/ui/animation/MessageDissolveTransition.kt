@@ -9,11 +9,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -33,8 +34,10 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.unit.Density
-import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.unit.LayoutDirection
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -77,6 +80,7 @@ object MessageDissolveSpec {
 /**
  * 单批消息删除粒子数据，使用纯原始数组保存粒子状态与三角面片顶点缓存，避免每帧分配对象。
  */
+@Stable
 class DissolveParticleBatch private constructor(
     val particleCount: Int,
     val halfSizePx: Float,
@@ -169,40 +173,99 @@ class DissolveParticleBatch private constructor(
         val clampedDt = deltaSeconds.coerceIn(0f, 0.05f)
         val scaledDt = clampedDt * MessageDissolveSpec.TIME_SCALE
         simTime += scaledDt
+        val curSimTime = simTime
         val effectFraction =
-            (simTime.coerceIn(0f, MessageDissolveSpec.EFFECT_FRACTION_DURATION)) /
+            (curSimTime.coerceIn(0f, MessageDissolveSpec.EFFECT_FRACTION_DURATION)) /
                 MessageDissolveSpec.EFFECT_FRACTION_DURATION
         val oneMinusEffect = 1f - effectFraction
 
+        val uvXArr = uvX
+        val posXArr = posX
+        val posYArr = posY
+        val velXArr = velX
+        val velYArr = velY
+        val lifeArr = life
+        val baseRgbArr = baseRgb
+        val baseAlphaArr = baseAlpha
+        val clearedArr = cleared
+        val vPos = vertexPositions
+        val vCol = vertexColors
+        val half = halfSizePx
+        val count = particleCount
+
+        val baseAct = MessageDissolveSpec.PARTICLE_ACTIVATION_LEAD + curSimTime
+        val uvOffset = MessageDissolveSpec.UV_OFFSET
+        val actWindow = MessageDissolveSpec.PARTICLE_ACTIVATION_WINDOW
+        val invActWindow = 1f / actWindow
+        val horizAccelBase = MessageDissolveSpec.HORIZONTAL_DRIFT_ACCEL * oneMinusEffect * density
+        val vertAccelBase = MessageDissolveSpec.VERTICAL_UP_ACCEL * density
+        val lifeDecayRate = MessageDissolveSpec.LIFE_DECAY_RATE
+        val fadeThreshold = MessageDissolveSpec.ALPHA_FADE_THRESHOLD
+        val invFadeThreshold = 1f / fadeThreshold
+        val advance = scaledDt > 0f
+
         var liveCount = 0
-        for (i in 0 until particleCount) {
-            val curLife = life[i]
+        for (i in 0 until count) {
+            val curLife = lifeArr[i]
             if (curLife <= 0f) {
-                clearParticleQuad(i)
+                if (!clearedArr[i]) clearParticleQuad(i)
                 continue
             }
 
-            val activation =
-                ((MessageDissolveSpec.PARTICLE_ACTIVATION_LEAD + simTime - uvX[i] * MessageDissolveSpec.UV_OFFSET)
-                    .coerceIn(0f, MessageDissolveSpec.PARTICLE_ACTIVATION_WINDOW)) /
-                    MessageDissolveSpec.PARTICLE_ACTIVATION_WINDOW
+            if (advance) {
+                val rawAct = baseAct - uvXArr[i] * uvOffset
+                if (rawAct > 0f) {
+                    val activation = if (rawAct >= actWindow) 1f else rawAct * invActWindow
+                    val stepDt = scaledDt * activation
+                    val vx = velXArr[i]
+                    val vy = velYArr[i]
+                    val nx = posXArr[i] + vx * stepDt
+                    val ny = posYArr[i] + vy * stepDt
+                    posXArr[i] = nx
+                    posYArr[i] = ny
+                    velXArr[i] = vx + (if (vx > 0f) horizAccelBase else -horizAccelBase) * stepDt
+                    velYArr[i] = vy + vertAccelBase * stepDt
+                    val nextLife = curLife - lifeDecayRate * stepDt
+                    if (nextLife <= 0f) {
+                        lifeArr[i] = 0f
+                        clearParticleQuad(i)
+                        continue
+                    }
+                    lifeArr[i] = nextLife
 
-            if (scaledDt > 0f && activation > 0f) {
-                val stepDt = scaledDt * activation
-                posX[i] += velX[i] * stepDt
-                posY[i] += velY[i] * stepDt
-                val signX = if (velX[i] > 0f) 1f else -1f
-                velX[i] += MessageDissolveSpec.HORIZONTAL_DRIFT_ACCEL * signX * oneMinusEffect * density * stepDt
-                velY[i] += MessageDissolveSpec.VERTICAL_UP_ACCEL * density * stepDt
-                val nextLife = (curLife - MessageDissolveSpec.LIFE_DECAY_RATE * stepDt).coerceAtLeast(0f)
-                life[i] = nextLife
-                if (nextLife <= 0f) {
-                    clearParticleQuad(i)
-                    continue
+                    val alphaByte = if (nextLife >= fadeThreshold) {
+                        baseAlphaArr[i]
+                    } else {
+                        (baseAlphaArr[i] * (nextLife * invFadeThreshold)).roundToInt().coerceIn(0, 255)
+                    }
+                    val color = (alphaByte shl 24) or baseRgbArr[i]
+                    val l = nx - half
+                    val t = ny - half
+                    val r = nx + half
+                    val b = ny + half
+
+                    val pBase = i * 12
+                    vPos[pBase] = l
+                    vPos[pBase + 1] = t
+                    vPos[pBase + 2] = r
+                    vPos[pBase + 3] = t
+                    vPos[pBase + 4] = l
+                    vPos[pBase + 5] = b
+                    vPos[pBase + 6] = r
+                    vPos[pBase + 7] = t
+                    vPos[pBase + 8] = r
+                    vPos[pBase + 9] = b
+                    vPos[pBase + 10] = l
+                    vPos[pBase + 11] = b
+
+                    val cBase = i * 6
+                    vCol[cBase] = color
+                    vCol[cBase + 1] = color
+                    vCol[cBase + 2] = color
+                    vCol[cBase + 3] = color
+                    vCol[cBase + 4] = color
+                    vCol[cBase + 5] = color
                 }
-                writeParticleQuad(i, nextLife)
-            } else {
-                writeParticleQuad(i, curLife)
             }
             liveCount++
         }
@@ -258,33 +321,34 @@ class DissolveParticleBatch private constructor(
             val tmpAlpha = IntArray(capacity)
 
             val safeDensity = density.coerceAtLeast(0.5f)
-            val spanX = maxOf(1, contentMaxX - contentMinX).toFloat()
-            val spanY = maxOf(1, height - 1).toFloat()
+            val invSpanX = 1f / maxOf(1, contentMaxX - contentMinX).toFloat()
+            val invSpanY = 1f / maxOf(1, height - 1).toFloat()
             val speedScale = MessageDissolveSpec.INITIAL_SPEED_BASE * safeDensity
             val twoPi = (PI * 2.0).toFloat()
+            val lifeMinScaled = MessageDissolveSpec.LIFE_MIN / MessageDissolveSpec.LIFE_SCALE
+            val lifeRangeScaled = (MessageDissolveSpec.LIFE_MAX - MessageDissolveSpec.LIFE_MIN) / MessageDissolveSpec.LIFE_SCALE
 
             var count = 0
             var y = 0
             while (y < height) {
                 val rowOffset = y * width
+                val v = y.toFloat() * invSpanY
+                val threeV = 3f * v
+                val fiveV = 5f * v
+                val py = originY + y.toFloat()
                 var x = 0
                 while (x < width) {
                     val argb = pixels[rowOffset + x]
                     val alpha = (argb ushr 24) and 0xFF
                     if (alpha >= MIN_ALPHA && count < capacity) {
-                        val u = (x - contentMinX).toFloat() / spanX
-                        val v = y.toFloat() / spanY
-                        val dir = MessageDissolveSpec.hashRand(3f * u, 3f * v, seed) * twoPi
-                        val speed = (0.1f + MessageDissolveSpec.hashRand(5f * u, 5f * v, seed) * 0.1f) * speedScale
-                        val pLife = (
-                            MessageDissolveSpec.LIFE_MIN +
-                                MessageDissolveSpec.hashRand(u, v, seed) *
-                                (MessageDissolveSpec.LIFE_MAX - MessageDissolveSpec.LIFE_MIN)
-                            ) / MessageDissolveSpec.LIFE_SCALE
+                        val u = (x - contentMinX).toFloat() * invSpanX
+                        val dir = MessageDissolveSpec.hashRand(3f * u, threeV, seed) * twoPi
+                        val speed = (0.1f + MessageDissolveSpec.hashRand(5f * u, fiveV, seed) * 0.1f) * speedScale
+                        val pLife = lifeMinScaled + MessageDissolveSpec.hashRand(u, v, seed) * lifeRangeScaled
 
                         tmpUvX[count] = u
                         tmpPosX[count] = originX + x.toFloat()
-                        tmpPosY[count] = originY + y.toFloat()
+                        tmpPosY[count] = py
                         tmpVelX[count] = cos(dir) * speed
                         tmpVelY[count] = sin(dir) * speed
                         tmpLife[count] = pLife
@@ -299,18 +363,19 @@ class DissolveParticleBatch private constructor(
             if (count == 0) return null
 
             val halfSize = maxOf(0.8f, (step + 1f) * 0.5f)
+            val exactFit = count == capacity
             return DissolveParticleBatch(
                 particleCount = count,
                 halfSizePx = halfSize,
                 density = safeDensity,
-                uvX = tmpUvX.copyOf(count),
-                posX = tmpPosX.copyOf(count),
-                posY = tmpPosY.copyOf(count),
-                velX = tmpVelX.copyOf(count),
-                velY = tmpVelY.copyOf(count),
-                life = tmpLife.copyOf(count),
-                baseRgb = tmpRgb.copyOf(count),
-                baseAlpha = tmpAlpha.copyOf(count),
+                uvX = if (exactFit) tmpUvX else tmpUvX.copyOf(count),
+                posX = if (exactFit) tmpPosX else tmpPosX.copyOf(count),
+                posY = if (exactFit) tmpPosY else tmpPosY.copyOf(count),
+                velX = if (exactFit) tmpVelX else tmpVelX.copyOf(count),
+                velY = if (exactFit) tmpVelY else tmpVelY.copyOf(count),
+                life = if (exactFit) tmpLife else tmpLife.copyOf(count),
+                baseRgb = if (exactFit) tmpRgb else tmpRgb.copyOf(count),
+                baseAlpha = if (exactFit) tmpAlpha else tmpAlpha.copyOf(count),
                 cleared = BooleanArray(count),
             )
         }
@@ -330,7 +395,7 @@ internal class DissolveItemHost(
 @Stable
 class MessageDissolveController {
     private var containerCoords: LayoutCoordinates? = null
-    internal var listTopY by mutableStateOf(0f)
+    internal var listTopY by mutableFloatStateOf(0f)
         private set
 
     internal val capturingKeys = mutableStateMapOf<String, Boolean>()
@@ -351,7 +416,10 @@ class MessageDissolveController {
         val root = containerCoords ?: return
         if (!root.isAttached || !coords.isAttached) return
         val topLeft = root.localPositionOf(coords, Offset.Zero)
-        listTopY = topLeft.y + extraTopPx
+        val nextTop = topLeft.y + extraTopPx
+        if (listTopY != nextTop) {
+            listTopY = nextTop
+        }
     }
 
     internal fun registerItemCoords(stableKey: String, coords: LayoutCoordinates) {
@@ -434,7 +502,7 @@ class MessageDissolveController {
             val perItemLimit = (MessageDissolveSpec.DEFAULT_MAX_PARTICLES_TOTAL / visibleHosts.size)
                 .coerceIn(1_500, MessageDissolveSpec.DEFAULT_MAX_PARTICLES_PER_MESSAGE)
 
-            val newBatches = mutableListOf<DissolveParticleBatch>()
+            val newBatches = ArrayList<DissolveParticleBatch>(visibleHosts.size)
             for ((_, host, bounds) in visibleHosts) {
                 val layer = host.graphicsLayer ?: continue
                 val bitmap: ImageBitmap = try {
@@ -450,15 +518,17 @@ class MessageDissolveController {
                 val pixels = IntArray(w * h)
                 runCatching { bitmap.readPixels(buffer = pixels, startX = 0, startY = 0, width = w, height = h) }
                     .onFailure { continue }
-                val batch = DissolveParticleBatch.fromPixels(
-                    pixels = pixels,
-                    width = w,
-                    height = h,
-                    originX = bounds.left,
-                    originY = bounds.top,
-                    density = density,
-                    maxParticles = perItemLimit,
-                )
+                val batch = withContext(Dispatchers.Default) {
+                    DissolveParticleBatch.fromPixels(
+                        pixels = pixels,
+                        width = w,
+                        height = h,
+                        originX = bounds.left,
+                        originY = bounds.top,
+                        density = density,
+                        maxParticles = perItemLimit,
+                    )
+                }
                 if (batch != null) {
                     newBatches.add(batch)
                 }
@@ -485,7 +555,7 @@ class MessageDissolveController {
     }
 }
 
-private class DissolveTopInsetClipShape(private val top: Float) : Shape {
+private data class DissolveTopInsetClipShape(private val top: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         val t = top.coerceIn(0f, size.height)
         return Outline.Rectangle(Rect(0f, t, size.width, size.height))
@@ -501,7 +571,9 @@ fun Modifier.messageDissolveCapture(
     controller: MessageDissolveController?,
 ): Modifier {
     if (controller == null || stableKey.isBlank()) return this
-    val isCapturing = controller.capturingKeys.containsKey(stableKey)
+    val isCapturing by remember(controller, stableKey) {
+        derivedStateOf { controller.capturingKeys.containsKey(stableKey) }
+    }
 
     DisposableEffect(stableKey, controller) {
         onDispose {
@@ -552,11 +624,11 @@ fun MessageDissolveOverlay(
         }
     }
 
-    val clipModifier = if (controller.listTopY > 0f) {
-        modifier.clip(DissolveTopInsetClipShape(controller.listTopY))
-    } else {
-        modifier
+    val listTopY = controller.listTopY
+    val clipShape = remember(listTopY) {
+        if (listTopY > 0f) DissolveTopInsetClipShape(listTopY) else null
     }
+    val clipModifier = if (clipShape != null) modifier.clip(clipShape) else modifier
 
     Canvas(modifier = clipModifier.fillMaxSize()) {
         // 读取 frameTick 以建立状态订阅，在每帧渲染全部活跃粒子批次

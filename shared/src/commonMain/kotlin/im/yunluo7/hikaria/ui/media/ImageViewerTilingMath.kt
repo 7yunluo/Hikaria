@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.ui.media
 
+import androidx.compose.runtime.Immutable
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -16,6 +17,7 @@ const val MAX_ADAPTIVE_VIEWER_SCALE = 48f
 const val MAX_ADAPTIVE_PINCH_SCALE = 56f
 const val LONG_IMAGE_ASPECT_RATIO_THRESHOLD = 2.2f
 
+@Immutable
 data class ViewerZoomPolicy(
     val doubleTapScale: Float,
     val maxSettledScale: Float,
@@ -24,12 +26,14 @@ data class ViewerZoomPolicy(
     val fillViewportScale: Float,
 )
 
+@Immutable
 data class TileKey(
     val sampleSize: Int,
     val col: Int,
     val row: Int,
 )
 
+@Immutable
 data class TileRect(
     val left: Int,
     val top: Int,
@@ -37,6 +41,7 @@ data class TileRect(
     val bottom: Int,
 )
 
+@Immutable
 data class VisibleTileSpec(
     val key: TileKey,
     val srcLeft: Int,
@@ -176,41 +181,59 @@ fun computeVisibleTiles(
         return emptyList()
     }
 
-    val cx = viewportWidth / 2f + offsetX
-    val cy = viewportHeight / 2f + offsetY
-    val rad = (rotationDeg * PI / 180.0)
-    val cosTheta = cos(rad).toFloat()
-    val sinTheta = sin(rad).toFloat()
+    val cx = viewportWidth * 0.5f + offsetX
+    val cy = viewportHeight * 0.5f + offsetY
+    val imgWf = imageWidth.toFloat()
+    val imgHf = imageHeight.toFloat()
+    val invRenderedW = imgWf / renderedW
+    val invRenderedH = imgHf / renderedH
+    val halfImgW = imgWf * 0.5f
+    val halfImgH = imgHf * 0.5f
 
-    var minIx = Float.POSITIVE_INFINITY
-    var maxIx = Float.NEGATIVE_INFINITY
-    var minIy = Float.POSITIVE_INFINITY
-    var maxIy = Float.NEGATIVE_INFINITY
+    var minIx: Float
+    var maxIx: Float
+    var minIy: Float
+    var maxIy: Float
 
-    val cornerXs = floatArrayOf(0f, viewportWidth, viewportWidth, 0f)
-    val cornerYs = floatArrayOf(0f, 0f, viewportHeight, viewportHeight)
-    for (i in 0 until 4) {
-        val dx = cornerXs[i] - cx
-        val dy = cornerYs[i] - cy
-        val ux = dx * cosTheta + dy * sinTheta
-        val uy = -dx * sinTheta + dy * cosTheta
-        val ix = (ux / renderedW + 0.5f) * imageWidth.toFloat()
-        val iy = (uy / renderedH + 0.5f) * imageHeight.toFloat()
-        if (ix < minIx) minIx = ix
-        if (ix > maxIx) maxIx = ix
-        if (iy < minIy) minIy = iy
-        if (iy > maxIy) maxIy = iy
+    if (rotationDeg == 0f || rotationDeg % 360f == 0f) {
+        minIx = (-cx) * invRenderedW + halfImgW
+        maxIx = (viewportWidth - cx) * invRenderedW + halfImgW
+        minIy = (-cy) * invRenderedH + halfImgH
+        maxIy = (viewportHeight - cy) * invRenderedH + halfImgH
+    } else {
+        val rad = rotationDeg * PI / 180.0
+        val cosTheta = cos(rad).toFloat()
+        val sinTheta = sin(rad).toFloat()
+
+        val dx0 = -cx
+        val dy0 = -cy
+        val dx1 = viewportWidth - cx
+        val dy1 = viewportHeight - cy
+
+        val ix0 = (dx0 * cosTheta + dy0 * sinTheta) * invRenderedW + halfImgW
+        val iy0 = (-dx0 * sinTheta + dy0 * cosTheta) * invRenderedH + halfImgH
+        val ix1 = (dx1 * cosTheta + dy0 * sinTheta) * invRenderedW + halfImgW
+        val iy1 = (-dx1 * sinTheta + dy0 * cosTheta) * invRenderedH + halfImgH
+        val ix2 = (dx1 * cosTheta + dy1 * sinTheta) * invRenderedW + halfImgW
+        val iy2 = (-dx1 * sinTheta + dy1 * cosTheta) * invRenderedH + halfImgH
+        val ix3 = (dx0 * cosTheta + dy1 * sinTheta) * invRenderedW + halfImgW
+        val iy3 = (-dx0 * sinTheta + dy1 * cosTheta) * invRenderedH + halfImgH
+
+        minIx = minOf(minOf(ix0, ix1), minOf(ix2, ix3))
+        maxIx = maxOf(maxOf(ix0, ix1), maxOf(ix2, ix3))
+        minIy = minOf(minOf(iy0, iy1), minOf(iy2, iy3))
+        maxIy = maxOf(maxOf(iy0, iy1), maxOf(iy2, iy3))
     }
 
-    val visLeft = minIx.coerceIn(0f, imageWidth.toFloat())
-    val visTop = minIy.coerceIn(0f, imageHeight.toFloat())
-    val visRight = maxIx.coerceIn(0f, imageWidth.toFloat())
-    val visBottom = maxIy.coerceIn(0f, imageHeight.toFloat())
+    val visLeft = minIx.coerceIn(0f, imgWf)
+    val visTop = minIy.coerceIn(0f, imgHf)
+    val visRight = maxIx.coerceIn(0f, imgWf)
+    val visBottom = maxIy.coerceIn(0f, imgHf)
     if (visRight <= visLeft || visBottom <= visTop) {
         return emptyList()
     }
 
-    var sampleSize = computeTileSampleSize(imageWidth.toFloat() / renderedW)
+    var sampleSize = computeTileSampleSize(invRenderedW)
     var span = tileSizePx * sampleSize
     var startCol = 0
     var endCol = 0
@@ -256,10 +279,14 @@ fun computeVisibleTiles(
         }
     }
 
-    specs.sortBy { spec ->
-        val tcx = (spec.srcLeft + spec.srcRight) * 0.5f - centerIx
-        val tcy = (spec.srcTop + spec.srcBottom) * 0.5f - centerIy
-        tcx * tcx + tcy * tcy
+    if (specs.size > 1) {
+        specs.sortWith { a, b ->
+            val ax = (a.srcLeft + a.srcRight) * 0.5f - centerIx
+            val ay = (a.srcTop + a.srcBottom) * 0.5f - centerIy
+            val bx = (b.srcLeft + b.srcRight) * 0.5f - centerIx
+            val by = (b.srcTop + b.srcBottom) * 0.5f - centerIy
+            java.lang.Float.compare(ax * ax + ay * ay, bx * bx + by * by)
+        }
     }
     return specs
 }
@@ -293,15 +320,59 @@ fun mapOrientedRectToRaw(
     val t = oriented.top
     val r = oriented.right
     val b = oriented.bottom
-    val (rl, rt, rr, rb) = when (exifOrientation) {
-        2 -> intArrayOf(rawWidth - r, t, rawWidth - l, b)
-        3 -> intArrayOf(rawWidth - r, rawHeight - b, rawWidth - l, rawHeight - t)
-        4 -> intArrayOf(l, rawHeight - b, r, rawHeight - t)
-        5 -> intArrayOf(t, l, b, r)
-        6 -> intArrayOf(t, rawHeight - r, b, rawHeight - l)
-        7 -> intArrayOf(rawWidth - b, rawHeight - r, rawWidth - t, rawHeight - l)
-        8 -> intArrayOf(rawWidth - b, l, rawWidth - t, r)
-        else -> intArrayOf(l, t, r, b)
+    val rl: Int
+    val rt: Int
+    val rr: Int
+    val rb: Int
+    when (exifOrientation) {
+        2 -> {
+            rl = rawWidth - r
+            rt = t
+            rr = rawWidth - l
+            rb = b
+        }
+        3 -> {
+            rl = rawWidth - r
+            rt = rawHeight - b
+            rr = rawWidth - l
+            rb = rawHeight - t
+        }
+        4 -> {
+            rl = l
+            rt = rawHeight - b
+            rr = r
+            rb = rawHeight - t
+        }
+        5 -> {
+            rl = t
+            rt = l
+            rr = b
+            rb = r
+        }
+        6 -> {
+            rl = t
+            rt = rawHeight - r
+            rr = b
+            rb = rawHeight - l
+        }
+        7 -> {
+            rl = rawWidth - b
+            rt = rawHeight - r
+            rr = rawWidth - t
+            rb = rawHeight - l
+        }
+        8 -> {
+            rl = rawWidth - b
+            rt = l
+            rr = rawWidth - t
+            rb = r
+        }
+        else -> {
+            rl = l
+            rt = t
+            rr = r
+            rb = b
+        }
     }
     val clampedLeft = rl.coerceIn(0, rawWidth)
     val clampedTop = rt.coerceIn(0, rawHeight)

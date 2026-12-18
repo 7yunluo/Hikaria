@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -139,7 +141,13 @@ object MessageSendTransitionSpec {
     ): Boolean {
         if (displayBody.isBlank()) return false
         if (displayBody.length > MAX_TEXT_TRANSITION_CHARS) return false
-        if (displayBody.count { it == '\n' } + 1 > MAX_TEXT_TRANSITION_LINES) return false
+        var lines = 1
+        for (i in displayBody.indices) {
+            if (displayBody[i] == '\n') {
+                lines++
+                if (lines > MAX_TEXT_TRANSITION_LINES) return false
+            }
+        }
         if (MessageFormatter.parseStandaloneFaceContent(displayBody, allowUnicodeEmoji = animatedEmojiEnabled) != null) {
             return false
         }
@@ -189,10 +197,12 @@ data class TargetMessageGeometry(
     val grouping: MessageBubbleGrouping = MessageBubbleGrouping(),
 )
 
+@Stable
 sealed class ActiveMessageTransition(val stableKey: String) {
     val progress = Animatable(0f)
     var lastTargetGeometry: TargetMessageGeometry? = null
 
+    @Stable
     class Text(
         stableKey: String,
         val rawInputText: String,
@@ -214,6 +224,7 @@ sealed class ActiveMessageTransition(val stableKey: String) {
         val sendButtonIconTint: Color,
     ) : ActiveMessageTransition(stableKey)
 
+    @Stable
     class Voice(
         stableKey: String,
         val fromCircleCenter: Offset,
@@ -242,6 +253,8 @@ class MessageEnterTransitionController {
     var sendButtonRect: Rect? by mutableStateOf(null)
 
     val activeTransitions = mutableStateListOf<ActiveMessageTransition>()
+    private val activeByKey = HashMap<String, ActiveMessageTransition>()
+    private val trackingStates = HashMap<String, MutableState<Boolean>>()
     private val targetGeometries = mutableStateMapOf<String, TargetMessageGeometry>()
 
     private val pendingBottomEnter = HashSet<String>()
@@ -279,44 +292,79 @@ class MessageEnterTransitionController {
         relativeRectOf(coords)?.let { listTopY = it.top + extraTopPx }
     }
 
-    fun isTracking(stableKey: String): Boolean = activeTransitions.any { it.stableKey == stableKey }
+    /**
+     * Reads only a per-key [MutableState] when [stableKey] is actively tracked so that
+     * enqueueing or finishing a transition never recomposes unrelated message rows.
+     */
+    fun isTracking(stableKey: String): Boolean {
+        val state = trackingStates[stableKey] ?: return false
+        return state.value
+    }
 
-    fun isBubbleHidden(stableKey: String): Boolean =
-        activeTransitions.any { it.stableKey == stableKey && it.progress.value < 1f }
+    fun isBubbleHidden(stableKey: String): Boolean {
+        val active = activeByKey[stableKey] ?: return false
+        return active.progress.value < 1f
+    }
 
     val composerFieldAlpha: Float
         get() {
-            val text = activeTransitions.lastOrNull { it is ActiveMessageTransition.Text }
-            return text?.progress?.value?.coerceIn(0f, 1f) ?: 1f
+            for (i in activeTransitions.lastIndex downTo 0) {
+                val t = activeTransitions[i]
+                if (t is ActiveMessageTransition.Text) {
+                    return t.progress.value.coerceIn(0f, 1f)
+                }
+            }
+            return 1f
         }
 
     fun targetGeometryFor(stableKey: String): TargetMessageGeometry? = targetGeometries[stableKey]
 
     fun reportTargetBubble(stableKey: String, bubbleRect: Rect, grouping: MessageBubbleGrouping) {
-        if (!isTracking(stableKey)) return
+        if (!activeByKey.containsKey(stableKey)) return
         val old = targetGeometries[stableKey]
-        targetGeometries[stableKey] = (old ?: TargetMessageGeometry(bubbleRect)).copy(
+        val updated = (old ?: TargetMessageGeometry(bubbleRect)).copy(
             bubbleRect = bubbleRect,
             grouping = grouping,
         )
+        if (updated != old) {
+            targetGeometries[stableKey] = updated
+        }
     }
 
     fun reportTargetText(stableKey: String, textRect: Rect) {
-        if (!isTracking(stableKey)) return
+        if (!activeByKey.containsKey(stableKey)) return
         val old = targetGeometries[stableKey] ?: TargetMessageGeometry(Rect.Zero)
-        targetGeometries[stableKey] = old.copy(textRect = textRect)
+        if (old.textRect != textRect) {
+            targetGeometries[stableKey] = old.copy(textRect = textRect)
+        }
     }
 
     fun reportTargetReply(stableKey: String, replyRect: Rect) {
-        if (!isTracking(stableKey)) return
+        if (!activeByKey.containsKey(stableKey)) return
         val old = targetGeometries[stableKey] ?: TargetMessageGeometry(Rect.Zero)
-        targetGeometries[stableKey] = old.copy(replyRect = replyRect)
+        if (old.replyRect != replyRect) {
+            targetGeometries[stableKey] = old.copy(replyRect = replyRect)
+        }
     }
 
     fun reportTargetVoicePlayCircle(stableKey: String, circleRect: Rect) {
-        if (!isTracking(stableKey)) return
+        if (!activeByKey.containsKey(stableKey)) return
         val old = targetGeometries[stableKey] ?: TargetMessageGeometry(Rect.Zero)
-        targetGeometries[stableKey] = old.copy(voicePlayCircleRect = circleRect)
+        if (old.voicePlayCircleRect != circleRect) {
+            targetGeometries[stableKey] = old.copy(voicePlayCircleRect = circleRect)
+        }
+    }
+
+    private fun registerActiveTransition(transition: ActiveMessageTransition) {
+        val key = transition.stableKey
+        activeByKey[key] = transition
+        val existingState = trackingStates[key]
+        if (existingState != null) {
+            existingState.value = true
+        } else {
+            trackingStates[key] = mutableStateOf(true)
+        }
+        activeTransitions.add(transition)
     }
 
     fun enqueueTextTransition(
@@ -336,7 +384,7 @@ class MessageEnterTransitionController {
         reply: ReplyTransitionSnapshot? = null,
         animatedEmojiEnabled: Boolean = false,
     ) {
-        if (stableKey.isBlank() || isTracking(stableKey)) return
+        if (stableKey.isBlank() || activeByKey.containsKey(stableKey)) return
         val fromText = inputFieldRect
         val fromInput = inputPillRect
         if (!MessageSendTransitionSpec.shouldUseTextFlyTransition(displayBody, animatedEmojiEnabled) ||
@@ -366,7 +414,7 @@ class MessageEnterTransitionController {
             (animatedEmojiEnabled && AnimatedEmojiCatalog.containsAnimatedEmoji(displayBody)) ||
             abs(fromTextColor.luminance() - toTextColor.luminance()) > 0.2f
         rememberAnimated(stableKey)
-        activeTransitions.add(
+        registerActiveTransition(
             ActiveMessageTransition.Text(
                 stableKey = stableKey,
                 rawInputText = rawInputText,
@@ -403,14 +451,14 @@ class MessageEnterTransitionController {
         waveform: List<Int>,
         isLightTheme: Boolean,
     ) {
-        if (stableKey.isBlank() || isTracking(stableKey)) return
+        if (stableKey.isBlank() || activeByKey.containsKey(stableKey)) return
         val button = sendButtonRect
         if (button == null || button.isEmpty) {
             enqueueBottomEnter(stableKey)
             return
         }
         rememberAnimated(stableKey)
-        activeTransitions.add(
+        registerActiveTransition(
             ActiveMessageTransition.Voice(
                 stableKey = stableKey,
                 fromCircleCenter = button.center,
@@ -430,7 +478,7 @@ class MessageEnterTransitionController {
     }
 
     fun enqueueBottomEnter(stableKey: String) {
-        if (stableKey.isBlank() || stableKey in animatedKeys || isTracking(stableKey)) return
+        if (stableKey.isBlank() || stableKey in animatedKeys || activeByKey.containsKey(stableKey)) return
         pendingBottomEnter.add(stableKey)
     }
 
@@ -439,7 +487,7 @@ class MessageEnterTransitionController {
      */
     fun claimBottomEnter(stableKey: String, eligibleByAge: Boolean): Boolean {
         if (stableKey.isBlank() || stableKey in animatedKeys) return false
-        if (activeTransitions.any { it.stableKey == stableKey }) return false
+        if (activeByKey.containsKey(stableKey)) return false
         val queued = pendingBottomEnter.remove(stableKey)
         if (queued || eligibleByAge) {
             rememberAnimated(stableKey)
@@ -454,13 +502,34 @@ class MessageEnterTransitionController {
 
     fun finishTransition(transition: ActiveMessageTransition) {
         activeTransitions.remove(transition)
-        if (activeTransitions.none { it.stableKey == transition.stableKey }) {
-            targetGeometries.remove(transition.stableKey)
+        val key = transition.stableKey
+        if (activeByKey[key] === transition) {
+            var replacement: ActiveMessageTransition? = null
+            for (i in activeTransitions.indices) {
+                if (activeTransitions[i].stableKey == key) {
+                    replacement = activeTransitions[i]
+                    break
+                }
+            }
+            if (replacement != null) {
+                activeByKey[key] = replacement
+            } else {
+                activeByKey.remove(key)
+                trackingStates.remove(key)?.value = false
+                targetGeometries.remove(key)
+            }
         }
     }
 
     fun clearAll() {
         activeTransitions.clear()
+        activeByKey.clear()
+        if (trackingStates.isNotEmpty()) {
+            for (state in trackingStates.values) {
+                state.value = false
+            }
+            trackingStates.clear()
+        }
         targetGeometries.clear()
         pendingBottomEnter.clear()
         animatedKeys.clear()
@@ -519,12 +588,14 @@ fun rememberMessageBottomEnterModifier(
     }
 }
 
-private class TopInsetClipShape(private val top: Float) : Shape {
+private data class TopInsetClipShape(private val top: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         val t = top.coerceIn(0f, size.height)
         return Outline.Rectangle(Rect(0f, t, size.width, size.height))
     }
 }
+
+private val ReplyTransitionClipShape = RoundedCornerShape(8.dp)
 
 @Composable
 fun MessageEnterTransitionOverlay(
@@ -534,12 +605,16 @@ fun MessageEnterTransitionOverlay(
     targetTextContent: @Composable (displayBody: String, textColor: Color) -> Unit,
     sendIconContent: @Composable (tint: Color) -> Unit = {},
 ) {
+    if (controller.activeTransitions.isEmpty()) return
     val transitions = controller.activeTransitions.toList()
-    if (transitions.isEmpty()) return
+    val listTopY = controller.listTopY
+    val clipShape = remember(listTopY) {
+        if (listTopY > 0f) TopInsetClipShape(listTopY) else null
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
-            .clip(TopInsetClipShape(controller.listTopY)),
+            .then(if (clipShape != null) Modifier.clip(clipShape) else Modifier),
     ) {
         transitions.forEach { transition ->
             key(transition) {
@@ -637,6 +712,22 @@ private fun TextTransitionLayer(
         )
         val fontSize = transition.fontSizeSp.sp
         val lineHeight = transition.lineHeightSp.sp
+        val borderStroke = remember(d) { Stroke(width = 0.6f * d) }
+        val rawInputTextStyle = remember(transition.fromTextColor, fontSize, lineHeight, fontFamily) {
+            TextStyle(
+                color = transition.fromTextColor,
+                fontSize = fontSize,
+                lineHeight = lineHeight,
+                fontFamily = fontFamily,
+            )
+        }
+        val timestampTextStyle = remember(transition.toTextColor, fontFamily) {
+            TextStyle(
+                color = transition.toTextColor.copy(alpha = 0.65f),
+                fontSize = 10.sp,
+                fontFamily = fontFamily,
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -651,14 +742,11 @@ private fun TextTransitionLayer(
                     drawRect(transition.toBubbleColor.copy(alpha = frame.alphaProgress))
                     if (transition.isLightTheme && frame.alphaProgress > 0f) {
                         val outline = bubbleShape.createOutline(size, layoutDirection, this)
-                        val path = (outline as? Outline.Generic)?.path
-                        if (path != null) {
-                            drawPath(
-                                path = path,
-                                color = Color.Black.copy(alpha = 0.06f * frame.alphaProgress),
-                                style = Stroke(width = 0.6.dp.toPx()),
-                            )
-                        }
+                        drawOutline(
+                            outline = outline,
+                            color = Color.Black.copy(alpha = 0.06f * frame.alphaProgress),
+                            style = borderStroke,
+                        )
                     }
                 },
         ) {
@@ -686,7 +774,7 @@ private fun TextTransitionLayer(
                             with(density) { rw.coerceAtLeast(1f).toDp() },
                             with(density) { rh.coerceAtLeast(1f).toDp() },
                         )
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(ReplyTransitionClipShape)
                         .background(lerp(reply.fromBgColor, reply.toBgColor, frame.progressY)),
                 ) {
                     Box(
@@ -753,12 +841,7 @@ private fun TextTransitionLayer(
                     ) {
                         BasicText(
                             text = transition.rawInputText,
-                            style = TextStyle(
-                                color = transition.fromTextColor,
-                                fontSize = fontSize,
-                                lineHeight = lineHeight,
-                                fontFamily = fontFamily,
-                            ),
+                            style = rawInputTextStyle,
                         )
                     }
                 }
@@ -776,14 +859,11 @@ private fun TextTransitionLayer(
             BasicText(
                 text = transition.timestamp,
                 maxLines = 1,
-                style = TextStyle(
-                    color = transition.toTextColor.copy(alpha = 0.65f * frame.alphaProgress),
-                    fontSize = 10.sp,
-                    fontFamily = fontFamily,
-                ),
+                style = timestampTextStyle,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = (CHAT_BUBBLE_TAIL_WIDTH_DP + 11f).dp, bottom = 7.dp),
+                    .padding(end = (CHAT_BUBBLE_TAIL_WIDTH_DP + 11f).dp, bottom = 7.dp)
+                    .graphicsLayer { alpha = frame.alphaProgress },
             )
         }
 
@@ -838,6 +918,15 @@ private fun VoiceTransitionLayer(
         )
     }
     val waveform = transition.waveform
+    val waveformMax = remember(waveform) { waveform.maxOrNull()?.coerceAtLeast(1) ?: 1 }
+    val trianglePath = remember { Path() }
+    val durationTextStyle = remember(transition.toBubbleFgColor, fontFamily) {
+        TextStyle(
+            color = transition.toBubbleFgColor.copy(alpha = 0.85f),
+            fontSize = 11.5.sp,
+            fontFamily = fontFamily,
+        )
+    }
     val durationOffset = IntOffset(
         (toPlay.right + 10f * d).roundToInt(),
         (toPlay.center.y + shiftY + 6f * d).roundToInt(),
@@ -874,13 +963,12 @@ private fun VoiceTransitionLayer(
                 )
                 val iconSize = radius * 0.5f
                 if (frame.progressY > 0.01f) {
-                    val triangle = Path().apply {
-                        moveTo(cx - iconSize * 0.45f, cy - iconSize)
-                        lineTo(cx - iconSize * 0.45f, cy + iconSize)
-                        lineTo(cx + iconSize * 0.95f, cy)
-                        close()
-                    }
-                    drawPath(triangle, transition.toIconTint.copy(alpha = frame.progressY))
+                    trianglePath.rewind()
+                    trianglePath.moveTo(cx - iconSize * 0.45f, cy - iconSize)
+                    trianglePath.lineTo(cx - iconSize * 0.45f, cy + iconSize)
+                    trianglePath.lineTo(cx + iconSize * 0.95f, cy)
+                    trianglePath.close()
+                    drawPath(trianglePath, transition.toIconTint.copy(alpha = frame.progressY))
                 }
                 if (waveform.isNotEmpty() && frame.progressY > 0.01f) {
                     val left = toPlay.right + 10f * d
@@ -889,16 +977,22 @@ private fun VoiceTransitionLayer(
                     if (avail > 12f * d) {
                         val step = 3.5f * d
                         val n = (avail / step).toInt().coerceIn(8, 48)
-                        val maxVal = waveform.maxOrNull()?.coerceAtLeast(1) ?: 1
                         val midY = toPlay.center.y + shiftY - 5f * d
+                        val barColor = transition.toBubbleFgColor.copy(alpha = 0.55f * frame.progressY)
+                        val barWidth = 2f * d
+                        val minBarH = 4f * d
+                        val maxBarH = 20f * d
+                        val scaleH = 14f * d / waveformMax.toFloat()
+                        val wSize = waveform.size
+                        val wLast = waveform.lastIndex
                         for (i in 0 until n) {
-                            val sample = waveform[(i * waveform.size / n).coerceIn(0, waveform.lastIndex)]
-                            val h = (4f * d + 14f * d * (sample.toFloat() / maxVal)).coerceAtMost(20f * d)
+                            val sample = waveform[(i * wSize / n).coerceIn(0, wLast)]
+                            val h = (minBarH + sample * scaleH).coerceAtMost(maxBarH)
                             val x = left + i * step
                             drawRect(
-                                color = transition.toBubbleFgColor.copy(alpha = 0.55f * frame.progressY),
-                                topLeft = Offset(x, midY - h / 2f),
-                                size = Size(2f * d, h),
+                                color = barColor,
+                                topLeft = Offset(x, midY - h * 0.5f),
+                                size = Size(barWidth, h),
                             )
                         }
                     }
@@ -910,14 +1004,11 @@ private fun VoiceTransitionLayer(
         BasicText(
             text = transition.durationText,
             maxLines = 1,
-            style = TextStyle(
-                color = transition.toBubbleFgColor.copy(alpha = 0.85f * frame.progressY),
-                fontSize = 11.5.sp,
-                fontFamily = fontFamily,
-            ),
+            style = durationTextStyle,
             modifier = Modifier
                 .wrapContentSize(Alignment.TopStart, unbounded = true)
-                .offset { durationOffset },
+                .offset { durationOffset }
+                .graphicsLayer { alpha = frame.progressY },
         )
     }
 }

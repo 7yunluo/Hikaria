@@ -14,15 +14,28 @@ import java.io.InputStream
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 class BoundedReadLimitException(message: String) : IllegalStateException(message)
+
+private val SHA256_THREAD_LOCAL: ThreadLocal<MessageDigest> = ThreadLocal.withInitial {
+    MessageDigest.getInstance("SHA-256")
+}
+
+private const val SHARED_HEX_CHARS = "0123456789abcdef"
+
+private class DirectByteArrayOutputStream(initialSize: Int) : ByteArrayOutputStream(initialSize) {
+    fun toByteArrayNoCopyIfExact(): ByteArray =
+        if (count == buf.size) buf else buf.copyOf(count)
+}
 
 fun readBoundedBytesOrThrow(
     input: InputStream,
     maxBytes: Long,
     tooLargeMessage: String,
 ): ByteArray {
-    val out = ByteArrayOutputStream()
+    val initialCap = minOf(maxBytes.coerceAtLeast(0L), 8192L).toInt().coerceAtLeast(256)
+    val out = DirectByteArrayOutputStream(initialCap)
     val buffer = ByteArray(16 * 1024)
     var total = 0L
     while (true) {
@@ -33,7 +46,7 @@ fun readBoundedBytesOrThrow(
         if (total > maxBytes) throw BoundedReadLimitException(tooLargeMessage)
         out.write(buffer, 0, read)
     }
-    return out.toByteArray()
+    return out.toByteArrayNoCopyIfExact()
 }
 
 fun copyBoundedStreamToFile(
@@ -43,7 +56,8 @@ fun copyBoundedStreamToFile(
     tooLargeMessage: String,
 ): Pair<Long, String> {
     destFile.parentFile?.mkdirs()
-    val digest = MessageDigest.getInstance("SHA-256")
+    val digest = SHA256_THREAD_LOCAL.get() ?: MessageDigest.getInstance("SHA-256")
+    digest.reset()
     val buffer = ByteArray(64 * 1024)
     var total = 0L
     try {
@@ -60,18 +74,18 @@ fun copyBoundedStreamToFile(
             output.fd.sync()
         }
     } catch (t: Throwable) {
+        digest.reset()
         runCatching { destFile.delete() }
         throw t
     }
     val hashBytes = digest.digest()
-    val hex = StringBuilder(hashBytes.size * 2)
-    val chars = "0123456789abcdef"
-    for (b in hashBytes) {
-        val v = b.toInt() and 0xFF
-        hex.append(chars[v ushr 4])
-        hex.append(chars[v and 0x0F])
+    val hexChars = CharArray(hashBytes.size * 2)
+    for (i in hashBytes.indices) {
+        val v = hashBytes[i].toInt() and 0xFF
+        hexChars[i * 2] = SHARED_HEX_CHARS[v ushr 4]
+        hexChars[i * 2 + 1] = SHARED_HEX_CHARS[v and 0x0F]
     }
-    return total to hex.toString()
+    return total to String(hexChars)
 }
 
 enum class MediaCacheCategory(
@@ -90,8 +104,16 @@ enum class MediaCacheCategory(
     ;
 
     companion object {
-        fun fromId(id: String?): MediaCacheCategory =
-            entries.firstOrNull { it.id == id } ?: OTHER
+        fun fromId(id: String?): MediaCacheCategory = when (id) {
+            "photos" -> PHOTOS
+            "videos" -> VIDEOS
+            "files" -> FILES
+            "voice" -> VOICE
+            "stickers" -> STICKERS
+            "avatars" -> AVATARS
+            "other" -> OTHER
+            else -> OTHER
+        }
     }
 }
 
@@ -108,8 +130,14 @@ enum class KeepMediaPeriod(
     ;
 
     companion object {
-        fun fromId(id: String?): KeepMediaPeriod =
-            entries.firstOrNull { it.id == id } ?: ONE_MONTH
+        fun fromId(id: String?): KeepMediaPeriod = when (id) {
+            "1d" -> ONE_DAY
+            "3d" -> THREE_DAYS
+            "1w" -> ONE_WEEK
+            "1m" -> ONE_MONTH
+            "forever" -> FOREVER
+            else -> ONE_MONTH
+        }
     }
 }
 
@@ -127,11 +155,19 @@ enum class CacheSizeLimit(
     ;
 
     companion object {
-        fun fromId(id: String?): CacheSizeLimit =
-            entries.firstOrNull { it.id == id } ?: GB_1
+        fun fromId(id: String?): CacheSizeLimit = when (id) {
+            "256m" -> MB_256
+            "512m" -> MB_512
+            "1g" -> GB_1
+            "2g" -> GB_2
+            "5g" -> GB_5
+            "unlimited" -> UNLIMITED
+            else -> GB_1
+        }
     }
 }
 
+@Immutable
 data class MediaCacheEntry(
     val cacheKey: String,
     val roomId: Long,
@@ -146,6 +182,7 @@ data class MediaCacheEntry(
     val lastAccessedAt: Long,
 )
 
+@Immutable
 data class CategoryStorageInfo(
     val category: MediaCacheCategory,
     val bytes: Long,
@@ -162,6 +199,7 @@ data class RoomStorageUsage(
     val byCategory: Map<MediaCacheCategory, CategoryStorageInfo>,
 )
 
+@Immutable
 data class DatabaseStats(
     val dbBytes: Long,
     val messageCount: Int,
@@ -202,11 +240,20 @@ object MediaCacheKey {
     fun stableUrlIdentity(rawUrl: String): String {
         val url = rawUrl.trim()
         if (url.isEmpty()) return ""
+        urlIdentityCache[url]?.let { return it }
+        val computed = computeStableUrlIdentity(url)
+        if (urlIdentityCache.size >= MAX_URL_IDENTITY_CACHE) {
+            urlIdentityCache.clear()
+        }
+        urlIdentityCache[url] = computed
+        return computed
+    }
+
+    private fun computeStableUrlIdentity(url: String): String {
         BridgeJsonMapper.extractNtPicParams(url)?.let { params ->
             return "nt:${params.appid}:${params.fileId}"
         }
-        val lower = url.lowercase(Locale.US)
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             return url.substringBefore('#')
         }
         val uri = runCatching { URI(url) }.getOrNull()
@@ -215,34 +262,100 @@ object MediaCacheKey {
         val authority = uri.rawAuthority?.lowercase(Locale.US).orEmpty()
         val rawPath = uri.rawPath.orEmpty()
         val path = normalizeLegacyQpicPath(authority, rawPath)
-        val filteredQuery = uri.rawQuery.orEmpty()
-            .split('&')
-            .filter { part ->
-                part.isNotEmpty() && part.substringBefore('=').lowercase(Locale.US) !in VOLATILE_URL_QUERY_KEYS
+        val rawQuery = uri.rawQuery
+        if (rawQuery.isNullOrEmpty()) {
+            return "$scheme://$authority$path"
+        }
+        val keptParts = ArrayList<String>(4)
+        var start = 0
+        val qLen = rawQuery.length
+        while (start < qLen) {
+            var end = rawQuery.indexOf('&', start)
+            if (end < 0) end = qLen
+            if (end > start) {
+                val eq = rawQuery.indexOf('=', start)
+                val keyEnd = if (eq in start until end) eq else end
+                if (!isVolatileQueryKey(rawQuery, start, keyEnd)) {
+                    keptParts.add(rawQuery.substring(start, end))
+                }
             }
-            .sorted()
-            .joinToString("&")
-        return if (filteredQuery.isEmpty()) {
+            start = end + 1
+        }
+        return if (keptParts.isEmpty()) {
             "$scheme://$authority$path"
         } else {
-            "$scheme://$authority$path?$filteredQuery"
+            if (keptParts.size > 1) keptParts.sort()
+            val sb = StringBuilder(scheme.length + 3 + authority.length + path.length + 1 + rawQuery.length)
+            sb.append(scheme).append("://").append(authority).append(path).append('?')
+            for (i in keptParts.indices) {
+                if (i > 0) sb.append('&')
+                sb.append(keptParts[i])
+            }
+            sb.toString()
         }
     }
 
-    private fun normalizeLegacyQpicPath(authority: String, rawPath: String): String {
-        val host = authority.substringAfterLast('@').substringBefore(':')
-        val isLegacyQpic = (host == "gchat.qpic.cn" && rawPath.startsWith("/gchatpic_new/")) ||
-            (host == "c2cpicdw.qpic.cn" && rawPath.startsWith("/offpic_new/"))
-        if (!isLegacyQpic) return rawPath
-        return LEGACY_QPIC_SPEC_PATH_REGEX.replace(rawPath, "/spec")
+    private fun isVolatileQueryKey(query: String, start: Int, end: Int): Boolean {
+        val len = end - start
+        if (len <= 0 || len > 12) return false
+        return when (len) {
+            1 -> matchesLowerAscii(query, start, "t")
+            2 -> matchesLowerAscii(query, start, "ts")
+            3 -> matchesLowerAscii(query, start, "sig")
+            4 -> matchesLowerAscii(query, start, "rkey") ||
+                matchesLowerAscii(query, start, "sign") ||
+                matchesLowerAscii(query, start, "time") ||
+                matchesLowerAscii(query, start, "rand") ||
+                matchesLowerAscii(query, start, "spec") ||
+                matchesLowerAscii(query, start, "term")
+            5 -> matchesLowerAscii(query, start, "token") ||
+                matchesLowerAscii(query, start, "nonce")
+            6 -> matchesLowerAscii(query, start, "expire") ||
+                matchesLowerAscii(query, start, "random")
+            7 -> matchesLowerAscii(query, start, "expires")
+            9 -> matchesLowerAscii(query, start, "signature") ||
+                matchesLowerAscii(query, start, "timestamp")
+            10 -> matchesLowerAscii(query, start, "expiration")
+            12 -> matchesLowerAscii(query, start, "access_token")
+            else -> false
+        }
     }
 
-    private val LEGACY_QPIC_SPEC_PATH_REGEX = Regex("""/(0|720|198)$""")
-    private val VOLATILE_URL_QUERY_KEYS = setOf(
-        "rkey", "sig", "sign", "signature", "token", "access_token",
-        "t", "ts", "time", "timestamp", "expire", "expires", "expiration",
-        "nonce", "rand", "random", "spec", "term",
-    )
+    private fun matchesLowerAscii(s: String, start: Int, lowerTarget: String): Boolean {
+        for (i in lowerTarget.indices) {
+            val c = s[start + i]
+            val lower = if (c in 'A'..'Z') (c.code + 32).toChar() else c
+            if (lower != lowerTarget[i]) return false
+        }
+        return true
+    }
+
+    private fun normalizeLegacyQpicPath(authority: String, rawPath: String): String {
+        val atIdx = authority.lastIndexOf('@')
+        val hostStart = if (atIdx >= 0) atIdx + 1 else 0
+        val colonIdx = authority.indexOf(':', hostStart)
+        val hostEnd = if (colonIdx >= 0) colonIdx else authority.length
+        val hostLen = hostEnd - hostStart
+        val isLegacyQpic = (
+            hostLen == 13 &&
+                authority.regionMatches(hostStart, "gchat.qpic.cn", 0, 13) &&
+                rawPath.startsWith("/gchatpic_new/")
+            ) || (
+            hostLen == 16 &&
+                authority.regionMatches(hostStart, "c2cpicdw.qpic.cn", 0, 16) &&
+                rawPath.startsWith("/offpic_new/")
+            )
+        if (!isLegacyQpic) return rawPath
+        return when {
+            rawPath.endsWith("/0") -> rawPath.substring(0, rawPath.length - 2) + "/spec"
+            rawPath.endsWith("/720") -> rawPath.substring(0, rawPath.length - 4) + "/spec"
+            rawPath.endsWith("/198") -> rawPath.substring(0, rawPath.length - 4) + "/spec"
+            else -> rawPath
+        }
+    }
+
+    private const val MAX_URL_IDENTITY_CACHE = 2048
+    private val urlIdentityCache = ConcurrentHashMap<String, String>(256)
 
     fun forAvatar(entityId: Long, url: String): String =
         "avatar:$entityId:${sha256Short(url)}"
@@ -364,20 +477,32 @@ object MediaCacheKey {
     }
 
     private fun sha256Short(input: String, length: Int = 16): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        val hex = StringBuilder(digest.size * 2)
-        for (b in digest) {
-            val v = b.toInt() and 0xFF
-            hex.append(HEX_CHARS[v ushr 4])
-            hex.append(HEX_CHARS[v and 0x0F])
+        val md = SHA256_THREAD_LOCAL.get() ?: MessageDigest.getInstance("SHA-256")
+        md.reset()
+        val digest = md.digest(input.toByteArray(Charsets.UTF_8))
+        val clampedLen = length.coerceIn(1, digest.size * 2)
+        val chars = CharArray(clampedLen)
+        var pos = 0
+        var byteIdx = 0
+        while (pos < clampedLen) {
+            val v = digest[byteIdx++].toInt() and 0xFF
+            chars[pos++] = HEX_CHARS[v ushr 4]
+            if (pos < clampedLen) {
+                chars[pos++] = HEX_CHARS[v and 0x0F]
+            }
         }
-        return hex.substring(0, length.coerceIn(1, hex.length))
+        return String(chars)
     }
 
     private const val HEX_CHARS = "0123456789abcdef"
 }
 
 object CacheRetentionPolicy {
+
+    private val EVICTION_ORDER = Comparator<MediaCacheEntry> { a, b ->
+        val accessCmp = a.lastAccessedAt.compareTo(b.lastAccessedAt)
+        if (accessCmp != 0) accessCmp else a.createdAt.compareTo(b.createdAt)
+    }
 
     fun selectEntriesToEvict(
         entries: List<MediaCacheEntry>,
@@ -388,11 +513,13 @@ object CacheRetentionPolicy {
     ): List<MediaCacheEntry> {
         if (entries.isEmpty()) return emptyList()
         val ttlMs = keepMedia.durationMs
-        val evictedKeys = LinkedHashSet<String>()
-        val evicted = mutableListOf<MediaCacheEntry>()
-        val remaining = mutableListOf<MediaCacheEntry>()
+        val evictedKeys = HashSet<String>()
+        val evicted = ArrayList<MediaCacheEntry>()
+        val remaining = ArrayList<MediaCacheEntry>(entries.size)
+        var remainingTotal = externalCacheBytes.coerceAtLeast(0L)
 
-        for (entry in entries) {
+        for (i in entries.indices) {
+            val entry = entries[i]
             val expired = ttlMs != null && (nowMs - entry.lastAccessedAt > ttlMs)
             if (expired) {
                 if (evictedKeys.add(entry.cacheKey)) {
@@ -400,24 +527,19 @@ object CacheRetentionPolicy {
                 }
             } else {
                 remaining.add(entry)
+                remainingTotal += entry.sizeBytes.coerceAtLeast(0L)
             }
         }
 
-        if (maxSizeBytes != null) {
-            var remainingTotal = remaining.sumOf { it.sizeBytes.coerceAtLeast(0L) } +
-                externalCacheBytes.coerceAtLeast(0L)
-            if (remainingTotal > maxSizeBytes) {
-                val target = (maxSizeBytes * 0.9).toLong()
-                val sorted = remaining.sortedWith(
-                    compareBy<MediaCacheEntry> { it.lastAccessedAt }
-                        .thenBy { it.createdAt },
-                )
-                for (entry in sorted) {
-                    if (remainingTotal <= target) break
-                    if (evictedKeys.add(entry.cacheKey)) {
-                        evicted.add(entry)
-                        remainingTotal -= entry.sizeBytes.coerceAtLeast(0L)
-                    }
+        if (maxSizeBytes != null && remainingTotal > maxSizeBytes) {
+            val target = (maxSizeBytes * 0.9).toLong()
+            remaining.sortWith(EVICTION_ORDER)
+            for (i in remaining.indices) {
+                if (remainingTotal <= target) break
+                val entry = remaining[i]
+                if (evictedKeys.add(entry.cacheKey)) {
+                    evicted.add(entry)
+                    remainingTotal -= entry.sizeBytes.coerceAtLeast(0L)
                 }
             }
         }

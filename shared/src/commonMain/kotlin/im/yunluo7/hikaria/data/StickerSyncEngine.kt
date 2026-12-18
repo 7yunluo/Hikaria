@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.data
 
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -18,8 +19,10 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.TreeSet
 import java.util.UUID
 
+@Immutable
 data class StickerSyncFileMeta(
     val path: String,
     val sha256: String,
@@ -27,24 +30,28 @@ data class StickerSyncFileMeta(
     val mtime: Long,
 )
 
+@Immutable
 data class StickerSyncManifest(
     val revision: Long,
     val files: List<StickerSyncFileMeta>,
     val dirs: List<String>,
 )
 
+@Immutable
 data class StickerSyncBaselineFile(
     val sha256: String,
     val size: Long,
     val mtime: Long,
 )
 
+@Immutable
 data class StickerSyncBaseline(
     val bridgeKey: String = "",
     val files: Map<String, StickerSyncBaselineFile> = emptyMap(),
     val dirs: List<String> = emptyList(),
 )
 
+@Immutable
 data class StickerSyncPlan(
     val createLocalDirs: List<String>,
     val createRemoteDirs: List<String>,
@@ -56,6 +63,7 @@ data class StickerSyncPlan(
     val deleteRemoteDirs: List<String>,
 )
 
+@Immutable
 data class StickerSyncResult(
     val ok: Boolean,
     val uploaded: Int = 0,
@@ -93,46 +101,58 @@ interface StickerSyncTransport {
 
 private const val SYNC_MAX_STICKER_BYTES = 15L * 1024L * 1024L
 private val SYNC_SUPPORTED_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif")
-private val SYNC_FORBIDDEN_CHARS = Regex("[<>:\"|?*\\u0000-\\u001F]")
+private const val STICKER_HEX_CHARS = "0123456789abcdef"
+private val STICKER_SHA256_THREAD_LOCAL: ThreadLocal<MessageDigest> = ThreadLocal.withInitial {
+    MessageDigest.getInstance("SHA-256")
+}
 
 internal fun normalizeBridgeSyncKey(serverUrl: String): String =
     serverUrl.trim().trimEnd('/')
 
 private fun isIgnoredSyncEntryName(name: String): Boolean =
     name.isBlank() ||
-        name.startsWith(".") ||
+        name[0] == '.' ||
         name.startsWith("~syncthing~") ||
-        name.lowercase(Locale.US).endsWith(".tmp")
+        name.endsWith(".tmp", ignoreCase = true)
 
 private fun isValidSyncSegment(segment: String): Boolean {
     if (segment.isBlank() || segment == "." || segment == "..") return false
     if (isIgnoredSyncEntryName(segment)) return false
-    if (segment.contains('/') || segment.contains('\\') || segment.contains('\u0000')) return false
-    if (SYNC_FORBIDDEN_CHARS.containsMatchIn(segment)) return false
+    for (i in segment.indices) {
+        val ch = segment[i]
+        if (ch.code <= 0x1F ||
+            ch == '/' || ch == '\\' || ch == '<' || ch == '>' ||
+            ch == ':' || ch == '"' || ch == '|' || ch == '?' || ch == '*'
+        ) {
+            return false
+        }
+    }
     return true
 }
 
 internal fun normalizeSafeStickerPath(rawPath: String): String? {
-    if (rawPath.isBlank() ||
-        rawPath.startsWith("/") ||
-        rawPath.endsWith("/") ||
-        rawPath.contains('\\') ||
-        rawPath.contains('\u0000')
-    ) {
-        return null
+    val len = rawPath.length
+    if (len == 0 || rawPath[0] == '/' || rawPath[len - 1] == '/') return null
+    val slash = rawPath.indexOf('/')
+    if (slash < 0) {
+        return if (isValidSyncSegment(rawPath)) rawPath else null
     }
-    val parts = rawPath.split('/')
-    if (parts.isEmpty() || parts.size > 2) return null
-    if (parts.any { !isValidSyncSegment(it) }) return null
-    return parts.joinToString("/")
+    // Reject more than 2 segments (depth > 1 directory)
+    if (rawPath.indexOf('/', slash + 1) >= 0) return null
+    val dir = rawPath.substring(0, slash)
+    val file = rawPath.substring(slash + 1)
+    if (!isValidSyncSegment(dir) || !isValidSyncSegment(file)) return null
+    return rawPath
 }
 
 private fun isEligibleRemoteSticker(meta: StickerSyncFileMeta): Boolean {
     val safePath = normalizeSafeStickerPath(meta.path) ?: return false
     if (meta.size <= 0L || meta.size > SYNC_MAX_STICKER_BYTES) return false
-    val fileName = safePath.substringAfterLast('/')
-    if (!fileName.contains('.')) return true
-    val ext = fileName.substringAfterLast('.', missingDelimiterValue = "").trim().lowercase(Locale.US)
+    val slash = safePath.lastIndexOf('/')
+    val fileNameStart = slash + 1
+    val dot = safePath.lastIndexOf('.')
+    if (dot < fileNameStart) return true
+    val ext = safePath.substring(dot + 1).trim().lowercase(Locale.US)
     return ext in SYNC_SUPPORTED_EXTENSIONS
 }
 
@@ -184,13 +204,15 @@ internal object StickerSyncBaselineCodec {
                 }
             }
             val dirsArr = root.optJSONArray("dirs")
-            val dirs = buildList {
-                if (dirsArr != null) {
-                    for (i in 0 until dirsArr.length()) {
-                        val safeDir = normalizeSafeStickerDir(dirsArr.optString(i, "")) ?: continue
-                        if (!contains(safeDir)) add(safeDir)
-                    }
+            val dirs = if (dirsArr != null && dirsArr.length() > 0) {
+                val seenDirs = LinkedHashSet<String>(dirsArr.length() * 2)
+                for (i in 0 until dirsArr.length()) {
+                    val safeDir = normalizeSafeStickerDir(dirsArr.optString(i, "")) ?: continue
+                    seenDirs.add(safeDir)
                 }
+                ArrayList(seenDirs)
+            } else {
+                emptyList()
             }
             StickerSyncBaseline(
                 bridgeKey = expectedBridgeKey,
@@ -208,10 +230,21 @@ internal fun planStickerSync(
     remoteDirs: List<String>,
     baseline: StickerSyncBaseline,
 ): StickerSyncPlan {
-    val localMap = localFiles.associateBy { it.path }
-    val remoteMap = remoteFiles.associateBy { it.path }
+    val localMap = HashMap<String, StickerSyncFileMeta>(localFiles.size * 2)
+    for (i in localFiles.indices) {
+        val f = localFiles[i]
+        localMap[f.path] = f
+    }
+    val remoteMap = HashMap<String, StickerSyncFileMeta>(remoteFiles.size * 2)
+    for (i in remoteFiles.indices) {
+        val f = remoteFiles[i]
+        remoteMap[f.path] = f
+    }
     val baseFiles = baseline.files
-    val allPaths = (localMap.keys + remoteMap.keys + baseFiles.keys).toSortedSet()
+    val allPaths = TreeSet<String>()
+    allPaths.addAll(localMap.keys)
+    allPaths.addAll(remoteMap.keys)
+    allPaths.addAll(baseFiles.keys)
 
     val uploadFiles = mutableListOf<StickerSyncFileMeta>()
     val downloadFiles = mutableListOf<StickerSyncFileMeta>()
@@ -261,10 +294,13 @@ internal fun planStickerSync(
         }
     }
 
-    val localDirSet = localDirs.toSet()
-    val remoteDirSet = remoteDirs.toSet()
-    val baseDirSet = baseline.dirs.toSet()
-    val allDirs = (localDirSet + remoteDirSet + baseDirSet).toSortedSet()
+    val localDirSet = HashSet(localDirs)
+    val remoteDirSet = HashSet(remoteDirs)
+    val baseDirSet = HashSet(baseline.dirs)
+    val allDirs = TreeSet<String>()
+    allDirs.addAll(localDirSet)
+    allDirs.addAll(remoteDirSet)
+    allDirs.addAll(baseDirSet)
 
     val createLocalDirs = mutableListOf<String>()
     val createRemoteDirs = mutableListOf<String>()
@@ -306,18 +342,20 @@ internal object LocalStickerScanner {
         val files = mutableListOf<StickerSyncFileMeta>()
         val dirs = mutableListOf<String>()
 
-        val children = rootDir.listFiles()?.toList().orEmpty()
+        val children = rootDir.listFiles() ?: return emptyList<StickerSyncFileMeta>() to emptyList()
         for (entry in children) {
-            if (isIgnoredSyncEntryName(entry.name) || !isValidSyncSegment(entry.name)) continue
+            val entryName = entry.name
+            if (isIgnoredSyncEntryName(entryName) || !isValidSyncSegment(entryName)) continue
             if (entry.isDirectory) {
-                dirs.add(entry.name)
-                val subChildren = entry.listFiles()?.toList().orEmpty()
+                dirs.add(entryName)
+                val subChildren = entry.listFiles() ?: continue
                 for (sub in subChildren) {
-                    if (!sub.isFile || isIgnoredSyncEntryName(sub.name) || !isValidSyncSegment(sub.name)) continue
+                    val subName = sub.name
+                    if (!sub.isFile || isIgnoredSyncEntryName(subName) || !isValidSyncSegment(subName)) continue
                     val size = sub.length()
                     if (size <= 0L || size > SYNC_MAX_STICKER_BYTES) continue
                     if (!isStickerFile(sub)) continue
-                    val relPath = "${entry.name}/${sub.name}"
+                    val relPath = "$entryName/$subName"
                     val mtime = sub.lastModified()
                     val cached = baselineFiles[relPath]
                     val sha = if (cached != null && cached.size == size && cached.mtime == mtime) {
@@ -331,7 +369,7 @@ internal object LocalStickerScanner {
                 val size = entry.length()
                 if (size <= 0L || size > SYNC_MAX_STICKER_BYTES) continue
                 if (!isStickerFile(entry)) continue
-                val relPath = entry.name
+                val relPath = entryName
                 val mtime = entry.lastModified()
                 val cached = baselineFiles[relPath]
                 val sha = if (cached != null && cached.size == size && cached.mtime == mtime) {
@@ -349,54 +387,72 @@ internal object LocalStickerScanner {
     }
 
     private fun isStickerFile(file: File): Boolean {
-        val ext = file.name.substringAfterLast('.', missingDelimiterValue = "").trim().lowercase(Locale.US)
-        if (ext in SYNC_SUPPORTED_EXTENSIONS) return true
-        if (!file.name.contains('.')) {
-            val head = runCatching {
-                FileInputStream(file).use { input ->
-                    val buf = ByteArray(12)
-                    val n = input.read(buf)
-                    if (n <= 0) null else buf.copyOf(n)
-                }
-            }.getOrNull()
-            return head != null && hasImageMagic(head)
+        val name = file.name
+        val dot = name.lastIndexOf('.')
+        if (dot >= 0) {
+            val ext = name.substring(dot + 1).trim().lowercase(Locale.US)
+            return ext in SYNC_SUPPORTED_EXTENSIONS
         }
-        return false
+        val buf = ByteArray(12)
+        val n = runCatching {
+            FileInputStream(file).use { input -> input.read(buf) }
+        }.getOrDefault(0)
+        return n > 0 && hasImageMagic(buf, n)
     }
 
-    internal fun hasImageMagic(bytes: ByteArray): Boolean {
-        if (bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+    internal fun hasImageMagic(bytes: ByteArray, length: Int = bytes.size): Boolean {
+        val n = length.coerceAtMost(bytes.size)
+        if (n >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
             bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
         ) return true
-        if (bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+        if (n >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
             bytes[2] == 'F'.code.toByte()
         ) return true
-        if (bytes.size >= 12 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+        if (n >= 12 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
             bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
             bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
             bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
         ) return true
-        if (bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
+        if (n >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
             bytes[2] == 0xFF.toByte()
         ) return true
         return false
     }
 
-    internal fun computeSha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        FileInputStream(file).use { input ->
-            val buf = ByteArray(16 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                if (n > 0) digest.update(buf, 0, n)
-            }
+    private fun toHexString(digest: ByteArray): String {
+        val chars = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            chars[i * 2] = STICKER_HEX_CHARS[v ushr 4]
+            chars[i * 2 + 1] = STICKER_HEX_CHARS[v and 0x0F]
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return String(chars)
     }
 
-    internal fun sha256Bytes(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    internal fun computeSha256(file: File): String {
+        val digest = STICKER_SHA256_THREAD_LOCAL.get() ?: MessageDigest.getInstance("SHA-256")
+        digest.reset()
+        try {
+            FileInputStream(file).use { input ->
+                val buf = ByteArray(32 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (n > 0) digest.update(buf, 0, n)
+                }
+            }
+            return toHexString(digest.digest())
+        } catch (t: Throwable) {
+            digest.reset()
+            throw t
+        }
+    }
+
+    internal fun sha256Bytes(bytes: ByteArray): String {
+        val digest = STICKER_SHA256_THREAD_LOCAL.get() ?: MessageDigest.getInstance("SHA-256")
+        digest.reset()
+        return toHexString(digest.digest(bytes))
+    }
 }
 
 class StickerSyncCoordinator(

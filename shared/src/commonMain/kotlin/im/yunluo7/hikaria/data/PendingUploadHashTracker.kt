@@ -10,13 +10,16 @@ package im.yunluo7.hikaria.data
 class PendingUploadHashTracker {
     private val lock = Any()
     private val entries = HashMap<Pair<Long, String>, ArrayDeque<String>>()
+    private val pendingIdToKeys = HashMap<String, MutableList<Pair<Long, String>>>()
 
     fun register(fileHash: String, roomId: Long, pendingId: String) {
         if (fileHash.isBlank() || pendingId.isBlank()) return
         synchronized(lock) {
-            val queue = entries.getOrPut(roomId to fileHash) { ArrayDeque() }
+            val key = roomId to fileHash
+            val queue = entries.getOrPut(key) { ArrayDeque() }
             if (!queue.contains(pendingId)) {
                 queue.addLast(pendingId)
+                pendingIdToKeys.getOrPut(pendingId) { ArrayList(1) }.add(key)
             }
         }
     }
@@ -30,6 +33,15 @@ class PendingUploadHashTracker {
             if (queue.isEmpty()) {
                 entries.remove(key)
             }
+            if (id != null) {
+                val keys = pendingIdToKeys[id]
+                if (keys != null) {
+                    keys.remove(key)
+                    if (keys.isEmpty()) {
+                        pendingIdToKeys.remove(id)
+                    }
+                }
+            }
             return id
         }
     }
@@ -37,12 +49,13 @@ class PendingUploadHashTracker {
     fun removeByPendingId(pendingId: String) {
         if (pendingId.isBlank()) return
         synchronized(lock) {
-            val it = entries.iterator()
-            while (it.hasNext()) {
-                val entry = it.next()
-                entry.value.removeAll { it == pendingId }
-                if (entry.value.isEmpty()) {
-                    it.remove()
+            val keys = pendingIdToKeys.remove(pendingId) ?: return
+            for (i in keys.indices) {
+                val key = keys[i]
+                val queue = entries[key] ?: continue
+                queue.remove(pendingId)
+                if (queue.isEmpty()) {
+                    entries.remove(key)
                 }
             }
         }

@@ -23,7 +23,11 @@ enum class NotificationMode(
     companion object {
         fun fromId(id: String?): NotificationMode? {
             val clean = id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            return entries.firstOrNull { it.id == clean }
+            return when (clean) {
+                "qq_native" -> QQ_NATIVE
+                "priority" -> PRIORITY
+                else -> null
+            }
         }
     }
 }
@@ -50,11 +54,13 @@ enum class RoomNotifyMode(
         if (this == NOTIFY) (if (isGroup) 3 else 4) else 1
 
     companion object {
-        fun optionsFor(isGroup: Boolean): List<RoomNotifyMode> = if (isGroup) {
+        private val GROUP_OPTIONS: List<RoomNotifyMode> =
             listOf(NOTIFY, RECEIVE_NO_NOTIFY, GROUP_ASSISTANT, BLOCK)
-        } else {
+        private val PRIVATE_OPTIONS: List<RoomNotifyMode> =
             listOf(NOTIFY, RECEIVE_NO_NOTIFY)
-        }
+
+        fun optionsFor(isGroup: Boolean): List<RoomNotifyMode> =
+            if (isGroup) GROUP_OPTIONS else PRIVATE_OPTIONS
 
         fun fromCode(
             code: Int?,
@@ -73,6 +79,7 @@ enum class RoomNotifyMode(
     }
 }
 
+@Immutable
 data class MessageSearchCursor(
     val time: Long,
     val id: String,
@@ -143,11 +150,13 @@ data class ChatGroup(
     val includeAllPersonal: Boolean = false,
 )
 
+@Immutable
 data class IgnoredChat(
     val id: Long,
     val name: String,
 )
 
+@Immutable
 data class GfsEntry(
     val fid: String,
     val pid: String = "/",
@@ -458,6 +467,7 @@ data class RichCardInfo(
     val sourceTag: String? = null,
 )
 
+@Immutable
 data class InlineCommandAction(
     val command: String,
     val reply: Boolean = false,
@@ -490,6 +500,7 @@ data class Message(
     val mention: MentionType = MentionType.NONE,
 )
 
+@Immutable
 data class BridgeNotifyEvent(
     val priority: Int,
     val notifyMode: RoomNotifyMode? = null,
@@ -590,17 +601,27 @@ data class UserProfile(
         get() = remark.ifBlank { card.ifBlank { nickname.ifBlank { userId.toString() } } }
 
     val normalizedSexLabel: String?
-        get() = when (sex.trim().lowercase()) {
-            "male" -> "男"
-            "female" -> "女"
-            else -> null
+        get() {
+            val trimmed = sex.trim()
+            return when {
+                trimmed.equals("male", ignoreCase = true) -> "男"
+                trimmed.equals("female", ignoreCase = true) -> "女"
+                else -> null
+            }
         }
 
     val cleanArea: String
         get() {
             val trimmed = area.trim()
-            val lower = trimmed.lowercase()
-            return if (trimmed.isEmpty() || lower == "unknown" || lower == "null") "" else trimmed
+            return if (
+                trimmed.isEmpty() ||
+                trimmed.equals("unknown", ignoreCase = true) ||
+                trimmed.equals("null", ignoreCase = true)
+            ) {
+                ""
+            } else {
+                trimmed
+            }
         }
 
     val avatarUrl: String
@@ -655,6 +676,25 @@ data class SenderBadge(
     val kind: SenderBadgeKind,
 )
 
+private val BADGE_OWNER = SenderBadge(text = "群主", kind = SenderBadgeKind.OWNER)
+private val BADGE_ADMIN = SenderBadge(text = "管理员", kind = SenderBadgeKind.ADMIN)
+private val BADGE_ANONYMOUS = SenderBadge(text = "匿名", kind = SenderBadgeKind.ANONYMOUS)
+
+private fun equalsTrimmedAsciiIgnoreCase(raw: String, target: String): Boolean {
+    var start = 0
+    var end = raw.length
+    while (start < end && raw[start] <= ' ') start++
+    while (end > start && raw[end - 1] <= ' ') end--
+    val len = end - start
+    if (len != target.length) return false
+    for (i in 0 until len) {
+        val c = raw[start + i]
+        val lower = if (c in 'A'..'Z') (c.code + 32).toChar() else c
+        if (lower != target[i]) return false
+    }
+    return true
+}
+
 fun resolveSenderBadge(
     role: String?,
     title: String?,
@@ -662,24 +702,28 @@ fun resolveSenderBadge(
 ): SenderBadge? {
     val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanTitle == "匿名") {
-        return SenderBadge(text = cleanTitle, kind = SenderBadgeKind.ANONYMOUS)
+        return BADGE_ANONYMOUS
     }
-    return when (role?.trim()?.lowercase()) {
-        "owner" -> SenderBadge(
-            text = if (hideCustomTitle) "群主" else (cleanTitle ?: "群主"),
-            kind = SenderBadgeKind.OWNER,
-        )
-        "admin" -> SenderBadge(
-            text = if (hideCustomTitle) "管理员" else (cleanTitle ?: "管理员"),
-            kind = SenderBadgeKind.ADMIN,
-        )
-        else -> if (hideCustomTitle) {
-            null
-        } else {
-            cleanTitle?.let {
-                SenderBadge(text = it, kind = SenderBadgeKind.TITLE)
+    if (role != null) {
+        if (role == "owner" || equalsTrimmedAsciiIgnoreCase(role, "owner")) {
+            return if (hideCustomTitle || cleanTitle == null || cleanTitle == "群主") {
+                BADGE_OWNER
+            } else {
+                SenderBadge(text = cleanTitle, kind = SenderBadgeKind.OWNER)
             }
         }
+        if (role == "admin" || equalsTrimmedAsciiIgnoreCase(role, "admin")) {
+            return if (hideCustomTitle || cleanTitle == null || cleanTitle == "管理员") {
+                BADGE_ADMIN
+            } else {
+                SenderBadge(text = cleanTitle, kind = SenderBadgeKind.ADMIN)
+            }
+        }
+    }
+    return if (hideCustomTitle || cleanTitle == null) {
+        null
+    } else {
+        SenderBadge(text = cleanTitle, kind = SenderBadgeKind.TITLE)
     }
 }
 
@@ -697,6 +741,7 @@ data class FileUploadProgress(
     val progress: Float,
 )
 
+@Immutable
 data class BridgeConfig(
     val serverUrl: String = DEFAULT_BRIDGE_URL,
     val privateKey: String = "",
@@ -704,25 +749,37 @@ data class BridgeConfig(
     val pinnedServerUrl: String = "",
 ) {
     /** 全部候选 Bridge 地址，排在最前的是主地址。 */
-    val serverUrls: List<String>
-        get() {
-            val all = (listOf(serverUrl) + extraServerUrls)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .distinct()
-            return all.ifEmpty { listOf(DEFAULT_BRIDGE_URL) }.take(BridgeEndpointPolicy.MAX_ENDPOINTS)
+    val serverUrls: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val result = ArrayList<String>(1 + extraServerUrls.size)
+        val main = serverUrl.trim()
+        if (main.isNotEmpty()) {
+            result.add(main)
         }
+        for (i in extraServerUrls.indices) {
+            if (result.size >= BridgeEndpointPolicy.MAX_ENDPOINTS) break
+            val url = extraServerUrls[i].trim()
+            if (url.isNotEmpty() && !result.contains(url)) {
+                result.add(url)
+            }
+        }
+        if (result.isEmpty()) DEFAULT_SERVER_URLS else result
+    }
 
     /** 是否按延迟自动挑选地址。 */
     val autoSelectEndpoint: Boolean
-        get() = pinnedServerUrl.trim() !in serverUrls
+        get() {
+            val pinned = pinnedServerUrl.trim()
+            return pinned.isEmpty() || !serverUrls.contains(pinned)
+        }
 
     companion object {
         const val DEFAULT_BRIDGE_URL = "http://127.0.0.1:6789"
         const val PROTOCOL_VERSION = "2.26.10"
+        private val DEFAULT_SERVER_URLS: List<String> = listOf(DEFAULT_BRIDGE_URL)
     }
 }
 
+@Immutable
 data class OnlineAccountInfo(
     val uin: Long,
     val nick: String,
@@ -740,6 +797,7 @@ data class SelfProfile(
     val signature: String = "",
 )
 
+@Immutable
 data class BridgeLoginForm(
     val username: String = "",
     val password: String = "",
@@ -761,15 +819,18 @@ data class BridgeLoginForm(
     val sqlDatabase: String? = null,
 )
 
+@Immutable
 data class SliderCaptchaChallenge(
     val url: String,
 )
 
+@Immutable
 data class DeviceVerifyChallenge(
     val url: String,
     val deviceJson: String,
 )
 
+@Immutable
 data class SmsVerifyChallenge(
     val phone: String = "",
     val url: String = "",
@@ -777,6 +838,7 @@ data class SmsVerifyChallenge(
     val isNtVerify: Boolean get() = url.contains("&is_nt=1")
 }
 
+@Immutable
 data class SystemRequest(
     val flag: String,
     val requestType: String, // "friend" | "group"
@@ -800,15 +862,30 @@ enum class QqOnlineStatus(val code: Int, val label: String) {
     ;
 
     companion object {
-        fun fromCode(code: Int): QqOnlineStatus = entries.firstOrNull { it.code == code } ?: ONLINE
+        fun fromCode(code: Int): QqOnlineStatus = when (code) {
+            11 -> ONLINE
+            60 -> Q_ME
+            31 -> AWAY
+            50 -> BUSY
+            70 -> DND
+            41 -> INVISIBLE
+            else -> ONLINE
+        }
     }
 }
 
 @Immutable
 sealed interface BridgeSessionState {
+    @Immutable
     data object Disconnected : BridgeSessionState
+
+    @Immutable
     data object Connecting : BridgeSessionState
+
+    @Immutable
     data class Authenticating(val protocolVersion: String) : BridgeSessionState
+
+    @Immutable
     data class NeedSetup(
         val savedForm: BridgeLoginForm = BridgeLoginForm(),
         val qrCodeBase64: String? = null,
@@ -819,6 +896,7 @@ sealed interface BridgeSessionState {
         val isSubmitting: Boolean = false,
     ) : BridgeSessionState
 
+    @Immutable
     data class Connected(
         val account: OnlineAccountInfo,
         val bridgeVersion: String = "",
@@ -827,14 +905,25 @@ sealed interface BridgeSessionState {
         val historyCursor: Boolean = false,
     ) : BridgeSessionState
 
+    @Immutable
     data class AuthFailed(val reason: String) : BridgeSessionState
+
+    @Immutable
     data class Error(val reason: String) : BridgeSessionState
 }
 
+@Immutable
 sealed interface ConnectionState {
+    @Immutable
     data object Idle : ConnectionState
+
+    @Immutable
     data object Testing : ConnectionState
+
+    @Immutable
     data class Reachable(val latencyMs: Long, val detail: String) : ConnectionState
+
+    @Immutable
     data class Unreachable(val error: String) : ConnectionState
 }
 

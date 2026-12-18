@@ -24,6 +24,7 @@ data class RoomMessageWindow(
     val deferredIncomingCount: Int = 0,
 )
 
+@Immutable
 data class WindowMergeResult(
     val messages: List<Message>,
     val addedCount: Int,
@@ -32,6 +33,7 @@ data class WindowMergeResult(
     val reachedLiveTail: Boolean = false,
 )
 
+@Immutable
 data class AroundWindowResult(
     val messages: List<Message>,
     val targetFound: Boolean,
@@ -54,29 +56,43 @@ object MessageWindowReducer {
     const val ANIMATED_SCROLL_MAX_DISTANCE = 20
 
     fun isActivelySendingPending(msg: Message): Boolean =
-        msg.id.startsWith("pending-") && msg.sendStatus == SendStatus.SENDING
+        msg.sendStatus == SendStatus.SENDING && msg.id.startsWith("pending-")
 
-    private fun extractTrailingPendingSeq(id: String): Long? {
-        if (!id.startsWith("pending-")) return null
+    /**
+     * Returns the index of the final '-' in a valid `pending-...-<digits>` ID,
+     * or -1 if [id] does not have a trailing non-negative numeric pending sequence.
+     */
+    private fun pendingPrefixDashIndex(id: String): Int {
+        if (!id.startsWith("pending-")) return -1
         val dash = id.lastIndexOf('-')
-        if (dash < 0 || dash == id.lastIndex) return null
+        if (dash <= 0 || dash == id.lastIndex) return -1
         var acc = 0L
         for (i in (dash + 1) until id.length) {
             val ch = id[i]
-            if (ch !in '0'..'9') return null
+            if (ch !in '0'..'9') return -1
             val digit = (ch - '0').toLong()
-            if (acc > (Long.MAX_VALUE - digit) / 10L) return null
+            if (acc > (Long.MAX_VALUE - digit) / 10L) return -1
             acc = acc * 10L + digit
+        }
+        return dash
+    }
+
+    private fun parseTrailingNonNegativeLong(id: String, start: Int): Long {
+        var acc = 0L
+        for (i in start until id.length) {
+            acc = acc * 10L + (id[i] - '0').toLong()
         }
         return acc
     }
 
-    private fun extractPendingIdParts(id: String): Pair<String, Long>? {
-        if (!id.startsWith("pending-")) return null
-        val dash = id.lastIndexOf('-')
-        if (dash <= 0 || dash == id.lastIndex) return null
-        val seq = extractTrailingPendingSeq(id) ?: return null
-        return id.substring(0, dash) to seq
+    private fun comparePrefix(a: String, aLen: Int, b: String, bLen: Int): Int {
+        val minLen = minOf(aLen, bLen)
+        for (i in 0 until minLen) {
+            val ca = a[i]
+            val cb = b[i]
+            if (ca != cb) return ca - cb
+        }
+        return aLen - bLen
     }
 
     val MESSAGE_ORDER: Comparator<Message> = Comparator { a, b ->
@@ -87,24 +103,29 @@ object MessageWindowReducer {
         }
         val timeCmp = a.time.compareTo(b.time)
         if (timeCmp != 0) return@Comparator timeCmp
-        val aParts = extractPendingIdParts(a.id)
-        val bParts = extractPendingIdParts(b.id)
-        val aPrefix = aParts?.first ?: a.id
-        val bPrefix = bParts?.first ?: b.id
-        val prefixCmp = aPrefix.compareTo(bPrefix)
+        val aId = a.id
+        val bId = b.id
+        val aDash = pendingPrefixDashIndex(aId)
+        val bDash = pendingPrefixDashIndex(bId)
+        val aPrefixLen = if (aDash > 0) aDash else aId.length
+        val bPrefixLen = if (bDash > 0) bDash else bId.length
+        val prefixCmp = comparePrefix(aId, aPrefixLen, bId, bPrefixLen)
         if (prefixCmp != 0) return@Comparator prefixCmp
-        if ((aParts != null) != (bParts != null)) {
-            return@Comparator if (aParts != null) 1 else -1
+        val aHasParts = aDash > 0
+        val bHasParts = bDash > 0
+        if (aHasParts != bHasParts) {
+            return@Comparator if (aHasParts) 1 else -1
         }
-        if (aParts != null && bParts != null) {
-            val seqCmp = aParts.second.compareTo(bParts.second)
+        if (aHasParts) {
+            val seqCmp = parseTrailingNonNegativeLong(aId, aDash + 1)
+                .compareTo(parseTrailingNonNegativeLong(bId, bDash + 1))
             if (seqCmp != 0) return@Comparator seqCmp
         }
-        a.id.compareTo(b.id)
+        aId.compareTo(bId)
     }
 
     private fun isBrokenVoicePlaceholder(msg: Message): Boolean =
-        msg.content.startsWith("[无法处理的语音]") && msg.files.isEmpty()
+        msg.files.isEmpty() && msg.content.startsWith("[无法处理的语音]")
 
     fun chooseCanonicalDuplicate(existing: Message, incoming: Message): Message {
         if (existing.deleted != incoming.deleted) {
@@ -124,29 +145,143 @@ object MessageWindowReducer {
         return existing
     }
 
+    private class PrivateKeySlot(
+        var id: String,
+        var timeSec: Long,
+    )
+
+    private class DedupeAccumulator(expectedSize: Int) {
+        val byId = LinkedHashMap<String, Message>(maxOf(expectedSize * 2, 16))
+        var byPrivateKey: HashMap<String, MutableList<PrivateKeySlot>>? = null
+        var blankIdMessages: MutableList<Message>? = null
+
+        /**
+         * Adds [msg] to the accumulator. Returns `true` if [msg] had a non-blank ID and did not
+         * match any previously added entry (neither exact ID nor drifted private-message key).
+         */
+        fun add(msg: Message): Boolean {
+            val id = msg.id
+            if (id.isBlank()) {
+                val blanks = blankIdMessages ?: ArrayList<Message>(4).also { blankIdMessages = it }
+                blanks.add(msg)
+                return false
+            }
+            val previous = byId[id]
+            if (previous != null) {
+                byId[id] = MessageVisualClassifier.preserveRichFileMetadata(incoming = msg, existing = previous)
+                return false
+            }
+            val sig = MessageIdMatcher.privateDedupSignature(id)
+            if (sig != null) {
+                val privateMap = byPrivateKey
+                    ?: HashMap<String, MutableList<PrivateKeySlot>>().also { byPrivateKey = it }
+                val slots = privateMap.getOrPut(sig.key) { ArrayList(2) }
+                var matchIdx = -1
+                for (i in slots.indices) {
+                    if (abs(slots[i].timeSec - sig.timeSec) <= MessageIdMatcher.PRIVATE_DEDUP_MAX_TIME_DRIFT_SEC) {
+                        matchIdx = i
+                        break
+                    }
+                }
+                if (matchIdx >= 0) {
+                    val slot = slots[matchIdx]
+                    val existingId = slot.id
+                    val existingMsg = byId[existingId]
+                    if (existingMsg != null) {
+                        val winner = chooseCanonicalDuplicate(existingMsg, msg)
+                        val loser = if (winner === existingMsg) msg else existingMsg
+                        val enrichedWinner = MessageVisualClassifier.preserveRichFileMetadata(
+                            incoming = winner,
+                            existing = loser,
+                        )
+                        if (winner !== existingMsg) {
+                            byId.remove(existingId)
+                            byId[enrichedWinner.id] = enrichedWinner
+                            slot.id = enrichedWinner.id
+                            slot.timeSec = sig.timeSec
+                        } else if (enrichedWinner !== existingMsg) {
+                            byId[existingId] = enrichedWinner
+                        }
+                        return false
+                    }
+                }
+                slots.add(PrivateKeySlot(id = id, timeSec = sig.timeSec))
+            }
+            byId[id] = msg
+            return true
+        }
+
+        fun addAll(messages: List<Message>) {
+            for (i in messages.indices) {
+                add(messages[i])
+            }
+        }
+
+        fun addAllCountingNew(messages: List<Message>): Int {
+            var added = 0
+            for (i in messages.indices) {
+                if (add(messages[i])) added++
+            }
+            return added
+        }
+
+        fun toSortedArrayList(): ArrayList<Message> {
+            val blanks = blankIdMessages
+            val total = byId.size + (blanks?.size ?: 0)
+            val combined = ArrayList<Message>(total)
+            combined.addAll(byId.values)
+            if (blanks != null) {
+                combined.addAll(blanks)
+            }
+            if (combined.size > 1 && !isAlreadySorted(combined)) {
+                combined.sortWith(MESSAGE_ORDER)
+            }
+            return combined
+        }
+    }
+
+    private fun isAlreadySorted(messages: List<Message>): Boolean {
+        for (i in 1 until messages.size) {
+            if (MESSAGE_ORDER.compare(messages[i - 1], messages[i]) > 0) {
+                return false
+            }
+        }
+        return true
+    }
+
     private fun countDistinctNewMessages(
         current: List<Message>,
         incoming: List<Message>,
     ): Int {
-        val seenIds = HashSet<String>(current.size + incoming.size)
-        val seenPrivateByKey = HashMap<String, MutableList<Long>>()
+        if (incoming.isEmpty()) return 0
+        val seenIds = HashSet<String>((current.size + incoming.size) * 2)
+        var seenPrivateByKey: HashMap<String, MutableList<Long>>? = null
         fun register(id: String) {
             seenIds.add(id)
             val sig = MessageIdMatcher.privateDedupSignature(id) ?: return
-            seenPrivateByKey.getOrPut(sig.key) { mutableListOf() }.add(sig.timeSec)
+            val map = seenPrivateByKey ?: HashMap<String, MutableList<Long>>().also { seenPrivateByKey = it }
+            map.getOrPut(sig.key) { ArrayList(2) }.add(sig.timeSec)
         }
-        for (msg in current) {
-            if (msg.id.isNotBlank()) register(msg.id)
+        for (i in current.indices) {
+            val id = current[i].id
+            if (id.isNotBlank()) register(id)
         }
         var added = 0
-        for (msg in incoming) {
-            val id = msg.id
+        for (i in incoming.indices) {
+            val id = incoming[i].id
             if (id.isBlank() || id in seenIds) continue
             val sig = MessageIdMatcher.privateDedupSignature(id)
             if (sig != null) {
-                val existingTimes = seenPrivateByKey[sig.key]
-                if (existingTimes != null && existingTimes.any { abs(it - sig.timeSec) <= MessageIdMatcher.PRIVATE_DEDUP_MAX_TIME_DRIFT_SEC }) {
-                    continue
+                val existingTimes = seenPrivateByKey?.get(sig.key)
+                if (existingTimes != null) {
+                    var matched = false
+                    for (j in existingTimes.indices) {
+                        if (abs(existingTimes[j] - sig.timeSec) <= MessageIdMatcher.PRIVATE_DEDUP_MAX_TIME_DRIFT_SEC) {
+                            matched = true
+                            break
+                        }
+                    }
+                    if (matched) continue
                 }
             }
             register(id)
@@ -157,58 +292,24 @@ object MessageWindowReducer {
 
     fun sortAndDedupe(messages: List<Message>): List<Message> {
         if (messages.isEmpty()) return emptyList()
-        val byId = LinkedHashMap<String, Message>(messages.size)
-        val byPrivateKey = HashMap<String, MutableList<String>>()
-        val blankIdMessages = mutableListOf<Message>()
-        for (msg in messages) {
-            if (msg.id.isBlank()) {
-                blankIdMessages.add(msg)
-                continue
-            }
-            if (byId.containsKey(msg.id)) {
-                val previous = byId[msg.id]!!
-                byId[msg.id] = MessageVisualClassifier.preserveRichFileMetadata(incoming = msg, existing = previous)
-                continue
-            }
-            val sig = MessageIdMatcher.privateDedupSignature(msg.id)
-            if (sig != null) {
-                val idsForKey = byPrivateKey.getOrPut(sig.key) { mutableListOf() }
-                val matchIdx = idsForKey.indexOfFirst { existingId ->
-                    val existingSig = MessageIdMatcher.privateDedupSignature(existingId)
-                    existingSig != null &&
-                        abs(existingSig.timeSec - sig.timeSec) <= MessageIdMatcher.PRIVATE_DEDUP_MAX_TIME_DRIFT_SEC
-                }
-                if (matchIdx >= 0) {
-                    val existingId = idsForKey[matchIdx]
-                    val existingMsg = byId[existingId]
-                    if (existingMsg != null) {
-                        val winner = chooseCanonicalDuplicate(existingMsg, msg)
-                        val loser = if (winner === existingMsg) msg else existingMsg
-                        val enrichedWinner = MessageVisualClassifier.preserveRichFileMetadata(incoming = winner, existing = loser)
-                        if (winner !== existingMsg) {
-                            byId.remove(existingId)
-                            byId[enrichedWinner.id] = enrichedWinner
-                            idsForKey[matchIdx] = enrichedWinner.id
-                        } else if (enrichedWinner !== existingMsg) {
-                            byId[existingId] = enrichedWinner
-                        }
-                        continue
-                    }
-                }
-                idsForKey.add(msg.id)
-            }
-            byId[msg.id] = msg
+        if (messages.size == 1) return messages
+        val acc = DedupeAccumulator(messages.size)
+        acc.addAll(messages)
+        return acc.toSortedArrayList()
+    }
+
+    private fun indexOfMessageId(messages: List<Message>, id: String): Int {
+        for (i in messages.indices) {
+            if (messages[i].id == id) return i
         }
-        val combined = if (blankIdMessages.isEmpty()) {
-            byId.values.toMutableList()
-        } else {
-            ArrayList<Message>(byId.size + blankIdMessages.size).apply {
-                addAll(byId.values)
-                addAll(blankIdMessages)
-            }
+        return -1
+    }
+
+    private fun hasNoPendingInRange(messages: List<Message>, fromIndex: Int, toExclusive: Int): Boolean {
+        for (i in fromIndex until toExclusive) {
+            if (messages[i].id.startsWith("pending-")) return false
         }
-        combined.sortWith(MESSAGE_ORDER)
-        return combined
+        return true
     }
 
     fun mergeOlderPage(
@@ -219,28 +320,60 @@ object MessageWindowReducer {
         if (olderPage.isEmpty()) {
             return WindowMergeResult(messages = sortAndDedupe(current), addedCount = 0)
         }
-        val addedCount = countDistinctNewMessages(current, olderPage)
+        val acc = DedupeAccumulator(olderPage.size + current.size)
+        acc.addAll(olderPage)
+        val olderUniqueCount = acc.byId.size
+        val olderHasPrivate = acc.byPrivateKey != null
+        var currentMatchedOlderExact = 0
+        var currentHasPrivate = false
+        var matchedOlderIds: HashSet<String>? = null
+        if (!olderHasPrivate) {
+            for (i in current.indices) {
+                val msg = current[i]
+                val id = msg.id
+                if (id.isNotBlank() && acc.byId.containsKey(id)) {
+                    val seen = matchedOlderIds ?: HashSet<String>(minOf(olderUniqueCount, 32) * 2).also {
+                        matchedOlderIds = it
+                    }
+                    if (seen.add(id)) {
+                        currentMatchedOlderExact++
+                    }
+                }
+                acc.add(msg)
+                if (acc.byPrivateKey != null) currentHasPrivate = true
+            }
+        } else {
+            acc.addAll(current)
+            currentHasPrivate = true
+        }
+        val addedCount = if (!olderHasPrivate && !currentHasPrivate) {
+            olderUniqueCount - currentMatchedOlderExact
+        } else {
+            countDistinctNewMessages(current, olderPage)
+        }
 
-        val merged = sortAndDedupe(olderPage + current)
+        val merged = acc.toSortedArrayList()
         if (merged.size <= MAX_WINDOW_MESSAGES || viewportNewestChronoIndex == null) {
             return WindowMergeResult(messages = merged, addedCount = addedCount)
         }
 
         val anchorId = current.getOrNull(viewportNewestChronoIndex)?.id
-        val shiftedViewportIdx = anchorId
-            ?.takeIf { it.isNotBlank() }
-            ?.let { id -> merged.indexOfFirst { it.id == id } }
-            ?.takeIf { it >= 0 }
-            ?: (viewportNewestChronoIndex + addedCount).coerceIn(0, merged.lastIndex)
+        val shiftedViewportIdx = if (!anchorId.isNullOrBlank()) {
+            val found = indexOfMessageId(merged, anchorId)
+            if (found >= 0) found else (viewportNewestChronoIndex + addedCount).coerceIn(0, merged.lastIndex)
+        } else {
+            (viewportNewestChronoIndex + addedCount).coerceIn(0, merged.lastIndex)
+        }
 
         val remainingAfterViewport = merged.lastIndex - shiftedViewportIdx
         val canTrim = remainingAfterViewport >= MIN_TRIM_SAFE_MARGIN + TRIM_BATCH_SIZE &&
             merged.size > TRIM_BATCH_SIZE &&
-            merged.subList(merged.size - TRIM_BATCH_SIZE, merged.size).none { it.id.startsWith("pending-") }
+            hasNoPendingInRange(merged, merged.size - TRIM_BATCH_SIZE, merged.size)
 
         return if (canTrim) {
+            merged.subList(merged.size - TRIM_BATCH_SIZE, merged.size).clear()
             WindowMergeResult(
-                messages = merged.dropLast(TRIM_BATCH_SIZE),
+                messages = merged,
                 addedCount = addedCount,
                 trimmedNewerCount = TRIM_BATCH_SIZE,
             )
@@ -257,27 +390,48 @@ object MessageWindowReducer {
         isEndOfNewer: Boolean,
         viewportOldestChronoIndex: Int?,
     ): WindowMergeResult {
-        val addedCount = countDistinctNewMessages(current, newerPage)
-
-        val liveTailIds = liveTailSnapshot.asSequence()
-            .map { it.id }
-            .filter { it.isNotBlank() }
-            .toHashSet()
-        val deferredIds = deferredIncoming.asSequence()
-            .map { it.id }
-            .filter { it.isNotBlank() }
-            .toHashSet()
-
-        val overlapsLiveTail = liveTailIds.isNotEmpty() && newerPage.any { it.id in liveTailIds }
-        val overlapsDeferred = deferredIds.isNotEmpty() && newerPage.any { it.id in deferredIds }
-        val reachedLiveTail = isEndOfNewer || overlapsLiveTail || overlapsDeferred
-
-        val rawCombined = if (reachedLiveTail) {
-            current + newerPage + liveTailSnapshot + deferredIncoming
-        } else {
-            current + newerPage
+        var reachedLiveTail = isEndOfNewer
+        if (!reachedLiveTail && newerPage.isNotEmpty() && liveTailSnapshot.isNotEmpty()) {
+            val liveTailIds = HashSet<String>(liveTailSnapshot.size * 2)
+            for (i in liveTailSnapshot.indices) {
+                val id = liveTailSnapshot[i].id
+                if (id.isNotBlank()) liveTailIds.add(id)
+            }
+            if (liveTailIds.isNotEmpty()) {
+                for (i in newerPage.indices) {
+                    if (newerPage[i].id in liveTailIds) {
+                        reachedLiveTail = true
+                        break
+                    }
+                }
+            }
         }
-        val merged = sortAndDedupe(rawCombined)
+        if (!reachedLiveTail && newerPage.isNotEmpty() && deferredIncoming.isNotEmpty()) {
+            val deferredIds = HashSet<String>(deferredIncoming.size * 2)
+            for (i in deferredIncoming.indices) {
+                val id = deferredIncoming[i].id
+                if (id.isNotBlank()) deferredIds.add(id)
+            }
+            if (deferredIds.isNotEmpty()) {
+                for (i in newerPage.indices) {
+                    if (newerPage[i].id in deferredIds) {
+                        reachedLiveTail = true
+                        break
+                    }
+                }
+            }
+        }
+
+        val expectedSize = current.size + newerPage.size +
+            if (reachedLiveTail) liveTailSnapshot.size + deferredIncoming.size else 0
+        val acc = DedupeAccumulator(expectedSize)
+        acc.addAll(current)
+        val addedCount = acc.addAllCountingNew(newerPage)
+        if (reachedLiveTail) {
+            acc.addAll(liveTailSnapshot)
+            acc.addAll(deferredIncoming)
+        }
+        val merged = acc.toSortedArrayList()
 
         if (merged.size <= MAX_WINDOW_MESSAGES || viewportOldestChronoIndex == null) {
             return WindowMergeResult(
@@ -288,19 +442,24 @@ object MessageWindowReducer {
         }
 
         val anchorId = current.getOrNull(viewportOldestChronoIndex)?.id
-        val shiftedViewportIdx = anchorId
-            ?.takeIf { it.isNotBlank() }
-            ?.let { id -> merged.indexOfFirst { it.id == id } }
-            ?.takeIf { it >= 0 }
-            ?: viewportOldestChronoIndex.coerceIn(0, merged.lastIndex)
+        val shiftedViewportIdx = if (!anchorId.isNullOrBlank()) {
+            val found = indexOfMessageId(merged, anchorId)
+            if (found >= 0) found else viewportOldestChronoIndex.coerceIn(0, merged.lastIndex)
+        } else {
+            viewportOldestChronoIndex.coerceIn(0, merged.lastIndex)
+        }
 
         val canTrim = shiftedViewportIdx >= MIN_TRIM_SAFE_MARGIN + TRIM_BATCH_SIZE &&
             merged.size > TRIM_BATCH_SIZE &&
-            merged.subList(0, TRIM_BATCH_SIZE).none { it.id.startsWith("pending-") }
+            hasNoPendingInRange(merged, 0, TRIM_BATCH_SIZE)
 
         return if (canTrim) {
+            val trimmed = ArrayList<Message>(merged.size - TRIM_BATCH_SIZE)
+            for (i in TRIM_BATCH_SIZE until merged.size) {
+                trimmed.add(merged[i])
+            }
             WindowMergeResult(
-                messages = merged.drop(TRIM_BATCH_SIZE),
+                messages = trimmed,
                 addedCount = addedCount,
                 trimmedOlderCount = TRIM_BATCH_SIZE,
                 reachedLiveTail = reachedLiveTail,
@@ -325,9 +484,22 @@ object MessageWindowReducer {
         isAuthoritativeRemote: Boolean,
     ): AroundWindowResult {
         val sortedAround = sortAndDedupe(aroundPage)
-        val targetIdxInAround = sortedAround.indexOfFirst { MessageIdMatcher.isEquivalent(it.id, targetMessageId) }
+        var targetIdxInAround = -1
+        for (i in sortedAround.indices) {
+            if (MessageIdMatcher.isEquivalent(sortedAround[i].id, targetMessageId)) {
+                targetIdxInAround = i
+                break
+            }
+        }
         if (targetIdxInAround < 0) {
-            val matchedInCurrent = current.firstOrNull { MessageIdMatcher.isEquivalent(it.id, targetMessageId) }
+            var matchedInCurrent: Message? = null
+            for (i in current.indices) {
+                val msg = current[i]
+                if (MessageIdMatcher.isEquivalent(msg.id, targetMessageId)) {
+                    matchedInCurrent = msg
+                    break
+                }
+            }
             return AroundWindowResult(
                 messages = current,
                 targetFound = matchedInCurrent != null,
@@ -339,22 +511,58 @@ object MessageWindowReducer {
         }
         val resolvedTargetId = sortedAround[targetIdxInAround].id
 
-        val currentSettledIds = current.asSequence()
-            .filterNot { it.id.startsWith("pending-") }
-            .map { it.id }
-            .filter { it.isNotBlank() }
-            .toHashSet()
-        val overlapsCurrent = sortedAround.any { it.id in currentSettledIds }
+        var overlapsCurrent = false
+        if (current.isNotEmpty() && sortedAround.isNotEmpty()) {
+            val currentSettledIds = HashSet<String>(current.size * 2)
+            for (i in current.indices) {
+                val id = current[i].id
+                if (id.isNotBlank() && !id.startsWith("pending-")) {
+                    currentSettledIds.add(id)
+                }
+            }
+            if (currentSettledIds.isNotEmpty()) {
+                for (i in sortedAround.indices) {
+                    if (sortedAround[i].id in currentSettledIds) {
+                        overlapsCurrent = true
+                        break
+                    }
+                }
+            }
+        }
 
-        val overlapsLiveTail = knownLiveTailIds.isNotEmpty() && sortedAround.any { it.id in knownLiveTailIds }
+        var overlapsLiveTail = false
+        if (knownLiveTailIds.isNotEmpty()) {
+            for (i in sortedAround.indices) {
+                if (sortedAround[i].id in knownLiveTailIds) {
+                    overlapsLiveTail = true
+                    break
+                }
+            }
+        }
+
         if (overlapsCurrent) {
-            val merged = sortAndDedupe(current + sortedAround)
-            val currentEarliest = current.firstOrNull { !it.id.startsWith("pending-") }
-            val currentLatest = current.lastOrNull { !it.id.startsWith("pending-") }
+            val acc = DedupeAccumulator(current.size + sortedAround.size)
+            acc.addAll(current)
+            acc.addAll(sortedAround)
+            val merged = acc.toSortedArrayList()
+            var currentEarliest: Message? = null
+            for (i in current.indices) {
+                if (!current[i].id.startsWith("pending-")) {
+                    currentEarliest = current[i]
+                    break
+                }
+            }
+            var currentLatest: Message? = null
+            for (i in current.lastIndex downTo 0) {
+                if (!current[i].id.startsWith("pending-")) {
+                    currentLatest = current[i]
+                    break
+                }
+            }
             val extendedOlder = currentEarliest == null ||
-                MESSAGE_ORDER.compare(sortedAround.first(), currentEarliest) < 0
+                MESSAGE_ORDER.compare(sortedAround[0], currentEarliest) < 0
             val extendedNewer = currentLatest == null ||
-                MESSAGE_ORDER.compare(sortedAround.last(), currentLatest) > 0
+                MESSAGE_ORDER.compare(sortedAround[sortedAround.lastIndex], currentLatest) > 0
             val afterCount = sortedAround.lastIndex - targetIdxInAround
             val nextHasMoreOlder = if (extendedOlder) {
                 if (isAuthoritativeRemote) targetIdxInAround >= beforeRequested else true

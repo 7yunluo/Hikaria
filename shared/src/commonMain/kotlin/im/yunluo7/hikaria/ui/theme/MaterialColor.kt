@@ -3,6 +3,8 @@
 
 package im.yunluo7.hikaria.ui.theme
 
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import kotlin.math.atan2
 import kotlin.math.cbrt
 import kotlin.math.cos
@@ -11,6 +13,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** 一条 M3 色调调色板：按 tone（0..100，等于 CIE L*）取色。 */
+@Stable
 fun interface TonalPalette {
     fun tone(tone: Int): Int
 }
@@ -20,13 +23,19 @@ fun interface TonalPalette {
  *
  * tone 就是明度（CIE L*），彩度超出 sRGB 色域时自动降低，保证每个 tone 都能落到实色。
  */
+@Stable
 class GeneratedPalette(private val hue: Float, private val chroma: Float) : TonalPalette {
 
-    private val cache = HashMap<Int, Int>(32)
+    // All valid opaque ARGB values have alpha 0xFF (non-zero), so 0 is a lock-free uncached sentinel.
+    private val cache = IntArray(101)
 
     override fun tone(tone: Int): Int {
         val key = tone.coerceIn(0, 100)
-        return cache.getOrPut(key) { ColorMath.argb(key.toDouble(), chroma.toDouble(), hue.toDouble()) }
+        val cached = cache[key]
+        if (cached != 0) return cached
+        val computed = ColorMath.argb(key.toDouble(), chroma.toDouble(), hue.toDouble())
+        cache[key] = computed
+        return computed
     }
 }
 
@@ -35,6 +44,7 @@ class GeneratedPalette(private val hue: Float, private val chroma: Float) : Tona
  *
  * @param dark 这份方案是深色还是浅色
  */
+@Immutable
 data class MaterialScheme(
     val primary: Int,
     val onPrimary: Int,
@@ -67,6 +77,7 @@ data class MaterialScheme(
 /** 从种子色生成 M3 配色。 */
 object MaterialSchemes {
 
+    private const val MAX_SCHEME_CACHE_SIZE = 256
     private val tonalSpotCache = java.util.concurrent.ConcurrentHashMap<Long, MaterialScheme>()
 
     /**
@@ -75,21 +86,25 @@ object MaterialSchemes {
      */
     fun tonalSpot(seed: Int, dark: Boolean): MaterialScheme {
         val cacheKey = (seed.toLong() shl 1) or (if (dark) 1L else 0L)
-        return tonalSpotCache.getOrPut(cacheKey) {
-            val seedLch = ColorMath.lch(seed)
-            val hue = seedLch[2].toFloat()
-            val chroma = seedLch[1].toFloat()
-            val primaryChroma = if (chroma < NEUTRAL_SEED_CHROMA) chroma else PRIMARY_CHROMA
-            val tertiaryChroma = if (chroma < NEUTRAL_SEED_CHROMA) chroma else TERTIARY_CHROMA
-            fromPalettes(
-                primary = GeneratedPalette(hue, primaryChroma),
-                secondary = GeneratedPalette(hue, SECONDARY_CHROMA),
-                tertiary = GeneratedPalette((hue + 60f) % 360f, tertiaryChroma),
-                neutral = GeneratedPalette(hue, NEUTRAL_CHROMA),
-                neutralVariant = GeneratedPalette(hue, NEUTRAL_VARIANT_CHROMA),
-                dark = dark,
-            )
+        tonalSpotCache[cacheKey]?.let { return it }
+        val seedLch = ColorMath.lch(seed)
+        val hue = seedLch[2].toFloat()
+        val chroma = seedLch[1].toFloat()
+        val primaryChroma = if (chroma < NEUTRAL_SEED_CHROMA) chroma else PRIMARY_CHROMA
+        val tertiaryChroma = if (chroma < NEUTRAL_SEED_CHROMA) chroma else TERTIARY_CHROMA
+        val computed = fromPalettes(
+            primary = GeneratedPalette(hue, primaryChroma),
+            secondary = GeneratedPalette(hue, SECONDARY_CHROMA),
+            tertiary = GeneratedPalette((hue + 60f) % 360f, tertiaryChroma),
+            neutral = GeneratedPalette(hue, NEUTRAL_CHROMA),
+            neutralVariant = GeneratedPalette(hue, NEUTRAL_VARIANT_CHROMA),
+            dark = dark,
+        )
+        if (tonalSpotCache.size >= MAX_SCHEME_CACHE_SIZE) {
+            tonalSpotCache.clear()
         }
+        tonalSpotCache[cacheKey] = computed
+        return computed
     }
 
     /** 用五条调色板拼出配色，系统主题色这类现成调色板从这条进来。 */
@@ -168,7 +183,20 @@ object MaterialSchemes {
     }
 
     /** 取一组颜色里彩度最高的那个，用来当生成配色的种子。 */
-    fun seedOf(colors: List<Int>): Int = colors.maxByOrNull { ColorMath.lch(it)[1] } ?: PaletteSeeds.DEFAULT
+    fun seedOf(colors: List<Int>): Int {
+        if (colors.isEmpty()) return PaletteSeeds.DEFAULT
+        var bestColor = colors[0]
+        var bestChroma = ColorMath.chromaOf(bestColor)
+        for (i in 1 until colors.size) {
+            val candidate = colors[i]
+            val chroma = ColorMath.chromaOf(candidate)
+            if (chroma > bestChroma) {
+                bestChroma = chroma
+                bestColor = candidate
+            }
+        }
+        return bestColor
+    }
 
     private const val PRIMARY_CHROMA = 36f
     private const val SECONDARY_CHROMA = 16f
@@ -213,12 +241,16 @@ object ColorMath {
     private const val KAPPA = 24389.0 / 27.0
     private const val MAX_CHROMA = 150.0
     private const val GAMUT_STEPS = 20
+    private val SRGB_TO_LINEAR_LUT: DoubleArray = DoubleArray(256) { i ->
+        val v = i / 255.0
+        if (v <= 0.04045) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+    }
 
     /** 颜色转 LCh：返回 [L*, C, h]。 */
     fun lch(argb: Int): DoubleArray {
-        val r = toLinear(((argb shr 16) and 0xFF) / 255.0)
-        val g = toLinear(((argb shr 8) and 0xFF) / 255.0)
-        val b = toLinear((argb and 0xFF) / 255.0)
+        val r = SRGB_TO_LINEAR_LUT[(argb ushr 16) and 0xFF]
+        val g = SRGB_TO_LINEAR_LUT[(argb ushr 8) and 0xFF]
+        val b = SRGB_TO_LINEAR_LUT[argb and 0xFF]
         val x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / XN
         val y = (0.2126729 * r + 0.7151522 * g + 0.0721750 * b) / YN
         val z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / ZN
@@ -233,49 +265,78 @@ object ColorMath {
         return doubleArrayOf(lightness, chroma, hue)
     }
 
+    internal fun chromaOf(argb: Int): Double {
+        val r = SRGB_TO_LINEAR_LUT[(argb ushr 16) and 0xFF]
+        val g = SRGB_TO_LINEAR_LUT[(argb ushr 8) and 0xFF]
+        val b = SRGB_TO_LINEAR_LUT[argb and 0xFF]
+        val x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / XN
+        val y = (0.2126729 * r + 0.7151522 * g + 0.0721750 * b) / YN
+        val z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / ZN
+        val fx = labF(x)
+        val fy = labF(y)
+        val fz = labF(z)
+        val a = 500.0 * (fx - fy)
+        val bb = 200.0 * (fy - fz)
+        return sqrt(a * a + bb * bb)
+    }
+
     /** LCh 转颜色，彩度放不下时逐级降到色域内。 */
     fun argb(lightness: Double, chroma: Double, hue: Double): Int {
         if (lightness <= 0.0) return 0xFF000000.toInt()
         if (lightness >= 100.0) return 0xFFFFFFFF.toInt()
+        val rad = Math.toRadians(hue)
+        val cosH = cos(rad)
+        val sinH = sin(rad)
+        val fy = (lightness + 16.0) / 116.0
+        val y = YN * labFInverse(fy)
+        val yR = -1.5371385 * y
+        val yG = 1.8760108 * y
+        val yB = -0.2040259 * y
+
         var c = chroma.coerceIn(0.0, MAX_CHROMA)
-        if (!inGamut(toRgb(lightness, c, hue))) {
+        if (!isChromaInGamut(c, cosH, sinH, fy, yR, yG, yB)) {
             var low = 0.0
             var high = c
             repeat(GAMUT_STEPS) {
-                val mid = (low + high) / 2.0
-                if (inGamut(toRgb(lightness, mid, hue))) low = mid else high = mid
+                val mid = (low + high) * 0.5
+                if (isChromaInGamut(mid, cosH, sinH, fy, yR, yG, yB)) low = mid else high = mid
             }
             c = low
         }
-        return pack(toRgb(lightness, c, hue))
+        val a = c * cosH
+        val b = c * sinH
+        val x = XN * labFInverse(fy + a / 500.0)
+        val z = ZN * labFInverse(fy - b / 200.0)
+        val rLin = 3.2404542 * x + yR - 0.4985314 * z
+        val gLin = -0.9692660 * x + yG + 0.0415560 * z
+        val bLin = 0.0556434 * x + yB + 1.0572252 * z
+        return packScalar(rLin, gLin, bLin)
     }
 
-    private fun toRgb(lightness: Double, chroma: Double, hue: Double): DoubleArray {
-        val rad = Math.toRadians(hue)
-        val a = chroma * cos(rad)
-        val b = chroma * sin(rad)
-        val fy = (lightness + 16.0) / 116.0
-        val fx = fy + a / 500.0
-        val fz = fy - b / 200.0
-        val x = XN * labFInverse(fx)
-        val y = YN * labFInverse(fy)
-        val z = ZN * labFInverse(fz)
-        return doubleArrayOf(
-            3.2404542 * x - 1.5371385 * y - 0.4985314 * z,
-            -0.9692660 * x + 1.8760108 * y + 0.0415560 * z,
-            0.0556434 * x - 0.2040259 * y + 1.0572252 * z,
-        )
+    private fun isChromaInGamut(
+        chroma: Double,
+        cosH: Double,
+        sinH: Double,
+        fy: Double,
+        yR: Double,
+        yG: Double,
+        yB: Double,
+    ): Boolean {
+        val x = XN * labFInverse(fy + (chroma * cosH) / 500.0)
+        val z = ZN * labFInverse(fy - (chroma * sinH) / 200.0)
+        val r = 3.2404542 * x + yR - 0.4985314 * z
+        if (r < -0.0005 || r > 1.0005) return false
+        val g = -0.9692660 * x + yG + 0.0415560 * z
+        if (g < -0.0005 || g > 1.0005) return false
+        val b = 0.0556434 * x + yB + 1.0572252 * z
+        return b >= -0.0005 && b <= 1.0005
     }
 
-    private fun inGamut(rgb: DoubleArray): Boolean =
-        rgb.all { it >= -0.0005 && it <= 1.0005 }
-
-    private fun pack(rgb: DoubleArray): Int {
-        fun channel(value: Double): Int {
-            val srgb = toSrgb(value.coerceIn(0.0, 1.0))
-            return Math.round(srgb * 255.0).toInt().coerceIn(0, 255)
-        }
-        return (0xFF shl 24) or (channel(rgb[0]) shl 16) or (channel(rgb[1]) shl 8) or channel(rgb[2])
+    private fun packScalar(rLin: Double, gLin: Double, bLin: Double): Int {
+        val r = Math.round(toSrgb(rLin.coerceIn(0.0, 1.0)) * 255.0).toInt().coerceIn(0, 255)
+        val g = Math.round(toSrgb(gLin.coerceIn(0.0, 1.0)) * 255.0).toInt().coerceIn(0, 255)
+        val b = Math.round(toSrgb(bLin.coerceIn(0.0, 1.0)) * 255.0).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
     }
 
     private fun labF(value: Double): Double =
@@ -285,9 +346,6 @@ object ColorMath {
         val cube = value * value * value
         return if (cube > EPSILON) cube else (116.0 * value - 16.0) / KAPPA
     }
-
-    private fun toLinear(value: Double): Double =
-        if (value <= 0.04045) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
 
     private fun toSrgb(value: Double): Double =
         if (value <= 0.0031308) value * 12.92 else 1.055 * value.pow(1.0 / 2.4) - 0.055

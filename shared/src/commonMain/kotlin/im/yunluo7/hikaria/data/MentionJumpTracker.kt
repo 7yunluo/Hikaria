@@ -8,6 +8,7 @@ import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
+import java.util.Base64
 
 enum class MentionJumpDirection {
     ABOVE,
@@ -55,16 +56,20 @@ class MentionJumpTracker {
     private var seedUnreadCount: Int = 0
     private var unreadTargetMsgId: String? = null
     private var baselineTailMessageId: String? = null
-    private val pending = mutableListOf<PendingMentionItem>()
-    private val consumedIds = mutableListOf<String>()
+    private val pending = ArrayList<PendingMentionItem>()
+    private val pendingExactIds = HashSet<String>()
+    private var pendingBase64Buckets: HashMap<Long, MutableList<String>>? = null
+    private val consumedExactIds = HashSet<String>()
+    private var consumedBase64Buckets: HashMap<Long, MutableList<String>>? = null
+    private var directMeCount: Int = 0
     private var dismissedAll: Boolean = false
 
     val remainingCount: Int get() = pending.size
     val hasPending: Boolean get() = pending.isNotEmpty()
     val isDismissed: Boolean get() = dismissedAll
-    val hasAnyDirectMe: Boolean get() = pending.any { it.mentionType == MentionType.ME }
+    val hasAnyDirectMe: Boolean get() = directMeCount > 0
 
-    fun peekNextTarget(): PendingMentionItem? = pending.firstOrNull()
+    fun peekNextTarget(): PendingMentionItem? = if (pending.isEmpty()) null else pending[0]
 
     fun configureEntry(
         seed: RoomEntryMentionSeed?,
@@ -88,8 +93,9 @@ class MentionJumpTracker {
             unreadTargetMsgId = cleanUnreadAnchor
             baselineTailMessageId = if (allowCaptureBaseline) displayedMessages.lastOrNull()?.id else null
             dismissedAll = false
-            consumedIds.clear()
-            pending.clear()
+            consumedExactIds.clear()
+            consumedBase64Buckets?.clear()
+            clearPendingState()
 
             val explicitAtId = seed.atMessageId?.takeIf { it.isNotBlank() }
             if (explicitAtId != null) {
@@ -113,16 +119,12 @@ class MentionJumpTracker {
         }
 
         if (!dismissedAll && displayedMessages.isNotEmpty()) {
-            enrichAndPruneFromDisplayed(displayedMessages)
+            val index = DisplayedIndex(displayedMessages)
+            enrichAndPruneFromDisplayed(displayedMessages, index)
             val tailId = baselineTailMessageId
-            val tailIdx = if (tailId != null) {
-                displayedMessages.indexOfFirst { MessageIdMatcher.isEquivalent(it.id, tailId) }
-            } else {
-                -1
-            }
+            val tailIdx = if (tailId != null) index.findIndex(tailId) else -1
             val explicitUnreadIdx = unreadTargetMsgId?.let { anchorId ->
-                displayedMessages.indexOfFirst { MessageIdMatcher.isEquivalent(it.id, anchorId) }
-                    .takeIf { it >= 0 }
+                index.findIndex(anchorId).takeIf { it >= 0 }
             }
             if (seedUnreadCount > 0 && (tailIdx >= 0 || explicitUnreadIdx != null)) {
                 val scanStart = when {
@@ -148,16 +150,16 @@ class MentionJumpTracker {
                     }
                 }
             }
-            sortPending(displayedMessages)
+            sortPending(displayedMessages, index)
         }
     }
 
     fun syncDisplayedMessages(displayedMessages: List<Message>): Boolean {
         if (pending.isEmpty() || displayedMessages.isEmpty()) return false
-        val before = pending.toList()
-        enrichAndPruneFromDisplayed(displayedMessages)
-        sortPending(displayedMessages)
-        return pending != before
+        val index = if (pending.size > 2) DisplayedIndex(displayedMessages) else null
+        val enriched = enrichAndPruneFromDisplayed(displayedMessages, index)
+        val reordered = sortPending(displayedMessages, index)
+        return enriched || reordered
     }
 
     fun onIncomingMessages(
@@ -167,7 +169,8 @@ class MentionJumpTracker {
     ): Boolean {
         if (isAtBottom || newMessages.isEmpty()) return false
         var changed = false
-        for (msg in newMessages) {
+        for (i in newMessages.indices) {
+            val msg = newMessages[i]
             val detected = MessageMentionDetector.detectForUser(msg, selfUin)
             if (detected != MentionType.NONE && !isConsumed(msg.id)) {
                 dismissedAll = false
@@ -185,7 +188,7 @@ class MentionJumpTracker {
             }
         }
         if (changed) {
-            sortPending(emptyList())
+            sortPending(emptyList(), null)
         }
         return changed
     }
@@ -193,17 +196,19 @@ class MentionJumpTracker {
     fun syncDeferredIncomingMentions(deferredMentions: List<PendingMentionItem>): Boolean {
         if (deferredMentions.isEmpty()) return false
         var changed = false
-        for (item in deferredMentions) {
+        for (i in deferredMentions.indices) {
+            val item = deferredMentions[i]
             if (item.messageId.isBlank() || item.mentionType == MentionType.NONE || isConsumed(item.messageId)) {
                 continue
             }
             dismissedAll = false
-            if (addOrMergePending(item.copy(fromNewerIncoming = true))) {
+            val normalized = if (item.fromNewerIncoming) item else item.copy(fromNewerIncoming = true)
+            if (addOrMergePending(normalized)) {
                 changed = true
             }
         }
         if (changed) {
-            sortPending(emptyList())
+            sortPending(emptyList(), null)
         }
         return changed
     }
@@ -222,16 +227,19 @@ class MentionJumpTracker {
         }
         val minVis = firstVisibleMessageIndex.coerceIn(0, displayedMessages.lastIndex)
         val maxVis = lastVisibleMessageIndex.coerceIn(minVis, displayedMessages.lastIndex)
+        val index = if (pending.size > 2) DisplayedIndex(displayedMessages) else null
         var changed = false
-        val iter = pending.iterator()
-        while (iter.hasNext()) {
-            val item = iter.next()
-            val idx = displayedMessages.indexOfFirst { MessageIdMatcher.isEquivalent(it.id, item.messageId) }
+        var i = 0
+        while (i < pending.size) {
+            val item = pending[i]
+            val idx = index?.findIndex(item.messageId) ?: findIndexLinear(displayedMessages, item.messageId)
             if (idx >= 0 && (idx in minVis..maxVis || displayedMessages[idx].deleted)) {
                 recordConsumedId(item.messageId)
                 recordConsumedId(displayedMessages[idx].id)
-                iter.remove()
+                removePendingAt(i)
                 changed = true
+            } else {
+                i++
             }
         }
         return changed
@@ -240,30 +248,37 @@ class MentionJumpTracker {
     fun markConsumed(messageId: String): Boolean {
         if (messageId.isBlank()) return false
         recordConsumedId(messageId)
+        val bucket = computeEquivalenceBucket(messageId)
+        val mightMatch = (messageId in pendingExactIds) ||
+            (bucket != NO_BASE64_BUCKET && pendingBase64Buckets?.containsKey(bucket) == true)
+        if (!mightMatch) return false
         var removed = false
-        val iter = pending.iterator()
-        while (iter.hasNext()) {
-            val item = iter.next()
+        var i = 0
+        while (i < pending.size) {
+            val item = pending[i]
             if (MessageIdMatcher.isEquivalent(item.messageId, messageId)) {
                 recordConsumedId(item.messageId)
-                iter.remove()
+                removePendingAt(i)
                 removed = true
+            } else {
+                i++
             }
         }
         return removed
     }
 
     fun dismissAll() {
-        for (item in pending) {
-            recordConsumedId(item.messageId)
+        for (i in pending.indices) {
+            recordConsumedId(pending[i].messageId)
         }
-        pending.clear()
+        clearPendingState()
         dismissedAll = true
     }
 
     fun clear() {
-        pending.clear()
-        consumedIds.clear()
+        clearPendingState()
+        consumedExactIds.clear()
+        consumedBase64Buckets?.clear()
         configuredSessionToken = -1L
         seedUnreadCount = 0
         unreadTargetMsgId = null
@@ -279,7 +294,7 @@ class MentionJumpTracker {
     ): MentionJumpDirection {
         val target = peekNextTarget() ?: return MentionJumpDirection.ABOVE
         if (displayedMessages.isNotEmpty()) {
-            val idx = displayedMessages.indexOfFirst { MessageIdMatcher.isEquivalent(it.id, target.messageId) }
+            val idx = findIndexLinear(displayedMessages, target.messageId)
             if (idx >= 0) {
                 if (firstVisibleMessageIndex >= 0 && idx < firstVisibleMessageIndex) {
                     return MentionJumpDirection.ABOVE
@@ -293,8 +308,8 @@ class MentionJumpTracker {
                 return MentionJumpDirection.BELOW
             }
             if (target.time > 0L) {
-                val newestLoadedTime = displayedMessages.last().time
-                val oldestLoadedTime = displayedMessages.first().time
+                val newestLoadedTime = displayedMessages[displayedMessages.lastIndex].time
+                val oldestLoadedTime = displayedMessages[0].time
                 if (newestLoadedTime > 0L && target.time > newestLoadedTime) {
                     return MentionJumpDirection.BELOW
                 }
@@ -321,13 +336,69 @@ class MentionJumpTracker {
         return if (count == 1) "$arrow 有人@我" else "$arrow $countText 条@我"
     }
 
-    private fun isConsumed(messageId: String): Boolean =
-        consumedIds.any { MessageIdMatcher.isEquivalent(it, messageId) }
+    private fun clearPendingState() {
+        pending.clear()
+        pendingExactIds.clear()
+        pendingBase64Buckets?.clear()
+        directMeCount = 0
+    }
+
+    private fun registerPendingLookup(messageId: String) {
+        pendingExactIds.add(messageId)
+        val bucket = computeEquivalenceBucket(messageId)
+        if (bucket != NO_BASE64_BUCKET) {
+            val map = pendingBase64Buckets
+                ?: HashMap<Long, MutableList<String>>().also { pendingBase64Buckets = it }
+            map.getOrPut(bucket) { ArrayList(2) }.add(messageId)
+        }
+    }
+
+    private fun unregisterPendingLookup(messageId: String) {
+        pendingExactIds.remove(messageId)
+        val map = pendingBase64Buckets ?: return
+        val bucket = computeEquivalenceBucket(messageId)
+        if (bucket != NO_BASE64_BUCKET) {
+            val list = map[bucket]
+            if (list != null) {
+                list.remove(messageId)
+                if (list.isEmpty()) map.remove(bucket)
+            }
+        }
+    }
+
+    private fun removePendingAt(index: Int) {
+        val removed = pending.removeAt(index)
+        if (removed.mentionType == MentionType.ME) {
+            directMeCount = (directMeCount - 1).coerceAtLeast(0)
+        }
+        unregisterPendingLookup(removed.messageId)
+    }
+
+    private fun isConsumed(messageId: String): Boolean {
+        if (messageId in consumedExactIds) return true
+        val map = consumedBase64Buckets ?: return false
+        if (map.isEmpty()) return false
+        val bucket = computeEquivalenceBucket(messageId)
+        if (bucket == NO_BASE64_BUCKET) return false
+        val candidates = map[bucket] ?: return false
+        for (i in candidates.indices) {
+            if (MessageIdMatcher.isEquivalent(candidates[i], messageId)) return true
+        }
+        return false
+    }
 
     private fun recordConsumedId(messageId: String) {
         if (messageId.isBlank()) return
-        if (consumedIds.none { MessageIdMatcher.isEquivalent(it, messageId) }) {
-            consumedIds.add(messageId)
+        if (!consumedExactIds.add(messageId)) return
+        val bucket = computeEquivalenceBucket(messageId)
+        if (bucket != NO_BASE64_BUCKET) {
+            val map = consumedBase64Buckets
+                ?: HashMap<Long, MutableList<String>>().also { consumedBase64Buckets = it }
+            val list = map.getOrPut(bucket) { ArrayList(2) }
+            for (i in list.indices) {
+                if (MessageIdMatcher.isEquivalent(list[i], messageId)) return
+            }
+            list.add(messageId)
         }
     }
 
@@ -341,9 +412,22 @@ class MentionJumpTracker {
         if (item.messageId.isBlank() || item.mentionType == MentionType.NONE || isConsumed(item.messageId)) {
             return false
         }
-        val existingIdx = pending.indexOfFirst { MessageIdMatcher.isEquivalent(it.messageId, item.messageId) }
+        val bucket = computeEquivalenceBucket(item.messageId)
+        val mightExist = (item.messageId in pendingExactIds) ||
+            (bucket != NO_BASE64_BUCKET && pendingBase64Buckets?.containsKey(bucket) == true)
+        var existingIdx = -1
+        if (mightExist) {
+            for (i in pending.indices) {
+                if (MessageIdMatcher.isEquivalent(pending[i].messageId, item.messageId)) {
+                    existingIdx = i
+                    break
+                }
+            }
+        }
         if (existingIdx < 0) {
             pending.add(item)
+            if (item.mentionType == MentionType.ME) directMeCount++
+            registerPendingLookup(item.messageId)
             return true
         }
         val existing = pending[existingIdx]
@@ -354,50 +438,74 @@ class MentionJumpTracker {
             else -> existing.time
         }
         val mergedFromNewer = existing.fromNewerIncoming && item.fromNewerIncoming
-        val merged = existing.copy(
+        if (mergedType == existing.mentionType &&
+            mergedTime == existing.time &&
+            mergedFromNewer == existing.fromNewerIncoming
+        ) {
+            return false
+        }
+        if (existing.mentionType != MentionType.ME && mergedType == MentionType.ME) {
+            directMeCount++
+        }
+        pending[existingIdx] = existing.copy(
             mentionType = mergedType,
             time = mergedTime,
             fromNewerIncoming = mergedFromNewer,
         )
-        if (merged != existing) {
-            pending[existingIdx] = merged
-            return true
-        }
-        return false
+        return true
     }
 
-    private fun enrichAndPruneFromDisplayed(displayedMessages: List<Message>) {
-        val iter = pending.listIterator()
-        while (iter.hasNext()) {
-            val item = iter.next()
-            val match = displayedMessages.firstOrNull { MessageIdMatcher.isEquivalent(it.id, item.messageId) }
-                ?: continue
+    private fun enrichAndPruneFromDisplayed(
+        displayedMessages: List<Message>,
+        index: DisplayedIndex?,
+    ): Boolean {
+        var changed = false
+        var i = 0
+        while (i < pending.size) {
+            val item = pending[i]
+            val matchIdx = index?.findIndex(item.messageId) ?: findIndexLinear(displayedMessages, item.messageId)
+            if (matchIdx < 0) {
+                i++
+                continue
+            }
+            val match = displayedMessages[matchIdx]
             if (match.deleted) {
                 recordConsumedId(item.messageId)
                 recordConsumedId(match.id)
-                iter.remove()
+                removePendingAt(i)
+                changed = true
                 continue
             }
             val mergedType = mergeMentionType(item.mentionType, match.mention)
             val resolvedTime = if (match.time > 0L) match.time else item.time
-            val updated = item.copy(
-                messageId = match.id,
-                mentionType = mergedType,
-                time = resolvedTime,
-            )
-            if (updated != item) {
-                iter.set(updated)
+            if (match.id != item.messageId || mergedType != item.mentionType || resolvedTime != item.time) {
+                if (match.id != item.messageId) {
+                    unregisterPendingLookup(item.messageId)
+                    registerPendingLookup(match.id)
+                }
+                if (item.mentionType != MentionType.ME && mergedType == MentionType.ME) {
+                    directMeCount++
+                }
+                pending[i] = item.copy(
+                    messageId = match.id,
+                    mentionType = mergedType,
+                    time = resolvedTime,
+                )
+                changed = true
             }
+            i++
         }
+        return changed
     }
 
-    private data class SortKey(
+    private class SortEntry(
         val tier: Int,
         val timeKey: Long,
         val indexKey: Int,
         val orderKey: Int,
-    ) : Comparable<SortKey> {
-        override fun compareTo(other: SortKey): Int {
+        val item: PendingMentionItem,
+    ) : Comparable<SortEntry> {
+        override fun compareTo(other: SortEntry): Int {
             if (tier != other.tier) return tier.compareTo(other.tier)
             if (timeKey != other.timeKey) return timeKey.compareTo(other.timeKey)
             if (indexKey != other.indexKey) return indexKey.compareTo(other.indexKey)
@@ -405,16 +513,21 @@ class MentionJumpTracker {
         }
     }
 
-    private fun sortPending(displayedMessages: List<Message>) {
-        if (pending.size <= 1) return
-        val keyed = pending.mapIndexed { origIdx, item ->
-            val dispIdx = if (displayedMessages.isEmpty()) {
-                -1
-            } else {
-                displayedMessages.indexOfFirst { MessageIdMatcher.isEquivalent(it.id, item.messageId) }
+    private fun sortPending(displayedMessages: List<Message>, index: DisplayedIndex?): Boolean {
+        val count = pending.size
+        if (count <= 1) return false
+        val entries = ArrayList<SortEntry>(count)
+        var alreadySorted = true
+        var prev: SortEntry? = null
+        for (origIdx in 0 until count) {
+            val item = pending[origIdx]
+            val dispIdx = when {
+                displayedMessages.isEmpty() -> -1
+                index != null -> index.findIndex(item.messageId)
+                else -> findIndexLinear(displayedMessages, item.messageId)
             }
-            val key = when {
-                item.time > 0L -> SortKey(
+            val entry = when {
+                item.time > 0L -> SortEntry(
                     tier = 1,
                     timeKey = item.time,
                     indexKey = when {
@@ -423,30 +536,135 @@ class MentionJumpTracker {
                         else -> Int.MIN_VALUE
                     },
                     orderKey = origIdx,
+                    item = item,
                 )
-                dispIdx >= 0 -> SortKey(
+                dispIdx >= 0 -> SortEntry(
                     tier = 1,
                     timeKey = 0L,
                     indexKey = dispIdx,
                     orderKey = origIdx,
+                    item = item,
                 )
-                !item.fromNewerIncoming -> SortKey(
+                !item.fromNewerIncoming -> SortEntry(
                     tier = 0,
                     timeKey = 0L,
                     indexKey = 0,
                     orderKey = origIdx,
+                    item = item,
                 )
-                else -> SortKey(
+                else -> SortEntry(
                     tier = 2,
                     timeKey = 0L,
                     indexKey = 0,
                     orderKey = origIdx,
+                    item = item,
                 )
             }
-            key to item
+            if (alreadySorted && prev != null && prev > entry) {
+                alreadySorted = false
+            }
+            prev = entry
+            entries.add(entry)
         }
-        val sorted = keyed.sortedWith(compareBy { it.first }).map { it.second }
-        pending.clear()
-        pending.addAll(sorted)
+        if (alreadySorted) return false
+        entries.sort()
+        var reordered = false
+        for (i in 0 until count) {
+            val nextItem = entries[i].item
+            if (pending[i] !== nextItem) {
+                pending[i] = nextItem
+                reordered = true
+            }
+        }
+        return reordered
+    }
+
+    private class DisplayedIndex(private val messages: List<Message>) {
+        private val exactMap = HashMap<String, Int>(messages.size * 2)
+        private var base64Buckets: HashMap<Long, MutableList<Int>>? = null
+
+        init {
+            for (i in messages.indices) {
+                val id = messages[i].id
+                if (id.isNotEmpty() && !exactMap.containsKey(id)) {
+                    exactMap[id] = i
+                }
+            }
+        }
+
+        private fun ensureBase64Buckets(): HashMap<Long, MutableList<Int>> {
+            base64Buckets?.let { return it }
+            val buckets = HashMap<Long, MutableList<Int>>()
+            for (i in messages.indices) {
+                val bucket = computeEquivalenceBucket(messages[i].id)
+                if (bucket != NO_BASE64_BUCKET) {
+                    buckets.getOrPut(bucket) { ArrayList(2) }.add(i)
+                }
+            }
+            base64Buckets = buckets
+            return buckets
+        }
+
+        fun findIndex(targetId: String): Int {
+            if (targetId.isBlank()) return -1
+            exactMap[targetId]?.let { return it }
+            val bucket = computeEquivalenceBucket(targetId)
+            if (bucket == NO_BASE64_BUCKET) return -1
+            val candidates = ensureBase64Buckets()[bucket] ?: return -1
+            for (i in candidates.indices) {
+                val msgIdx = candidates[i]
+                if (MessageIdMatcher.isEquivalent(messages[msgIdx].id, targetId)) {
+                    return msgIdx
+                }
+            }
+            return -1
+        }
+    }
+
+    companion object {
+        private const val NO_BASE64_BUCKET = Long.MIN_VALUE
+
+        private fun findIndexLinear(messages: List<Message>, targetId: String): Int {
+            if (targetId.isBlank()) return -1
+            for (i in messages.indices) {
+                if (messages[i].id == targetId) return i
+            }
+            if (computeEquivalenceBucket(targetId) == NO_BASE64_BUCKET) return -1
+            for (i in messages.indices) {
+                val id = messages[i].id
+                if (id.length in 22..28 && MessageIdMatcher.isEquivalent(id, targetId)) {
+                    return i
+                }
+            }
+            return -1
+        }
+
+        private fun computeEquivalenceBucket(rawId: String): Long {
+            val trimmed = rawId.trim()
+            if (trimmed.length !in 22..28 || trimmed.startsWith("pending-")) return NO_BASE64_BUCKET
+            val bytes = runCatching { Base64.getDecoder().decode(trimmed) }.getOrNull() ?: return NO_BASE64_BUCKET
+            return when (bytes.size) {
+                21 -> {
+                    val groupId = readUInt32BE(bytes, 0)
+                    val seq = readUInt32BE(bytes, 8)
+                    val pktnum = bytes[20].toLong() and 0xFFL
+                    val h = (1L shl 62) xor (groupId * 0x9E3779B97F4A7C15UL.toLong()) xor (seq shl 8) xor pktnum
+                    if (h == NO_BASE64_BUCKET) 1L else h
+                }
+                17 -> {
+                    val peerId = readUInt32BE(bytes, 0)
+                    val seq = readUInt32BE(bytes, 4)
+                    val h = (2L shl 62) xor (peerId * 0x9E3779B97F4A7C15UL.toLong()) xor seq
+                    if (h == NO_BASE64_BUCKET) 2L else h
+                }
+                else -> NO_BASE64_BUCKET
+            }
+        }
+
+        private fun readUInt32BE(bytes: ByteArray, offset: Int): Long =
+            ((bytes[offset].toLong() and 0xFFL) shl 24) or
+                ((bytes[offset + 1].toLong() and 0xFFL) shl 16) or
+                ((bytes[offset + 2].toLong() and 0xFFL) shl 8) or
+                (bytes[offset + 3].toLong() and 0xFFL)
     }
 }

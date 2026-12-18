@@ -21,10 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -154,28 +154,41 @@ fun AlphabetIndexBar(
             )
         }
 
-        val previewAlpha by animateFloatAsState(
-            targetValue = if (showPreviewBubble && isScrubbing && scrubbedLetter != null) 1f else 0f,
-            animationSpec = tween(durationMillis = if (isScrubbing) 80 else 150),
-            label = "alphabetPreviewAlpha",
-        )
-        val previewScale by animateFloatAsState(
-            targetValue = if (showPreviewBubble && isScrubbing && scrubbedLetter != null) 1f else 0.85f,
-            animationSpec = tween(durationMillis = if (isScrubbing) 100 else 150),
-            label = "alphabetPreviewScale",
-        )
-
         val effectiveActiveLetter = if (isScrubbing && scrubbedLetter != null) {
             scrubbedLetter
         } else {
             activeLetter
+        }
+        val pillSize = (barWidth - 4.dp).coerceAtMost(slotHeightDp).coerceAtLeast(11.dp)
+        val activeSlotStyle = remember(colors.activeTextColor, letterFontSize) {
+            TextStyle(
+                color = colors.activeTextColor,
+                fontSize = letterFontSize,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+        }
+        val availableSlotStyle = remember(colors.availableTextColor, letterFontSize) {
+            TextStyle(
+                color = colors.availableTextColor,
+                fontSize = letterFontSize,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+        }
+        val unavailableSlotStyle = remember(colors.unavailableTextColor, letterFontSize) {
+            TextStyle(
+                color = colors.unavailableTextColor,
+                fontSize = letterFontSize,
+                fontWeight = FontWeight.Normal,
+                textAlign = TextAlign.Center,
+            )
         }
 
         Box(
             modifier = Modifier.width(touchWidth),
             contentAlignment = Alignment.CenterEnd,
         ) {
-            val railShape = RoundedCornerShape(percent = 50)
             Box(
                 modifier = Modifier
                     .width(touchWidth)
@@ -245,11 +258,11 @@ fun AlphabetIndexBar(
                 Column(
                     modifier = Modifier
                         .width(barWidth)
-                        .clip(railShape)
-                        .background(colors.trackBackgroundColor, railShape)
+                        .clip(CircleShape)
+                        .background(colors.trackBackgroundColor, CircleShape)
                         .then(
                             if (colors.trackBorderColor.alpha > 0.005f) {
-                                Modifier.border(0.75.dp, colors.trackBorderColor, railShape)
+                                Modifier.border(0.75.dp, colors.trackBorderColor, CircleShape)
                             } else {
                                 Modifier
                             },
@@ -257,104 +270,177 @@ fun AlphabetIndexBar(
                         .padding(vertical = railVerticalPadDp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    displayedLetters.forEachIndexed { index, letter ->
+                    for (index in displayedLetters.indices) {
+                        val letter = displayedLetters[index]
                         val isAvailable = letter in availableLetters
                         val isActive = letter == effectiveActiveLetter
                         val isHovered = !isScrubbing && index == hoveredSlotIndex && isAvailable
-                        val pillSize = (barWidth - 4.dp).coerceAtMost(slotHeightDp).coerceAtLeast(11.dp)
 
-                        val slotTextColor = when {
-                            isActive -> colors.activeTextColor
-                            isAvailable -> colors.availableTextColor
-                            else -> colors.unavailableTextColor
-                        }
-                        val slotBgColor = when {
-                            isActive -> colors.activeBackgroundColor
-                            isHovered -> colors.hoveredBackgroundColor
-                            else -> Color.Transparent
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(slotHeightDp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(pillSize)
-                                    .clip(CircleShape)
-                                    .background(slotBgColor, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                BasicText(
-                                    text = letter,
-                                    style = TextStyle(
-                                        color = slotTextColor,
-                                        fontSize = letterFontSize,
-                                        fontWeight = if (isActive || isAvailable) FontWeight.SemiBold else FontWeight.Normal,
-                                        textAlign = TextAlign.Center,
-                                    ),
-                                    maxLines = 1,
-                                )
-                            }
-                        }
+                        AlphabetIndexSlot(
+                            letter = letter,
+                            isAvailable = isAvailable,
+                            isActive = isActive,
+                            isHovered = isHovered,
+                            slotHeightDp = slotHeightDp,
+                            pillSize = pillSize,
+                            activeStyle = activeSlotStyle,
+                            availableStyle = availableSlotStyle,
+                            unavailableStyle = unavailableSlotStyle,
+                            activeBgColor = colors.activeBackgroundColor,
+                            hoveredBgColor = colors.hoveredBackgroundColor,
+                        )
                     }
                 }
             }
 
-            if (showPreviewBubble && previewAlpha > 0.005f && displayedLetters.isNotEmpty()) {
-                val count = displayedLetters.size.coerceAtLeast(1)
-                val slotCenterY = if (scrubbedSlotIndex in displayedLetters.indices && railHeightPx > 0f) {
+            if (showPreviewBubble && displayedLetters.isNotEmpty()) {
+                AlphabetPreviewBubble(
+                    isScrubbing = isScrubbing,
+                    scrubbedLetter = scrubbedLetter,
+                    lastPreviewLetter = lastPreviewLetter,
+                    displayedCount = displayedLetters.size,
+                    scrubbedSlotIndexProvider = { scrubbedSlotIndex },
+                    railHeightPxProvider = { railHeightPx },
+                    railVerticalPadPx = railVerticalPadPx,
+                    previewSizeDp = previewSizeDp,
+                    previewSizePx = previewSizePx,
+                    offsetX = -(touchWidthPx + previewGapPx).roundToInt(),
+                    colors = colors,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlphabetIndexSlot(
+    letter: String,
+    isAvailable: Boolean,
+    isActive: Boolean,
+    isHovered: Boolean,
+    slotHeightDp: Dp,
+    pillSize: Dp,
+    activeStyle: TextStyle,
+    availableStyle: TextStyle,
+    unavailableStyle: TextStyle,
+    activeBgColor: Color,
+    hoveredBgColor: Color,
+) {
+    val slotBgColor = when {
+        isActive -> activeBgColor
+        isHovered -> hoveredBgColor
+        else -> Color.Transparent
+    }
+    val textStyle = when {
+        isActive -> activeStyle
+        isAvailable -> availableStyle
+        else -> unavailableStyle
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(slotHeightDp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(pillSize)
+                .clip(CircleShape)
+                .background(slotBgColor, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText(
+                text = letter,
+                style = textStyle,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlphabetPreviewBubble(
+    isScrubbing: Boolean,
+    scrubbedLetter: String?,
+    lastPreviewLetter: String,
+    displayedCount: Int,
+    scrubbedSlotIndexProvider: () -> Int,
+    railHeightPxProvider: () -> Float,
+    railVerticalPadPx: Float,
+    previewSizeDp: Dp,
+    previewSizePx: Float,
+    offsetX: Int,
+    colors: AlphabetIndexBarColors,
+    modifier: Modifier = Modifier,
+) {
+    val showTarget = isScrubbing && scrubbedLetter != null
+    val previewAlphaState = animateFloatAsState(
+        targetValue = if (showTarget) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isScrubbing) 80 else 150),
+        label = "alphabetPreviewAlpha",
+    )
+    val previewScaleState = animateFloatAsState(
+        targetValue = if (showTarget) 1f else 0.85f,
+        animationSpec = tween(durationMillis = if (isScrubbing) 100 else 150),
+        label = "alphabetPreviewScale",
+    )
+    val isVisible by remember {
+        derivedStateOf { previewAlphaState.value > 0.005f }
+    }
+    if (!isVisible) return
+
+    val previewTextStyle = remember(colors.previewTextColor) {
+        TextStyle(
+            color = colors.previewTextColor,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .wrapContentSize(align = Alignment.TopEnd, unbounded = true)
+            .offset {
+                val railHeightPx = railHeightPxProvider()
+                val slotIdx = scrubbedSlotIndexProvider()
+                val count = displayedCount.coerceAtLeast(1)
+                val slotCenterY = if (slotIdx in 0 until count && railHeightPx > 0f) {
                     val contentHeight = (railHeightPx - railVerticalPadPx * 2f).coerceAtLeast(1f)
                     val slotPx = contentHeight / count
-                    railVerticalPadPx + (scrubbedSlotIndex + 0.5f) * slotPx
+                    railVerticalPadPx + (slotIdx + 0.5f) * slotPx
                 } else {
                     railHeightPx * 0.5f
                 }
                 val maxTop = (railHeightPx - previewSizePx).coerceAtLeast(0f)
                 val bubbleTopPx = (slotCenterY - previewSizePx * 0.5f).coerceIn(0f, maxTop).roundToInt()
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .wrapContentSize(align = Alignment.TopEnd, unbounded = true)
-                        .offset {
-                            IntOffset(
-                                x = -(touchWidthPx + previewGapPx).roundToInt(),
-                                y = bubbleTopPx,
-                            )
-                        }
-                        .requiredSize(previewSizeDp)
-                        .graphicsLayer {
-                            alpha = previewAlpha
-                            scaleX = previewScale
-                            scaleY = previewScale
-                        }
-                        .shadow(elevation = 6.dp, shape = CircleShape)
-                        .clip(CircleShape)
-                        .background(colors.previewBackgroundColor, CircleShape)
-                        .then(
-                            if (colors.previewBorderColor.alpha > 0.005f) {
-                                Modifier.border(1.dp, colors.previewBorderColor, CircleShape)
-                            } else {
-                                Modifier
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BasicText(
-                        text = scrubbedLetter ?: lastPreviewLetter,
-                        style = TextStyle(
-                            color = colors.previewTextColor,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                        ),
-                        maxLines = 1,
-                    )
-                }
+                IntOffset(x = offsetX, y = bubbleTopPx)
             }
-        }
+            .requiredSize(previewSizeDp)
+            .graphicsLayer {
+                alpha = previewAlphaState.value
+                val scale = previewScaleState.value
+                scaleX = scale
+                scaleY = scale
+            }
+            .shadow(elevation = 6.dp, shape = CircleShape)
+            .clip(CircleShape)
+            .background(colors.previewBackgroundColor, CircleShape)
+            .then(
+                if (colors.previewBorderColor.alpha > 0.005f) {
+                    Modifier.border(1.dp, colors.previewBorderColor, CircleShape)
+                } else {
+                    Modifier
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            text = scrubbedLetter ?: lastPreviewLetter,
+            style = previewTextStyle,
+            maxLines = 1,
+        )
     }
 }

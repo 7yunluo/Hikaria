@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.data
 
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -14,6 +15,7 @@ import okhttp3.Request
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
+@Immutable
 data class BridgePingResult(
     val ok: Boolean,
     val latencyMs: Long,
@@ -122,14 +124,32 @@ class BridgeHealthClient(
             if (value.contains(':')) {
                 return value.startsWith("fc") || value.startsWith("fd") || value.startsWith("fe80")
             }
-            val parts = value.split('.')
-            if (parts.size != 4) return false
-            val numbers = parts.map { it.toIntOrNull() ?: return false }
-            if (numbers.any { it !in 0..255 }) return false
-            return numbers[0] == 10 ||
-                (numbers[0] == 172 && numbers[1] in 16..31) ||
-                (numbers[0] == 192 && numbers[1] == 168) ||
-                numbers[0] == 127
+            var octet0 = 0
+            var octet1 = 0
+            var current = 0
+            var digits = 0
+            var partIndex = 0
+            for (i in value.indices) {
+                val ch = value[i]
+                if (ch == '.') {
+                    if (digits == 0 || current > 255 || partIndex >= 3) return false
+                    if (partIndex == 0) octet0 = current else if (partIndex == 1) octet1 = current
+                    partIndex++
+                    current = 0
+                    digits = 0
+                } else if (ch in '0'..'9') {
+                    current = current * 10 + (ch - '0')
+                    if (current > 255) return false
+                    digits++
+                } else {
+                    return false
+                }
+            }
+            if (partIndex != 3 || digits == 0 || current > 255) return false
+            return octet0 == 10 ||
+                (octet0 == 172 && octet1 in 16..31) ||
+                (octet0 == 192 && octet1 == 168) ||
+                octet0 == 127
         }
 
         fun isPongResponse(body: String): Boolean {

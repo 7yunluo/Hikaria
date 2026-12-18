@@ -11,9 +11,17 @@ import java.util.UUID
 /** 内置旧数据所在的账号 ID，沿用升级前的存储位置。 */
 const val LEGACY_ACCOUNT_ID = "default"
 
-private val ACCOUNT_ID_PATTERN = Regex("^[a-z0-9][a-z0-9_-]{0,31}$")
-
-fun isValidAccountId(id: String): Boolean = ACCOUNT_ID_PATTERN.matches(id)
+fun isValidAccountId(id: String): Boolean {
+    val len = id.length
+    if (len == 0 || len > 32) return false
+    val first = id[0]
+    if (first !in 'a'..'z' && first !in '0'..'9') return false
+    for (i in 1 until len) {
+        val ch = id[i]
+        if (ch !in 'a'..'z' && ch !in '0'..'9' && ch != '_' && ch != '-') return false
+    }
+    return true
+}
 
 /** 账号注册表中的一个账号条目（不含私钥）。 */
 @Immutable

@@ -65,41 +65,50 @@ class OutgoingVideoCacheStore(
         return target
     }
 
+    private class CachedFileMeta(
+        val file: File,
+        val size: Long,
+        val lastModified: Long,
+    )
+
     private fun evictIfNeeded(protectedName: String?) {
         val entries = cacheDir.listFiles() ?: return
         val now = System.currentTimeMillis()
-        val cachedFiles = mutableListOf<File>()
+        val cachedFiles = ArrayList<CachedFileMeta>(entries.size)
+        var totalBytes = 0L
         for (file in entries) {
             if (!file.isFile) continue
-            if (file.name.contains(".tmp.")) {
+            val name = file.name
+            if (name.contains(".tmp.")) {
                 if (now - file.lastModified() > ORPHAN_TMP_TTL_MS) {
                     runCatching { file.delete() }
                 }
                 continue
             }
-            if (file.name.endsWith(".mp4")) {
-                if (file.length() <= 0L) {
+            if (name.endsWith(".mp4")) {
+                val size = file.length()
+                if (size <= 0L) {
                     runCatching { file.delete() }
                 } else {
-                    cachedFiles.add(file)
+                    cachedFiles.add(CachedFileMeta(file = file, size = size, lastModified = file.lastModified()))
+                    totalBytes += size
                 }
             }
         }
 
         var count = cachedFiles.size
-        var totalBytes = cachedFiles.sumOf { it.length() }
         if (count <= maxEntries && totalBytes <= maxTotalBytes) {
             return
         }
 
-        cachedFiles.sortBy { it.lastModified() }
-        for (candidate in cachedFiles) {
+        cachedFiles.sortWith(CACHED_FILE_LRU_ORDER)
+        for (i in cachedFiles.indices) {
             if (count <= maxEntries && totalBytes <= maxTotalBytes) break
-            if (candidate.name == protectedName) continue
-            val len = candidate.length()
-            if (runCatching { candidate.delete() }.getOrDefault(false)) {
+            val candidate = cachedFiles[i]
+            if (candidate.file.name == protectedName) continue
+            if (runCatching { candidate.file.delete() }.getOrDefault(false)) {
                 count -= 1
-                totalBytes -= len
+                totalBytes -= candidate.size
             }
         }
     }
@@ -109,27 +118,64 @@ class OutgoingVideoCacheStore(
         const val DEFAULT_MAX_ENTRIES: Int = 16
         const val DEFAULT_MAX_TOTAL_BYTES: Long = 256L * 1024L * 1024L
         private const val ORPHAN_TMP_TTL_MS: Long = 10L * 60L * 1000L
+        private const val HEX_CHARS = "0123456789abcdef"
+
+        private val CACHED_FILE_LRU_ORDER = Comparator<CachedFileMeta> { a, b ->
+            a.lastModified.compareTo(b.lastModified)
+        }
+
+        private val VIDEO_SHA256_THREAD_LOCAL: ThreadLocal<MessageDigest> = ThreadLocal.withInitial {
+            MessageDigest.getInstance("SHA-256")
+        }
 
         fun buildCacheKey(
             sourceSha256Hex: String,
             profileVersion: String = PROFILE_VERSION,
         ): String {
-            val cleanHash = sourceSha256Hex.lowercase().replace(Regex("[^a-f0-9]"), "")
-            val cleanProfile = profileVersion.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-            return "${cleanProfile}_$cleanHash"
+            val sb = StringBuilder(profileVersion.length + 1 + sourceSha256Hex.length)
+            for (i in profileVersion.indices) {
+                val ch = profileVersion[i]
+                if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch == '-') {
+                    sb.append(ch)
+                } else {
+                    sb.append('_')
+                }
+            }
+            sb.append('_')
+            for (i in sourceSha256Hex.indices) {
+                val ch = sourceSha256Hex[i]
+                when {
+                    ch in '0'..'9' || ch in 'a'..'f' -> sb.append(ch)
+                    ch in 'A'..'F' -> sb.append((ch.code + 32).toChar())
+                }
+            }
+            return sb.toString()
         }
 
         fun computeFileSha256Hex(file: File): String {
-            val digest = MessageDigest.getInstance("SHA-256")
+            val digest = VIDEO_SHA256_THREAD_LOCAL.get() ?: MessageDigest.getInstance("SHA-256")
+            digest.reset()
             val buf = ByteArray(64 * 1024)
-            FileInputStream(file).use { input ->
-                while (true) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    digest.update(buf, 0, read)
+            try {
+                FileInputStream(file).use { input ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        digest.update(buf, 0, read)
+                    }
                 }
+                val hash = digest.digest()
+                val chars = CharArray(hash.size * 2)
+                for (i in hash.indices) {
+                    val v = hash[i].toInt() and 0xFF
+                    chars[i * 2] = HEX_CHARS[v ushr 4]
+                    chars[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+                }
+                return String(chars)
+            } catch (t: Throwable) {
+                digest.reset()
+                throw t
             }
-            return digest.digest().joinToString("") { "%02x".format(it) }
         }
     }
 }
