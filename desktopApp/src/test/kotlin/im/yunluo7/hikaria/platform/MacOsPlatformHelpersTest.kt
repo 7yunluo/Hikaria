@@ -105,11 +105,26 @@ class MacOsPlatformHelpersTest {
             )
 
             val externalStickers = Files.createTempDirectory("hikaria-ext-stickers").toFile()
-            paths.dataDir.mkdirs()
-            Files.createSymbolicLink(paths.stickersDir.toPath(), externalStickers.toPath())
-            paths.ensureDirectories()
-            assertTrue(Files.isSymbolicLink(paths.stickersDir.toPath()))
-            externalStickers.deleteRecursively()
+            try {
+                paths.dataDir.mkdirs()
+                val symlinkCreated = runCatching {
+                    Files.createSymbolicLink(paths.stickersDir.toPath(), externalStickers.toPath())
+                    true
+                }.getOrDefault(false)
+                if (symlinkCreated) {
+                    paths.ensureDirectories()
+                    assertTrue(Files.isSymbolicLink(paths.stickersDir.toPath()))
+                } else {
+                    org.junit.Assume.assumeTrue(
+                        "Unprivileged symbolic link creation is unavailable on this host",
+                        System.getProperty("os.name").orEmpty().lowercase().contains("win"),
+                    )
+                    paths.ensureDirectories()
+                    assertTrue(paths.stickersDir.isDirectory)
+                }
+            } finally {
+                externalStickers.deleteRecursively()
+            }
         } finally {
             tempHome.deleteRecursively()
         }

@@ -35,6 +35,8 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
@@ -204,13 +206,13 @@ object PcmTimeStretcher {
         if (minPos >= maxPos) return nominalPos.coerceIn(0, (samples.size - frameLen).coerceAtLeast(0))
 
         var bestPos = nominalPos.coerceIn(minPos, maxPos)
-        var bestScore = Long.MIN_VALUE
+        var bestScore = Float.NEGATIVE_INFINITY
         var cand = minPos
         while (cand <= maxPos) {
-            var corr = 0L
+            var corr = 0f
             var i = 0
             while (i < hopOut) {
-                corr += (prevTail[i] * samples[cand + i]).toLong()
+                corr += prevTail[i] * samples[cand + i]
                 i += 2
             }
             if (corr > bestScore) {
@@ -303,12 +305,24 @@ object DesktopAudioDecoder {
             "-",
         ).start()
 
+        val maxErrBytes = 16_384
         val out = ByteArrayOutputStream()
         val errOut = ByteArrayOutputStream()
         val capped = AtomicBoolean(false)
         try {
             val errThread = Thread {
-                runCatching { process.errorStream.copyTo(errOut) }
+                runCatching {
+                    val buf = ByteArray(2048)
+                    process.errorStream.use { err ->
+                        while (true) {
+                            val n = err.read(buf)
+                            if (n < 0) break
+                            if (errOut.size() < maxErrBytes) {
+                                errOut.write(buf, 0, min(n, maxErrBytes - errOut.size()))
+                            }
+                        }
+                    }
+                }
             }.apply {
                 isDaemon = true
                 start()
@@ -390,6 +404,8 @@ object DesktopVoicePlaybackController {
     private var activeLine: SourceDataLine? = null
     private var activeFallbackProcess: Process? = null
 
+    private val pauseLock = ReentrantLock()
+    private val pauseCondition = pauseLock.newCondition()
     private val threadStopSignal = AtomicBoolean(false)
     private val threadPausedSignal = AtomicBoolean(false)
     private val seekSampleRequest = AtomicInteger(-1)
@@ -443,6 +459,7 @@ object DesktopVoicePlaybackController {
             val targetSample = (clamped * pcm.samples.size).roundToInt().coerceIn(0, pcm.samples.size)
             currentSampleIndex = targetSample
             seekSampleRequest.set(targetSample)
+            pauseLock.withLock { pauseCondition.signalAll() }
             runCatching { activeLine?.flush() }
             val posMs = (targetSample.toLong() * 1000L) / pcm.sampleRate.coerceAtLeast(1)
             currentPositionMs = posMs
@@ -492,6 +509,7 @@ object DesktopVoicePlaybackController {
             val targetSample = (clamped * pcm.samples.size).roundToInt().coerceIn(0, pcm.samples.size)
             currentSampleIndex = targetSample
             seekSampleRequest.set(targetSample)
+            pauseLock.withLock { pauseCondition.signalAll() }
             runCatching { activeLine?.flush() }
             currentPositionMs = (targetSample.toLong() * 1000L) / pcm.sampleRate.coerceAtLeast(1)
             progress = clamped
@@ -602,6 +620,7 @@ object DesktopVoicePlaybackController {
     fun resume() {
         if (!isPaused || activeMessageId == null) return
         threadPausedSignal.set(false)
+        pauseLock.withLock { pauseCondition.signalAll() }
         isPaused = false
         isPlaying = true
     }
@@ -613,6 +632,7 @@ object DesktopVoicePlaybackController {
         threadStopSignal.set(true)
         threadPausedSignal.set(false)
         seekSampleRequest.set(-1)
+        pauseLock.withLock { pauseCondition.signalAll() }
         runCatching {
             activeLine?.stop()
             activeLine?.flush()
@@ -711,7 +731,16 @@ object DesktopVoicePlaybackController {
                         processor.reset()
                     }
                     if (threadPausedSignal.get()) {
-                        Thread.sleep(25L)
+                        pauseLock.withLock {
+                            while (
+                                threadPausedSignal.get() &&
+                                !threadStopSignal.get() &&
+                                sessionToken == myToken &&
+                                seekSampleRequest.get() < 0
+                            ) {
+                                pauseCondition.await(500L, TimeUnit.MILLISECONDS)
+                            }
+                        }
                         continue
                     }
                     if (cursor >= pcm.samples.size) {
@@ -877,7 +906,7 @@ class DesktopVoiceRecorder {
         private set
 
     private val pcmLock = Any()
-    private val pcmBuffer = ByteArrayOutputStream()
+    private var pcmBuffer = ByteArrayOutputStream()
     private val stopFlag = AtomicBoolean(false)
     private var captureThread: Thread? = null
 
@@ -994,7 +1023,7 @@ class DesktopVoiceRecorder {
 
     private fun resetStateTo(targetMode: VoiceRecordingMode) {
         synchronized(pcmLock) {
-            pcmBuffer.reset()
+            pcmBuffer = ByteArrayOutputStream()
         }
         previewPcm = null
         previewWaveform = emptyList()

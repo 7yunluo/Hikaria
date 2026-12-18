@@ -3,20 +3,24 @@
 
 package im.yunluo7.hikaria.data
 
+import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Room
 
+@Immutable
 sealed interface RoomListEntry {
     val sortPinned: Boolean
     val sortUtime: Long
     val key: String
 
+    @Immutable
     data class Conversation(val room: Room) : RoomListEntry {
         override val sortPinned: Boolean get() = room.isPinned
         override val sortUtime: Long get() = room.utime
         override val key: String get() = "room_${room.roomId}"
     }
 
+    @Immutable
     data class GroupAssistant(
         val rooms: List<Room>,
         val latestRoom: Room?,
@@ -35,18 +39,18 @@ fun filterAssistantRoomsForList(
     selectedFilter: String,
     roomQuery: String,
 ): List<Room> {
-    if (roomQuery.isNotBlank() || (selectedFilter != "全部" && selectedFilter != "未读")) {
+    if (assistantRooms.isEmpty() || roomQuery.isNotBlank() || (selectedFilter != "全部" && selectedFilter != "未读")) {
         return emptyList()
     }
-    return assistantRooms
-        .filterNot { it.isPinned }
-        .let { list ->
-            if (selectedFilter == "未读") {
-                list.filter { it.unreadCount > 0 || it.mention != MentionType.NONE }
-            } else {
-                list
-            }
+    val unreadOnly = selectedFilter == "未读"
+    val out = ArrayList<Room>(assistantRooms.size)
+    for (room in assistantRooms) {
+        if (room.isPinned) continue
+        if (!unreadOnly || room.unreadCount > 0 || room.mention != MentionType.NONE) {
+            out.add(room)
         }
+    }
+    return out
 }
 
 fun buildRoomListEntries(
@@ -54,24 +58,38 @@ fun buildRoomListEntries(
     assistantRooms: List<Room>,
 ): List<RoomListEntry> {
     val entries = ArrayList<RoomListEntry>(rooms.size + if (assistantRooms.isNotEmpty()) 1 else 0)
-    rooms.forEach { entries.add(RoomListEntry.Conversation(it)) }
+    for (room in rooms) {
+        entries.add(RoomListEntry.Conversation(room))
+    }
     if (assistantRooms.isNotEmpty()) {
-        val latest = assistantRooms.maxByOrNull { it.utime }
-        val totalUnread = assistantRooms.sumOf { it.unreadCount }
-        val hasMentionMe = assistantRooms.any { it.mention == MentionType.ME }
-        val hasMentionAll = !hasMentionMe && assistantRooms.any { it.mention == MentionType.ALL }
+        var latest: Room? = null
+        var totalUnread = 0
+        var hasMentionMe = false
+        var hasMentionAll = false
+        for (room in assistantRooms) {
+            if (latest == null || room.utime > latest.utime) latest = room
+            totalUnread += room.unreadCount
+            when (room.mention) {
+                MentionType.ME -> hasMentionMe = true
+                MentionType.ALL -> hasMentionAll = true
+                MentionType.NONE -> Unit
+            }
+        }
         entries.add(
             RoomListEntry.GroupAssistant(
                 rooms = assistantRooms,
                 latestRoom = latest,
                 totalUnread = totalUnread,
                 hasMentionMe = hasMentionMe,
-                hasMentionAll = hasMentionAll,
+                hasMentionAll = !hasMentionMe && hasMentionAll,
             ),
         )
     }
-    return entries.sortedWith(
-        compareByDescending<RoomListEntry> { it.sortPinned }
-            .thenByDescending { it.sortUtime },
-    )
+    entries.sortWith(ROOM_LIST_ENTRY_ORDER)
+    return entries
+}
+
+private val ROOM_LIST_ENTRY_ORDER = Comparator<RoomListEntry> { a, b ->
+    val pinCmp = b.sortPinned.compareTo(a.sortPinned)
+    if (pinCmp != 0) pinCmp else b.sortUtime.compareTo(a.sortUtime)
 }

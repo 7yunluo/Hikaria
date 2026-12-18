@@ -13,11 +13,17 @@ class DesktopAccountRegistryStore(
     private val file: File,
 ) {
     private val ioLock = Any()
+    private var lastWrittenContent: String? = null
+    private var lastWrittenMtime: Long = -1L
+    private var lastWrittenLen: Long = -1L
 
     fun load(legacyPrefs: DesktopPreferences? = null): AccountRegistryState = synchronized(ioLock) {
         if (file.exists() && file.isFile) {
             val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
             if (!raw.isNullOrBlank()) {
+                lastWrittenContent = raw
+                lastWrittenMtime = file.lastModified()
+                lastWrittenLen = file.length()
                 return@synchronized AccountRegistryCodec.decode(raw)
             }
         }
@@ -36,7 +42,18 @@ class DesktopAccountRegistryStore(
     }
 
     fun save(state: AccountRegistryState) = synchronized(ioLock) {
-        writeAtomically(AccountRegistryCodec.encode(state))
+        val encoded = AccountRegistryCodec.encode(state)
+        if (encoded == lastWrittenContent &&
+            file.isFile &&
+            file.lastModified() == lastWrittenMtime &&
+            file.length() == lastWrittenLen
+        ) {
+            return@synchronized
+        }
+        writeAtomically(encoded)
+        lastWrittenContent = encoded
+        lastWrittenMtime = file.lastModified()
+        lastWrittenLen = file.length()
     }
 
     private fun writeAtomically(content: String) {

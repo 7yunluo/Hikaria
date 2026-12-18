@@ -108,10 +108,15 @@ compose.desktop {
             "-Xms64m",
             "-Xmx512m",
             "-XX:+UseG1GC",
+            "-XX:+UseCompactObjectHeaders",
+            "-XX:+UseStringDeduplication",
+            "-XX:MaxGCPauseMillis=20",
+            "-XX:SoftRefLRUPolicyMSPerMB=50",
             "-XX:MinHeapFreeRatio=15",
             "-XX:MaxHeapFreeRatio=30",
             "-XX:G1PeriodicGCInterval=60000",
             "-XX:+G1PeriodicGCInvokesConcurrent",
+            "--enable-native-access=ALL-UNNAMED",
         )
 
         nativeDistributions {

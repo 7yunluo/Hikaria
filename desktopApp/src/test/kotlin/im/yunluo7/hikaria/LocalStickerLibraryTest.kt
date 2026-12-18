@@ -240,7 +240,23 @@ class LocalStickerLibraryTest {
             File(animeDir, "01.png").writeBytes(png)
 
             val symlinkPath = File(tempDir, "hikaria_local_stickers").toPath()
-            Files.createSymbolicLink(symlinkPath, externalIcalinguaDir.toPath())
+            var linkCreated = runCatching {
+                Files.createSymbolicLink(symlinkPath, externalIcalinguaDir.toPath())
+                true
+            }.getOrDefault(false)
+            if (!linkCreated && System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
+                val proc = ProcessBuilder(
+                    "cmd",
+                    "/c",
+                    "mklink",
+                    "/J",
+                    symlinkPath.toFile().absolutePath,
+                    externalIcalinguaDir.absolutePath,
+                ).redirectErrorStream(true).start()
+                proc.inputStream.readBytes()
+                linkCreated = proc.waitFor() == 0 && symlinkPath.toFile().exists()
+            }
+            org.junit.Assume.assumeTrue("Could not create symlink or junction in test environment", linkCreated)
 
             val lib = LocalStickerLibrary(symlinkPath.toFile(), File(tempDir, "local_sticker_state.json"))
             val idx = lib.loadIndex()

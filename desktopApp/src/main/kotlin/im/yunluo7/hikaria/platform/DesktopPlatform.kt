@@ -1154,13 +1154,25 @@ except Exception:
         return if (isPngBytes(payload.bytes)) payload.bytes else encodeImageBytesToPng(payload.bytes)
     }
 
-    fun listSystemFontFamilies(): List<String> = runCatching {
-        java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
-            .availableFontFamilyNames
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
-    }.getOrDefault(emptyList())
+    @Volatile
+    private var cachedSystemFontFamilies: List<String>? = null
+
+    fun listSystemFontFamilies(): List<String> {
+        cachedSystemFontFamilies?.let { return it }
+        val loaded = runCatching {
+            java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+                .availableFontFamilyNames
+                .asSequence()
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+                .toList()
+        }.getOrDefault(emptyList())
+        if (loaded.isNotEmpty()) {
+            cachedSystemFontFamilies = loaded
+        }
+        return loaded
+    }
 
     fun detectSystemDarkTheme(): Boolean? {
         if (isMacOs()) {
@@ -1169,11 +1181,7 @@ except Exception:
         if (isWindows()) {
             val raw = runCatching {
                 val keyPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
-                if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, keyPath, "AppsUseLightTheme")) {
-                    Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, keyPath, "AppsUseLightTheme")
-                } else {
-                    null
-                }
+                Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, keyPath, "AppsUseLightTheme")
             }.getOrNull()
             return parseWindowsAppsUseLightTheme(raw)
         }
@@ -1297,25 +1305,22 @@ except Exception:
 
     fun detectSystem24HourFormat(locale: Locale = Locale.getDefault()): Boolean {
         if (isWindows()) {
-            val detected = runCatching {
-                val keyPath = "Control Panel\\International"
-                val shortTime = if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, keyPath, "sShortTime")) {
-                    Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, keyPath, "sShortTime")
-                } else {
-                    null
-                }
-                val timeFormat = if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, keyPath, "sTimeFormat")) {
-                    Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, keyPath, "sTimeFormat")
-                } else {
-                    null
-                }
-                val iTime = if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, keyPath, "iTime")) {
-                    Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, keyPath, "iTime")
-                } else {
-                    null
-                }
-                parseWindowsTimeFormatIs24Hour(shortTime, timeFormat, iTime)
+            val keyPath = "Control Panel\\International"
+            val shortTime = runCatching {
+                Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, keyPath, "sShortTime")
             }.getOrNull()
+            parseClockPatternHourSymbol(shortTime)?.let { return it }
+            val timeFormat = runCatching {
+                Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, keyPath, "sTimeFormat")
+            }.getOrNull()
+            val iTime = if (parseClockPatternHourSymbol(timeFormat) == null) {
+                runCatching {
+                    Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, keyPath, "iTime")
+                }.getOrNull()
+            } else {
+                null
+            }
+            val detected = parseWindowsTimeFormatIs24Hour(shortTime, timeFormat, iTime)
             if (detected != null) return detected
         } else if (isMacOs()) {
             val force24 = runProcessCaptureLines(listOf("defaults", "read", "-g", "AppleICUForce24HourTime"), timeoutSeconds = 1L)

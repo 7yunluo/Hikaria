@@ -11,6 +11,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipInputStream
@@ -18,6 +20,7 @@ import java.util.zip.ZipInputStream
 const val DEFAULT_LOCAL_STICKER_PACK_ID = ""
 const val DEFAULT_LOCAL_STICKER_PACK_NAME = "默认"
 
+@Immutable
 data class LocalStickerEntry(
     val id: String,
     val fileName: String,
@@ -92,6 +95,11 @@ data class StickerImportResult(
 private val SUPPORTED_STICKER_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif")
 private val TRAILING_FACE_TOKEN_REGEX = Regex("\\[Face: \\d+\\]$")
 private val UNSAFE_FS_CHAR_REGEX = Regex("[<>:\"/\\\\|?*\\u0000-\\u001F]")
+private val WHITESPACE_REGEX = Regex("\\s+")
+private val STICKER_ENTRY_ORDER = Comparator<LocalStickerEntry> { a, b ->
+    val timeCmp = b.addedAt.compareTo(a.addedAt)
+    if (timeCmp != 0) timeCmp else a.fileName.compareTo(b.fileName)
+}
 private const val MAX_STICKER_BYTES = 15 * 1024 * 1024
 private const val MAX_ZIP_ENTRIES = 500
 private const val MAX_RECENT_FACES = 21
@@ -149,7 +157,7 @@ internal fun extensionForStickerMime(mimeType: String, fallbackName: String? = n
 
 internal fun normalizePackName(raw: String, fallback: String = "本地表情"): String {
     val collapsed = raw.trim()
-        .replace(Regex("\\s+"), " ")
+        .replace(WHITESPACE_REGEX, " ")
         .replace(UNSAFE_FS_CHAR_REGEX, "_")
         .trimStart('.')
         .trimEnd('.', ' ')
@@ -164,7 +172,7 @@ internal fun sanitizeStickerFileName(rawName: String?, resolvedMime: String, fal
     val baseRaw = rawName?.substringAfterLast('/')?.substringAfterLast('\\').orEmpty()
     val stemRaw = baseRaw.substringBeforeLast('.', missingDelimiterValue = baseRaw)
     val cleanedStem = stemRaw.trim()
-        .replace(Regex("\\s+"), " ")
+        .replace(WHITESPACE_REGEX, " ")
         .replace(UNSAFE_FS_CHAR_REGEX, "_")
         .trimStart('.')
         .trimEnd('.', ' ')
@@ -352,7 +360,23 @@ class LocalStickerLibrary(
     private val stateFile: File,
 ) {
 
+    private data class CachedStateSnapshot(
+        val state: LocalStickerState,
+        val lastModified: Long,
+        val length: Long,
+    )
+
+    private data class SniffedFileKey(
+        val path: String,
+        val lastModified: Long,
+        val size: Long,
+    )
+
     private val lock = Any()
+    private var legacyMigrationChecked = false
+    private var cachedState: CachedStateSnapshot? = null
+    private var cachedPacks: List<LocalStickerPack>? = null
+    private val extensionlessMimeCache = HashMap<SniffedFileKey, String>()
 
     val rootDirectory: File get() = rootDir
 
@@ -369,7 +393,7 @@ class LocalStickerLibrary(
 
     fun loadIndex(): LocalStickerIndex = synchronized(lock) {
         migrateLegacyLayoutIfNeededLocked()
-        buildIndexLocked(readStateLocked())
+        buildIndexLocked(readStateLocked(), forceRescan = true)
     }
 
     fun recordRecentFace(faceId: Int): LocalStickerIndex = synchronized(lock) {
@@ -377,13 +401,13 @@ class LocalStickerLibrary(
         val current = readStateLocked()
         val updated = current.copy(recentFaceIds = recordRecentFaceId(current.recentFaceIds, faceId))
         writeStateLocked(updated)
-        buildIndexLocked(updated)
+        buildIndexLocked(updated, forceRescan = false)
     }
 
     fun recordRecentRemoteSticker(url: String, thumbnailUrl: String = url): LocalStickerIndex = synchronized(lock) {
         migrateLegacyLayoutIfNeededLocked()
         val cleanUrl = url.trim()
-        if (cleanUrl.isEmpty()) return buildIndexLocked(readStateLocked())
+        if (cleanUrl.isEmpty()) return buildIndexLocked(readStateLocked(), forceRescan = false)
         val cleanThumb = thumbnailUrl.trim().ifBlank { cleanUrl }
         val current = readStateLocked()
         val entry = RecentStickerEntry.Remote(
@@ -393,7 +417,7 @@ class LocalStickerLibrary(
         )
         val updated = current.copy(recentStickers = recordRecentStickerEntry(current.recentStickers, entry))
         writeStateLocked(updated)
-        buildIndexLocked(updated)
+        buildIndexLocked(updated, forceRescan = false)
     }
 
     fun recordRecentLocalSticker(packId: String, entry: LocalStickerEntry): LocalStickerIndex = synchronized(lock) {
@@ -408,36 +432,36 @@ class LocalStickerLibrary(
         )
         val updated = current.copy(recentStickers = recordRecentStickerEntry(current.recentStickers, recent))
         writeStateLocked(updated)
-        buildIndexLocked(updated)
+        buildIndexLocked(updated, forceRescan = false)
     }
 
     fun removeRecentSticker(key: String): LocalStickerIndex = synchronized(lock) {
         migrateLegacyLayoutIfNeededLocked()
         val current = readStateLocked()
         val filtered = current.recentStickers.filterNot { it.key == key }
-        if (filtered.size == current.recentStickers.size) return buildIndexLocked(current)
+        if (filtered.size == current.recentStickers.size) return buildIndexLocked(current, forceRescan = false)
         val updated = current.copy(recentStickers = filtered)
         writeStateLocked(updated)
-        buildIndexLocked(updated)
+        buildIndexLocked(updated, forceRescan = false)
     }
 
     fun clearRecentStickers(): LocalStickerIndex = synchronized(lock) {
         migrateLegacyLayoutIfNeededLocked()
         val current = readStateLocked()
-        if (current.recentStickers.isEmpty()) return buildIndexLocked(current)
+        if (current.recentStickers.isEmpty()) return buildIndexLocked(current, forceRescan = false)
         val updated = current.copy(recentStickers = emptyList())
         writeStateLocked(updated)
-        buildIndexLocked(updated)
+        buildIndexLocked(updated, forceRescan = false)
     }
 
     fun updateLastPanelTab(tabKey: String): LocalStickerIndex = synchronized(lock) {
         migrateLegacyLayoutIfNeededLocked()
         val clean = tabKey.trim().ifBlank { EMOJI_PANEL_TAB_QQ_FACE }
         val current = readStateLocked()
-        if (current.lastPanelTabKey == clean) return buildIndexLocked(current)
+        if (current.lastPanelTabKey == clean) return buildIndexLocked(current, forceRescan = false)
         val updated = current.copy(lastPanelTabKey = clean)
         writeStateLocked(updated)
-        buildIndexLocked(updated)
+        buildIndexLocked(updated, forceRescan = false)
     }
 
     fun createPack(name: String): Pair<LocalStickerIndex, LocalStickerPack> = synchronized(lock) {
@@ -451,7 +475,7 @@ class LocalStickerLibrary(
         } else {
             current
         }
-        val index = buildIndexLocked(updatedState)
+        val index = buildIndexLocked(updatedState, forceRescan = true)
         val pack = index.packs.firstOrNull { it.id == dirName } ?: LocalStickerPack(
             id = dirName,
             name = dirName,
@@ -470,7 +494,7 @@ class LocalStickerLibrary(
 
         val targetName = normalizePackName(newName)
         if (targetName == packId) {
-            return buildIndexLocked(readStateLocked())
+            return buildIndexLocked(readStateLocked(), forceRescan = false)
         }
         val targetDir = File(rootDir, targetName)
         val sameCanonical = runCatching { sourceDir.canonicalFile == targetDir.canonicalFile }.getOrDefault(false)
@@ -502,13 +526,13 @@ class LocalStickerLibrary(
         if (updatedState != current) {
             writeStateLocked(updatedState)
         }
-        buildIndexLocked(updatedState)
+        buildIndexLocked(updatedState, forceRescan = true)
     }
 
     fun movePack(packId: String, delta: Int): LocalStickerIndex = synchronized(lock) {
         migrateLegacyLayoutIfNeededLocked()
         val currentState = readStateLocked()
-        val currentIndex = buildIndexLocked(currentState)
+        val currentIndex = buildIndexLocked(currentState, forceRescan = false)
         val currentIds = currentIndex.packs.map { it.id }
         val idx = currentIds.indexOf(packId)
         val targetIdx = idx + delta
@@ -520,7 +544,7 @@ class LocalStickerLibrary(
         mutable.add(targetIdx, item)
         val updatedState = currentState.copy(packOrder = mutable)
         writeStateLocked(updatedState)
-        buildIndexLocked(updatedState)
+        buildIndexLocked(updatedState, forceRescan = false)
     }
 
     fun deletePack(packId: String): LocalStickerIndex = synchronized(lock) {
@@ -552,7 +576,7 @@ class LocalStickerLibrary(
         if (updatedState != current) {
             writeStateLocked(updatedState)
         }
-        buildIndexLocked(updatedState)
+        buildIndexLocked(updatedState, forceRescan = true)
     }
 
     fun deleteSticker(packId: String, stickerId: String): LocalStickerIndex = synchronized(lock) {
@@ -569,7 +593,7 @@ class LocalStickerLibrary(
         } else {
             current
         }
-        buildIndexLocked(updatedState)
+        buildIndexLocked(updatedState, forceRescan = true)
     }
 
     fun saveBytesToPack(
@@ -867,8 +891,12 @@ class LocalStickerLibrary(
         return out.toByteArray()
     }
 
-    private fun buildIndexLocked(state: LocalStickerState): LocalStickerIndex {
-        val discovered = scanPacksLocked()
+    private fun buildIndexLocked(state: LocalStickerState, forceRescan: Boolean = true): LocalStickerIndex {
+        val discovered = if (!forceRescan && cachedPacks != null) {
+            cachedPacks!!
+        } else {
+            scanPacksLocked().also { cachedPacks = it }
+        }
         val orderedPacks = orderPacks(discovered, state.packOrder)
         return LocalStickerIndex(
             recentFaceIds = state.recentFaceIds,
@@ -879,47 +907,131 @@ class LocalStickerLibrary(
     }
 
     private fun scanPacksLocked(): List<LocalStickerPack> {
-        if (!rootDir.exists() || !rootDir.isDirectory) return emptyList()
-        val children = rootDir.listFiles()?.toList().orEmpty()
+        val rootPath = rootDir.toPath()
+        val rootAttrs = runCatching { Files.readAttributes(rootPath, BasicFileAttributes::class.java) }.getOrNull()
+        if (rootAttrs == null || !rootAttrs.isDirectory) return emptyList()
 
-        val rootStickers = children
-            .filter { it.isFile && isStickerImageFile(it) }
-            .map(::toStickerEntry)
-            .sortedWith(compareByDescending<LocalStickerEntry> { it.addedAt }.thenBy { it.fileName })
+        val rootStickers = ArrayList<LocalStickerEntry>()
+        val subdirs = ArrayList<Pair<File, Long>>()
 
-        val result = mutableListOf<LocalStickerPack>()
+        runCatching {
+            Files.newDirectoryStream(rootPath).use { stream ->
+                for (childPath in stream) {
+                    val name = childPath.fileName?.toString() ?: continue
+                    val attrs = runCatching {
+                        Files.readAttributes(childPath, BasicFileAttributes::class.java)
+                    }.getOrNull() ?: continue
+                    if (attrs.isDirectory) {
+                        if (!name.startsWith(".")) {
+                            subdirs.add(childPath.toFile() to attrs.lastModifiedTime().toMillis())
+                        }
+                    } else if (attrs.isRegularFile) {
+                        val file = childPath.toFile()
+                        resolveStickerMimeSinglePass(file, name, attrs)?.let { mime ->
+                            rootStickers.add(
+                                LocalStickerEntry(
+                                    id = name,
+                                    fileName = name,
+                                    mimeType = mime,
+                                    addedAt = attrs.lastModifiedTime().toMillis(),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val result = ArrayList<LocalStickerPack>(subdirs.size + 1)
         if (rootStickers.isNotEmpty()) {
-            val maxAdded = rootStickers.maxOf { it.addedAt }
+            rootStickers.sortWith(STICKER_ENTRY_ORDER)
             result.add(
                 LocalStickerPack(
                     id = DEFAULT_LOCAL_STICKER_PACK_ID,
                     name = DEFAULT_LOCAL_STICKER_PACK_NAME,
-                    createdAt = rootDir.lastModified(),
-                    updatedAt = maxAdded,
+                    createdAt = rootAttrs.lastModifiedTime().toMillis(),
+                    updatedAt = rootStickers.first().addedAt,
                     stickers = rootStickers,
                 ),
             )
         }
 
-        val subdirs = children
-            .filter { it.isDirectory && !it.name.startsWith(".") }
-            .sortedBy { it.name }
-        for (dir in subdirs) {
-            val entries = listStickerFiles(dir)
-                .map(::toStickerEntry)
-                .sortedWith(compareByDescending<LocalStickerEntry> { it.addedAt }.thenBy { it.fileName })
-            val updatedAt = entries.maxOfOrNull { it.addedAt } ?: dir.lastModified()
+        subdirs.sortBy { it.first.name }
+        for ((dir, dirMtime) in subdirs) {
+            val entries = scanPackEntriesLocked(dir)
+            val updatedAt = entries.firstOrNull()?.addedAt ?: dirMtime
             result.add(
                 LocalStickerPack(
                     id = dir.name,
                     name = dir.name,
-                    createdAt = dir.lastModified(),
+                    createdAt = dirMtime,
                     updatedAt = updatedAt,
                     stickers = entries,
                 ),
             )
         }
         return result
+    }
+
+    private fun scanPackEntriesLocked(dir: File): List<LocalStickerEntry> {
+        val entries = ArrayList<LocalStickerEntry>()
+        runCatching {
+            Files.newDirectoryStream(dir.toPath()).use { stream ->
+                for (childPath in stream) {
+                    val name = childPath.fileName?.toString() ?: continue
+                    val attrs = runCatching {
+                        Files.readAttributes(childPath, BasicFileAttributes::class.java)
+                    }.getOrNull() ?: continue
+                    if (!attrs.isRegularFile) continue
+                    val file = childPath.toFile()
+                    resolveStickerMimeSinglePass(file, name, attrs)?.let { mime ->
+                        entries.add(
+                            LocalStickerEntry(
+                                id = name,
+                                fileName = name,
+                                mimeType = mime,
+                                addedAt = attrs.lastModifiedTime().toMillis(),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        if (entries.size > 1) {
+            entries.sortWith(STICKER_ENTRY_ORDER)
+        }
+        return entries
+    }
+
+    private fun resolveStickerMimeSinglePass(
+        file: File,
+        name: String,
+        attrs: BasicFileAttributes,
+    ): String? {
+        if (name.startsWith(".") || name.startsWith("~syncthing~") || name.endsWith(".tmp", ignoreCase = true)) {
+            return null
+        }
+        if (isSupportedStickerExtension(name)) {
+            return guessStickerMimeType(name)
+        }
+        if (!name.contains('.')) {
+            val cacheKey = SniffedFileKey(file.absolutePath, attrs.lastModifiedTime().toMillis(), attrs.size())
+            extensionlessMimeCache[cacheKey]?.let { cached ->
+                return cached.takeIf { it.isNotEmpty() }
+            }
+            val head = readHeaderMagic(file)
+            val resolved = if (head != null && hasKnownImageMagic(head)) {
+                sniffImageMime(head, name, null)
+            } else {
+                ""
+            }
+            if (extensionlessMimeCache.size > 2048) {
+                extensionlessMimeCache.clear()
+            }
+            extensionlessMimeCache[cacheKey] = resolved
+            return resolved.takeIf { it.isNotEmpty() }
+        }
+        return null
     }
 
     private fun orderPacks(discovered: List<LocalStickerPack>, packOrder: List<String>): List<LocalStickerPack> {
@@ -1063,6 +1175,9 @@ class LocalStickerLibrary(
     }
 
     private fun migrateLegacyLayoutIfNeededLocked() {
+        if (legacyMigrationChecked) return
+        if (!rootDir.exists()) return
+        legacyMigrationChecked = true
         val legacyIndexFile = File(rootDir, "index.json")
         if (!legacyIndexFile.exists() || !legacyIndexFile.isFile) return
 
@@ -1143,22 +1258,41 @@ class LocalStickerLibrary(
     }
 
     private fun readStateLocked(): LocalStickerState {
-        if (!stateFile.exists() || !stateFile.isFile) return LocalStickerState()
+        val attrs = runCatching { Files.readAttributes(stateFile.toPath(), BasicFileAttributes::class.java) }.getOrNull()
+        if (attrs == null || !attrs.isRegularFile) {
+            cachedState = null
+            return LocalStickerState()
+        }
+        val mtime = attrs.lastModifiedTime().toMillis()
+        val len = attrs.size()
+        cachedState?.let { snap ->
+            if (snap.lastModified == mtime && snap.length == len) {
+                return snap.state
+            }
+        }
         val raw = runCatching { stateFile.readText(Charsets.UTF_8) }.getOrDefault("")
-        return LocalStickerStateCodec.decode(raw)
+        val decoded = LocalStickerStateCodec.decode(raw)
+        cachedState = CachedStateSnapshot(decoded, mtime, len)
+        return decoded
     }
 
     private fun writeStateLocked(state: LocalStickerState) {
         stateFile.parentFile?.mkdirs()
         val tmp = File(stateFile.parentFile, "${stateFile.name}.tmp")
         try {
+            val encoded = LocalStickerStateCodec.encode(state).toByteArray(Charsets.UTF_8)
             FileOutputStream(tmp).use { out ->
-                out.write(LocalStickerStateCodec.encode(state).toByteArray(Charsets.UTF_8))
-                out.fd.sync()
+                out.write(encoded)
             }
             if (!tmp.renameTo(stateFile)) {
                 tmp.copyTo(stateFile, overwrite = true)
                 tmp.delete()
+            }
+            val attrs = runCatching { Files.readAttributes(stateFile.toPath(), BasicFileAttributes::class.java) }.getOrNull()
+            cachedState = if (attrs != null) {
+                CachedStateSnapshot(state, attrs.lastModifiedTime().toMillis(), attrs.size())
+            } else {
+                null
             }
         } catch (t: Throwable) {
             tmp.delete()

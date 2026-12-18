@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import im.yunluo7.hikaria.data.MediaCacheCategory
@@ -420,27 +421,16 @@ object DesktopVideoEngine {
                 outputFile.absolutePath,
             )
             return runCatching {
-                val p = ProcessBuilder(cmd).start()
-                val errThread = Thread {
-                    runCatching { p.errorStream.readBytes() }
-                }.apply {
-                    isDaemon = true
-                    start()
-                }
-                val outThread = Thread {
-                    runCatching { p.inputStream.readBytes() }
-                }.apply {
-                    isDaemon = true
-                    start()
-                }
+                val p = ProcessBuilder(cmd)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
                 val timeoutSec = if (source.startsWith("http", ignoreCase = true)) 12L else 8L
                 val ok = p.waitFor(timeoutSec, TimeUnit.SECONDS)
                 if (!ok) {
                     p.destroyForcibly()
                     return@runCatching false
                 }
-                runCatching { errThread.join(400) }
-                runCatching { outThread.join(400) }
                 p.exitValue() == 0 && outputFile.exists() && outputFile.length() > 0L
             }.getOrDefault(false)
         }
@@ -616,6 +606,10 @@ object DesktopVideoPosterManager {
     private val negativeExpiryMs = ConcurrentHashMap<String, Long>()
     private val remoteSemaphore = Semaphore(2)
 
+    /**
+     * 仅做 O(1) 内存缓存查询，避免在 Compose 重组/绘制路径中触发磁盘 I/O 或同步 JPEG 解码。
+     * 磁盘读取与抽帧交由异步的 [loadOrExtractPoster] 在 Dispatchers.IO 执行。
+     */
     fun peekCachedPoster(
         mediaCache: MediaCacheManager?,
         roomId: Long,
@@ -624,22 +618,7 @@ object DesktopVideoPosterManager {
     ): DesktopVideoPosterResult? {
         val videoKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
         val posterKey = MediaCacheKey.videoPosterKeyFor(videoKey)
-        synchronized(lock) {
-            memoryCache[posterKey]?.takeIf { it.posterFile.exists() }?.let { return it }
-        }
-        val diskPoster = mediaCache?.getCachedOriginalFile(posterKey, "", touchAccess = false)
-            ?.takeIf { it.exists() && it.length() > 0L }
-            ?: return null
-        val bitmap = decodePosterBitmap(diskPoster) ?: return null
-        val existingMeta = MediaVisualMetaCache.get(videoKey, file.url)
-        val w = existingMeta?.width ?: file.width?.takeIf { it > 0 } ?: bitmap.width
-        val h = existingMeta?.height ?: file.height?.takeIf { it > 0 } ?: bitmap.height
-        val dur = existingMeta?.durationMs ?: 0L
-        val result = DesktopVideoPosterResult(diskPoster, bitmap, w, h, dur)
-        synchronized(lock) {
-            memoryCache[posterKey] = result
-        }
-        return result
+        return synchronized(lock) { memoryCache[posterKey] }
     }
 
     suspend fun loadOrExtractPoster(
@@ -981,16 +960,13 @@ class DesktopVideoPlaybackSession(
             "pipe:1",
         )
         runCatching {
-            val p = ProcessBuilder(cmd).start()
-            val errThread = Thread { runCatching { p.errorStream.readBytes() } }.apply {
-                isDaemon = true
-                start()
-            }
+            val p = ProcessBuilder(cmd)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
             val frameBuf = ByteArray(rw * rh * 4)
             val ok = readFully(p.inputStream, frameBuf)
             p.waitFor(4, TimeUnit.SECONDS)
             p.destroyForcibly()
-            runCatching { errThread.join(300) }
             if (ok) {
                 val imageInfo = ImageInfo(rw, rh, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
                 currentFrame = SkiaImage.makeRaster(imageInfo, frameBuf, rw * 4).use { it.toComposeImageBitmap() }
@@ -1031,7 +1007,11 @@ class DesktopVideoPlaybackSession(
             "-pix_fmt", "bgra",
             "pipe:1",
         )
-        val videoProc = runCatching { ProcessBuilder(videoCmd).start() }.getOrElse { err ->
+        val videoProc = runCatching {
+            ProcessBuilder(videoCmd)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+        }.getOrElse { err ->
             playbackError = err.message ?: "启动视频解码失败"
             isPlaying = false
             isBuffering = false
@@ -1053,7 +1033,11 @@ class DesktopVideoPlaybackSession(
                 "-ar", "48000",
                 "pipe:1",
             )
-            val audioProc = runCatching { ProcessBuilder(audioCmd).start() }.getOrNull()
+            val audioProc = runCatching {
+                ProcessBuilder(audioCmd)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+            }.getOrNull()
             activeAudioProcess = audioProc
             if (audioProc != null) {
                 audioJob = scope.launch {
@@ -1063,12 +1047,6 @@ class DesktopVideoPlaybackSession(
         }
 
         videoJob = scope.launch {
-            val errThread = Thread {
-                runCatching { videoProc.errorStream.readBytes() }
-            }.apply {
-                isDaemon = true
-                start()
-            }
             val frameSize = rw * rh * 4
             val frameBufs = arrayOf(ByteArray(frameSize), ByteArray(frameSize))
             val imageInfo = ImageInfo(rw, rh, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
@@ -1099,14 +1077,16 @@ class DesktopVideoPlaybackSession(
                         if (!isActive || generation != myGen || released) break
 
                         val img = SkiaImage.makeRaster(imageInfo, buf, rw * 4).use { it.toComposeImageBitmap() }
-                        currentFrame = img
                         val mediaPos = startMs + offsetMediaMs.roundToLong()
-                        positionMs = if (durationMs > 0L) mediaPos.coerceAtMost(durationMs) else mediaPos
+                        val clampedPos = if (durationMs > 0L) mediaPos.coerceAtMost(durationMs) else mediaPos
+                        Snapshot.withMutableSnapshot {
+                            currentFrame = img
+                            positionMs = clampedPos
+                        }
                         frameIndex++
                     }
                 }
                 val exit = runCatching { videoProc.waitFor() }.getOrDefault(0)
-                runCatching { errThread.join(400) }
                 if (generation == myGen && !released) {
                     if (frameIndex == 0L && exit != 0) {
                         playbackError = "视频解码失败 (exit=$exit)"
@@ -1139,12 +1119,6 @@ class DesktopVideoPlaybackSession(
     }
 
     private fun streamAudioProcess(audioProc: Process, expectedGen: Long) {
-        val errThread = Thread {
-            runCatching { audioProc.errorStream.readBytes() }
-        }.apply {
-            isDaemon = true
-            start()
-        }
         val audioFormat = AudioFormat(48000f, 16, 2, true, false)
         val lineInfo = DataLine.Info(SourceDataLine::class.java, audioFormat)
         val line = runCatching {
@@ -1153,7 +1127,7 @@ class DesktopVideoPlaybackSession(
                 start()
             }
         }.getOrNull() ?: run {
-            runCatching { audioProc.inputStream.readBytes() }
+            runCatching { audioProc.destroyForcibly() }
             return
         }
         activeAudioLine = line
@@ -1190,7 +1164,6 @@ class DesktopVideoPlaybackSession(
                 line.close()
             }
             runCatching { audioProc.destroyForcibly() }
-            runCatching { errThread.join(300) }
         }
     }
 

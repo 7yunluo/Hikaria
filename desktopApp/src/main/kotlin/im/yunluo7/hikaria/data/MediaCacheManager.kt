@@ -24,6 +24,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -31,11 +33,17 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.Proxy
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLException
 import kotlin.math.abs
 
@@ -104,23 +112,35 @@ class MediaCacheManager(
 ) {
     val mediaRootDir: File = mediaRootDirOverride ?: File(cacheRootDir, "media_cache")
 
+    private data class VerifiedFileMeta(
+        val file: File,
+        val sizeBytes: Long,
+        val verifiedAtMs: Long,
+    )
+
     private val defaultHttpClient: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 12
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
     }
 
     private val localHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        defaultHttpClient.newBuilder()
             .proxy(Proxy.NO_PROXY)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
             .build()
     }
 
     private val memoryIndex = ConcurrentHashMap<String, MediaCacheEntry>()
     private val urlToCacheKey = ConcurrentHashMap<String, String>()
+    private val localPathRefCount = ConcurrentHashMap<String, AtomicInteger>()
+    private val verifiedFiles = ConcurrentHashMap<String, VerifiedFileMeta>()
     private val avatarWriteLocks = ConcurrentHashMap<String, Any>()
     private val inFlightNtRefreshes = ConcurrentHashMap<String, CompletableDeferred<String?>>()
     private val resolvedNtUrlCache = ConcurrentHashMap<String, Pair<String, Long>>()
@@ -147,6 +167,7 @@ class MediaCacheManager(
     }
 
     fun close() {
+        runCatching { store.flushPendingMediaTouches() }
         bgScope.cancel()
         ntPicUrlRefresher = null
         onMediaUrlRefreshed = null
@@ -158,12 +179,7 @@ class MediaCacheManager(
             if (indexLoaded) return
             val entries = store.listAllMediaEntries()
             for (entry in entries) {
-                val cleanUrl = sanitizeSourceUrl(entry.sourceUrl)
-                val tracked = if (cleanUrl == entry.sourceUrl) entry else entry.copy(sourceUrl = cleanUrl)
-                memoryIndex[tracked.cacheKey] = tracked
-                if (cleanUrl.isNotBlank()) {
-                    urlToCacheKey[cleanUrl] = tracked.cacheKey
-                }
+                trackMemoryEntry(entry)
             }
             indexLoaded = true
         }
@@ -172,7 +188,16 @@ class MediaCacheManager(
     private fun trackMemoryEntry(entry: MediaCacheEntry) {
         val cleanUrl = sanitizeSourceUrl(entry.sourceUrl)
         val tracked = if (cleanUrl == entry.sourceUrl) entry else entry.copy(sourceUrl = cleanUrl)
-        memoryIndex[tracked.cacheKey] = tracked
+        val previous = memoryIndex.put(tracked.cacheKey, tracked)
+        if (previous == null) {
+            incrementLocalPathRef(tracked.localPath)
+        } else if (previous.localPath != tracked.localPath) {
+            incrementLocalPathRef(tracked.localPath)
+            decrementLocalPathRef(previous.localPath)
+        }
+        if (previous != null && previous.sourceUrl.isNotBlank() && previous.sourceUrl != cleanUrl) {
+            urlToCacheKey.remove(previous.sourceUrl, tracked.cacheKey)
+        }
         if (cleanUrl.isNotBlank()) {
             urlToCacheKey[cleanUrl] = tracked.cacheKey
         }
@@ -180,9 +205,43 @@ class MediaCacheManager(
 
     private fun untrackMemoryEntry(cacheKey: String) {
         val removed = memoryIndex.remove(cacheKey)
-        if (removed != null && removed.sourceUrl.isNotBlank()) {
-            urlToCacheKey.remove(removed.sourceUrl, cacheKey)
+        if (removed != null) {
+            decrementLocalPathRef(removed.localPath)
+            if (removed.sourceUrl.isNotBlank()) {
+                urlToCacheKey.remove(removed.sourceUrl, cacheKey)
+            }
         }
+    }
+
+    private fun incrementLocalPathRef(localPath: String) {
+        localPathRefCount.compute(localPath) { _, existing ->
+            if (existing == null) AtomicInteger(1) else existing.apply { incrementAndGet() }
+        }
+    }
+
+    private fun decrementLocalPathRef(localPath: String) {
+        localPathRefCount.computeIfPresent(localPath) { _, counter ->
+            if (counter.decrementAndGet() <= 0) null else counter
+        }
+    }
+
+    private fun recordVerifiedFile(localPath: String, file: File, sizeBytes: Long, nowMs: Long = System.currentTimeMillis()) {
+        if (sizeBytes <= 0L) {
+            verifiedFiles.remove(localPath)
+            return
+        }
+        if (verifiedFiles.size > MAX_VERIFIED_FILE_CACHE_ENTRIES) {
+            val cutoff = nowMs - VERIFIED_FILE_TTL_MS
+            verifiedFiles.entries.removeIf { it.value.verifiedAtMs < cutoff }
+        }
+        verifiedFiles[localPath] = VerifiedFileMeta(file = file, sizeBytes = sizeBytes, verifiedAtMs = nowMs)
+    }
+
+    private fun readRegularFileSize(file: File): Long {
+        val attrs = runCatching {
+            Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+        }.getOrNull() ?: return -1L
+        return if (attrs.isRegularFile) attrs.size() else -1L
     }
 
     fun resolveLocalFile(localPath: String): File = File(mediaRootDir, localPath)
@@ -194,17 +253,27 @@ class MediaCacheManager(
         } else {
             null
         } ?: return null
-        val file = resolveLocalFile(entry.localPath)
-        if (!file.exists() || !file.isFile || file.length() <= 0L) {
-            untrackMemoryEntry(cacheKey)
-            bgScope.launch { store.deleteMediaEntries(listOf(cacheKey)) }
-            return null
+        val now = System.currentTimeMillis()
+        val cachedMeta = verifiedFiles[entry.localPath]
+        val file = if (cachedMeta != null && now - cachedMeta.verifiedAtMs < VERIFIED_FILE_TTL_MS) {
+            cachedMeta.file
+        } else {
+            val resolved = resolveLocalFile(entry.localPath)
+            val size = readRegularFileSize(resolved)
+            if (size <= 0L) {
+                verifiedFiles.remove(entry.localPath)
+                untrackMemoryEntry(cacheKey)
+                bgScope.launch { store.deleteMediaEntries(listOf(cacheKey)) }
+                return null
+            }
+            recordVerifiedFile(entry.localPath, resolved, size, now)
+            resolved
         }
         if (touchAccess) {
-            val now = System.currentTimeMillis()
             if (now - entry.lastAccessedAt > TOUCH_THROTTLE_MS) {
-                memoryIndex[cacheKey] = entry.copy(lastAccessedAt = now)
-                bgScope.launch { store.touchMediaEntry(cacheKey, now) }
+                if (memoryIndex.replace(cacheKey, entry, entry.copy(lastAccessedAt = now))) {
+                    bgScope.launch { store.touchMediaEntry(cacheKey, now) }
+                }
             }
         }
         return file
@@ -376,8 +445,18 @@ class MediaCacheManager(
         return message.copy(files = sanitizedFiles, replyTo = sanitizedReply)
     }
 
-    fun sanitizeMessages(messages: List<Message>): List<Message> =
-        if (messages.isEmpty()) messages else messages.map(::sanitizeMessage)
+    fun sanitizeMessages(messages: List<Message>): List<Message> {
+        if (messages.isEmpty()) return messages
+        var hasAnyInline = false
+        for (msg in messages) {
+            if (msg.files.any { isInlineDataUri(it.url) } || msg.replyTo?.files?.any { isInlineDataUri(it.url) } == true) {
+                hasAnyInline = true
+                break
+            }
+        }
+        if (!hasAnyInline) return messages
+        return messages.map(::sanitizeMessage)
+    }
 
     private fun sanitizeFileList(
         roomId: Long,
@@ -418,6 +497,7 @@ class MediaCacheManager(
         activeProgress.remove(cacheKey)
         progressBus.tryEmit(cacheKey to null)
         if (removed != null && !isLocalPathStillReferenced(removed.localPath)) {
+            verifiedFiles.remove(removed.localPath)
             runCatching { resolveLocalFile(removed.localPath).delete() }
         }
         bgScope.launch { store.deleteMediaEntries(listOf(cacheKey)) }
@@ -784,7 +864,6 @@ class MediaCacheManager(
             try {
                 FileOutputStream(tmpFile).use { output ->
                     output.write(bytes)
-                    output.fd.sync()
                 }
                 if (!tmpFile.renameTo(targetFile)) {
                     tmpFile.copyTo(targetFile, overwrite = true)
@@ -796,6 +875,7 @@ class MediaCacheManager(
             }
             val now = System.currentTimeMillis()
             val relPath = "${MediaCacheCategory.AVATARS.dirName}/${targetFile.name}"
+            val writtenSize = bytes.size.toLong()
             val entry = MediaCacheEntry(
                 cacheKey = cacheKey,
                 roomId = 0L,
@@ -805,12 +885,13 @@ class MediaCacheManager(
                 fileName = targetFile.name,
                 mimeType = "image/jpeg",
                 sourceUrl = sanitizeSourceUrl(url),
-                sizeBytes = targetFile.length(),
+                sizeBytes = writtenSize,
                 createdAt = now,
                 lastAccessedAt = now,
             )
             store.upsertMediaEntry(entry)
             trackMemoryEntry(entry)
+            recordVerifiedFile(relPath, targetFile, writtenSize, now)
             return true
         }
     }
@@ -935,8 +1016,14 @@ class MediaCacheManager(
                 val totalBytes = body.contentLength()
                 var downloadedBytes = 0L
                 var lastEmitted = -1f
-                val buffer = ByteArray(16 * 1024)
+                val buffer = ByteArray(32 * 1024)
                 val md5Digest = if (isHashIndexedImageCategory(category)) MessageDigest.getInstance("MD5") else null
+                // Capture image header prefix in memory during download so we never reopen & reread tmpFile
+                val headBuf = if (isImageCategory) ByteArray(32) else null
+                var headLen = 0
+                var containerPrefixBuf: ByteArray? = null
+                var containerPrefixLen = 0
+                var containerChecked = false
 
                 body.byteStream().use { input ->
                     FileOutputStream(tmpFile).use { output ->
@@ -946,6 +1033,31 @@ class MediaCacheManager(
                             if (read == 0) continue
                             output.write(buffer, 0, read)
                             md5Digest?.update(buffer, 0, read)
+                            if (headBuf != null) {
+                                if (headLen < headBuf.size) {
+                                    val take = minOf(read, headBuf.size - headLen)
+                                    System.arraycopy(buffer, 0, headBuf, headLen, take)
+                                    headLen += take
+                                }
+                                if (!containerChecked && headLen >= 12) {
+                                    containerChecked = true
+                                    if (downloadedBytes == 0L &&
+                                        (ImageContainerInspector.isPngHeader(headBuf, headLen) ||
+                                            ImageContainerInspector.isWebpHeader(headBuf, headLen))
+                                    ) {
+                                        val cap = 64 * 1024
+                                        val buf = ByteArray(cap)
+                                        val copied = minOf(read, cap)
+                                        System.arraycopy(buffer, 0, buf, 0, copied)
+                                        containerPrefixLen = copied
+                                        containerPrefixBuf = buf
+                                    }
+                                } else if (containerPrefixBuf != null && containerPrefixLen < containerPrefixBuf.size) {
+                                    val take = minOf(read, containerPrefixBuf.size - containerPrefixLen)
+                                    System.arraycopy(buffer, 0, containerPrefixBuf, containerPrefixLen, take)
+                                    containerPrefixLen += take
+                                }
+                            }
                             downloadedBytes += read
                             if (totalBytes > 0L) {
                                 val ratio = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -955,29 +1067,30 @@ class MediaCacheManager(
                                 }
                             }
                         }
-                        output.fd.sync()
                     }
                 }
 
-                if (!tmpFile.exists() || tmpFile.length() <= 0L) {
+                if (downloadedBytes <= 0L) {
                     throw IOException("下载文件为空")
                 }
 
                 var finalFileName = fileName
                 var finalTargetFile = targetFile
                 var finalMime = effectiveMime
-                if (isImageCategory) {
-                    val head = ByteArray(32)
-                    val readLen = tmpFile.inputStream().use { it.read(head) }
-                    if (isLikelyInvalidImageBytes(head, readLen)) {
+                if (isImageCategory && headBuf != null) {
+                    if (isLikelyInvalidImageBytes(headBuf, headLen)) {
                         throw IOException("无效图片内容")
                     }
-                    val inspectBytes = if (ImageContainerInspector.isPngHeader(head, readLen) ||
-                        ImageContainerInspector.isWebpHeader(head, readLen)
+                    val inspectBytes = if (containerPrefixBuf != null &&
+                        (downloadedBytes <= containerPrefixLen.toLong() || containerPrefixLen == containerPrefixBuf.size)
+                    ) {
+                        containerPrefixBuf.copyOf(containerPrefixLen)
+                    } else if (ImageContainerInspector.isPngHeader(headBuf, headLen) ||
+                        ImageContainerInspector.isWebpHeader(headBuf, headLen)
                     ) {
                         ImageContainerInspector.readFilePrefix(tmpFile, 64 * 1024)
                     } else {
-                        head.copyOf(readLen.coerceAtLeast(0))
+                        headBuf.copyOf(headLen.coerceAtLeast(0))
                     }
                     val (resolvedMime, canonicalExt) = ImageContainerInspector.resolveDownloadedImageMeta(
                         headerBytes = inspectBytes,
@@ -1011,12 +1124,13 @@ class MediaCacheManager(
                     fileName = suggestedName?.takeIf { it.isNotBlank() } ?: finalFileName,
                     mimeType = finalMime,
                     sourceUrl = sanitizeSourceUrl(url),
-                    sizeBytes = finalTargetFile.length(),
+                    sizeBytes = downloadedBytes,
                     createdAt = now,
                     lastAccessedAt = now,
                 )
                 store.upsertMediaEntry(entry)
                 trackMemoryEntry(entry)
+                recordVerifiedFile(relPath, finalTargetFile, downloadedBytes, now)
                 md5Digest?.let { recordCachedContentHash(cacheKey, url, Ed25519Auth.bytesToHex(it.digest())) }
                 listeners.forEach { it(1f) }
                 finalTargetFile
@@ -1053,6 +1167,7 @@ class MediaCacheManager(
         val tmpFile = File.createTempFile("$fileName.", ".tmp", catDir)
         val md5Digest = if (isHashIndexedImageCategory(category)) MessageDigest.getInstance("MD5") else null
         try {
+            var writtenBytes = 0L
             sourceFile.inputStream().buffered().use { input ->
                 FileOutputStream(tmpFile).use { output ->
                     val buffer = ByteArray(64 * 1024)
@@ -1062,8 +1177,8 @@ class MediaCacheManager(
                         if (read == 0) continue
                         output.write(buffer, 0, read)
                         md5Digest?.update(buffer, 0, read)
+                        writtenBytes += read
                     }
-                    output.fd.sync()
                 }
             }
             if (!tmpFile.renameTo(targetFile)) {
@@ -1081,12 +1196,13 @@ class MediaCacheManager(
                 fileName = suggestedName?.takeIf { it.isNotBlank() } ?: fileName,
                 mimeType = mimeType.ifBlank { "application/octet-stream" },
                 sourceUrl = sourceUrl.takeIf { it.isNotBlank() }?.let(::sanitizeSourceUrl).orEmpty(),
-                sizeBytes = targetFile.length(),
+                sizeBytes = writtenBytes,
                 createdAt = now,
                 lastAccessedAt = now,
             )
             store.upsertMediaEntry(entry)
             trackMemoryEntry(entry)
+            recordVerifiedFile(relPath, targetFile, writtenBytes, now)
             md5Digest?.let { recordCachedContentHash(cacheKey, sourceUrl, Ed25519Auth.bytesToHex(it.digest())) }
             return targetFile
         } catch (t: Throwable) {
@@ -1119,7 +1235,6 @@ class MediaCacheManager(
             try {
                 FileOutputStream(tmpFile).use { output ->
                     output.write(bytes)
-                    output.fd.sync()
                 }
                 if (!tmpFile.renameTo(targetFile)) {
                     tmpFile.copyTo(targetFile, overwrite = true)
@@ -1130,21 +1245,24 @@ class MediaCacheManager(
                 throw t
             }
             val now = System.currentTimeMillis()
+            val relPath = "${category.dirName}/$fileName"
+            val writtenBytes = bytes.size.toLong()
             val entry = MediaCacheEntry(
                 cacheKey = cacheKey,
                 roomId = roomId,
                 messageId = messageId,
                 category = category,
-                localPath = "${category.dirName}/$fileName",
+                localPath = relPath,
                 fileName = suggestedName?.takeIf { it.isNotBlank() } ?: fileName,
                 mimeType = mimeType.ifBlank { "application/octet-stream" },
                 sourceUrl = sanitizeSourceUrl(sourceUrl),
-                sizeBytes = targetFile.length(),
+                sizeBytes = writtenBytes,
                 createdAt = now,
                 lastAccessedAt = now,
             )
             store.upsertMediaEntry(entry)
             trackMemoryEntry(entry)
+            recordVerifiedFile(relPath, targetFile, writtenBytes, now)
             if (isHashIndexedImageCategory(category)) {
                 recordCachedContentHash(cacheKey, sourceUrl, MediaContentHashCache.computeBytesMd5Hex(bytes))
             }
@@ -1170,14 +1288,24 @@ class MediaCacheManager(
 
         val roomBuckets = mutableMapOf<Long, RoomBucket>()
         val countedPaths = HashSet<String>(allEntries.size)
+        val pathSizeMemo = HashMap<String, Long>(allEntries.size)
+        val nowMs = System.currentTimeMillis()
 
         for (entry in allEntries) {
-            val file = resolveLocalFile(entry.localPath)
-            if (!file.exists() || !file.isFile) {
+            val size = pathSizeMemo.getOrPut(entry.localPath) {
+                val file = resolveLocalFile(entry.localPath)
+                val measured = readRegularFileSize(file)
+                if (measured > 0L) {
+                    recordVerifiedFile(entry.localPath, file, measured, nowMs)
+                } else {
+                    verifiedFiles.remove(entry.localPath)
+                }
+                measured
+            }
+            if (size < 0L) {
                 staleKeys.add(entry.cacheKey)
                 continue
             }
-            val size = file.length()
             if (countedPaths.add(entry.localPath)) {
                 categoryBytes[entry.category] = (categoryBytes[entry.category] ?: 0L) + size
                 categoryCounts[entry.category] = (categoryCounts[entry.category] ?: 0) + 1
@@ -1254,7 +1382,7 @@ class MediaCacheManager(
 
     private fun isLocalPathStillReferenced(localPath: String): Boolean {
         ensureIndexLoaded()
-        return memoryIndex.values.any { it.localPath == localPath }
+        return (localPathRefCount[localPath]?.get() ?: 0) > 0
     }
 
     fun enforcePolicy(
@@ -1267,9 +1395,19 @@ class MediaCacheManager(
         cleanupTempAndOrphans(nowMs, entries)
         val staleKeys = mutableListOf<String>()
         val validEntries = ArrayList<MediaCacheEntry>(entries.size)
+        val pathSizeMemo = HashMap<String, Long>(entries.size)
         for (entry in entries) {
-            val file = resolveLocalFile(entry.localPath)
-            if (file.exists() && file.isFile && file.length() > 0L) {
+            val size = pathSizeMemo.getOrPut(entry.localPath) {
+                val file = resolveLocalFile(entry.localPath)
+                val measured = readRegularFileSize(file)
+                if (measured > 0L) {
+                    recordVerifiedFile(entry.localPath, file, measured, nowMs)
+                } else {
+                    verifiedFiles.remove(entry.localPath)
+                }
+                measured
+            }
+            if (size > 0L) {
                 validEntries.add(entry)
             } else {
                 staleKeys.add(entry.cacheKey)
@@ -1296,6 +1434,7 @@ class MediaCacheManager(
             }
             for (entry in toEvict) {
                 if (!isLocalPathStillReferenced(entry.localPath)) {
+                    verifiedFiles.remove(entry.localPath)
                     runCatching { resolveLocalFile(entry.localPath).delete() }
                 }
             }
@@ -1321,6 +1460,7 @@ class MediaCacheManager(
         }
         for (entry in entries) {
             if (!isLocalPathStillReferenced(entry.localPath)) {
+                verifiedFiles.remove(entry.localPath)
                 runCatching { resolveLocalFile(entry.localPath).delete() }
             }
         }
@@ -1349,6 +1489,7 @@ class MediaCacheManager(
         }
         for (entry in entries) {
             if (!isLocalPathStillReferenced(entry.localPath)) {
+                verifiedFiles.remove(entry.localPath)
                 runCatching { resolveLocalFile(entry.localPath).delete() }
             }
         }
@@ -1360,6 +1501,8 @@ class MediaCacheManager(
         synchronized(indexLoadLock) {
             memoryIndex.clear()
             urlToCacheKey.clear()
+            localPathRefCount.clear()
+            verifiedFiles.clear()
             store.clearAllMediaEntries()
             indexLoaded = true
         }
@@ -1369,39 +1512,76 @@ class MediaCacheManager(
     }
 
     private fun cleanupTempAndOrphans(nowMs: Long, entries: List<MediaCacheEntry>) {
-        val knownPaths = entries.mapTo(HashSet()) { it.localPath }
-        if (mediaRootDir.exists()) {
-            mediaRootDir.walkTopDown().forEach { file ->
-                if (!file.isFile) return@forEach
-                val rel = runCatching { file.relativeTo(mediaRootDir).invariantSeparatorsPath }.getOrNull()
-                if (file.name.endsWith(".tmp")) {
-                    if (nowMs - file.lastModified() > TEMP_FILE_TTL_MS) {
-                        file.delete()
-                    }
-                } else if (rel != null && rel !in knownPaths && nowMs - file.lastModified() > TEMP_FILE_TTL_MS) {
-                    file.delete()
-                }
+        val knownPaths = entries.mapTo(HashSet(entries.size)) { it.localPath }
+        val rootPath = mediaRootDir.toPath()
+        if (Files.isDirectory(rootPath)) {
+            runCatching {
+                Files.walkFileTree(
+                    rootPath,
+                    object : SimpleFileVisitor<Path>() {
+                        override fun visitFile(path: Path, attrs: BasicFileAttributes): FileVisitResult {
+                            if (!attrs.isRegularFile) return FileVisitResult.CONTINUE
+                            val age = nowMs - attrs.lastModifiedTime().toMillis()
+                            if (age <= TEMP_FILE_TTL_MS) return FileVisitResult.CONTINUE
+                            val fileName = path.fileName?.toString().orEmpty()
+                            if (fileName.endsWith(".tmp")) {
+                                runCatching { Files.deleteIfExists(path) }
+                            } else {
+                                val rel = runCatching {
+                                    rootPath.relativize(path).toString().replace('\\', '/')
+                                }.getOrNull()
+                                if (rel != null && rel !in knownPaths) {
+                                    verifiedFiles.remove(rel)
+                                    runCatching { Files.deleteIfExists(path) }
+                                }
+                            }
+                            return FileVisitResult.CONTINUE
+                        }
+
+                        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult =
+                            FileVisitResult.CONTINUE
+                    },
+                )
             }
         }
-        val cameraDir = File(cacheRootDir, "camera")
-        if (cameraDir.exists()) {
-            cameraDir.listFiles()?.forEach { file ->
-                if (file.isFile && nowMs - file.lastModified() > TEMP_FILE_TTL_MS) {
-                    file.delete()
+        val cameraPath = File(cacheRootDir, "camera").toPath()
+        if (Files.isDirectory(cameraPath)) {
+            runCatching {
+                Files.newDirectoryStream(cameraPath).use { stream ->
+                    for (child in stream) {
+                        val attrs = runCatching {
+                            Files.readAttributes(child, BasicFileAttributes::class.java)
+                        }.getOrNull() ?: continue
+                        if (attrs.isRegularFile && nowMs - attrs.lastModifiedTime().toMillis() > TEMP_FILE_TTL_MS) {
+                            runCatching { Files.deleteIfExists(child) }
+                        }
+                    }
                 }
             }
         }
     }
 
     private fun measureDirectory(dir: File): Pair<Long, Int> {
-        if (!dir.exists()) return 0L to 0
+        val rootPath = dir.toPath()
+        if (!Files.exists(rootPath)) return 0L to 0
         var total = 0L
         var count = 0
-        dir.walkTopDown().forEach { file ->
-            if (file.isFile) {
-                total += file.length()
-                count += 1
-            }
+        runCatching {
+            Files.walkFileTree(
+                rootPath,
+                object : SimpleFileVisitor<Path>() {
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        if (attrs.isRegularFile) {
+                            total += attrs.size()
+                            count += 1
+                        }
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult =
+                        FileVisitResult.CONTINUE
+                },
+            )
         }
         return total to count
     }
@@ -1419,6 +1599,8 @@ class MediaCacheManager(
 
     companion object {
         private const val TOUCH_THROTTLE_MS = 60_000L
+        private const val VERIFIED_FILE_TTL_MS = 30_000L
+        private const val MAX_VERIFIED_FILE_CACHE_ENTRIES = 8_192
         private const val TEMP_FILE_TTL_MS = 3600_000L
         private const val NT_URL_CACHE_TTL_MS = 60_000L
         const val MAX_SOURCE_URL_LENGTH = 4096

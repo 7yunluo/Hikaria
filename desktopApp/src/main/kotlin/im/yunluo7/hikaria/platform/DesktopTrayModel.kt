@@ -20,6 +20,7 @@ import java.awt.geom.Ellipse2D
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.imageio.ImageIO
 
 @Immutable
@@ -152,19 +153,34 @@ object DesktopTrayMenuBuilder {
             "Hikaria 琉光（未登录）"
         }
 
-        val trayRooms = rooms.filter { DesktopNotificationPolicy.shouldIncludeRoomInTray(it, prefs, notificationMode) }
-        val totalUnread = trayRooms.sumOf { it.unreadCount }
-        val unreadRooms = trayRooms
-            .sortedByDescending { it.utime }
-            .take(MAX_UNREAD_ROOMS_IN_TRAY)
-            .map { room ->
+        var totalUnread = 0
+        val topRooms = ArrayList<Room>(MAX_UNREAD_ROOMS_IN_TRAY + 1)
+        for (room in rooms) {
+            if (!DesktopNotificationPolicy.shouldIncludeRoomInTray(room, prefs, notificationMode)) continue
+            totalUnread += room.unreadCount
+            var insertIdx = topRooms.size
+            while (insertIdx > 0 && room.utime > topRooms[insertIdx - 1].utime) {
+                insertIdx--
+            }
+            if (insertIdx < MAX_UNREAD_ROOMS_IN_TRAY) {
+                topRooms.add(insertIdx, room)
+                if (topRooms.size > MAX_UNREAD_ROOMS_IN_TRAY) {
+                    topRooms.removeAt(MAX_UNREAD_ROOMS_IN_TRAY)
+                }
+            }
+        }
+        val textDisplayOptions = prefs.chatTextDisplayOptions
+        val unreadRooms = if (topRooms.isEmpty()) {
+            emptyList()
+        } else {
+            topRooms.map { room ->
                 val rawPreview = MessageTextPostProcessor.processPlainPreviewText(
                     MessageFormatter.toPlainPreviewText(
                         content = room.lastMessage.content,
                         code = null,
                         isMarkdown = false,
                     ),
-                    prefs.chatTextDisplayOptions,
+                    textDisplayOptions,
                 ).replace('\n', ' ').trim()
                 val preview = if (rawPreview.length > MAX_PREVIEW_CHARS) {
                     "${rawPreview.take(MAX_PREVIEW_CHARS)}..."
@@ -179,6 +195,7 @@ object DesktopTrayMenuBuilder {
                     utime = room.utime,
                 )
             }
+        }
 
         return TraySnapshot(
             accountLabel = accountLabel,
@@ -374,32 +391,37 @@ object TrayIconRenderer {
         loaded ?: createFallbackIcon()
     }
 
+    private val renderedIconCache = ConcurrentHashMap<Long, BufferedImage>()
+
     fun renderIcon(size: Int = 32, hasUnread: Boolean = false): BufferedImage {
         val targetSize = size.coerceAtLeast(16)
-        val out = BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_ARGB)
-        val g: Graphics2D = out.createGraphics()
-        try {
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
-            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            g.drawImage(baseImage, 0, 0, targetSize, targetSize, null)
+        val cacheKey = (targetSize.toLong() shl 1) or (if (hasUnread) 1L else 0L)
+        return renderedIconCache.computeIfAbsent(cacheKey) {
+            val out = BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_ARGB)
+            val g: Graphics2D = out.createGraphics()
+            try {
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+                g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                g.drawImage(baseImage, 0, 0, targetSize, targetSize, null)
 
-            if (hasUnread) {
-                val dotDiameter = (targetSize * 0.36).coerceAtLeast(6.0)
-                val margin = (targetSize * 0.04).coerceAtLeast(1.0)
-                val x = targetSize - dotDiameter - margin
-                val y = targetSize - dotDiameter - margin
-                val dot = Ellipse2D.Double(x, y, dotDiameter, dotDiameter)
-                g.color = AwtColor(0xFF, 0x3B, 0x30, 0xFF)
-                g.fill(dot)
-                g.color = AwtColor(0xFF, 0xFF, 0xFF, 0xE6)
-                g.stroke = BasicStroke((targetSize * 0.05f).coerceAtLeast(1.0f))
-                g.draw(dot)
+                if (hasUnread) {
+                    val dotDiameter = (targetSize * 0.36).coerceAtLeast(6.0)
+                    val margin = (targetSize * 0.04).coerceAtLeast(1.0)
+                    val x = targetSize - dotDiameter - margin
+                    val y = targetSize - dotDiameter - margin
+                    val dot = Ellipse2D.Double(x, y, dotDiameter, dotDiameter)
+                    g.color = AwtColor(0xFF, 0x3B, 0x30, 0xFF)
+                    g.fill(dot)
+                    g.color = AwtColor(0xFF, 0xFF, 0xFF, 0xE6)
+                    g.stroke = BasicStroke((targetSize * 0.05f).coerceAtLeast(1.0f))
+                    g.draw(dot)
+                }
+            } finally {
+                g.dispose()
             }
-        } finally {
-            g.dispose()
+            out
         }
-        return out
     }
 
     fun renderNotificationAvatarIcon(iconPath: String?, size: Int = 96): BufferedImage {

@@ -40,13 +40,35 @@ object DesktopImageProcessor {
 
     fun probeBounds(file: File): Pair<Int, Int>? {
         if (!file.exists() || !file.isFile) return null
+        probeBoundsFromImageIo(file)?.let { return it }
         return runCatching {
             probeBoundsFromBytes(file.readBytes())
         }.getOrNull()
     }
 
+    private fun probeBoundsFromImageIo(input: Any): Pair<Int, Int>? = runCatching {
+        ImageIO.createImageInputStream(input)?.use { iis ->
+            val readers = ImageIO.getImageReaders(iis)
+            while (readers.hasNext()) {
+                val reader = readers.next()
+                try {
+                    reader.setInput(iis, true, true)
+                    val w = reader.getWidth(0)
+                    val h = reader.getHeight(0)
+                    if (w > 0 && h > 0) return@runCatching w to h
+                } catch (_: Throwable) {
+                    // 某些非标准流或扩展格式交由后续 reader 或 Skia 兜底
+                } finally {
+                    reader.dispose()
+                }
+            }
+            null
+        }
+    }.getOrNull()
+
     fun probeBoundsFromBytes(bytes: ByteArray): Pair<Int, Int>? {
         if (bytes.isEmpty()) return null
+        probeBoundsFromImageIo(ByteArrayInputStream(bytes))?.let { return it }
         val skiaBounds = runCatching {
             Image.makeFromEncoded(bytes).use { img ->
                 if (img.width > 0 && img.height > 0) img.width to img.height else null
@@ -71,9 +93,6 @@ object DesktopImageProcessor {
         mimeType: String,
         sendOriginal: Boolean = false,
     ): PreparedOutgoingImage {
-        val bounds = probeBoundsFromBytes(rawBytes)
-        val srcW = bounds?.first
-        val srcH = bounds?.second
         val probedMime = sniffImageMime(rawBytes)
         val isAnimatedBytes = ImageContainerInspector.isAnimatedImageBytes(rawBytes)
         val normalizedMime = mimeType
@@ -82,129 +101,152 @@ object DesktopImageProcessor {
             .lowercase(Locale.US)
             .ifBlank { probedMime.ifBlank { "image/jpeg" } }
 
-        val maxEdge = if (srcW != null && srcH != null) maxOf(srcW, srcH) else null
-        val action = OutgoingMediaPolicy.decideImageAction(
-            mimeType = normalizedMime,
-            probedMime = probedMime,
-            byteSize = rawBytes.size,
-            maxEdgePx = maxEdge,
-            sendOriginal = sendOriginal,
-            isAnimated = isAnimatedBytes,
-        )
-
-        if (action == OutgoingImageAction.PASSTHROUGH) {
-            val outMime = when {
-                probedMime == "image/gif" || normalizedMime == "image/gif" -> "image/gif"
-                probedMime == "image/webp" -> "image/webp"
-                probedMime == "image/png" || probedMime == "image/apng" -> "image/png"
-                probedMime == "image/jpeg" || probedMime == "image/jpg" -> "image/jpeg"
-                normalizedMime == "image/webp" -> "image/webp"
-                normalizedMime == "image/png" || normalizedMime == "image/apng" -> "image/png"
-                else -> normalizedMime
+        // 先尝试零像素解码的头部探测；非 ImageIO 格式（如 WebP/HEIF）仅解码一次 Skia Image 并复用于后续压缩
+        val headerBounds = probeBoundsFromImageIo(ByteArrayInputStream(rawBytes))
+        var preDecodedSkia: Image? = null
+        val bounds = headerBounds ?: runCatching {
+            val img = Image.makeFromEncoded(rawBytes)
+            val w = img.width
+            val h = img.height
+            if (w > 0 && h > 0) {
+                preDecodedSkia = img
+                w to h
+            } else {
+                img.close()
+                null
             }
-            return PreparedOutgoingImage(
-                bytes = rawBytes,
-                mimeType = outMime,
-                width = srcW,
-                height = srcH,
+        }.getOrNull()
+        val srcW = bounds?.first
+        val srcH = bounds?.second
+
+        try {
+            val maxEdge = if (srcW != null && srcH != null) maxOf(srcW, srcH) else null
+            val action = OutgoingMediaPolicy.decideImageAction(
+                mimeType = normalizedMime,
+                probedMime = probedMime,
+                byteSize = rawBytes.size,
+                maxEdgePx = maxEdge,
+                sendOriginal = sendOriginal,
+                isAnimated = isAnimatedBytes,
             )
-        }
 
-        val keepFullResolution = action == OutgoingImageAction.REENCODE_ORIGINAL_HEIF
-        val quality = if (keepFullResolution) ORIGINAL_HEIF_JPEG_QUALITY else JPEG_QUALITY
-        val isHeif = normalizedMime.contains("heic") ||
-            normalizedMime.contains("heif") ||
-            normalizedMime.contains("avif") ||
-            probedMime.contains("heic") ||
-            probedMime.contains("heif") ||
-            probedMime.contains("avif")
-
-        val decoded = runCatching {
-            Image.makeFromEncoded(rawBytes).use { img ->
-                val infoW = img.width
-                val infoH = img.height
-                if (infoW <= 0 || infoH <= 0) return@use null
-                val longest = maxOf(infoW, infoH)
-                val (targetW, targetH) = if (!keepFullResolution && longest > MAX_EDGE_PX) {
-                    val scale = MAX_EDGE_PX.toFloat() / longest.toFloat()
-                    (infoW * scale).roundToInt().coerceAtLeast(1) to
-                        (infoH * scale).roundToInt().coerceAtLeast(1)
-                } else {
-                    infoW to infoH
+            if (action == OutgoingImageAction.PASSTHROUGH) {
+                val outMime = when {
+                    probedMime == "image/gif" || normalizedMime == "image/gif" -> "image/gif"
+                    probedMime == "image/webp" -> "image/webp"
+                    probedMime == "image/png" || probedMime == "image/apng" -> "image/png"
+                    probedMime == "image/jpeg" || probedMime == "image/jpg" -> "image/jpeg"
+                    normalizedMime == "image/webp" -> "image/webp"
+                    normalizedMime == "image/png" || normalizedMime == "image/apng" -> "image/png"
+                    else -> normalizedMime
                 }
+                return PreparedOutgoingImage(
+                    bytes = rawBytes,
+                    mimeType = outMime,
+                    width = srcW,
+                    height = srcH,
+                )
+            }
 
-                var finalW = targetW
-                var finalH = targetH
-                var compressed = encodeImageAsJpeg(img, 0f, 0f, infoW.toFloat(), infoH.toFloat(), finalW, finalH, quality)
-                    ?: return@use null
+            val keepFullResolution = action == OutgoingImageAction.REENCODE_ORIGINAL_HEIF
+            val quality = if (keepFullResolution) ORIGINAL_HEIF_JPEG_QUALITY else JPEG_QUALITY
+            val isHeif = normalizedMime.contains("heic") ||
+                normalizedMime.contains("heif") ||
+                normalizedMime.contains("avif") ||
+                probedMime.contains("heic") ||
+                probedMime.contains("heif") ||
+                probedMime.contains("avif")
 
-                if (keepFullResolution && compressed.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES) {
-                    for (fallbackQuality in intArrayOf(88, 80)) {
+            val decoded = runCatching {
+                val imgToUse = preDecodedSkia.also { preDecodedSkia = null } ?: Image.makeFromEncoded(rawBytes)
+                imgToUse.use { img ->
+                    val infoW = img.width
+                    val infoH = img.height
+                    if (infoW <= 0 || infoH <= 0) return@use null
+                    val longest = maxOf(infoW, infoH)
+                    val (targetW, targetH) = if (!keepFullResolution && longest > MAX_EDGE_PX) {
+                        val scale = MAX_EDGE_PX.toFloat() / longest.toFloat()
+                        (infoW * scale).roundToInt().coerceAtLeast(1) to
+                            (infoH * scale).roundToInt().coerceAtLeast(1)
+                    } else {
+                        infoW to infoH
+                    }
+
+                    var finalW = targetW
+                    var finalH = targetH
+                    var compressed = encodeImageAsJpeg(img, 0f, 0f, infoW.toFloat(), infoH.toFloat(), finalW, finalH, quality)
+                        ?: return@use null
+
+                    if (keepFullResolution && compressed.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES) {
+                        for (fallbackQuality in intArrayOf(88, 80)) {
+                            val retry = encodeImageAsJpeg(
+                                img,
+                                0f,
+                                0f,
+                                infoW.toFloat(),
+                                infoH.toFloat(),
+                                finalW,
+                                finalH,
+                                fallbackQuality,
+                            ) ?: break
+                            compressed = retry
+                            if (compressed.size <= OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES) break
+                        }
+                    }
+                    if (compressed.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES && longest > MAX_EDGE_PX) {
+                        val scale = MAX_EDGE_PX.toFloat() / longest.toFloat()
+                        val scaledW = (infoW * scale).roundToInt().coerceAtLeast(1)
+                        val scaledH = (infoH * scale).roundToInt().coerceAtLeast(1)
                         val retry = encodeImageAsJpeg(
                             img,
                             0f,
                             0f,
                             infoW.toFloat(),
                             infoH.toFloat(),
-                            finalW,
-                            finalH,
-                            fallbackQuality,
-                        ) ?: break
-                        compressed = retry
-                        if (compressed.size <= OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES) break
+                            scaledW,
+                            scaledH,
+                            JPEG_QUALITY,
+                        )
+                        if (retry != null) {
+                            compressed = retry
+                            finalW = scaledW
+                            finalH = scaledH
+                        }
+                    }
+
+                    val passthroughFallbackMime = probedMime.ifBlank { normalizedMime }
+                    if (!isHeif &&
+                        compressed.size >= rawBytes.size &&
+                        maxEdge != null &&
+                        maxEdge <= MAX_EDGE_PX &&
+                        passthroughFallbackMime in PASSTHROUGH_MIMES
+                    ) {
+                        PreparedOutgoingImage(
+                            bytes = rawBytes,
+                            mimeType = passthroughFallbackMime,
+                            width = srcW,
+                            height = srcH,
+                        )
+                    } else {
+                        PreparedOutgoingImage(
+                            bytes = compressed,
+                            mimeType = "image/jpeg",
+                            width = finalW,
+                            height = finalH,
+                        )
                     }
                 }
-                if (compressed.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES && longest > MAX_EDGE_PX) {
-                    val scale = MAX_EDGE_PX.toFloat() / longest.toFloat()
-                    val scaledW = (infoW * scale).roundToInt().coerceAtLeast(1)
-                    val scaledH = (infoH * scale).roundToInt().coerceAtLeast(1)
-                    val retry = encodeImageAsJpeg(
-                        img,
-                        0f,
-                        0f,
-                        infoW.toFloat(),
-                        infoH.toFloat(),
-                        scaledW,
-                        scaledH,
-                        JPEG_QUALITY,
-                    )
-                    if (retry != null) {
-                        compressed = retry
-                        finalW = scaledW
-                        finalH = scaledH
-                    }
-                }
+            }.getOrNull()
 
-                val passthroughFallbackMime = probedMime.ifBlank { normalizedMime }
-                if (!isHeif &&
-                    compressed.size >= rawBytes.size &&
-                    maxEdge != null &&
-                    maxEdge <= MAX_EDGE_PX &&
-                    passthroughFallbackMime in PASSTHROUGH_MIMES
-                ) {
-                    PreparedOutgoingImage(
-                        bytes = rawBytes,
-                        mimeType = passthroughFallbackMime,
-                        width = srcW,
-                        height = srcH,
-                    )
-                } else {
-                    PreparedOutgoingImage(
-                        bytes = compressed,
-                        mimeType = "image/jpeg",
-                        width = finalW,
-                        height = finalH,
-                    )
-                }
-            }
-        }.getOrNull()
-
-        return decoded ?: PreparedOutgoingImage(
-            bytes = rawBytes,
-            mimeType = normalizedMime,
-            width = srcW,
-            height = srcH,
-        )
+            return decoded ?: PreparedOutgoingImage(
+                bytes = rawBytes,
+                mimeType = normalizedMime,
+                width = srcW,
+                height = srcH,
+            )
+        } finally {
+            runCatching { preDecodedSkia?.close() }
+        }
     }
 
     fun prepareAvatarImage(
@@ -295,7 +337,7 @@ object DesktopImageProcessor {
             )
         }
         surface.makeImageSnapshot().use { snapshot ->
-            snapshot.encodeToData(EncodedImageFormat.JPEG, quality)?.bytes
+            snapshot.encodeToData(EncodedImageFormat.JPEG, quality)?.use { it.bytes }
         }
     }
 }

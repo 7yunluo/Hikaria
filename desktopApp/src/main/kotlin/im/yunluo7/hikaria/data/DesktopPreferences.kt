@@ -139,11 +139,10 @@ data class AppPreferencesState(
             null
         }
 
-    val chatTextDisplayOptions: ChatTextDisplayOptions
-        get() = ChatTextDisplayOptions(
-            panguEnabled = panguEnabled,
-            blockedWords = blockedWords,
-        )
+    val chatTextDisplayOptions: ChatTextDisplayOptions = ChatTextDisplayOptions(
+        panguEnabled = panguEnabled,
+        blockedWords = blockedWords,
+    )
 
     fun effectiveWallpaperFor(roomId: Long): ChatWallpaper =
         roomChatWallpapers[roomId] ?: globalChatWallpaper
@@ -153,8 +152,17 @@ class DesktopPreferences(
     private val prefsFile: File,
     private val globalPrefsFile: File = prefsFile,
 ) {
+    private data class WrittenFileSnapshot(
+        val content: String,
+        val lastModified: Long,
+        val length: Long,
+    )
+
     private val ioLock = Any()
     private val isSplitMode: Boolean get() = prefsFile.absolutePath != globalPrefsFile.absolutePath
+    private var lastWrittenSingle: WrittenFileSnapshot? = null
+    private var lastWrittenGlobal: WrittenFileSnapshot? = null
+    private var lastWrittenAccount: WrittenFileSnapshot? = null
 
     fun load(): AppPreferencesState = synchronized(ioLock) {
         val obj = if (!isSplitMode) {
@@ -278,11 +286,13 @@ class DesktopPreferences(
     fun save(state: AppPreferencesState) = synchronized(ioLock) {
         val json = encodeState(state)
         if (!isSplitMode) {
-            writeAtomically(prefsFile, json.toString(2))
+            val serialized = json.toString(2)
+            if (isUnchangedOnDisk(prefsFile, lastWrittenSingle, serialized)) return@synchronized
+            writeAtomically(prefsFile, serialized)
+            lastWrittenSingle = snapshotWritten(prefsFile, serialized)
             return@synchronized
         }
-        val existingGlobal = readJsonObjectOrNull(globalPrefsFile) ?: JSONObject()
-        val globalOut = JSONObject(existingGlobal.toString())
+        val globalOut = readJsonObjectOrNull(globalPrefsFile) ?: JSONObject()
         val accountOut = JSONObject()
         val keys = json.keys()
         while (keys.hasNext()) {
@@ -300,8 +310,16 @@ class DesktopPreferences(
         if (!json.has(KEY_EMOJI_PANEL_WIDTH_DP)) {
             globalOut.remove(KEY_EMOJI_PANEL_WIDTH_DP)
         }
-        writeAtomically(globalPrefsFile, globalOut.toString(2))
-        writeAtomically(prefsFile, accountOut.toString(2))
+        val globalSerialized = globalOut.toString(2)
+        if (!isUnchangedOnDisk(globalPrefsFile, lastWrittenGlobal, globalSerialized)) {
+            writeAtomically(globalPrefsFile, globalSerialized)
+            lastWrittenGlobal = snapshotWritten(globalPrefsFile, globalSerialized)
+        }
+        val accountSerialized = accountOut.toString(2)
+        if (!isUnchangedOnDisk(prefsFile, lastWrittenAccount, accountSerialized)) {
+            writeAtomically(prefsFile, accountSerialized)
+            lastWrittenAccount = snapshotWritten(prefsFile, accountSerialized)
+        }
     }
 
     fun saveLastCacheCleanupMs(ts: Long) = synchronized(ioLock) {
@@ -312,8 +330,28 @@ class DesktopPreferences(
         }
         val accountObj = readJsonObjectOrNull(prefsFile) ?: JSONObject()
         accountObj.put(KEY_LAST_CACHE_CLEANUP_MS, ts)
-        writeAtomically(prefsFile, accountObj.toString(2))
+        val serialized = accountObj.toString(2)
+        if (!isUnchangedOnDisk(prefsFile, lastWrittenAccount, serialized)) {
+            writeAtomically(prefsFile, serialized)
+            lastWrittenAccount = snapshotWritten(prefsFile, serialized)
+        }
     }
+
+    private fun isUnchangedOnDisk(
+        file: File,
+        last: WrittenFileSnapshot?,
+        serialized: String,
+    ): Boolean {
+        if (last == null || last.content != serialized) return false
+        return file.isFile && file.lastModified() == last.lastModified && file.length() == last.length
+    }
+
+    private fun snapshotWritten(file: File, serialized: String): WrittenFileSnapshot =
+        WrittenFileSnapshot(
+            content = serialized,
+            lastModified = file.lastModified(),
+            length = file.length(),
+        )
 
     private fun readJsonObjectOrNull(file: File): JSONObject? {
         if (!file.exists() || !file.isFile) return null
@@ -322,16 +360,15 @@ class DesktopPreferences(
     }
 
     private fun mergeGlobalAndAccountJson(globalObj: JSONObject, accountObj: JSONObject): JSONObject {
-        val merged = JSONObject(globalObj.toString())
-        AccountScopedPreferenceKeys.KEYS.forEach { merged.remove(it) }
+        AccountScopedPreferenceKeys.KEYS.forEach { globalObj.remove(it) }
         val accountKeys = accountObj.keys()
         while (accountKeys.hasNext()) {
             val key = accountKeys.next()
             if (AccountScopedPreferenceKeys.isAccountScoped(key)) {
-                merged.put(key, accountObj.opt(key))
+                globalObj.put(key, accountObj.opt(key))
             }
         }
-        return merged
+        return globalObj
     }
 
     private fun encodeState(state: AppPreferencesState): JSONObject = JSONObject().apply {

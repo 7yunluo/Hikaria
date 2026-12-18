@@ -114,6 +114,15 @@ private object LazyDwmApi {
 }
 
 object WindowsWindowIntegration {
+    private data class AppliedCornerState(
+        val dwmSupported: Boolean,
+        val roundedCorners: Boolean,
+        val widthPx: Int = -1,
+        val heightPx: Int = -1,
+    )
+
+    private val appliedCornerStates = ConcurrentHashMap<Long, AppliedCornerState>()
+
     fun applyWindowAppearance(
         window: Window,
         isDark: Boolean,
@@ -139,21 +148,7 @@ object WindowsWindowIntegration {
                 )
             }
         }
-        val cornerValue = IntByReference(if (roundedCorners) DWMWCP_ROUND else DWMWCP_DEFAULT)
-        val cornerHr = runCatching {
-            LazyDwmApi.instance.DwmSetWindowAttribute(
-                hwnd = hwnd,
-                dwAttribute = DWMWA_WINDOW_CORNER_PREFERENCE,
-                pvAttribute = cornerValue,
-                cbAttribute = Int.SIZE_BYTES,
-            )
-        }.getOrDefault(-1)
-
-        if (cornerHr == 0) {
-            runCatching { User32.INSTANCE.SetWindowRgn(hwnd, null, true) }
-        } else {
-            applyWindows10RoundedRegion(window, hwnd, roundedCorners)
-        }
+        applyCornerPreferenceForHwnd(window, hwnd, Pointer.nativeValue(ptr), roundedCorners, forceDwm = true)
     }
 
     fun applyWindowCornerRegion(
@@ -162,30 +157,66 @@ object WindowsWindowIntegration {
     ) {
         if (!WindowsNativeTray.isWindowsOs()) return
         val ptr = runCatching { Native.getComponentPointer(window) }.getOrNull() ?: return
-        val hwnd = HWND(ptr)
-        val cornerValue = IntByReference(if (roundedCorners) DWMWCP_ROUND else DWMWCP_DEFAULT)
-        val cornerHr = runCatching {
-            LazyDwmApi.instance.DwmSetWindowAttribute(
-                hwnd = hwnd,
-                dwAttribute = DWMWA_WINDOW_CORNER_PREFERENCE,
-                pvAttribute = cornerValue,
-                cbAttribute = Int.SIZE_BYTES,
-            )
-        }.getOrDefault(-1)
-        if (cornerHr == 0) {
-            runCatching { User32.INSTANCE.SetWindowRgn(hwnd, null, true) }
+        val hwndValue = Pointer.nativeValue(ptr)
+        val cached = appliedCornerStates[hwndValue]
+        // Windows 11 原生 DWM 圆角在窗口缩放时自动保持，无需在每次 componentResized 重复调用 DWM/SetWindowRgn
+        if (cached != null && cached.dwmSupported && cached.roundedCorners == roundedCorners) {
+            return
+        }
+        applyCornerPreferenceForHwnd(window, HWND(ptr), hwndValue, roundedCorners, forceDwm = false)
+    }
+
+    private fun applyCornerPreferenceForHwnd(
+        window: Window,
+        hwnd: HWND,
+        hwndValue: Long,
+        roundedCorners: Boolean,
+        forceDwm: Boolean,
+    ) {
+        val cached = appliedCornerStates[hwndValue]
+        val tryDwm = forceDwm || cached == null || cached.dwmSupported
+        val cornerHr = if (tryDwm) {
+            val cornerValue = IntByReference(if (roundedCorners) DWMWCP_ROUND else DWMWCP_DEFAULT)
+            runCatching {
+                LazyDwmApi.instance.DwmSetWindowAttribute(
+                    hwnd = hwnd,
+                    dwAttribute = DWMWA_WINDOW_CORNER_PREFERENCE,
+                    pvAttribute = cornerValue,
+                    cbAttribute = Int.SIZE_BYTES,
+                )
+            }.getOrDefault(-1)
         } else {
-            applyWindows10RoundedRegion(window, hwnd, roundedCorners)
+            -1
+        }
+
+        if (cornerHr == 0) {
+            if (cached == null || !cached.dwmSupported || cached.roundedCorners != roundedCorners) {
+                runCatching { User32.INSTANCE.SetWindowRgn(hwnd, null, true) }
+            }
+            appliedCornerStates[hwndValue] = AppliedCornerState(
+                dwmSupported = true,
+                roundedCorners = roundedCorners,
+            )
+        } else {
+            applyWindows10RoundedRegion(window, hwnd, hwndValue, roundedCorners)
         }
     }
 
     private fun applyWindows10RoundedRegion(
         window: Window,
         hwnd: HWND,
+        hwndValue: Long,
         roundedCorners: Boolean,
     ) {
+        val prev = appliedCornerStates[hwndValue]
         if (!roundedCorners) {
-            runCatching { User32.INSTANCE.SetWindowRgn(hwnd, null, true) }
+            if (prev == null || prev.roundedCorners) {
+                runCatching { User32.INSTANCE.SetWindowRgn(hwnd, null, true) }
+            }
+            appliedCornerStates[hwndValue] = AppliedCornerState(
+                dwmSupported = false,
+                roundedCorners = false,
+            )
             return
         }
         runCatching {
@@ -193,12 +224,22 @@ object WindowsWindowIntegration {
             if (!User32.INSTANCE.GetWindowRect(hwnd, rect)) return@runCatching
             val w = rect.right - rect.left
             val h = rect.bottom - rect.top
+            if (prev != null && !prev.dwmSupported && prev.roundedCorners && prev.widthPx == w && prev.heightPx == h) {
+                return@runCatching
+            }
             val scale = window.graphicsConfiguration?.defaultTransform?.scaleX ?: 1.0
             val arc = computeRoundRectArcPx(w, h, WINDOW_CORNER_RADIUS_DP, scale) ?: return@runCatching
             val rgn = GDI32.INSTANCE.CreateRoundRectRgn(0, 0, w + 1, h + 1, arc, arc) ?: return@runCatching
             val applied = User32.INSTANCE.SetWindowRgn(hwnd, rgn, true)
             if (applied == 0) {
                 GDI32.INSTANCE.DeleteObject(rgn)
+            } else {
+                appliedCornerStates[hwndValue] = AppliedCornerState(
+                    dwmSupported = false,
+                    roundedCorners = true,
+                    widthPx = w,
+                    heightPx = h,
+                )
             }
         }
     }
@@ -304,6 +345,7 @@ object WindowsWindowIntegration {
     private fun detachMaximizeWorkAreaHook(entry: MaximizeWorkAreaHookEntry, destroying: Boolean = false) {
         entry.detached = true
         maximizeWorkAreaHooks.remove(entry.hwndValue, entry)
+        appliedCornerStates.remove(entry.hwndValue)
         val orig = entry.originalWndProc
         var restored = false
         if (orig != null) {

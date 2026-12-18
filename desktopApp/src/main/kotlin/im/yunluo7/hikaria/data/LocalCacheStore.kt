@@ -23,6 +23,7 @@ import java.io.Closeable
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.PreparedStatement
 import java.sql.ResultSet
 
 data class CachedSnapshot(
@@ -65,22 +66,72 @@ object LocalCacheCodec {
         }
     }.toString()
 
+    private fun JSONObject.optNullableLong(key: String): Long? {
+        val raw = opt(key) ?: return null
+        if (raw === JSONObject.NULL) return null
+        return when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.toLongOrNull()
+            else -> null
+        }
+    }
+
+    private fun JSONObject.optNullableInt(key: String): Int? {
+        val raw = opt(key) ?: return null
+        if (raw === JSONObject.NULL) return null
+        return when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.toIntOrNull()
+            else -> null
+        }
+    }
+
+    private fun JSONObject.optNullableBoolean(key: String): Boolean? {
+        val raw = opt(key) ?: return null
+        if (raw === JSONObject.NULL) return null
+        return when (raw) {
+            is Boolean -> raw
+            is String -> raw.toBooleanStrictOrNull()
+            else -> null
+        }
+    }
+
+    private fun JSONObject.optNonEmptyString(key: String): String? {
+        val raw = opt(key) ?: return null
+        if (raw === JSONObject.NULL) return null
+        val s = raw as? String ?: raw.toString()
+        return s.takeIf { it.isNotEmpty() }
+    }
+
+    private fun JSONObject.optNonBlankString(key: String): String? {
+        val raw = opt(key) ?: return null
+        if (raw === JSONObject.NULL) return null
+        val s = raw as? String ?: raw.toString()
+        return s.takeIf { it.isNotBlank() }
+    }
+
     fun decodeRooms(json: String): List<Room> = runCatching {
         val arr = JSONArray(json)
-        buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
+        val len = arr.length()
+        if (len == 0) return@runCatching emptyList()
+        buildList(len) {
+            for (i in 0 until len) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val lastObj = obj.optJSONObject("lastMessage")
                 val roomId = obj.optLong("roomId", 0L)
                 val isGroup = roomId < 0L
-                val mentionName = obj.optString("mention", MentionType.NONE.name)
                 val mention = if (isGroup) {
-                    runCatching { MentionType.valueOf(mentionName) }.getOrDefault(MentionType.NONE)
+                    val mentionName = obj.optString("mention", MentionType.NONE.name)
+                    if (mentionName == MentionType.NONE.name) {
+                        MentionType.NONE
+                    } else {
+                        runCatching { MentionType.valueOf(mentionName) }.getOrDefault(MentionType.NONE)
+                    }
                 } else {
                     MentionType.NONE
                 }
                 val priority = obj.optInt("priority", 3).coerceIn(1, 5)
-                val rawNotifyMode = if (obj.has("notifyMode") && !obj.isNull("notifyMode")) obj.optInt("notifyMode") else null
+                val rawNotifyMode = obj.optNullableInt("notifyMode")
                 add(
                     Room(
                         roomId = roomId,
@@ -91,19 +142,15 @@ object LocalCacheCodec {
                         notifyMode = RoomNotifyMode.fromCode(rawNotifyMode, isGroup = isGroup, fallbackPriority = priority),
                         utime = obj.optLong("utime", 0L),
                         mention = mention,
-                        atMessageId = if (isGroup) obj.optString("atMessageId", "").takeIf { it.isNotEmpty() } else null,
+                        atMessageId = if (isGroup) obj.optNonEmptyString("atMessageId") else null,
                         lastMessage = LastMessage(
                             content = lastObj?.optString("content", "").orEmpty(),
                             timestamp = lastObj?.optString("timestamp", "").orEmpty(),
                             username = lastObj?.optString("username", "").orEmpty(),
-                            userId = if (lastObj != null && lastObj.has("userId") && !lastObj.isNull("userId")) {
-                                lastObj.optLong("userId")
-                            } else {
-                                null
-                            },
+                            userId = lastObj?.optNullableLong("userId"),
                         ),
                         memberCount = obj.optInt("memberCount", 0),
-                        online = if (obj.has("online") && !obj.isNull("online")) obj.optBoolean("online") else null,
+                        online = obj.optNullableBoolean("online"),
                     ),
                 )
             }
@@ -165,8 +212,10 @@ object LocalCacheCodec {
 
     fun decodeContacts(json: String): List<ContactItem> = runCatching {
         val arr = JSONArray(json)
-        buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
+        val len = arr.length()
+        if (len == 0) return@runCatching emptyList()
+        buildList(len) {
+            for (i in 0 until len) {
                 val obj = arr.optJSONObject(i) ?: continue
                 add(
                     ContactItem(
@@ -176,7 +225,7 @@ object LocalCacheCodec {
                         category = obj.optString("category", ""),
                         isGroup = obj.optBoolean("isGroup", false),
                         memberCount = obj.optInt("memberCount", 0),
-                        online = if (obj.has("online") && !obj.isNull("online")) obj.optBoolean("online") else null,
+                        online = obj.optNullableBoolean("online"),
                         signature = obj.optString("signature", ""),
                     ),
                 )
@@ -372,16 +421,16 @@ object LocalCacheCodec {
         return MessageFile(
             type = f.optString("type", "application/octet-stream"),
             url = f.optString("url", ""),
-            order = if (f.has("order") && !f.isNull("order")) f.optInt("order") else null,
-            size = if (f.has("size") && !f.isNull("size")) f.optLong("size") else null,
-            name = f.optString("name", "").takeIf { it.isNotEmpty() },
-            fid = f.optString("fid", "").takeIf { it.isNotEmpty() },
-            durationSec = if (f.has("durationSec") && !f.isNull("durationSec")) f.optInt("durationSec") else null,
-            width = if (f.has("width") && !f.isNull("width")) f.optInt("width") else null,
-            height = if (f.has("height") && !f.isNull("height")) f.optInt("height") else null,
+            order = f.optNullableInt("order"),
+            size = f.optNullableLong("size"),
+            name = f.optNonEmptyString("name"),
+            fid = f.optNonEmptyString("fid"),
+            durationSec = f.optNullableInt("durationSec"),
+            width = f.optNullableInt("width"),
+            height = f.optNullableInt("height"),
             isFace = f.optBoolean("isFace", false),
-            picSubType = if (f.has("picSubType") && !f.isNull("picSubType")) f.optInt("picSubType") else null,
-            summary = f.optString("summary", "").takeIf { it.isNotBlank() },
+            picSubType = f.optNullableInt("picSubType"),
+            summary = f.optNonBlankString("summary"),
             waveform = waveform,
         )
     }
@@ -390,34 +439,38 @@ object LocalCacheCodec {
         val replyObj = obj.optJSONObject("replyTo")
         val reply = replyObj?.let {
             val replyFilesArr = it.optJSONArray("files")
-            val replyFiles = buildList {
-                if (replyFilesArr != null) {
+            val replyFiles = if (replyFilesArr != null && replyFilesArr.length() > 0) {
+                buildList(replyFilesArr.length()) {
                     for (j in 0 until replyFilesArr.length()) {
                         replyFilesArr.optJSONObject(j)?.let { f -> add(jsonToFile(f)) }
                     }
                 }
+            } else {
+                emptyList()
             }
             ReplyPreview(
                 messageId = it.optString("messageId", ""),
                 username = it.optString("username", ""),
                 content = it.optString("content", ""),
-                senderId = if (it.has("senderId") && !it.isNull("senderId")) it.optLong("senderId") else null,
+                senderId = it.optNullableLong("senderId"),
                 files = replyFiles,
-                code = it.optString("code", "").takeIf { c -> c.isNotEmpty() },
+                code = it.optNonEmptyString("code"),
                 deleted = it.optBoolean("deleted", false),
             )
         }
         val filesArr = obj.optJSONArray("files")
-        val files = buildList {
-            if (filesArr != null) {
+        val files = if (filesArr != null && filesArr.length() > 0) {
+            buildList(filesArr.length()) {
                 for (j in 0 until filesArr.length()) {
                     filesArr.optJSONObject(j)?.let { f -> add(jsonToFile(f)) }
                 }
             }
+        } else {
+            emptyList()
         }
         val reactionsArr = obj.optJSONArray("reactions")
-        val reactions = buildList {
-            if (reactionsArr != null) {
+        val reactions = if (reactionsArr != null && reactionsArr.length() > 0) {
+            buildList(reactionsArr.length()) {
                 for (j in 0 until reactionsArr.length()) {
                     val r = reactionsArr.optJSONObject(j) ?: continue
                     add(
@@ -431,13 +484,16 @@ object LocalCacheCodec {
                     )
                 }
             }
+        } else {
+            emptyList()
         }
         val buttonRowsArr = obj.optJSONArray("buttonRows")
-        val buttonRows = buildList {
-            if (buttonRowsArr != null) {
+        val buttonRows = if (buttonRowsArr != null && buttonRowsArr.length() > 0) {
+            buildList(buttonRowsArr.length()) {
                 for (rIdx in 0 until buttonRowsArr.length()) {
                     val rowArr = buttonRowsArr.optJSONArray(rIdx) ?: continue
-                    val row = buildList {
+                    if (rowArr.length() == 0) continue
+                    val row = buildList(rowArr.length()) {
                         for (bIdx in 0 until rowArr.length()) {
                             val bObj = rowArr.optJSONObject(bIdx) ?: continue
                             val label = bObj.optString("label", "")
@@ -446,7 +502,7 @@ object LocalCacheCodec {
                                 add(
                                     MessageButton(
                                         label = label,
-                                        visitedLabel = bObj.optString("visitedLabel", "").takeIf { it.isNotEmpty() },
+                                        visitedLabel = bObj.optNonEmptyString("visitedLabel"),
                                         url = url,
                                     ),
                                 )
@@ -456,6 +512,8 @@ object LocalCacheCodec {
                     if (row.isNotEmpty()) add(row)
                 }
             }
+        } else {
+            emptyList()
         }
         val roomId = obj.optLong("roomId", 0L)
         return Message(
@@ -468,21 +526,20 @@ object LocalCacheCodec {
             date = obj.optString("date", ""),
             time = obj.optLong("time", 0L),
             isSelf = obj.optBoolean("isSelf", false),
-            role = obj.optString("role", "").takeIf { it.isNotEmpty() },
-            title = obj.optString("title", "").takeIf { it.isNotEmpty() },
+            role = obj.optNonEmptyString("role"),
+            title = obj.optNonEmptyString("title"),
             files = files,
             replyTo = reply,
             reactions = reactions,
             deleted = obj.optBoolean("deleted", false),
             system = obj.optBoolean("system", false),
-            recallInfo = obj.optString("recallInfo", "").takeIf { it.isNotEmpty() },
-            code = obj.optString("code", "").takeIf { it.isNotEmpty() },
+            recallInfo = obj.optNonEmptyString("recallInfo"),
+            code = obj.optNonEmptyString("code"),
             buttonRows = buttonRows,
             isMarkdown = obj.optBoolean("isMarkdown", false),
-            roomName = obj.optString("roomName", "").takeIf { it.isNotEmpty() },
+            roomName = obj.optNonEmptyString("roomName"),
             mention = if (roomId < 0L) {
-                obj.optString("mention", "")
-                    .takeIf { it.isNotEmpty() }
+                obj.optNonEmptyString("mention")
                     ?.let { raw -> runCatching { MentionType.valueOf(raw) }.getOrNull() }
                     ?: MentionType.NONE
             } else {
@@ -496,6 +553,10 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
 
     private val dbLock = Any()
     private var connection: Connection? = null
+    private val statementCache = HashMap<String, PreparedStatement>(16)
+    private val pendingMediaTouches = HashMap<String, Long>()
+    private var lastMediaTouchFlushMs = 0L
+    private val lastSavedKv = HashMap<String, String>(8)
     @Volatile
     private var closed = false
 
@@ -505,24 +566,117 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         if (existing != null && !existing.isClosed) {
             return existing
         }
+        clearStatementCacheLocked()
         dbFile.parentFile?.mkdirs()
         val opened = DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}")
         opened.createStatement().use { st ->
             runCatching { st.execute("PRAGMA journal_mode=WAL") }
             runCatching { st.execute("PRAGMA synchronous=NORMAL") }
             runCatching { st.execute("PRAGMA busy_timeout=5000") }
+            runCatching { st.execute("PRAGMA temp_store=MEMORY") }
+            runCatching { st.execute("PRAGMA cache_size=-16384") }
+            runCatching { st.execute("PRAGMA mmap_size=67108864") }
+            runCatching { st.execute("PRAGMA wal_autocheckpoint=1000") }
         }
-        createV2Tables(opened)
-        repairOversizedRows(opened)
+        val currentVersion = runCatching {
+            opened.createStatement().use { st ->
+                st.executeQuery("PRAGMA user_version").use { rs ->
+                    if (rs.next()) rs.getInt(1) else 0
+                }
+            }
+        }.getOrDefault(0)
+        if (currentVersion < SCHEMA_VERSION) {
+            createV2Tables(opened)
+            if (currentVersion == 0) {
+                repairOversizedRows(opened)
+            }
+            runCatching {
+                opened.createStatement().use { st ->
+                    st.execute("PRAGMA user_version = $SCHEMA_VERSION")
+                }
+            }
+        }
         connection = opened
         opened
     }
 
+    private fun prepareCachedLocked(c: Connection, sql: String): PreparedStatement {
+        val cached = statementCache[sql]
+        if (cached != null && !cached.isClosed) {
+            cached.clearParameters()
+            runCatching { cached.clearBatch() }
+            return cached
+        }
+        val prepared = c.prepareStatement(sql)
+        statementCache[sql] = prepared
+        return prepared
+    }
+
+    private fun clearStatementCacheLocked() {
+        for (ps in statementCache.values) {
+            runCatching { ps.close() }
+        }
+        statementCache.clear()
+    }
+
     override fun close() {
         synchronized(dbLock) {
+            if (closed) return
+            runCatching {
+                if (connection != null && !connection!!.isClosed) {
+                    flushPendingMediaTouchesLocked()
+                }
+            }
             closed = true
-            runCatching { connection?.close() }
+            clearStatementCacheLocked()
+            val c = connection
             connection = null
+            pendingMediaTouches.clear()
+            lastSavedKv.clear()
+            if (c != null) {
+                runCatching {
+                    if (!c.isClosed) {
+                        c.createStatement().use { st -> st.execute("PRAGMA optimize") }
+                    }
+                }
+                runCatching { c.close() }
+            }
+        }
+    }
+
+    fun flushPendingMediaTouches() {
+        synchronized(dbLock) {
+            if (closed) return
+            runCatching { flushPendingMediaTouchesLocked() }
+        }
+    }
+
+    private fun flushPendingMediaTouchesLocked() {
+        if (pendingMediaTouches.isEmpty()) return
+        val c = connection?.takeIf { !it.isClosed } ?: conn()
+        val snapshot = pendingMediaTouches.entries.toList()
+        pendingMediaTouches.clear()
+        val prevAutoCommit = c.autoCommit
+        c.autoCommit = false
+        try {
+            val ps = prepareCachedLocked(c, SQL_TOUCH_MEDIA)
+            for ((key, ts) in snapshot) {
+                ps.setLong(1, ts)
+                ps.setString(2, key)
+                ps.addBatch()
+            }
+            ps.executeBatch()
+            c.commit()
+            lastMediaTouchFlushMs = System.currentTimeMillis()
+        } catch (t: Throwable) {
+            runCatching { c.rollback() }
+            for ((key, ts) in snapshot) {
+                val cur = pendingMediaTouches[key]
+                if (cur == null || ts > cur) pendingMediaTouches[key] = ts
+            }
+            throw t
+        } finally {
+            runCatching { c.autoCommit = prevAutoCommit }
         }
     }
 
@@ -566,8 +720,12 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
                 """.trimIndent(),
             )
             st.execute("CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, time DESC)")
+            st.execute("CREATE INDEX IF NOT EXISTS idx_messages_room_time_id ON messages(room_id, time DESC, message_id DESC)")
             st.execute("CREATE INDEX IF NOT EXISTS idx_messages_room_sender ON messages(room_id, sender_id, time DESC)")
+            st.execute("CREATE INDEX IF NOT EXISTS idx_messages_room_active_sender ON messages(room_id, sender_id, time DESC) WHERE deleted = 0")
             st.execute("CREATE INDEX IF NOT EXISTS idx_messages_room_image ON messages(room_id, has_image, time DESC)")
+            st.execute("CREATE INDEX IF NOT EXISTS idx_messages_room_active_image ON messages(room_id, time DESC) WHERE deleted = 0 AND has_image = 1")
+            st.execute("CREATE INDEX IF NOT EXISTS idx_messages_active_time ON messages(time DESC) WHERE deleted = 0")
             st.execute(
                 """
                 CREATE TABLE IF NOT EXISTS media_cache_index (
@@ -586,9 +744,11 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
                 """.trimIndent(),
             )
             st.execute("CREATE INDEX IF NOT EXISTS idx_media_room ON media_cache_index(room_id)")
+            st.execute("CREATE INDEX IF NOT EXISTS idx_media_room_category ON media_cache_index(room_id, category)")
             st.execute("CREATE INDEX IF NOT EXISTS idx_media_category ON media_cache_index(category)")
             st.execute("CREATE INDEX IF NOT EXISTS idx_media_lru ON media_cache_index(last_accessed_at ASC)")
             st.execute("CREATE INDEX IF NOT EXISTS idx_media_source_url ON media_cache_index(source_url)")
+            st.execute("CREATE INDEX IF NOT EXISTS idx_media_source_url_lru ON media_cache_index(source_url, last_accessed_at DESC)")
         }
     }
 
@@ -603,12 +763,15 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
             c.prepareStatement("SELECT k, v FROM kv_cache").use { ps ->
                 ps.executeQuery().use { rs ->
                     while (rs.next()) {
-                        when (rs.getString(1)) {
-                            KEY_ROOMS -> roomsJson = rs.getString(2)
-                            KEY_CHAT_GROUPS -> groupsJson = rs.getString(2)
-                            KEY_CONTACTS -> contactsJson = rs.getString(2)
-                            KEY_DRAFTS -> draftsJson = rs.getString(2)
-                            KEY_ROAMING_STAMPS -> stampsJson = rs.getString(2)
+                        val key = rs.getString(1)
+                        val value = rs.getString(2)
+                        lastSavedKv[key] = value
+                        when (key) {
+                            KEY_ROOMS -> roomsJson = value
+                            KEY_CHAT_GROUPS -> groupsJson = value
+                            KEY_CONTACTS -> contactsJson = value
+                            KEY_DRAFTS -> draftsJson = value
+                            KEY_ROAMING_STAMPS -> stampsJson = value
                         }
                     }
                 }
@@ -685,6 +848,30 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
                 c.autoCommit = false
                 try {
                     insertMessagesIntoDb(c, roomId, persistable)
+                    c.commit()
+                } catch (t: Throwable) {
+                    runCatching { c.rollback() }
+                    throw t
+                } finally {
+                    runCatching { c.autoCommit = prevAutoCommit }
+                }
+            }
+        }
+    }
+
+    /** Persists messages across multiple rooms inside a single SQLite transaction. */
+    fun upsertMessagesBatch(messagesByRoom: Map<Long, List<Message>>) {
+        if (messagesByRoom.isEmpty()) return
+        synchronized(dbLock) {
+            runCatching {
+                val c = conn()
+                val prevAutoCommit = c.autoCommit
+                c.autoCommit = false
+                try {
+                    for ((roomId, messages) in messagesByRoom) {
+                        if (messages.isEmpty()) continue
+                        insertMessagesIntoDb(c, roomId, messages)
+                    }
                     c.commit()
                 } catch (t: Throwable) {
                     runCatching { c.rollback() }
@@ -815,44 +1002,47 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
     }
 
     private fun insertMessagesIntoDb(conn: Connection, roomId: Long, messages: List<Message>) {
-        val imageIds = messages.asSequence()
-            .filter { it.id.isNotBlank() && !it.id.startsWith("pending-") && it.files.any { f -> f.isImage } }
-            .map { it.id }
-            .distinct()
-            .toList()
-        val existingById = if (imageIds.isNotEmpty()) {
+        var imageIds: MutableList<String>? = null
+        var seenImageIds: HashSet<String>? = null
+        for (msg in messages) {
+            if (msg.id.isNotBlank() && !msg.id.startsWith("pending-") && msg.files.any { it.isImage }) {
+                val seen = seenImageIds ?: HashSet<String>().also { seenImageIds = it }
+                if (seen.add(msg.id)) {
+                    (imageIds ?: ArrayList<String>().also { imageIds = it }).add(msg.id)
+                }
+            }
+        }
+        val existingById = if (!imageIds.isNullOrEmpty()) {
             runCatching { loadExistingMessagesByIdsLocked(conn, roomId, imageIds) }.getOrDefault(emptyMap())
         } else {
             emptyMap()
         }
-        val sql = """
-            INSERT OR REPLACE INTO messages
-            (room_id, message_id, sender_id, time, deleted, has_image, content, payload_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """.trimIndent()
-        conn.prepareStatement(sql).use { ps ->
-            for (rawMsg in messages) {
-                if (rawMsg.id.isBlank() || rawMsg.id.startsWith("pending-")) continue
-                val existing = existingById[rawMsg.id]
-                val enriched = if (existing != null) {
-                    MessageVisualClassifier.preserveRichFileMetadata(rawMsg, existing)
-                } else {
-                    rawMsg
-                }
-                val msg = sanitizeMessageForDb(enriched)
-                val encodedPayload = LocalCacheCodec.encodeMessage(msg)
-                if (encodedPayload.length > MAX_MESSAGE_PAYLOAD_LENGTH) continue
-                val effectiveRoomId = if (msg.roomId != 0L) msg.roomId else roomId
-                ps.setLong(1, effectiveRoomId)
-                ps.setString(2, msg.id)
-                ps.setLong(3, msg.senderId)
-                ps.setLong(4, msg.time)
-                ps.setInt(5, if (msg.deleted) 1 else 0)
-                ps.setInt(6, if (msg.files.any { it.isImage }) 1 else 0)
-                ps.setString(7, msg.content)
-                ps.setString(8, encodedPayload)
-                ps.addBatch()
+        val ps = prepareCachedLocked(conn, SQL_UPSERT_MESSAGE)
+        var batchedCount = 0
+        for (rawMsg in messages) {
+            if (rawMsg.id.isBlank() || rawMsg.id.startsWith("pending-")) continue
+            val existing = existingById[rawMsg.id]
+            val enriched = if (existing != null) {
+                MessageVisualClassifier.preserveRichFileMetadata(rawMsg, existing)
+            } else {
+                rawMsg
             }
+            val msg = sanitizeMessageForDb(enriched)
+            val encodedPayload = LocalCacheCodec.encodeMessage(msg)
+            if (encodedPayload.length > MAX_MESSAGE_PAYLOAD_LENGTH) continue
+            val effectiveRoomId = if (msg.roomId != 0L) msg.roomId else roomId
+            ps.setLong(1, effectiveRoomId)
+            ps.setString(2, msg.id)
+            ps.setLong(3, msg.senderId)
+            ps.setLong(4, msg.time)
+            ps.setInt(5, if (msg.deleted) 1 else 0)
+            ps.setInt(6, if (msg.files.any { it.isImage }) 1 else 0)
+            ps.setString(7, msg.content)
+            ps.setString(8, encodedPayload)
+            ps.addBatch()
+            batchedCount++
+        }
+        if (batchedCount > 0) {
             ps.executeBatch()
         }
     }
@@ -865,15 +1055,12 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
 
     private fun loadRecentMessagesLocked(conn: Connection, roomId: Long, limit: Int): List<Message> {
         val list = ArrayList<Message>(limit.coerceAtLeast(0))
-        conn.prepareStatement(
-            "SELECT payload_json FROM messages WHERE room_id = ? ORDER BY time DESC, message_id DESC LIMIT ?",
-        ).use { ps ->
-            ps.setLong(1, roomId)
-            ps.setInt(2, limit)
-            ps.executeQuery().use { rs ->
-                while (rs.next()) {
-                    LocalCacheCodec.decodeMessage(rs.getString(1))?.let(list::add)
-                }
+        val ps = prepareCachedLocked(conn, SQL_LOAD_RECENT_MESSAGES)
+        ps.setLong(1, roomId)
+        ps.setInt(2, limit)
+        ps.executeQuery().use { rs ->
+            while (rs.next()) {
+                LocalCacheCodec.decodeMessage(rs.getString(1))?.let(list::add)
             }
         }
         list.reverse()
@@ -903,35 +1090,29 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         val fetchLimit = limit + excludeIds.size.coerceAtMost(50)
         val list = ArrayList<Message>(limit)
         if (!beforeId.isNullOrBlank()) {
-            conn.prepareStatement(
-                "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND (time < ? OR (time = ? AND message_id < ?)) ORDER BY time DESC, message_id DESC LIMIT ?",
-            ).use { ps ->
-                ps.setLong(1, roomId)
-                ps.setLong(2, beforeTime)
-                ps.setLong(3, beforeTime)
-                ps.setString(4, beforeId)
-                ps.setInt(5, fetchLimit)
-                ps.executeQuery().use { rs ->
-                    while (rs.next() && list.size < limit) {
-                        val msgId = rs.getString(1)
-                        if (msgId in excludeIds) continue
-                        LocalCacheCodec.decodeMessage(rs.getString(2))?.let(list::add)
-                    }
+            val ps = prepareCachedLocked(conn, SQL_LOAD_MESSAGES_BEFORE_WITH_ID)
+            ps.setLong(1, roomId)
+            ps.setLong(2, beforeTime)
+            ps.setLong(3, beforeTime)
+            ps.setString(4, beforeId)
+            ps.setInt(5, fetchLimit)
+            ps.executeQuery().use { rs ->
+                while (rs.next() && list.size < limit) {
+                    val msgId = rs.getString(1)
+                    if (msgId in excludeIds) continue
+                    LocalCacheCodec.decodeMessage(rs.getString(2))?.let(list::add)
                 }
             }
         } else {
-            conn.prepareStatement(
-                "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND time <= ? ORDER BY time DESC, message_id DESC LIMIT ?",
-            ).use { ps ->
-                ps.setLong(1, roomId)
-                ps.setLong(2, beforeTime)
-                ps.setInt(3, fetchLimit)
-                ps.executeQuery().use { rs ->
-                    while (rs.next() && list.size < limit) {
-                        val msgId = rs.getString(1)
-                        if (msgId in excludeIds) continue
-                        LocalCacheCodec.decodeMessage(rs.getString(2))?.let(list::add)
-                    }
+            val ps = prepareCachedLocked(conn, SQL_LOAD_MESSAGES_BEFORE_NO_ID)
+            ps.setLong(1, roomId)
+            ps.setLong(2, beforeTime)
+            ps.setInt(3, fetchLimit)
+            ps.executeQuery().use { rs ->
+                while (rs.next() && list.size < limit) {
+                    val msgId = rs.getString(1)
+                    if (msgId in excludeIds) continue
+                    LocalCacheCodec.decodeMessage(rs.getString(2))?.let(list::add)
                 }
             }
         }
@@ -961,20 +1142,17 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
     ): List<Message> {
         val fetchLimit = limit + excludeIds.size.coerceAtMost(50)
         val list = ArrayList<Message>(limit)
-        conn.prepareStatement(
-            "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND (time > ? OR (time = ? AND message_id > ?)) ORDER BY time ASC, message_id ASC LIMIT ?",
-        ).use { ps ->
-            ps.setLong(1, roomId)
-            ps.setLong(2, afterTime)
-            ps.setLong(3, afterTime)
-            ps.setString(4, afterId)
-            ps.setInt(5, fetchLimit)
-            ps.executeQuery().use { rs ->
-                while (rs.next() && list.size < limit) {
-                    val msgId = rs.getString(1)
-                    if (msgId in excludeIds) continue
-                    LocalCacheCodec.decodeMessage(rs.getString(2))?.let(list::add)
-                }
+        val ps = prepareCachedLocked(conn, SQL_LOAD_MESSAGES_AFTER)
+        ps.setLong(1, roomId)
+        ps.setLong(2, afterTime)
+        ps.setLong(3, afterTime)
+        ps.setString(4, afterId)
+        ps.setInt(5, fetchLimit)
+        ps.executeQuery().use { rs ->
+            while (rs.next() && list.size < limit) {
+                val msgId = rs.getString(1)
+                if (msgId in excludeIds) continue
+                LocalCacheCodec.decodeMessage(rs.getString(2))?.let(list::add)
             }
         }
         return list
@@ -1189,6 +1367,7 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         synchronized(dbLock) {
             runCatching {
                 val c = conn()
+                lastSavedKv.clear()
                 c.createStatement().use { st ->
                     st.executeUpdate("DELETE FROM kv_cache")
                     st.executeUpdate("DELETE FROM messages")
@@ -1202,6 +1381,8 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         synchronized(dbLock) {
             runCatching {
                 val c = conn()
+                lastSavedKv.clear()
+                pendingMediaTouches.clear()
                 c.createStatement().use { st ->
                     st.executeUpdate("DELETE FROM kv_cache")
                     st.executeUpdate("DELETE FROM messages")
@@ -1215,39 +1396,37 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
     fun upsertMediaEntry(entry: MediaCacheEntry) {
         synchronized(dbLock) {
             runCatching {
+                pendingMediaTouches.remove(entry.cacheKey)
                 val safeSourceUrl = MediaCacheManager.sanitizeSourceUrl(entry.sourceUrl)
-                val sql = """
-                    INSERT OR REPLACE INTO media_cache_index
-                    (cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """.trimIndent()
-                conn().prepareStatement(sql).use { ps ->
-                    ps.setString(1, entry.cacheKey)
-                    ps.setLong(2, entry.roomId)
-                    ps.setString(3, entry.messageId)
-                    ps.setString(4, entry.category.id)
-                    ps.setString(5, entry.localPath)
-                    ps.setString(6, entry.fileName)
-                    ps.setString(7, entry.mimeType)
-                    ps.setString(8, safeSourceUrl)
-                    ps.setLong(9, entry.sizeBytes)
-                    ps.setLong(10, entry.createdAt)
-                    ps.setLong(11, entry.lastAccessedAt)
-                    ps.executeUpdate()
-                }
+                val ps = prepareCachedLocked(conn(), SQL_UPSERT_MEDIA)
+                ps.setString(1, entry.cacheKey)
+                ps.setLong(2, entry.roomId)
+                ps.setString(3, entry.messageId)
+                ps.setString(4, entry.category.id)
+                ps.setString(5, entry.localPath)
+                ps.setString(6, entry.fileName)
+                ps.setString(7, entry.mimeType)
+                ps.setString(8, safeSourceUrl)
+                ps.setLong(9, entry.sizeBytes)
+                ps.setLong(10, entry.createdAt)
+                ps.setLong(11, entry.lastAccessedAt)
+                ps.executeUpdate()
             }
         }
     }
 
     fun getMediaEntry(cacheKey: String): MediaCacheEntry? = synchronized(dbLock) {
         runCatching {
-            conn().prepareStatement(
-                "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at FROM media_cache_index WHERE cache_key = ? LIMIT 1",
-            ).use { ps ->
-                ps.setString(1, cacheKey)
-                ps.executeQuery().use { rs ->
-                    if (rs.next()) readMediaEntry(rs) else null
-                }
+            val ps = prepareCachedLocked(conn(), SQL_GET_MEDIA_BY_KEY)
+            ps.setString(1, cacheKey)
+            val entry = ps.executeQuery().use { rs ->
+                if (rs.next()) readMediaEntry(rs) else null
+            } ?: return@runCatching null
+            val pendingTs = pendingMediaTouches[cacheKey]
+            if (pendingTs != null && pendingTs > entry.lastAccessedAt) {
+                entry.copy(lastAccessedAt = pendingTs)
+            } else {
+                entry
             }
         }.getOrNull()
     }
@@ -1256,13 +1435,11 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         if (url.isBlank() || MediaCacheManager.isInlineDataUri(url) || url.length > MediaCacheManager.MAX_SOURCE_URL_LENGTH) return null
         return synchronized(dbLock) {
             runCatching {
-                conn().prepareStatement(
-                    "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at FROM media_cache_index WHERE source_url = ? ORDER BY last_accessed_at DESC LIMIT 1",
-                ).use { ps ->
-                    ps.setString(1, url)
-                    ps.executeQuery().use { rs ->
-                        if (rs.next()) readMediaEntry(rs) else null
-                    }
+                flushPendingMediaTouchesLocked()
+                val ps = prepareCachedLocked(conn(), SQL_GET_MEDIA_BY_URL)
+                ps.setString(1, url)
+                ps.executeQuery().use { rs ->
+                    if (rs.next()) readMediaEntry(rs) else null
                 }
             }.getOrNull()
         }
@@ -1270,14 +1447,16 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
 
     fun touchMediaEntry(cacheKey: String, nowMs: Long) {
         synchronized(dbLock) {
-            runCatching {
-                conn().prepareStatement(
-                    "UPDATE media_cache_index SET last_accessed_at = ? WHERE cache_key = ?",
-                ).use { ps ->
-                    ps.setLong(1, nowMs)
-                    ps.setString(2, cacheKey)
-                    ps.executeUpdate()
-                }
+            if (closed) return
+            val prev = pendingMediaTouches[cacheKey]
+            if (prev == null || nowMs > prev) {
+                pendingMediaTouches[cacheKey] = nowMs
+            }
+            val now = System.currentTimeMillis()
+            if (pendingMediaTouches.size >= MEDIA_TOUCH_BATCH_THRESHOLD ||
+                (lastMediaTouchFlushMs > 0L && now - lastMediaTouchFlushMs >= MEDIA_TOUCH_FLUSH_INTERVAL_MS)
+            ) {
+                runCatching { flushPendingMediaTouchesLocked() }
             }
         }
     }
@@ -1286,17 +1465,19 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         if (cacheKeys.isEmpty()) return
         synchronized(dbLock) {
             runCatching {
+                for (key in cacheKeys) {
+                    pendingMediaTouches.remove(key)
+                }
                 val c = conn()
                 val prevAutoCommit = c.autoCommit
                 c.autoCommit = false
                 try {
-                    c.prepareStatement("DELETE FROM media_cache_index WHERE cache_key = ?").use { ps ->
-                        for (key in cacheKeys) {
-                            ps.setString(1, key)
-                            ps.addBatch()
-                        }
-                        ps.executeBatch()
+                    val ps = prepareCachedLocked(c, SQL_DELETE_MEDIA_BY_KEY)
+                    for (key in cacheKeys) {
+                        ps.setString(1, key)
+                        ps.addBatch()
                     }
+                    ps.executeBatch()
                     c.commit()
                 } catch (t: Throwable) {
                     runCatching { c.rollback() }
@@ -1310,14 +1491,12 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
 
     fun listAllMediaEntries(): List<MediaCacheEntry> = synchronized(dbLock) {
         runCatching {
+            flushPendingMediaTouchesLocked()
             val list = ArrayList<MediaCacheEntry>()
-            conn().prepareStatement(
-                "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at FROM media_cache_index",
-            ).use { ps ->
-                ps.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        list.add(readMediaEntry(rs))
-                    }
+            val ps = prepareCachedLocked(conn(), SQL_LIST_ALL_MEDIA)
+            ps.executeQuery().use { rs ->
+                while (rs.next()) {
+                    list.add(readMediaEntry(rs))
                 }
             }
             list
@@ -1330,6 +1509,7 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         val catIds = categories.map { it.id }
         return synchronized(dbLock) {
             runCatching {
+                flushPendingMediaTouchesLocked()
                 val list = ArrayList<MediaCacheEntry>()
                 conn().prepareStatement(
                     "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at FROM media_cache_index WHERE category IN ($placeholders)",
@@ -1351,17 +1531,15 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         categories: Set<MediaCacheCategory>? = null,
     ): List<MediaCacheEntry> = synchronized(dbLock) {
         runCatching {
+            flushPendingMediaTouchesLocked()
             val list = ArrayList<MediaCacheEntry>()
             val c = conn()
             if (categories.isNullOrEmpty()) {
-                c.prepareStatement(
-                    "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at FROM media_cache_index WHERE room_id = ?",
-                ).use { ps ->
-                    ps.setLong(1, roomId)
-                    ps.executeQuery().use { rs ->
-                        while (rs.next()) {
-                            list.add(readMediaEntry(rs))
-                        }
+                val ps = prepareCachedLocked(c, SQL_LIST_MEDIA_BY_ROOM)
+                ps.setLong(1, roomId)
+                ps.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        list.add(readMediaEntry(rs))
                     }
                 }
             } else {
@@ -1386,6 +1564,7 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
     fun clearAllMediaEntries() {
         synchronized(dbLock) {
             runCatching {
+                pendingMediaTouches.clear()
                 conn().createStatement().use { st ->
                     st.executeUpdate("DELETE FROM media_cache_index")
                 }
@@ -1409,21 +1588,23 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
 
     private fun saveKv(key: String, value: String) {
         synchronized(dbLock) {
+            if (lastSavedKv[key] == value) return
             runCatching {
-                conn().prepareStatement(
-                    "INSERT OR REPLACE INTO kv_cache (k, v, updated_at) VALUES (?, ?, ?)",
-                ).use { ps ->
-                    ps.setString(1, key)
-                    ps.setString(2, value)
-                    ps.setLong(3, System.currentTimeMillis())
-                    ps.executeUpdate()
-                }
+                val ps = prepareCachedLocked(conn(), SQL_SAVE_KV)
+                ps.setString(1, key)
+                ps.setString(2, value)
+                ps.setLong(3, System.currentTimeMillis())
+                ps.executeUpdate()
+                lastSavedKv[key] = value
             }
         }
     }
 
     private companion object {
+        const val SCHEMA_VERSION = 3
         const val MAX_MESSAGE_PAYLOAD_LENGTH = 524_288
+        const val MEDIA_TOUCH_BATCH_THRESHOLD = 32
+        const val MEDIA_TOUCH_FLUSH_INTERVAL_MS = 5_000L
         const val KEY_ROOMS = "rooms"
         const val KEY_CHAT_GROUPS = "chat_groups"
         const val KEY_CONTACTS = "contacts"
@@ -1431,5 +1612,32 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         const val KEY_ROAMING_STAMPS = "roaming_stamps"
         const val INITIAL_HYDRATE_ROOMS = 30
         const val INITIAL_MEMORY_MESSAGES_PER_ROOM = 40
+
+        const val SQL_UPSERT_MESSAGE =
+            "INSERT OR REPLACE INTO messages (room_id, message_id, sender_id, time, deleted, has_image, content, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        const val SQL_LOAD_RECENT_MESSAGES =
+            "SELECT payload_json FROM messages WHERE room_id = ? ORDER BY time DESC, message_id DESC LIMIT ?"
+        const val SQL_LOAD_MESSAGES_BEFORE_WITH_ID =
+            "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND (time < ? OR (time = ? AND message_id < ?)) ORDER BY time DESC, message_id DESC LIMIT ?"
+        const val SQL_LOAD_MESSAGES_BEFORE_NO_ID =
+            "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND time <= ? ORDER BY time DESC, message_id DESC LIMIT ?"
+        const val SQL_LOAD_MESSAGES_AFTER =
+            "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND (time > ? OR (time = ? AND message_id > ?)) ORDER BY time ASC, message_id ASC LIMIT ?"
+        const val SQL_UPSERT_MEDIA =
+            "INSERT OR REPLACE INTO media_cache_index (cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        const val SQL_GET_MEDIA_BY_KEY =
+            "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at FROM media_cache_index WHERE cache_key = ? LIMIT 1"
+        const val SQL_GET_MEDIA_BY_URL =
+            "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at FROM media_cache_index WHERE source_url = ? ORDER BY last_accessed_at DESC LIMIT 1"
+        const val SQL_TOUCH_MEDIA =
+            "UPDATE media_cache_index SET last_accessed_at = ? WHERE cache_key = ?"
+        const val SQL_DELETE_MEDIA_BY_KEY =
+            "DELETE FROM media_cache_index WHERE cache_key = ?"
+        const val SQL_LIST_ALL_MEDIA =
+            "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at FROM media_cache_index"
+        const val SQL_LIST_MEDIA_BY_ROOM =
+            "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at FROM media_cache_index WHERE room_id = ?"
+        const val SQL_SAVE_KV =
+            "INSERT OR REPLACE INTO kv_cache (k, v, updated_at) VALUES (?, ?, ?)"
     }
 }
