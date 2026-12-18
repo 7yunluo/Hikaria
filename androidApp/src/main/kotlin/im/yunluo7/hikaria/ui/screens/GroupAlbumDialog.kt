@@ -409,8 +409,9 @@ fun GroupAlbumDialog(
                     }
                 }
                 else -> {
-                    val viewerUrls = remember(photos) {
-                        photos.map { it.originalUrl.ifBlank { it.previewUrl } }
+                    val currentPhotos = photos
+                    val viewerUrls = remember(currentPhotos) {
+                        currentPhotos.map { it.originalUrl.ifBlank { it.previewUrl } }
                     }
                     val photoGridState = rememberLazyGridState()
                     LazyVerticalGrid(
@@ -425,7 +426,7 @@ fun GroupAlbumDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        itemsIndexed(photos, key = { _, p -> p.id }) { idx, photo ->
+                        itemsIndexed(currentPhotos, key = { _, p -> p.id }) { idx, photo ->
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()

@@ -337,11 +337,12 @@ fun ForwardMessagesDialog(
                         }
                     }
                     else -> {
-                            val rowMeta = remember(messages, antiRecallEnabled) {
-                                List(messages.size) { idx ->
-                                    val msg = messages[idx]
-                                    val prev = messages.getOrNull(idx - 1)
-                                    val next = messages.getOrNull(idx + 1)
+                            val currentMessages = messages
+                            val rowMeta = remember(currentMessages, antiRecallEnabled) {
+                                List(currentMessages.size) { idx ->
+                                    val msg = currentMessages[idx]
+                                    val prev = currentMessages.getOrNull(idx - 1)
+                                    val next = currentMessages.getOrNull(idx + 1)
                                     val showDateHeader = prev == null ||
                                         (if (prev.time > 0L && msg.time > 0L) {
                                             MessageDayLabelFormatter.dayKey(prev) != MessageDayLabelFormatter.dayKey(msg)
@@ -381,10 +382,10 @@ fun ForwardMessagesDialog(
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 items(
-                                    count = messages.size,
-                                    key = { idx -> messages[idx].id },
+                                    count = currentMessages.size,
+                                    key = { idx -> currentMessages[idx].id },
                                     contentType = { idx ->
-                                        val m = messages[idx]
+                                        val m = currentMessages[idx]
                                         if (m.system || (m.deleted && !shouldRenderAsRecalledBubble(m, antiRecallEnabled))) {
                                             "system"
                                         } else {
@@ -392,7 +393,7 @@ fun ForwardMessagesDialog(
                                         }
                                     },
                                 ) { idx ->
-                                    val msg = messages[idx]
+                                    val msg = currentMessages[idx]
                                     val (showDateHeader, dateLabel, grouping) = rowMeta[idx]
                                     Column(
                                         modifier = Modifier

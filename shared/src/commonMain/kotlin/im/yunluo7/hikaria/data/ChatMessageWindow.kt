@@ -329,8 +329,7 @@ object MessageWindowReducer {
         var matchedOlderIds: HashSet<String>? = null
         if (!olderHasPrivate) {
             for (i in current.indices) {
-                val msg = current[i]
-                val id = msg.id
+                val id = current[i].id
                 if (id.isNotBlank() && acc.byId.containsKey(id)) {
                     val seen = matchedOlderIds ?: HashSet<String>(minOf(olderUniqueCount, 32) * 2).also {
                         matchedOlderIds = it
@@ -339,15 +338,15 @@ object MessageWindowReducer {
                         currentMatchedOlderExact++
                     }
                 }
-                acc.add(msg)
-                if (acc.byPrivateKey != null) currentHasPrivate = true
             }
+            acc.addAll(current)
+            if (acc.byPrivateKey != null) currentHasPrivate = true
         } else {
             acc.addAll(current)
             currentHasPrivate = true
         }
-        val addedCount = if (!olderHasPrivate && !currentHasPrivate) {
-            olderUniqueCount - currentMatchedOlderExact
+        val addedCount = if (!olderHasPrivate && !currentHasPrivate && acc.blankIdMessages == null) {
+            (olderUniqueCount - currentMatchedOlderExact).coerceAtLeast(0)
         } else {
             countDistinctNewMessages(current, olderPage)
         }

@@ -436,4 +436,22 @@ class ChatMessageWindowTest {
         val sorted = MessageWindowReducer.sortAndDedupe(bigList)
         assertEquals(64, sorted.size)
     }
+
+    @Test
+    fun mergeOlderPageCountsNewMessagesAccuratelyWhenCurrentHasDuplicateIds() {
+        val olderPage = listOf(fakeMsg("older-a", time = 100L))
+        val current = listOf(
+            fakeMsg("cur-b", time = 200L),
+            fakeMsg("cur-b", time = 200L),
+            fakeMsg("cur-c", time = 300L),
+            fakeMsg("cur-c", time = 300L),
+        )
+        val result = MessageWindowReducer.mergeOlderPage(
+            current = current,
+            olderPage = olderPage,
+            viewportNewestChronoIndex = 3,
+        )
+        assertEquals(1, result.addedCount)
+        assertEquals(listOf("older-a", "cur-b", "cur-c"), result.messages.map { it.id })
+    }
 }

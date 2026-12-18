@@ -512,6 +512,7 @@ fun ForwardMessagesDialog(
                         .background(liuli.surfaceCardSubtle)
                         .border(0.5.dp, liuli.hairline, chatShape),
                 ) {
+                    val currentMessages = messages
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
@@ -519,10 +520,10 @@ fun ForwardMessagesDialog(
                         verticalArrangement = Arrangement.Top,
                     ) {
                         items(
-                            count = messages.size,
-                            key = { idx -> messages[idx].id },
+                            count = currentMessages.size,
+                            key = { idx -> currentMessages[idx].id },
                             contentType = { idx ->
-                                val m = messages[idx]
+                                val m = currentMessages[idx]
                                 when {
                                     m.system -> "fwd_system"
                                     m.files.any { it.isImage } -> "fwd_image"
@@ -533,9 +534,9 @@ fun ForwardMessagesDialog(
                                 }
                             },
                         ) { idx ->
-                            val msg = messages[idx]
-                            val prev = messages.getOrNull(idx - 1)
-                            val next = messages.getOrNull(idx + 1)
+                            val msg = currentMessages[idx]
+                            val prev = currentMessages.getOrNull(idx - 1)
+                            val next = currentMessages.getOrNull(idx + 1)
                             val showDate = prev == null ||
                                 (if (prev.time > 0L && msg.time > 0L) {
                                     MessageDayLabelFormatter.dayKey(prev) != MessageDayLabelFormatter.dayKey(msg)

@@ -465,8 +465,9 @@ fun GroupAlbumDialog(
                     }
                 }
                 else -> {
-                    val viewerUrls = remember(photos) {
-                        photos.map { it.originalUrl.ifBlank { it.previewUrl } }
+                    val currentPhotos = photos
+                    val viewerUrls = remember(currentPhotos) {
+                        currentPhotos.map { it.originalUrl.ifBlank { it.previewUrl } }
                     }
                     val photoGridState = rememberLazyGridState()
                     val photoThumbMaxDimPx = quantizeDecodeDimensionPx(140f, LocalDensity.current.density, minPx = 160, maxPx = 320)
@@ -484,7 +485,7 @@ fun GroupAlbumDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                         itemsIndexed(
-                            items = photos,
+                            items = currentPhotos,
                             key = { _, p -> p.id },
                             contentType = { _, _ -> "album_photo" },
                         ) { idx, photo ->
