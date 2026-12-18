@@ -70,6 +70,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -115,6 +116,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -167,6 +169,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -176,6 +179,7 @@ import androidx.core.content.FileProvider
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
 import java.io.File
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
@@ -219,6 +223,7 @@ import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
 import im.yunluo7.hikaria.ui.animation.rememberMessageBottomEnterModifier
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.SearchTimeRange
+import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.model.SenderBadge
 import im.yunluo7.hikaria.model.SenderBadgeKind
 import im.yunluo7.hikaria.model.StickerItem
@@ -494,7 +499,9 @@ fun ChatScreen(
         }
     }
 
-    val showVoicePlayerBar = voicePlayer.activeMessageId != null && !voicePlayer.isPreviewMode
+    val showVoicePlayerBar by remember(voicePlayer) {
+        derivedStateOf { voicePlayer.activeMessageId != null && !voicePlayer.isPreviewMode }
+    }
     val topBarInsetPadding = insets.only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
     val listTopPadding = (if (showTopBar) topBarInsetPadding + 68.dp else externalTopPadding + 8.dp) +
         (if (showVoicePlayerBar) 44.dp else 0.dp)
@@ -504,9 +511,15 @@ fun ChatScreen(
     }
     val roomMessagesById = remember(allMessages) { allMessages.associateBy { it.id } }
     val selfAccount = store.selfAccount
-    val showSelfAvatarInChat = store.prefsState.showSelfAvatarInChat
-    val antiRecallEnabled = store.prefsState.antiRecallEnabled
-    val effectiveWallpaper = store.prefsState.effectiveWallpaperFor(room.roomId)
+    val showSelfAvatarInChat by remember(store) {
+        derivedStateOf { store.prefsState.showSelfAvatarInChat }
+    }
+    val antiRecallEnabled by remember(store) {
+        derivedStateOf { store.prefsState.antiRecallEnabled }
+    }
+    val effectiveWallpaper by remember(store, room.roomId) {
+        derivedStateOf { store.prefsState.effectiveWallpaperFor(room.roomId) }
+    }
     val wallpaperStyle = rememberChatWallpaperStyle(effectiveWallpaper)
     val wallpaperBackdrop: LayerBackdrop? = if (
         blurSupported &&
@@ -519,7 +532,6 @@ fun ChatScreen(
     } else {
         null
     }
-    val enterToSend = store.prefsState.enterToSend
     val chatFontSizeSp = LocalChatFontSizeSp.current
     var showSearch by remember(room.roomId) { mutableStateOf(false) }
     var searchQuery by remember(room.roomId) { mutableStateOf("") }
@@ -551,8 +563,8 @@ fun ChatScreen(
     var managingMember by remember { mutableStateOf<GroupMember?>(null) }
     var customMuteMember by remember(room.roomId) { mutableStateOf<GroupMember?>(null) }
     var userProfileTarget by remember(room.roomId) { mutableStateOf<UserProfileTarget?>(null) }
-    var menuAnchor by remember { mutableStateOf<MessageMenuAnchor?>(null) }
-    var avatarMenuAnchor by remember(room.roomId) { mutableStateOf<AvatarMenuAnchor?>(null) }
+    val menuAnchorState = remember { mutableStateOf<MessageMenuAnchor?>(null) }
+    val avatarMenuAnchorState = remember(room.roomId) { mutableStateOf<AvatarMenuAnchor?>(null) }
     var forwardMessage by remember { mutableStateOf<Message?>(null) }
     var pendingMultiForward by remember { mutableStateOf<Pair<List<Message>, Boolean>?>(null) }
     var pendingScreenshotMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
@@ -729,24 +741,29 @@ fun ChatScreen(
         exitSearchMode()
     }
 
-    BackHandler(enabled = voiceRecorder.mode != VoiceRecordingMode.IDLE) {
-        if (voicePlayer.isPreviewMode) voicePlayer.stop()
-        voiceRecorder.cancel()
-    }
+    ChatVoiceBackHandler(
+        voiceRecorder = voiceRecorder,
+        voicePlayer = voicePlayer,
+    )
 
     BackHandler(enabled = showStickerPanel || pendingOpenStickerPanel || showAttachPanel) {
         closeStickerPanel(immediately = false)
         showAttachPanel = false
     }
 
-    val canSwipeBack = !multiSelectMode &&
-        !showSearch &&
-        voiceRecorder.mode == VoiceRecordingMode.IDLE &&
-        menuAnchor == null &&
-        galleryState == null &&
-        stickerViewerState == null
-    LaunchedEffect(canSwipeBack) {
-        onSwipeBackEnabledChanged(canSwipeBack)
+    LaunchedEffect(room.roomId, onSwipeBackEnabledChanged, voiceRecorder) {
+        snapshotFlow {
+            !multiSelectMode &&
+                !showSearch &&
+                voiceRecorder.mode == VoiceRecordingMode.IDLE &&
+                menuAnchorState.value == null &&
+                galleryState == null &&
+                stickerViewerState == null
+        }
+            .distinctUntilChanged()
+            .collect { canSwipe ->
+                onSwipeBackEnabledChanged(canSwipe)
+            }
     }
 
     val localStickerImagesLauncher = rememberLauncherForActivityResult(
@@ -1017,12 +1034,6 @@ fun ChatScreen(
     val windowState by remember(store, room.roomId) { derivedStateOf { store.windowStateFor(room.roomId) } }
     val isLoadingHistory = windowState.isLoadingOlder || windowState.isInitialLoading
     val hasMoreHistory = windowState.hasMoreOlder
-    val isFetchingCloudHistory by remember(store, room.roomId) {
-        derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
-    }
-    val activeCloudHistoryProgress by remember(store, room.roomId) {
-        derivedStateOf { store.roomHistoryProgressByRoom[room.roomId] }
-    }
 
     LaunchedEffect(room.roomId, store.isBridgeConnected, windowState.isInitialLoading) {
         if (room.isGroup && store.isBridgeConnected && !windowState.isInitialLoading) {
@@ -1031,7 +1042,7 @@ fun ChatScreen(
         }
     }
 
-    val friendRemarks = store.friendRemarksByUserId
+    val searchFriendRemarks = if (showSearch) store.friendRemarksByUserId else emptyMap()
     val groupMembers by remember(store, room.roomId) {
         derivedStateOf(referentialEqualityPolicy()) { store.groupMembersByRoom[room.roomId].orEmpty() }
     }
@@ -1046,7 +1057,7 @@ fun ChatScreen(
         searchQuery,
         selectedSearchTimeRange,
         searchSenderId,
-        friendRemarks,
+        searchFriendRemarks,
         groupMembersById,
     ) {
         resolveSearchMatches(
@@ -1056,7 +1067,7 @@ fun ChatScreen(
             query = searchQuery,
             senderId = searchSenderId,
             timeRange = selectedSearchTimeRange,
-            remarkByUserId = friendRemarks,
+            remarkByUserId = searchFriendRemarks,
             memberByUserId = groupMembersById,
         )
     }
@@ -1670,9 +1681,13 @@ fun ChatScreen(
             } else {
                 val win = store.windowStateFor(room.roomId)
                 val bottomOff = computeAndroidBottomOffset(win.hasMoreNewer || win.isLoadingNewer || win.newerLoadError != null)
-                val newestVis = computeNewestVisibleChronoIndex(listState, total, bottomOff)
-                val oldestVis = computeOldestVisibleChronoIndex(listState, total, bottomOff)
-                val atBottom = computeIsAtBottom(listState, total, bottomOff, win.hasMoreNewer)
+                val newestVis = computeNewestVisibleChronoIndex(layoutInfo, total, bottomOff)
+                val oldestVis = computeOldestVisibleChronoIndex(layoutInfo, listState.firstVisibleItemIndex, total, bottomOff)
+                val atBottom = if (win.hasMoreNewer) {
+                    false
+                } else {
+                    newestVis >= total - 2 && listState.firstVisibleItemIndex <= bottomOff + 1
+                }
                 val jumpGuardActive = isProgrammaticScrolling ||
                     activeJumpLoads > 0 ||
                     pendingScrollMessageId != null ||
@@ -1785,7 +1800,7 @@ fun ChatScreen(
             isListScrolling = {
                 if (isRemoteSearchModeState.value) searchListState.isScrollInProgress else listState.isScrollInProgress
             },
-            isMenuOpen = { menuAnchor != null || avatarMenuAnchor != null },
+            isMenuOpen = { menuAnchorState.value != null || avatarMenuAnchorState.value != null },
             isFileCached = { msg, f ->
                 store.mediaCache?.isCached(MediaCacheKey.forMessageFile(room.roomId, msg.id, f)) == true
             },
@@ -1982,7 +1997,7 @@ fun ChatScreen(
                 }
             },
             onAvatarLongClick = { anchor ->
-                avatarMenuAnchor = anchor
+                avatarMenuAnchorState.value = anchor
             },
             onJumpToReply = { msg, replyId ->
                 val remoteActive = isRemoteSearchModeState.value
@@ -2109,7 +2124,7 @@ fun ChatScreen(
                 }
             },
             onLongClick = { msg, bounds ->
-                menuAnchor = MessageMenuAnchor(message = msg, boundsInRoot = bounds)
+                menuAnchorState.value = MessageMenuAnchor(message = msg, boundsInRoot = bounds)
             },
         )
     }
@@ -2154,9 +2169,12 @@ fun ChatScreen(
     }
     var composerDockHeightDp by remember { mutableStateOf(64.dp) }
     var chatContainerHeightDp by remember { mutableFloatStateOf(0f) }
-    var emojiPanelHeightDp by remember { mutableFloatStateOf(store.prefsState.emojiPanelHeightDp) }
-    LaunchedEffect(store.prefsState.emojiPanelHeightDp) {
-        emojiPanelHeightDp = store.prefsState.emojiPanelHeightDp
+    val prefEmojiPanelHeightDp by remember(store) {
+        derivedStateOf { store.prefsState.emojiPanelHeightDp }
+    }
+    var emojiPanelHeightDp by remember { mutableFloatStateOf(prefEmojiPanelHeightDp) }
+    LaunchedEffect(prefEmojiPanelHeightDp) {
+        emojiPanelHeightDp = prefEmojiPanelHeightDp
     }
     val composerChromeOnlyDp = (composerDockHeightDp - stickerPanelLayoutHeightDp).coerceAtLeast(56.dp)
     val effectiveMaxEmojiPanelHeightDp = computeEffectiveMaxEmojiPanelHeightDp(
@@ -2201,11 +2219,11 @@ fun ChatScreen(
         )
     }
 
-    var rootLayoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val rootLayoutCoordsHolder = remember { LayoutCoordsHolder() }
     SideEffect {
         val topPx = with(density) { listTopPadding.toPx() }
         transitionController.listTopY = topPx
-        rootLayoutCoords?.let { dissolveController.updateListTop(it, topPx) }
+        rootLayoutCoordsHolder.coords?.let { dissolveController.updateListTop(it, topPx) }
     }
     Box(
         modifier = modifier
@@ -2217,7 +2235,7 @@ fun ChatScreen(
                 }
             }
             .onGloballyPositioned {
-                rootLayoutCoords = it
+                rootLayoutCoordsHolder.coords = it
                 transitionController.containerCoords = it
                 dissolveController.updateContainerCoords(it)
                 dissolveController.updateListTop(it, with(density) { listTopPadding.toPx() })
@@ -2299,14 +2317,20 @@ fun ChatScreen(
                             val isHighlighted by remember(msg.id) {
                                 derivedStateOf { highlightedMessageId == msg.id }
                             }
-                            val hasAudio = msg.files.any { it.isAudio }
-                            val isVoicePreparing = hasAudio && voicePlayer.preparingMessageId == msg.id
-                            val isThisVoiceActive = hasAudio && !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id
+                            val hasAudio = remember(msg.id, msg.files) { msg.files.any { it.isAudio } }
+                            val isVoicePreparing by remember(msg.id, hasAudio, voicePlayer) {
+                                derivedStateOf { hasAudio && voicePlayer.preparingMessageId == msg.id }
+                            }
+                            val isThisVoiceActive by remember(msg.id, hasAudio, voicePlayer) {
+                                derivedStateOf { hasAudio && !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id }
+                            }
                             val isVoicePlaying = isThisVoiceActive && voicePlayer.isPlaying
                             val isVoicePaused = isThisVoiceActive && voicePlayer.isPaused
                             val voiceProgress = if (isThisVoiceActive) voicePlayer.progress else 0f
                             val voicePositionMs = if (isThisVoiceActive) voicePlayer.currentPositionMs else 0L
-                            val isVoicePlayed = if (hasAudio) store.isVoicePlayed(msg.id) else true
+                            val isVoicePlayed by remember(msg.id, hasAudio, store) {
+                                derivedStateOf { if (hasAudio) store.isVoicePlayed(msg.id) else true }
+                            }
                             ChatMessageListRow(
                                 message = msg,
                                 originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { roomMessagesById[it] },
@@ -2348,7 +2372,7 @@ fun ChatScreen(
                             )
                         }
                         if (store.remoteSearchHasMore) {
-                            item(key = "remote_search_more") {
+                            item(key = "remote_search_more", contentType = "remote_search_more") {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2385,23 +2409,38 @@ fun ChatScreen(
                 } else {
                     val rowMeta = remember(displayedMessages, antiRecallEnabled) {
                         val size = displayedMessages.size
+                        val dayKeys = LongArray(size) { i ->
+                            val m = displayedMessages[i]
+                            if (m.time > 0L) MessageDayLabelFormatter.dayKey(m) else Long.MIN_VALUE
+                        }
+                        val fallbackLabels = arrayOfNulls<String>(size)
+                        fun fallbackLabelAt(i: Int): String {
+                            return fallbackLabels[i] ?: MessageDayLabelFormatter.formatLabel(displayedMessages[i]).also {
+                                fallbackLabels[i] = it
+                            }
+                        }
                         List(size) { chronoIdx ->
                             val msg = displayedMessages[chronoIdx]
-                            val prev = displayedMessages.getOrNull(chronoIdx - 1)
-                            val next = displayedMessages.getOrNull(chronoIdx + 1)
+                            val prev = if (chronoIdx > 0) displayedMessages[chronoIdx - 1] else null
+                            val next = if (chronoIdx + 1 < size) displayedMessages[chronoIdx + 1] else null
+                            val curKey = dayKeys[chronoIdx]
                             val showDateHeader = prev == null ||
-                                (if (prev.time > 0L && msg.time > 0L) {
-                                    MessageDayLabelFormatter.dayKey(prev) != MessageDayLabelFormatter.dayKey(msg)
+                                (if (dayKeys[chronoIdx - 1] != Long.MIN_VALUE && curKey != Long.MIN_VALUE) {
+                                    dayKeys[chronoIdx - 1] != curKey
                                 } else {
-                                    MessageDayLabelFormatter.formatLabel(prev) != MessageDayLabelFormatter.formatLabel(msg)
+                                    fallbackLabelAt(chronoIdx - 1) != fallbackLabelAt(chronoIdx)
                                 })
                             val nextShowsDateHeader = next != null &&
-                                (if (msg.time > 0L && next.time > 0L) {
-                                    MessageDayLabelFormatter.dayKey(msg) != MessageDayLabelFormatter.dayKey(next)
+                                (if (curKey != Long.MIN_VALUE && dayKeys[chronoIdx + 1] != Long.MIN_VALUE) {
+                                    curKey != dayKeys[chronoIdx + 1]
                                 } else {
-                                    MessageDayLabelFormatter.formatLabel(msg) != MessageDayLabelFormatter.formatLabel(next)
+                                    fallbackLabelAt(chronoIdx) != fallbackLabelAt(chronoIdx + 1)
                                 })
-                            val dateLabel = if (showDateHeader) MessageDayLabelFormatter.formatLabel(msg) else ""
+                            val dateLabel = if (showDateHeader) {
+                                fallbackLabels[chronoIdx] ?: MessageDayLabelFormatter.formatLabel(msg)
+                            } else {
+                                ""
+                            }
                             val grouping = computeMessageGrouping(
                                 prev = prev,
                                 current = msg,
@@ -2417,12 +2456,30 @@ fun ChatScreen(
                             )
                         }
                     }
-                    val mediaHashRevision by MediaContentHashCache.revisionFlow.collectAsState()
-                    val plusOneMessageIds = remember(displayedMessages, windowState.hasMoreNewer, mediaHashRevision) {
-                        MessageRepeatPolicy.computePlusOneMessageIds(
-                            messages = displayedMessages,
-                            isAtLiveTail = !windowState.hasMoreNewer,
-                        )
+                    val hasMoreNewerState = rememberUpdatedState(windowState.hasMoreNewer)
+                    val plusOneHashRevisionState = remember(room.roomId) { mutableLongStateOf(0L) }
+                    LaunchedEffect(room.roomId, windowState.hasMoreNewer) {
+                        if (windowState.hasMoreNewer) return@LaunchedEffect
+                        MediaContentHashCache.revisionFlow.collect { rev ->
+                            if (plusOneHashRevisionState.longValue != rev) {
+                                plusOneHashRevisionState.longValue = rev
+                            }
+                        }
+                    }
+                    val plusOneMessageIdsState = remember(room.roomId) {
+                        derivedStateOf {
+                            val rev = plusOneHashRevisionState.longValue
+                            val msgs = displayedMessagesState.value
+                            val atLiveTail = !hasMoreNewerState.value
+                            if (rev >= 0L) {
+                                MessageRepeatPolicy.computePlusOneMessageIds(
+                                    messages = msgs,
+                                    isAtLiveTail = atLiveTail,
+                                )
+                            } else {
+                                emptySet()
+                            }
+                        }
                     }
                     val tailImageIndexingTargets = remember(displayedMessages, windowState.hasMoreNewer) {
                         if (windowState.hasMoreNewer) {
@@ -2547,10 +2604,7 @@ fun ChatScreen(
                                         placementSpec = if (suppressPlacementAnim) {
                                             null
                                         } else {
-                                            tween(
-                                                durationMillis = MessageSendTransitionSpec.LIST_PUSH_DURATION_MS,
-                                                easing = MessageSendTransitionSpec.DefaultInterpolator,
-                                            )
+                                            MessagePlacementAnimSpec
                                         },
                                         fadeOutSpec = null,
                                     )
@@ -2585,14 +2639,25 @@ fun ChatScreen(
                                 val isHighlighted by remember(msg.id) {
                                     derivedStateOf { highlightedMessageId == msg.id }
                                 }
-                                val hasAudio = msg.files.any { it.isAudio }
-                                val isVoicePreparing = hasAudio && voicePlayer.preparingMessageId == msg.id
-                                val isThisVoiceActive = hasAudio && !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id
+                                val hasAudio = remember(msg.id, msg.files) { msg.files.any { it.isAudio } }
+                                val isVoicePreparing by remember(msg.id, hasAudio, voicePlayer) {
+                                    derivedStateOf { hasAudio && voicePlayer.preparingMessageId == msg.id }
+                                }
+                                val isThisVoiceActive by remember(msg.id, hasAudio, voicePlayer) {
+                                    derivedStateOf { hasAudio && !voicePlayer.isPreviewMode && voicePlayer.activeMessageId == msg.id }
+                                }
                                 val isVoicePlaying = isThisVoiceActive && voicePlayer.isPlaying
                                 val isVoicePaused = isThisVoiceActive && voicePlayer.isPaused
                                 val voiceProgress = if (isThisVoiceActive) voicePlayer.progress else 0f
                                 val voicePositionMs = if (isThisVoiceActive) voicePlayer.currentPositionMs else 0L
-                                val isVoicePlayed = if (hasAudio) store.isVoicePlayed(msg.id) else true
+                                val isVoicePlayed by remember(msg.id, hasAudio, store) {
+                                    derivedStateOf { if (hasAudio) store.isVoicePlayed(msg.id) else true }
+                                }
+                                val showPlusOne by remember(msg.id, multiSelectMode, isSearchActive) {
+                                    derivedStateOf {
+                                        !multiSelectMode && !isSearchActive && msg.id in plusOneMessageIdsState.value
+                                    }
+                                }
                                 ChatMessageListRow(
                                     message = msg,
                                     stableKey = stableKey,
@@ -2632,7 +2697,7 @@ fun ChatScreen(
                                     voiceProgress = voiceProgress,
                                     voicePositionMs = voicePositionMs,
                                     isVoicePlayed = isVoicePlayed,
-                                    showPlusOne = !multiSelectMode && !isSearchActive && msg.id in plusOneMessageIds,
+                                    showPlusOne = showPlusOne,
                                     cacheRevision = 0,
                                     callbacks = rowCallbacks,
                                 )
@@ -2705,28 +2770,12 @@ fun ChatScreen(
                                             color = wallpaperStyle.hintTextColor,
                                         )
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(MiuixTheme.colorScheme.surfaceContainer)
-                                            .clickable(enabled = !isFetchingCloudHistory) {
-                                                store.fetchRoomCloudHistory(
-                                                    roomId = room.roomId,
-                                                    mode = CloudHistoryFetchMode.OLDER_FROM_EARLIEST,
-                                                )
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                                    ) {
-                                        Text(
-                                            text = if (isFetchingCloudHistory) "正在从云端补拉历史…" else "从 QQ 云端补拉更早历史",
-                                            fontSize = 12.sp,
-                                            color = if (isFetchingCloudHistory) {
-                                                MiuixTheme.colorScheme.onBackgroundVariant
-                                            } else {
-                                                MiuixTheme.colorScheme.primary
-                                            },
-                                        )
-                                    }
+                                    CloudBackfillActionButton(
+                                        store = store,
+                                        roomId = room.roomId,
+                                        idleText = "从 QQ 云端补拉更早历史",
+                                        fetchMode = CloudHistoryFetchMode.OLDER_FROM_EARLIEST,
+                                    )
                                 }
                             }
                         } else if (!isSearchActive &&
@@ -2757,28 +2806,12 @@ fun ChatScreen(
                                             color = wallpaperStyle.hintTextColor,
                                         )
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(MiuixTheme.colorScheme.surfaceContainer)
-                                            .clickable(enabled = !isFetchingCloudHistory) {
-                                                store.fetchRoomCloudHistory(
-                                                    roomId = room.roomId,
-                                                    mode = CloudHistoryFetchMode.LATEST,
-                                                )
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                                    ) {
-                                        Text(
-                                            text = if (isFetchingCloudHistory) "正在从云端补拉历史…" else "补拉 QQ 云端历史",
-                                            fontSize = 12.sp,
-                                            color = if (isFetchingCloudHistory) {
-                                                MiuixTheme.colorScheme.onBackgroundVariant
-                                            } else {
-                                                MiuixTheme.colorScheme.primary
-                                            },
-                                        )
-                                    }
+                                    CloudBackfillActionButton(
+                                        store = store,
+                                        roomId = room.roomId,
+                                        idleText = "补拉 QQ 云端历史",
+                                        fetchMode = CloudHistoryFetchMode.LATEST,
+                                    )
                                 }
                             }
                         }
@@ -2945,7 +2978,7 @@ fun ChatScreen(
                 if (showSearch) {
                     val selectedSenderLabel = searchSenderId?.let { uid ->
                         groupMembers.firstOrNull { it.userId == uid }?.displayName
-                            ?: friendRemarks[uid]
+                            ?: searchFriendRemarks[uid]
                             ?: uid.toString()
                     }
                     val selectedTimeRangeLabel = selectedSearchTimeRange
@@ -2991,12 +3024,8 @@ fun ChatScreen(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                 } else {
-                    CompactChatTopBar(
-                        insets = insets,
-                        backdrop = backdrop,
-                        edgeFadeBackdrop = wallpaperBackdrop,
-                        edgeFadeColor = wallpaperStyle.topEdgeFadeColor,
-                        onTitleClick = {
+                    val onTopBarTitleClick = remember(room.roomId, room.roomName, room.isGroup) {
+                        {
                             if (!room.isGroup && room.roomId > 0L) {
                                 userProfileTarget = UserProfileTarget(
                                     userId = room.roomId,
@@ -3007,80 +3036,38 @@ fun ChatScreen(
                             } else {
                                 showRoomInfo = true
                             }
-                        },
-                        navigationIcon = if (showBack) {
-                            { BackButton(onClick = onBack, backdrop = backdrop) }
-                        } else null,
-                        actions = {
-                            IconButton(
-                                onClick = {
-                                    showSearch = true
-                                    pendingImeAfterStickerPanel = false
-                                    closeStickerPanel(immediately = false)
-                                    showAttachPanel = false
-                                    searchListViewMode = false
-                                    showSearchTimeFilter = false
-                                },
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Icon(
-                                    imageVector = MiuixIcons.Search,
-                                    contentDescription = "搜索消息",
-                                    tint = MiuixTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = { showRoomInfo = true },
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Icon(
-                                    imageVector = MiuixIcons.Info,
-                                    contentDescription = "会话详情",
-                                    tint = MiuixTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        },
-                        modifier = Modifier.align(Alignment.TopCenter),
-                    ) {
-                        ChatAvatar(
-                            id = room.roomId,
-                            name = room.roomName,
-                            isGroup = room.isGroup,
-                            size = 36.dp,
-                            online = room.online,
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = room.roomName,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MiuixTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val effectiveMemberCount = maxOf(room.memberCount, groupMembers.size)
-                            val subtitle: String? = if (room.isGroup) {
-                                if (effectiveMemberCount > 0) "$effectiveMemberCount 位成员" else "群聊"
-                            } else {
-                                when (room.online) {
-                                    true -> "在线"
-                                    false -> "离线"
-                                    null -> null
-                                }
-                            }
-                            if (!subtitle.isNullOrBlank()) {
-                                Text(
-                                    text = subtitle,
-                                    fontSize = 11.sp,
-                                    color = MiuixTheme.colorScheme.onBackgroundVariant,
-                                    maxLines = 1,
-                                )
-                            }
                         }
                     }
+                    val onTopBarSearchClick = remember(room.roomId) {
+                        {
+                            showSearch = true
+                            pendingImeAfterStickerPanel = false
+                            closeStickerPanel(immediately = false)
+                            showAttachPanel = false
+                            searchListViewMode = false
+                            showSearchTimeFilter = false
+                        }
+                    }
+                    val onTopBarInfoClick = remember(room.roomId) {
+                        { showRoomInfo = true }
+                    }
+                    ChatCompactTopBarHost(
+                        roomId = room.roomId,
+                        roomName = room.roomName,
+                        isGroup = room.isGroup,
+                        online = room.online,
+                        effectiveMemberCount = maxOf(room.memberCount, groupMembers.size),
+                        showBack = showBack,
+                        onBack = onBack,
+                        insets = insets,
+                        backdrop = backdrop,
+                        wallpaperBackdrop = wallpaperBackdrop,
+                        topEdgeFadeColor = wallpaperStyle.topEdgeFadeColor,
+                        onTitleClick = onTopBarTitleClick,
+                        onSearchClick = onTopBarSearchClick,
+                        onInfoClick = onTopBarInfoClick,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
                 }
             }
 
@@ -3157,68 +3144,17 @@ fun ChatScreen(
                 )
             }
 
-            val progress = activeCloudHistoryProgress
-            val showCloudHistoryPill = if (store.supportsBridgeHistorySyncProgress) {
-                progress?.active == true && progress.fetchedCount > 0
-            } else {
-                isFetchingCloudHistory
-            }
-            AnimatedVisibility(
-                visible = showCloudHistoryPill,
-                enter = fadeIn() + slideInVertically { -it / 2 },
-                exit = fadeOut() + slideOutVertically { -it / 2 },
+            ChatCloudHistoryProgressOverlay(
+                store = store,
+                roomId = room.roomId,
+                backdrop = backdrop,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(
                         top = (if (showTopBar) topBarInsetPadding + 64.dp else externalTopPadding + 4.dp) +
                             if (showVoicePlayerBar) 48.dp else 0.dp,
                     ),
-            ) {
-                val progressText = if (progress != null && progress.pages > 0) {
-                    "正在拉取历史 · 新增 ${progress.fetchedCount} 条 (第 ${progress.pages} 页)"
-                } else {
-                    "正在拉取云端历史…"
-                }
-                Row(
-                    modifier = Modifier
-                        .glassPillSurface(
-                            shape = CircleShape,
-                            backdrop = backdrop,
-                        )
-                        .clip(CircleShape)
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    MediaLoadingSpinner(
-                        size = 16.dp,
-                        strokeWidth = 2.dp,
-                        showBackdrop = false,
-                        ringColor = MiuixTheme.colorScheme.primary,
-                        trackColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.2f),
-                    )
-                    Text(
-                        text = progressText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (store.supportsBridgeHistorySyncProgress) {
-                        Text(
-                            text = "停止",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MiuixTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { store.stopRoomCloudHistory(room.roomId) }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
+            )
 
         Box(
             modifier = Modifier
@@ -3472,63 +3408,17 @@ fun ChatScreen(
                     showQuickCloudAction = searchMatches.isEmpty() && hasAnySearchFilter && store.remoteSearchResults == null,
                 )
             } else {
-                val draft = store.draftFor(room.roomId)
-                val mentionToken = remember(draft, room.isGroup) {
-                    if (!room.isGroup) null else GroupMentionPolicy.extractMentionQuery(draft)
-                }
-                LaunchedEffect(room.roomId, room.isGroup, mentionToken != null, store.isBridgeConnected) {
-                    if (room.isGroup && mentionToken != null && store.isBridgeConnected) {
-                        store.loadGroupMembersIfNeeded(room.roomId, forceIfStale = true)
-                    }
-                }
-                val mentionCandidates = remember(mentionToken, groupMembers, friendRemarks, store.prefsState.disableAtAll) {
-                    val token = mentionToken ?: return@remember emptyList()
-                    buildList {
-                        val allText = "@全体成员"
-                        if (!store.prefsState.disableAtAll &&
-                            GroupMentionPolicy.matchesAllMention(token.query)
-                        ) {
-                            add(
-                                MentionCandidate(
-                                    mention = AtMention(userId = null, text = allText, isAll = true),
-                                    displayName = "全体成员",
-                                    subtitle = "通知所有群成员",
-                                ),
-                            )
-                        }
-                        GroupMentionPolicy.filterAndSortMembers(groupMembers, token.query, friendRemarks)
-                            .forEach { member ->
-                                add(
-                                    MentionCandidate(
-                                        mention = AtMention(
-                                            userId = member.userId,
-                                            text = "@${member.displayName}",
-                                            isAll = false,
-                                        ),
-                                        displayName = member.displayName,
-                                        subtitle = GroupMentionPolicy.formatMemberSubtitle(
-                                            member = member,
-                                            remark = friendRemarks[member.userId].orEmpty(),
-                                        ),
-                                    ),
-                                )
-                            }
-                    }
-                }
-                val isLoadingMentionCandidates = mentionToken != null &&
-                    groupMembers.isEmpty() &&
-                    (room.roomId in store.loadingGroupMemberRoomIds)
                 val sendAnimColors = LocalChatColors.current
                 val sendAnimSurface = MiuixTheme.colorScheme.surfaceContainer
                 val sendAnimOnSurface = MiuixTheme.colorScheme.onSurface
                 val sendAnimPrimary = MiuixTheme.colorScheme.primary
                 val sendAnimOnPrimary = MiuixTheme.colorScheme.onPrimary
                 val sendAnimOnVariant = MiuixTheme.colorScheme.onBackgroundVariant
-                val sendAnimTextOptions = store.prefsState.chatTextDisplayOptions
                 val dispatchTextSend: () -> Unit = {
                     val currentDraft = store.draftFor(room.roomId)
-                    val activeMentions = filterActiveMentions(currentDraft, pendingMentions)
+                    val activeMentions = filterActiveMentions(currentDraft, pendingMentionsState.value)
                     val trimmedDraft = currentDraft.trim()
+                    val sendAnimTextOptions = store.prefsState.chatTextDisplayOptions
                     val replySnapshot = store.replyingTo?.takeIf { it.roomId == room.roomId }?.let { src ->
                         val info = ReplyPreviewFormatter.resolve(ReplyPreview.fromMessage(src))
                         ReplyTransitionSnapshot(
@@ -3589,7 +3479,10 @@ fun ChatScreen(
                     }
                 }
                 ChatComposer(
-                    draft = draft,
+                    store = store,
+                    roomId = room.roomId,
+                    isGroup = room.isGroup,
+                    groupMembers = groupMembers,
                     backdrop = backdrop,
                     onDraftChange = { nextDraft ->
                         val currentDraft = store.draftFor(room.roomId)
@@ -3597,7 +3490,7 @@ fun ChatScreen(
                             val result = handleComposerDraftChange(
                                 previous = currentDraft,
                                 next = nextDraft,
-                                enterToSend = enterToSend,
+                                enterToSend = store.prefsState.enterToSend,
                                 hasPendingAttachments = pendingComposerMedia.isNotEmpty(),
                             )
                         ) {
@@ -3606,29 +3499,15 @@ fun ChatScreen(
                             ComposerDraftResult.Ignore -> Unit
                         }
                     },
-                    enterToSend = enterToSend,
                     chatFontSizeSp = chatFontSizeSp,
-                    composerPlaceholder = store.prefsState.effectiveComposerPlaceholder,
-                    isGroup = room.isGroup,
-                    mentionCandidates = mentionCandidates,
-                    isLoadingMentionCandidates = isLoadingMentionCandidates,
-                    onSelectMention = { mention ->
-                        val token = mentionToken ?: return@ChatComposer
-                        val currentDraft = store.draftFor(room.roomId)
-                        val safeStart = token.startIndex.coerceIn(0, currentDraft.length)
-                        store.updateDraft(room.roomId, currentDraft.substring(0, safeStart) + mention.text + " ")
-                        if (pendingMentions.none { it.isAll == mention.isAll && it.userId == mention.userId && it.text == mention.text }) {
-                            pendingMentions = pendingMentions + mention
+                    onAddPendingMention = { mention ->
+                        val curMentions = pendingMentionsState.value
+                        if (curMentions.none { it.isAll == mention.isAll && it.userId == mention.userId && it.text == mention.text }) {
+                            pendingMentions = curMentions + mention
                         }
                     },
-                    replyTo = store.replyingTo?.takeIf { it.roomId == room.roomId }?.let {
-                        ReplyPreview.fromMessage(it)
-                    },
-                    roomId = room.roomId,
-                    cacheRevision = store.cacheRevision,
                     onCancelReply = { store.startReply(null) },
                     inputFocusRequester = composerFocusRequester,
-                    uploadProgress = store.fileUploadProgress?.takeIf { it.roomId == room.roomId },
                     voiceRecorder = voiceRecorder,
                     voicePlayer = voicePlayer,
                     transitionController = transitionController,
@@ -3710,7 +3589,7 @@ fun ChatScreen(
                             keyboardController?.show()
                         }
                     },
-                    onEnsureRoamingStampsLoaded = { store.loadRoamingStamps() },
+                    onCloseStickerPanel = { closeStickerPanel(immediately = false) },
                     onStickerPanelLayoutHeightChanged = { stickerPanelLayoutHeightDp = it },
                     emojiPanelHeightDp = clampedEmojiPanelHeightDp,
                     minEmojiPanelHeightDp = MIN_EMOJI_PANEL_HEIGHT_DP,
@@ -3728,8 +3607,6 @@ fun ChatScreen(
                     onResizeEmojiPanelHeightFinished = {
                         store.setEmojiPanelHeightDp(emojiPanelHeightDp)
                     },
-                    isEmojiPanelPinned = store.prefsState.emojiPanelPinned,
-                    onToggleEmojiPanelPinned = { store.toggleEmojiPanelPinned() },
                     onInputFocused = {
                         val wasStickerOpen = showStickerPanel
                         closeStickerPanel(immediately = wasStickerOpen)
@@ -3737,71 +3614,6 @@ fun ChatScreen(
                             pendingImeAfterStickerPanel = true
                         }
                         showAttachPanel = false
-                    },
-                    recentFaceIds = store.localStickerIndex.recentFaceIds,
-                    recentStickers = store.localStickerIndex.recentStickers,
-                    roamingStamps = store.roamingStamps,
-                    isLoadingStamps = store.isLoadingStamps,
-                    stickerSearchResults = store.stickerSearchResults,
-                    isSearchingStickers = store.isSearchingStickers,
-                    localStickerPacks = store.localStickerIndex.packs,
-                    isImportingLocalStickers = store.isImportingStickers,
-                    resolveLocalStickerFile = { packId, fileName ->
-                        store.resolveLocalStickerFile(packId, fileName)
-                    },
-                    initialEmojiTabKey = store.localStickerIndex.lastPanelTabKey,
-                    onEmojiTabChanged = { tabKey -> store.updateLastEmojiPanelTab(tabKey) },
-                    onSelectQqFace = { faceId ->
-                        store.updateDraft(room.roomId, "${store.draftFor(room.roomId)}[Face: $faceId]")
-                        store.recordRecentQqFace(faceId)
-                    },
-                    onSendSuperEmoji = { faceId ->
-                        val lottieCode = QqFaceCatalog.buildSuperEmojiMessage(faceId)
-                        if (lottieCode != null && store.sendMessage(room.roomId, lottieCode)) {
-                            store.recordRecentQqFace(faceId)
-                            if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
-                                closeStickerPanel(immediately = false)
-                            }
-                        }
-                    },
-                    onBackspaceDraft = {
-                        store.updateDraft(room.roomId, deleteLastComposerToken(store.draftFor(room.roomId)))
-                    },
-                    onRefreshStamps = { store.loadRoamingStamps(forceRefresh = true) },
-                    onSearchStickers = { query -> store.searchStickers(query) },
-                    onSendSticker = { sticker ->
-                        val url = sticker.url.ifBlank { sticker.thumbnailUrl }
-                        val thumb = sticker.thumbnailUrl.ifBlank { url }
-                        if (url.isNotBlank() && store.sendSticker(room.roomId, url, thumb)) {
-                            if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
-                                closeStickerPanel(immediately = false)
-                            }
-                        }
-                    },
-                    onSaveRemoteStickerToLocal = { sticker, targetPackId, newPackName, prepend ->
-                        val url = sticker.url.ifBlank { sticker.thumbnailUrl }
-                        store.saveRemoteImageToLocalStickers(
-                            url = url,
-                            targetPackId = targetPackId,
-                            newPackName = newPackName,
-                            prepend = prepend,
-                        )
-                    },
-                    onSendLocalSticker = { pack, entry ->
-                        if (store.sendLocalSticker(room.roomId, pack.id, entry)) {
-                            if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
-                                closeStickerPanel(immediately = false)
-                            }
-                        }
-                    },
-                    onDeleteLocalSticker = { packId, stickerId ->
-                        store.deleteLocalSticker(packId, stickerId)
-                    },
-                    onRemoveRecentSticker = { key ->
-                        store.removeRecentSticker(key)
-                    },
-                    onClearRecentStickers = {
-                        store.clearRecentStickers()
                     },
                     onRequestImportLocalImages = { targetPackId, newPackName ->
                         pendingStickerImportTarget = targetPackId to newPackName
@@ -3821,15 +3633,6 @@ fun ChatScreen(
                     onRequestImportLocalFolder = { targetPackId, newPackName ->
                         pendingStickerImportTarget = targetPackId to newPackName
                         localStickerFolderLauncher.launch(null)
-                    },
-                    onRenameLocalPack = { packId, newName ->
-                        store.renameLocalStickerPack(packId, newName)
-                    },
-                    onMoveLocalPack = { packId, delta ->
-                        store.moveLocalStickerPack(packId, delta)
-                    },
-                    onDeleteLocalPack = { packId ->
-                        store.deleteLocalStickerPack(packId)
                     },
                     onSend = dispatchComposerSend,
                     pendingAttachments = pendingComposerMedia,
@@ -3963,198 +3766,39 @@ fun ChatScreen(
 
         MessageDissolveOverlay(controller = dissolveController)
 
-        val chatSelfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
-            ?: store.selfAccount?.uin
-            ?: 0L
-        val chatSelfRole = remember(room.isGroup, groupMembers, chatSelfUin) {
-            if (room.isGroup) GroupManagementPolicy.resolveSelfRole(groupMembers, chatSelfUin)
-            else GroupRoleRank.MEMBER
-        }
-        val chatMembersById = remember(room.isGroup, groupMembers) {
-            if (room.isGroup) groupMembers.associateBy { it.userId } else emptyMap()
-        }
-        val roomEssenceIndex = store.groupEssenceIndexByRoom[room.roomId]
-        LaunchedEffect(menuAnchor?.message?.id, room.roomId, chatSelfRole) {
-            val anchorMsg = menuAnchor?.message
-            if (anchorMsg != null && GroupManagementPolicy.canManageEssence(room.isGroup, anchorMsg, chatSelfRole)) {
-                store.ensureGroupEssenceIndexLoaded(room.roomId)
-            }
-        }
-        MessageContextMenu(
-            anchor = menuAnchor,
+        ChatContextMenusHost(
+            store = store,
+            roomId = room.roomId,
             isGroup = room.isGroup,
-            canSetMessageReaction = store.canSetMessageReaction,
-            recentReactionKeys = store.prefsState.recentReactionKeys,
-            selfRole = chatSelfRole,
-            groupMembersById = chatMembersById,
-            resolveEssenceState = { msg ->
-                GroupManagementPolicy.resolveMessageEssenceState(room.roomId, msg, roomEssenceIndex)
+            groupMembers = groupMembers,
+            groupMembersById = groupMembersById,
+            menuAnchorState = menuAnchorState,
+            avatarMenuAnchorState = avatarMenuAnchorState,
+            clipboard = clipboard,
+            scope = scope,
+            onTriggerReply = { msg -> triggerReply(msg) },
+            onRequestSaveToSticker = { targetMsg, targetFile ->
+                pendingSaveToStickerTarget = targetMsg to targetFile
             },
-            onDismiss = { menuAnchor = null },
-            onReact = { msg, choice ->
-                store.toggleReaction(room.roomId, msg.id, choice)
-                menuAnchor = null
-            },
-            onReply = { msg ->
-                triggerReply(msg)
-                menuAnchor = null
-            },
-            onRepeat = { msg ->
-                store.repeatMessage(room.roomId, msg)
-                menuAnchor = null
-            },
-            onCopy = { msg, copyText ->
-                val plain = copyText.ifBlank { msg.content }
-                clipboard?.setPrimaryClip(ClipData.newPlainText("message", plain))
-                Toast.makeText(context, "已复制消息文本", Toast.LENGTH_SHORT).show()
-                menuAnchor = null
-            },
-            onSaveImage = { targetMsg ->
-                val targetFile = targetMsg.files.firstOrNull { it.isImage && it.url.isNotBlank() }
-                menuAnchor = null
-                if (targetFile != null) {
-                    scope.launch {
-                        val key = MediaCacheKey.forMessageFile(targetMsg.roomId, targetMsg.id, targetFile)
-                        val cached = store.mediaCache?.downloadAndCache(
-                            cacheKey = key,
-                            roomId = targetMsg.roomId,
-                            messageId = targetMsg.id,
-                            category = MediaCacheKey.categoryForFile(targetFile),
-                            url = targetFile.url,
-                            suggestedName = targetFile.name,
-                            mimeType = targetFile.type,
-                            preferThumbnail = false,
-                        )?.getOrNull() ?: withContext(Dispatchers.IO) {
-                            store.mediaCache?.getCachedOriginalFile(key, targetFile.url, touchAccess = false)
-                        }
-                        val res = saveImageUrlToGallery(context, targetFile.url, targetFile.name, cached)
-                        Toast.makeText(
-                            context,
-                            res.getOrElse { it.message ?: "保存图片失败" },
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                }
-            },
-            onSaveToLocalStickers = { targetMsg ->
-                menuAnchor = null
-                val targetFile = targetMsg.files.firstOrNull { it.isImage && it.url.isNotBlank() }
-                if (targetFile != null) {
-                    pendingSaveToStickerTarget = targetMsg to targetFile
-                }
-            },
-            onForward = { msg ->
-                forwardMessage = msg
-                menuAnchor = null
-            },
-            onMultiSelect = { msg ->
+            onRequestForward = { msg -> forwardMessage = msg },
+            onEnterMultiSelect = { msg ->
                 multiSelectMode = true
                 selectedMessageIds.clear()
                 selectedMessageIds[msg.id] = true
-                menuAnchor = null
             },
-            onFilterBySender = { msg ->
-                senderHistoryTarget = msg.senderId to msg.username
-                menuAnchor = null
-            },
-            onViewCardSource = { msg ->
-                viewingCardSource = msg.code
-                menuAnchor = null
-            },
-            onSetEssence = { msg, isSet ->
-                menuAnchor = null
-                scope.launch {
-                    store.setGroupEssence(room.roomId, msg.id, isSet)
+            onFilterBySender = { uid, name -> senderHistoryTarget = uid to name },
+            onViewCardSource = { code -> viewingCardSource = code },
+            onRequestDelete = { msg -> pendingDeleteMessages = listOf(msg) },
+            onAddPendingMention = { mention ->
+                val curMentions = pendingMentionsState.value
+                if (curMentions.none { !it.isAll && it.userId == mention.userId }) {
+                    pendingMentions = curMentions + mention
                 }
             },
-            onRecall = { msg ->
-                if (msg.id.startsWith("pending-")) {
-                    store.deletePendingMessage(room.roomId, msg.id)
-                } else {
-                    store.recallMessage(room.roomId, msg.id)
-                }
-                menuAnchor = null
-            },
-            onDelete = { msg ->
-                pendingDeleteMessages = listOf(msg)
-                menuAnchor = null
-            },
-        )
-
-        AvatarContextMenu(
-            anchor = avatarMenuAnchor,
-            isGroup = room.isGroup,
-            selfUin = chatSelfUin,
-            selfRole = chatSelfRole,
-            groupMembersById = chatMembersById,
-            onDismiss = { avatarMenuAnchor = null },
-            onMention = { uid, displayName ->
-                avatarMenuAnchor = null
-                if (room.isGroup && uid > 0L) {
-                    val mentionText = "@${displayName.ifBlank { uid.toString() }}"
-                    store.updateDraft(room.roomId, "${store.draftFor(room.roomId)}$mentionText ")
-                    val mention = AtMention(userId = uid, text = mentionText)
-                    if (pendingMentions.none { !it.isAll && it.userId == uid }) {
-                        pendingMentions = pendingMentions + mention
-                    }
-                }
-            },
-            onViewProfile = { targetAnchor, member ->
-                avatarMenuAnchor = null
-                userProfileTarget = UserProfileTarget(
-                    userId = targetAnchor.userId,
-                    nameHint = member?.displayName?.takeIf { it.isNotBlank() } ?: targetAnchor.displayName,
-                    sourceGroupId = if (room.isGroup) room.roomId else null,
-                    roleHint = member?.role ?: targetAnchor.roleHint,
-                    titleHint = targetAnchor.titleHint?.takeIf { it.isNotBlank() } ?: member?.title,
-                )
-            },
-            onStartPrivateChat = { uid, displayName ->
-                avatarMenuAnchor = null
-                if (uid > 0L && room.roomId != uid) {
-                    store.openPrivateChat(uid, displayName)
-                }
-            },
-            onPoke = { uid ->
-                avatarMenuAnchor = null
-                if (uid > 0L) {
-                    lastPokeSentAtMs = System.currentTimeMillis()
-                    store.sendPoke(room.roomId, uid)
-                }
-            },
-            onFilterBySender = { uid, displayName ->
-                avatarMenuAnchor = null
-                if (uid > 0L) {
-                    senderHistoryTarget = uid to displayName
-                }
-            },
-            onCopyUin = { uid ->
-                avatarMenuAnchor = null
-                clipboard?.setPrimaryClip(ClipData.newPlainText("qq", uid.toString()))
-                Toast.makeText(context, "已复制 QQ 号", Toast.LENGTH_SHORT).show()
-            },
-            onManageMember = { member ->
-                avatarMenuAnchor = null
-                managingMember = member
-            },
-            onMuteDuration = { member, sec ->
-                avatarMenuAnchor = null
-                scope.launch {
-                    store.muteGroupMember(room.roomId, member.userId, sec)
-                        .onFailure { Toast.makeText(context, it.message ?: "禁言失败", Toast.LENGTH_SHORT).show() }
-                }
-            },
-            onCustomMute = { member ->
-                avatarMenuAnchor = null
-                customMuteMember = member
-            },
-            onUnmute = { member ->
-                avatarMenuAnchor = null
-                scope.launch {
-                    store.muteGroupMember(room.roomId, member.userId, 0)
-                        .onFailure { Toast.makeText(context, it.message ?: "解除禁言失败", Toast.LENGTH_SHORT).show() }
-                }
-            },
+            onOpenUserProfile = { target -> userProfileTarget = target },
+            onPokeSent = { lastPokeSentAtMs = System.currentTimeMillis() },
+            onManageMember = { member -> managingMember = member },
+            onCustomMuteMember = { member -> customMuteMember = member },
         )
     }
 
@@ -4410,8 +4054,9 @@ fun ChatScreen(
                 },
             ) {
                 var senderPickerQuery by remember(room.roomId, showSearchSenderPicker) { mutableStateOf("") }
-                val filteredPickerMembers = remember(groupMembers, senderPickerQuery, friendRemarks) {
-                    GroupMentionPolicy.filterAndSortMembers(groupMembers, senderPickerQuery, friendRemarks)
+                val pickerFriendRemarks = store.friendRemarksByUserId
+                val filteredPickerMembers = remember(groupMembers, senderPickerQuery, pickerFriendRemarks) {
+                    GroupMentionPolicy.filterAndSortMembers(groupMembers, senderPickerQuery, pickerFriendRemarks)
                 }
                 TextField(
                     value = senderPickerQuery,
@@ -4461,7 +4106,7 @@ fun ChatScreen(
                             title = member.displayName,
                             summary = GroupMentionPolicy.formatMemberSubtitle(
                                 member = member,
-                                remark = friendRemarks[member.userId].orEmpty(),
+                                remark = pickerFriendRemarks[member.userId].orEmpty(),
                             ),
                             onClick = {
                                 searchSenderId = member.userId
@@ -4855,12 +4500,15 @@ fun ChatScreen(
                 ?: 0L
             val isOwnerInRoom = room.isGroup &&
                 GroupManagementPolicy.resolveSelfRole(groupMembers, infoSelfUin) == GroupRoleRank.OWNER
+            val isRoomFetchingCloudHistory by remember(store, room.roomId) {
+                derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
+            }
             RoomInfoDialog(
                 room = room,
                 effectiveMemberCount = effectiveMemberCount,
                 notificationMode = store.effectiveNotificationMode,
                 wallpaperSummary = wallpaperSummary,
-                isFetchingCloudHistory = isFetchingCloudHistory,
+                isFetchingCloudHistory = isRoomFetchingCloudHistory,
                 isGroupOwner = isOwnerInRoom,
                 onDismiss = { showRoomInfo = false },
                 onOpenProfile = when {
@@ -4996,8 +4644,9 @@ fun ChatScreen(
                     )
                 } else {
                     var memberDialogQuery by remember(room.roomId, showGroupMembersDialog) { mutableStateOf("") }
-                    val filteredDialogMembers = remember(groupMembers, memberDialogQuery, friendRemarks) {
-                        GroupMentionPolicy.filterAndSortMembers(groupMembers, memberDialogQuery, friendRemarks)
+                    val dialogFriendRemarks = store.friendRemarksByUserId
+                    val filteredDialogMembers = remember(groupMembers, memberDialogQuery, dialogFriendRemarks) {
+                        GroupMentionPolicy.filterAndSortMembers(groupMembers, memberDialogQuery, dialogFriendRemarks)
                     }
                     TextField(
                         value = memberDialogQuery,
@@ -5085,7 +4734,7 @@ fun ChatScreen(
                                         Text(
                                             text = GroupMentionPolicy.formatMemberSubtitle(
                                                 member = member,
-                                                remark = friendRemarks[member.userId].orEmpty(),
+                                                remark = dialogFriendRemarks[member.userId].orEmpty(),
                                             ),
                                             fontSize = 11.sp,
                                             color = MiuixTheme.colorScheme.onBackgroundVariant,
@@ -5573,6 +5222,491 @@ internal fun classifyMessageRowContentType(message: Message, antiRecallEnabled: 
     return "file"
 }
 
+@Stable
+private class BoundMessageRowHandlers(
+    var message: Message,
+    private val callbacks: ChatRowCallbacks,
+) {
+    val onSwipeReply: () -> Unit = { callbacks.onSwipeReply(message) }
+    val onToggleSelect: () -> Unit = { callbacks.onToggleSelect(message) }
+    val onResolveFileUrl: (MessageFile, (String) -> Unit) -> Unit = { file, onResolved ->
+        callbacks.onResolveFileUrl(message, file, onResolved)
+    }
+    val isFileCached: (MessageFile) -> Boolean = { file -> callbacks.isFileCached(message, file) }
+    val onToggleVoice: (MessageFile) -> Unit = { voiceFile -> callbacks.onToggleVoice(message, voiceFile) }
+    val onSeekVoice: (MessageFile, Float) -> Unit = { voiceFile, frac ->
+        callbacks.onSeekVoice(message, voiceFile, frac)
+    }
+    val onPrefetchVoice: (MessageFile) -> Unit = { voiceFile -> callbacks.onPrefetchVoice(message, voiceFile) }
+    val onPreviewImage: (MessageFile, Boolean) -> Unit = { file, isSticker ->
+        callbacks.onPreviewImage(message, file, isSticker)
+    }
+    val onOpenFile: (MessageFile) -> Unit = { file -> callbacks.onOpenFile(message, file) }
+    val onViewCardSource: () -> Unit = { callbacks.onViewCardSource(message) }
+    val onButtonClick: (MessageButton) -> Unit = { btn -> callbacks.onButtonClick(message, btn) }
+    val onMarkdownLinkClick: (String) -> Unit = { url -> callbacks.onMarkdownLinkClick(message, url) }
+    val onAutoRenewImage: () -> Unit = { callbacks.onAutoRenewImage(message) }
+    val onAutoRenewReplyImage: () -> Unit = { callbacks.onAutoRenewReplyImage(message) }
+    val onJumpToReply: (String) -> Unit = { replyId -> callbacks.onJumpToReply(message, replyId) }
+    val onLocateInContext: () -> Unit = { callbacks.onLocateInContext(message) }
+    val onToggleReaction: (MessageReaction) -> Unit = { reaction -> callbacks.onToggleReaction(message, reaction) }
+    val onRetryPending: () -> Unit = { callbacks.onRetryPending(message) }
+    val onRepeatMessage: () -> Unit = { callbacks.onRepeatMessage(message) }
+    val onReEditRecalled: () -> Unit = { callbacks.onReEditRecalled(message) }
+    val onLongClick: (Rect) -> Unit = { bounds -> callbacks.onLongClick(message, bounds) }
+}
+
+private val MessagePlacementAnimSpec = tween<IntOffset>(
+    durationMillis = MessageSendTransitionSpec.LIST_PUSH_DURATION_MS,
+    easing = MessageSendTransitionSpec.DefaultInterpolator,
+)
+
+private val ChatBadgePillShape = RoundedCornerShape(5.dp)
+private val ReEditChipShape = RoundedCornerShape(4.dp)
+private val ComposerBannerShape = RoundedCornerShape(14.dp)
+private val ComposerMentionListShape = RoundedCornerShape(16.dp)
+private val ComposerPillShape = RoundedCornerShape(24.dp)
+private val ComposerMediaChipShape = RoundedCornerShape(10.dp)
+private val ComposerVoicePreviewPillShape = RoundedCornerShape(17.dp)
+
+@Composable
+private fun ChatCompactTopBarHost(
+    roomId: Long,
+    roomName: String,
+    isGroup: Boolean,
+    online: Boolean?,
+    effectiveMemberCount: Int,
+    showBack: Boolean,
+    onBack: () -> Unit,
+    insets: WindowInsets,
+    backdrop: LayerBackdrop?,
+    wallpaperBackdrop: LayerBackdrop?,
+    topEdgeFadeColor: Color,
+    onTitleClick: () -> Unit,
+    onSearchClick: () -> Unit,
+    onInfoClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    CompactChatTopBar(
+        insets = insets,
+        backdrop = backdrop,
+        edgeFadeBackdrop = wallpaperBackdrop,
+        edgeFadeColor = topEdgeFadeColor,
+        onTitleClick = onTitleClick,
+        navigationIcon = if (showBack) {
+            { BackButton(onClick = onBack, backdrop = backdrop) }
+        } else null,
+        actions = {
+            IconButton(
+                onClick = onSearchClick,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Search,
+                    contentDescription = "搜索消息",
+                    tint = MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            IconButton(
+                onClick = onInfoClick,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Info,
+                    contentDescription = "会话详情",
+                    tint = MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        },
+        modifier = modifier,
+    ) {
+        ChatAvatar(
+            id = roomId,
+            name = roomName,
+            isGroup = isGroup,
+            size = 36.dp,
+            online = online,
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = roomName,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val subtitle: String? = if (isGroup) {
+                if (effectiveMemberCount > 0) "$effectiveMemberCount 位成员" else "群聊"
+            } else {
+                when (online) {
+                    true -> "在线"
+                    false -> "离线"
+                    null -> null
+                }
+            }
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatCloudHistoryProgressOverlay(
+    store: AppStore,
+    roomId: Long,
+    backdrop: LayerBackdrop?,
+    modifier: Modifier = Modifier,
+) {
+    val activeCloudHistoryProgress by remember(store, roomId) {
+        derivedStateOf { store.roomHistoryProgressByRoom[roomId] }
+    }
+    val isFetchingCloudHistory by remember(store, roomId) {
+        derivedStateOf { roomId in store.fetchingCloudHistoryRoomIds }
+    }
+    val supportsBridgeProgress = store.supportsBridgeHistorySyncProgress
+    val progress = activeCloudHistoryProgress
+    val showCloudHistoryPill = if (supportsBridgeProgress) {
+        progress?.active == true && progress.fetchedCount > 0
+    } else {
+        isFetchingCloudHistory
+    }
+    AnimatedVisibility(
+        visible = showCloudHistoryPill,
+        enter = fadeIn() + slideInVertically { -it / 2 },
+        exit = fadeOut() + slideOutVertically { -it / 2 },
+        modifier = modifier,
+    ) {
+        val progressText = if (progress != null && progress.pages > 0) {
+            "正在拉取历史 · 新增 ${progress.fetchedCount} 条 (第 ${progress.pages} 页)"
+        } else {
+            "正在拉取云端历史…"
+        }
+        Row(
+            modifier = Modifier
+                .glassPillSurface(
+                    shape = CircleShape,
+                    backdrop = backdrop,
+                )
+                .clip(CircleShape)
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MediaLoadingSpinner(
+                size = 16.dp,
+                strokeWidth = 2.dp,
+                showBackdrop = false,
+                ringColor = MiuixTheme.colorScheme.primary,
+                trackColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.2f),
+            )
+            Text(
+                text = progressText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (supportsBridgeProgress) {
+                Text(
+                    text = "停止",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MiuixTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { store.stopRoomCloudHistory(roomId) }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatContextMenusHost(
+    store: AppStore,
+    roomId: Long,
+    isGroup: Boolean,
+    groupMembers: List<GroupMember>,
+    groupMembersById: Map<Long, GroupMember>,
+    menuAnchorState: androidx.compose.runtime.MutableState<MessageMenuAnchor?>,
+    avatarMenuAnchorState: androidx.compose.runtime.MutableState<AvatarMenuAnchor?>,
+    clipboard: ClipboardManager?,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onTriggerReply: (Message) -> Unit,
+    onRequestSaveToSticker: (Message, MessageFile) -> Unit,
+    onRequestForward: (Message) -> Unit,
+    onEnterMultiSelect: (Message) -> Unit,
+    onFilterBySender: (Long, String) -> Unit,
+    onViewCardSource: (String?) -> Unit,
+    onRequestDelete: (Message) -> Unit,
+    onAddPendingMention: (AtMention) -> Unit,
+    onOpenUserProfile: (UserProfileTarget) -> Unit,
+    onPokeSent: () -> Unit,
+    onManageMember: (GroupMember) -> Unit,
+    onCustomMuteMember: (GroupMember) -> Unit,
+) {
+    val menuAnchor = menuAnchorState.value
+    val avatarMenuAnchor = avatarMenuAnchorState.value
+
+    val context = LocalContext.current
+    val chatSelfUin by remember(store) {
+        derivedStateOf {
+            (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
+                ?: store.selfAccount?.uin
+                ?: 0L
+        }
+    }
+    val chatSelfRole = remember(isGroup, groupMembers, chatSelfUin) {
+        if (isGroup) GroupManagementPolicy.resolveSelfRole(groupMembers, chatSelfUin)
+        else GroupRoleRank.MEMBER
+    }
+    val roomEssenceIndex by remember(store, roomId) {
+        derivedStateOf { store.groupEssenceIndexByRoom[roomId] }
+    }
+    val recentReactionKeys by remember(store) {
+        derivedStateOf { store.prefsState.recentReactionKeys }
+    }
+    LaunchedEffect(menuAnchor?.message?.id, roomId, chatSelfRole) {
+        val anchorMsg = menuAnchor?.message
+        if (anchorMsg != null && GroupManagementPolicy.canManageEssence(isGroup, anchorMsg, chatSelfRole)) {
+            store.ensureGroupEssenceIndexLoaded(roomId)
+        }
+    }
+    MessageContextMenu(
+        anchor = menuAnchor,
+        isGroup = isGroup,
+        canSetMessageReaction = store.canSetMessageReaction,
+        recentReactionKeys = recentReactionKeys,
+        selfRole = chatSelfRole,
+        groupMembersById = groupMembersById,
+        resolveEssenceState = { msg ->
+            GroupManagementPolicy.resolveMessageEssenceState(roomId, msg, roomEssenceIndex)
+        },
+        onDismiss = { menuAnchorState.value = null },
+        onReact = { msg, choice ->
+            store.toggleReaction(roomId, msg.id, choice)
+            menuAnchorState.value = null
+        },
+        onReply = { msg ->
+            onTriggerReply(msg)
+            menuAnchorState.value = null
+        },
+        onRepeat = { msg ->
+            store.repeatMessage(roomId, msg)
+            menuAnchorState.value = null
+        },
+        onCopy = { msg, copyText ->
+            val plain = copyText.ifBlank { msg.content }
+            clipboard?.setPrimaryClip(ClipData.newPlainText("message", plain))
+            Toast.makeText(context, "已复制消息文本", Toast.LENGTH_SHORT).show()
+            menuAnchorState.value = null
+        },
+        onSaveImage = { targetMsg ->
+            val targetFile = targetMsg.files.firstOrNull { it.isImage && it.url.isNotBlank() }
+            menuAnchorState.value = null
+            if (targetFile != null) {
+                scope.launch {
+                    val key = MediaCacheKey.forMessageFile(targetMsg.roomId, targetMsg.id, targetFile)
+                    val cached = store.mediaCache?.downloadAndCache(
+                        cacheKey = key,
+                        roomId = targetMsg.roomId,
+                        messageId = targetMsg.id,
+                        category = MediaCacheKey.categoryForFile(targetFile),
+                        url = targetFile.url,
+                        suggestedName = targetFile.name,
+                        mimeType = targetFile.type,
+                        preferThumbnail = false,
+                    )?.getOrNull() ?: withContext(Dispatchers.IO) {
+                        store.mediaCache?.getCachedOriginalFile(key, targetFile.url, touchAccess = false)
+                    }
+                    val res = saveImageUrlToGallery(context, targetFile.url, targetFile.name, cached)
+                    Toast.makeText(
+                        context,
+                        res.getOrElse { it.message ?: "保存图片失败" },
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        },
+        onSaveToLocalStickers = { targetMsg ->
+            menuAnchorState.value = null
+            val targetFile = targetMsg.files.firstOrNull { it.isImage && it.url.isNotBlank() }
+            if (targetFile != null) {
+                onRequestSaveToSticker(targetMsg, targetFile)
+            }
+        },
+        onForward = { msg ->
+            onRequestForward(msg)
+            menuAnchorState.value = null
+        },
+        onMultiSelect = { msg ->
+            onEnterMultiSelect(msg)
+            menuAnchorState.value = null
+        },
+        onFilterBySender = { msg ->
+            onFilterBySender(msg.senderId, msg.username)
+            menuAnchorState.value = null
+        },
+        onViewCardSource = { msg ->
+            onViewCardSource(msg.code)
+            menuAnchorState.value = null
+        },
+        onSetEssence = { msg, isSet ->
+            menuAnchorState.value = null
+            scope.launch {
+                store.setGroupEssence(roomId, msg.id, isSet)
+            }
+        },
+        onRecall = { msg ->
+            if (msg.id.startsWith("pending-")) {
+                store.deletePendingMessage(roomId, msg.id)
+            } else {
+                store.recallMessage(roomId, msg.id)
+            }
+            menuAnchorState.value = null
+        },
+        onDelete = { msg ->
+            onRequestDelete(msg)
+            menuAnchorState.value = null
+        },
+    )
+
+    AvatarContextMenu(
+        anchor = avatarMenuAnchor,
+        isGroup = isGroup,
+        selfUin = chatSelfUin,
+        selfRole = chatSelfRole,
+        groupMembersById = groupMembersById,
+        onDismiss = { avatarMenuAnchorState.value = null },
+        onMention = { uid, displayName ->
+            avatarMenuAnchorState.value = null
+            if (isGroup && uid > 0L) {
+                val mentionText = "@${displayName.ifBlank { uid.toString() }}"
+                store.updateDraft(roomId, "${store.draftFor(roomId)}$mentionText ")
+                onAddPendingMention(AtMention(userId = uid, text = mentionText))
+            }
+        },
+        onViewProfile = { targetAnchor, member ->
+            avatarMenuAnchorState.value = null
+            onOpenUserProfile(
+                UserProfileTarget(
+                    userId = targetAnchor.userId,
+                    nameHint = member?.displayName?.takeIf { it.isNotBlank() } ?: targetAnchor.displayName,
+                    sourceGroupId = if (isGroup) roomId else null,
+                    roleHint = member?.role ?: targetAnchor.roleHint,
+                    titleHint = targetAnchor.titleHint?.takeIf { it.isNotBlank() } ?: member?.title,
+                ),
+            )
+        },
+        onStartPrivateChat = { uid, displayName ->
+            avatarMenuAnchorState.value = null
+            if (uid > 0L && roomId != uid) {
+                store.openPrivateChat(uid, displayName)
+            }
+        },
+        onPoke = { uid ->
+            avatarMenuAnchorState.value = null
+            if (uid > 0L) {
+                onPokeSent()
+                store.sendPoke(roomId, uid)
+            }
+        },
+        onFilterBySender = { uid, displayName ->
+            avatarMenuAnchorState.value = null
+            if (uid > 0L) {
+                onFilterBySender(uid, displayName)
+            }
+        },
+        onCopyUin = { uid ->
+            avatarMenuAnchorState.value = null
+            clipboard?.setPrimaryClip(ClipData.newPlainText("qq", uid.toString()))
+            Toast.makeText(context, "已复制 QQ 号", Toast.LENGTH_SHORT).show()
+        },
+        onManageMember = { member ->
+            avatarMenuAnchorState.value = null
+            onManageMember(member)
+        },
+        onMuteDuration = { member, sec ->
+            avatarMenuAnchorState.value = null
+            scope.launch {
+                store.muteGroupMember(roomId, member.userId, sec)
+                    .onFailure { Toast.makeText(context, it.message ?: "禁言失败", Toast.LENGTH_SHORT).show() }
+            }
+        },
+        onCustomMute = { member ->
+            avatarMenuAnchorState.value = null
+            onCustomMuteMember(member)
+        },
+        onUnmute = { member ->
+            avatarMenuAnchorState.value = null
+            scope.launch {
+                store.muteGroupMember(roomId, member.userId, 0)
+                    .onFailure { Toast.makeText(context, it.message ?: "解除禁言失败", Toast.LENGTH_SHORT).show() }
+            }
+        },
+    )
+}
+
+@Composable
+private fun ChatVoiceBackHandler(
+    voiceRecorder: VoiceRecorderController,
+    voicePlayer: VoicePlayerController,
+) {
+    val active by remember(voiceRecorder) {
+        derivedStateOf { voiceRecorder.mode != VoiceRecordingMode.IDLE }
+    }
+    BackHandler(enabled = active) {
+        if (voicePlayer.isPreviewMode) voicePlayer.stop()
+        voiceRecorder.cancel()
+    }
+}
+
+@Composable
+private fun CloudBackfillActionButton(
+    store: AppStore,
+    roomId: Long,
+    idleText: String,
+    fetchMode: CloudHistoryFetchMode,
+) {
+    val isFetching by remember(store, roomId) {
+        derivedStateOf { roomId in store.fetchingCloudHistoryRoomIds }
+    }
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(MiuixTheme.colorScheme.surfaceContainer)
+            .clickable(enabled = !isFetching) {
+                store.fetchRoomCloudHistory(
+                    roomId = roomId,
+                    mode = fetchMode,
+                )
+            }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = if (isFetching) "正在从云端补拉历史…" else idleText,
+            fontSize = 12.sp,
+            color = if (isFetching) {
+                MiuixTheme.colorScheme.onBackgroundVariant
+            } else {
+                MiuixTheme.colorScheme.primary
+            },
+        )
+    }
+}
+
 @Composable
 private fun ChatMessageListRow(
     message: Message,
@@ -5607,6 +5741,8 @@ private fun ChatMessageListRow(
     pendingCreatedAtMs: Long? = null,
     transitionController: MessageEnterTransitionController? = null,
 ) {
+    val handlers = remember(message.id, callbacks) { BoundMessageRowHandlers(message, callbacks) }
+    handlers.message = message
     MessageRow(
         message = message,
         stableKey = stableKey,
@@ -5632,8 +5768,8 @@ private fun ChatMessageListRow(
         canSwipeReply = canSwipeReply,
         isListScrolling = callbacks.isListScrolling,
         isMenuOpen = callbacks.isMenuOpen,
-        onSwipeReply = { callbacks.onSwipeReply(message) },
-        onToggleSelect = { callbacks.onToggleSelect(message) },
+        onSwipeReply = handlers.onSwipeReply,
+        onToggleSelect = handlers.onToggleSelect,
         isVoicePreparing = isVoicePreparing,
         isVoicePlaying = isVoicePlaying,
         isVoicePaused = isVoicePaused,
@@ -5644,32 +5780,32 @@ private fun ChatMessageListRow(
         fileDownloadProgressFor = callbacks.fileDownloadProgressFor,
         videoStageProgressFor = callbacks.videoStageProgressFor,
         fileUploadProgressFor = callbacks.fileUploadProgressFor,
-        onResolveFileUrl = { file, onResolved -> callbacks.onResolveFileUrl(message, file, onResolved) },
-        isFileCached = { file -> callbacks.isFileCached(message, file) },
-        onToggleVoice = { voiceFile -> callbacks.onToggleVoice(message, voiceFile) },
-        onSeekVoice = { voiceFile, frac -> callbacks.onSeekVoice(message, voiceFile, frac) },
-        onPrefetchVoice = { voiceFile -> callbacks.onPrefetchVoice(message, voiceFile) },
-        onPreviewImage = { file, isSticker -> callbacks.onPreviewImage(message, file, isSticker) },
-        onOpenFile = { file -> callbacks.onOpenFile(message, file) },
+        onResolveFileUrl = handlers.onResolveFileUrl,
+        isFileCached = handlers.isFileCached,
+        onToggleVoice = handlers.onToggleVoice,
+        onSeekVoice = handlers.onSeekVoice,
+        onPrefetchVoice = handlers.onPrefetchVoice,
+        onPreviewImage = handlers.onPreviewImage,
+        onOpenFile = handlers.onOpenFile,
         onOpenForward = callbacks.onOpenForward,
         onOpenCardUrl = callbacks.onOpenCardUrl,
-        onViewCardSource = { callbacks.onViewCardSource(message) },
-        onButtonClick = { btn -> callbacks.onButtonClick(message, btn) },
-        onMarkdownLinkClick = { url -> callbacks.onMarkdownLinkClick(message, url) },
-        onAutoRenewImage = { callbacks.onAutoRenewImage(message) },
-        onAutoRenewReplyImage = { callbacks.onAutoRenewReplyImage(message) },
+        onViewCardSource = handlers.onViewCardSource,
+        onButtonClick = handlers.onButtonClick,
+        onMarkdownLinkClick = handlers.onMarkdownLinkClick,
+        onAutoRenewImage = handlers.onAutoRenewImage,
+        onAutoRenewReplyImage = handlers.onAutoRenewReplyImage,
         onPokeSender = callbacks.onPokeSender,
         onOpenUserProfile = callbacks.onOpenUserProfile,
         onMentionSender = callbacks.onMentionSender,
         onAvatarLongClick = callbacks.onAvatarLongClick,
-        onJumpToReply = { replyId -> callbacks.onJumpToReply(message, replyId) },
-        onLocateInContext = { callbacks.onLocateInContext(message) },
-        onToggleReaction = { reaction -> callbacks.onToggleReaction(message, reaction) },
-        onRetryPending = { callbacks.onRetryPending(message) },
-        onRepeatMessage = { callbacks.onRepeatMessage(message) },
+        onJumpToReply = handlers.onJumpToReply,
+        onLocateInContext = handlers.onLocateInContext,
+        onToggleReaction = handlers.onToggleReaction,
+        onRetryPending = handlers.onRetryPending,
+        onRepeatMessage = handlers.onRepeatMessage,
         showPlusOne = showPlusOne,
-        onReEditRecalled = { callbacks.onReEditRecalled(message) },
-        onLongClick = { bounds -> callbacks.onLongClick(message, bounds) },
+        onReEditRecalled = handlers.onReEditRecalled,
+        onLongClick = handlers.onLongClick,
     )
 }
 
@@ -5754,7 +5890,17 @@ internal fun MessageRow(
     }
 
     if (message.system || (message.deleted && !showAsRecalledBubble)) {
-        var pillCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
+        val pillCoordsHolder = remember(message.id) { LayoutCoordsHolder() }
+        val systemPillText = remember(message.id, message.deleted, message.content, message.code, message.recallInfo, selfUin) {
+            if (message.deleted) {
+                RecallInfoFormatter.formatRecallNotice(message, selfUin)
+            } else {
+                MessageFormatter.toPlainPreviewText(
+                    message.content,
+                    message.code,
+                ).ifBlank { message.content }
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -5794,7 +5940,7 @@ internal fun MessageRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
-                    .onPlaced { pillCoords = it }
+                    .onPlaced { pillCoordsHolder.coords = it }
                     .clip(CircleShape)
                     .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f))
                     .then(
@@ -5803,7 +5949,7 @@ internal fun MessageRow(
                                 onClick = {},
                                 onLongClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val bounds = pillCoords?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
+                                    val bounds = pillCoordsHolder.coords?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
                                     onLongClick(bounds)
                                 },
                             )
@@ -5814,14 +5960,7 @@ internal fun MessageRow(
                     .padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
                 Text(
-                    text = if (message.deleted) {
-                        RecallInfoFormatter.formatRecallNotice(message, selfUin)
-                    } else {
-                        MessageFormatter.toPlainPreviewText(
-                            message.content,
-                            message.code,
-                        ).ifBlank { message.content }
-                    },
+                    text = systemPillText,
                     fontSize = 12.sp,
                     color = MiuixTheme.colorScheme.onBackgroundVariant,
                 )
@@ -5832,7 +5971,7 @@ internal fun MessageRow(
                         fontWeight = FontWeight.Medium,
                         color = MiuixTheme.colorScheme.primary,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(ReEditChipShape)
                             .clickable(onClick = onReEditRecalled)
                             .padding(horizontal = 2.dp),
                     )
@@ -6021,6 +6160,23 @@ internal fun MessageRow(
                 },
             )
 
+            val isPendingUpload = message.sendStatus == SendStatus.SENDING || message.id.startsWith("pending-")
+            val videoStageProgress by remember(message.id, isPendingUpload, videoStageProgressFor) {
+                derivedStateOf { if (isPendingUpload) videoStageProgressFor(message.id) else null }
+            }
+            val fileUploadProgress by remember(message.id, isPendingUpload, fileUploadProgressFor) {
+                derivedStateOf { if (isPendingUpload) fileUploadProgressFor(message.id) else null }
+            }
+            val onBubbleLongClick = remember(multiSelectMode, bubbleCoordsHolder, haptics, onLongClick) {
+                {
+                    if (!multiSelectMode) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val bounds = bubbleCoordsHolder.coords?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
+                        onLongClick(bounds)
+                    }
+                }
+            }
+
             MessageVisualContent(
                 message = message,
                 forwardCard = forwardCard,
@@ -6039,8 +6195,8 @@ internal fun MessageRow(
                 isVoicePlayed = isVoicePlayed,
                 cacheRevision = cacheRevision,
                 fileDownloadProgressFor = fileDownloadProgressFor,
-                videoStageProgress = videoStageProgressFor(message.id),
-                fileUploadProgress = fileUploadProgressFor(message.id),
+                videoStageProgress = videoStageProgress,
+                fileUploadProgress = fileUploadProgress,
                 onResolveFileUrl = onResolveFileUrl,
                 isFileCached = isFileCached,
                 onToggleSelect = onToggleSelect,
@@ -6059,13 +6215,7 @@ internal fun MessageRow(
                 onAutoRenewReplyImage = onAutoRenewReplyImage,
                 onJumpToReply = onJumpToReply,
                 onRetryPending = onRetryPending,
-                onLongClick = {
-                    if (!multiSelectMode) {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        val bounds = bubbleCoordsHolder.coords?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
-                        onLongClick(bounds)
-                    }
-                },
+                onLongClick = onBubbleLongClick,
                 modifier = Modifier
                     .then(bottomEnterModifier)
                     .onPlaced { bubbleCoordsHolder.coords = it }
@@ -6181,6 +6331,8 @@ internal fun MessageRow(
             }
 
             if (message.reactions.isNotEmpty()) {
+                val reactionContext = LocalContext.current
+                val reactionFacePx = with(LocalDensity.current) { 16.dp.roundToPx().coerceAtLeast(1) }
                 val canToggleReaction = canShowAndroidMessageReactions(
                     isGroup = isGroup,
                     message = message,
@@ -6231,8 +6383,16 @@ internal fun MessageRow(
                         ) {
                             when {
                                 faceUri != null -> {
+                                    val faceRequest = remember(reactionContext, faceUri, reactionFacePx) {
+                                        ImageRequest.Builder(reactionContext)
+                                            .data(faceUri)
+                                            .size(reactionFacePx, reactionFacePx)
+                                            .precision(Precision.INEXACT)
+                                            .crossfade(false)
+                                            .build()
+                                    }
                                     AsyncImage(
-                                        model = faceUri,
+                                        model = faceRequest,
                                         contentDescription = QqFaceCatalog.reactionContentDescription(
                                             reaction.id,
                                             reaction.type,
@@ -6485,21 +6645,15 @@ internal fun computeAndroidBottomOffset(hasLoadNewerRow: Boolean): Int =
 
 @Composable
 private fun ChatComposer(
-    draft: String,
+    store: AppStore,
+    roomId: Long,
+    isGroup: Boolean,
+    groupMembers: List<GroupMember>,
     backdrop: LayerBackdrop? = null,
     onDraftChange: (String) -> Unit,
-    enterToSend: Boolean,
     chatFontSizeSp: Float,
-    composerPlaceholder: String = DEFAULT_COMPOSER_PLACEHOLDER,
-    isGroup: Boolean,
-    mentionCandidates: List<MentionCandidate>,
-    isLoadingMentionCandidates: Boolean = false,
-    onSelectMention: (AtMention) -> Unit,
-    replyTo: ReplyPreview?,
-    roomId: Long = 0L,
-    cacheRevision: Int = 0,
+    onAddPendingMention: (AtMention) -> Unit,
     onCancelReply: () -> Unit,
-    uploadProgress: FileUploadProgress?,
     voiceRecorder: VoiceRecorderController,
     voicePlayer: VoicePlayerController,
     onSendVoiceRecord: () -> Unit,
@@ -6514,44 +6668,17 @@ private fun ChatComposer(
     isStickerPanelInLayout: Boolean,
     isStickerPanelSettledOpen: Boolean,
     onToggleStickerPanel: () -> Unit,
-    onEnsureRoamingStampsLoaded: () -> Unit = {},
+    onCloseStickerPanel: () -> Unit,
     onStickerPanelLayoutHeightChanged: (Dp) -> Unit = {},
     emojiPanelHeightDp: Float = DEFAULT_EMOJI_PANEL_HEIGHT_DP,
     minEmojiPanelHeightDp: Float = MIN_EMOJI_PANEL_HEIGHT_DP,
     maxEmojiPanelHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
     onResizeEmojiPanelHeightDeltaDp: (Float) -> Unit = {},
     onResizeEmojiPanelHeightFinished: () -> Unit = {},
-    isEmojiPanelPinned: Boolean = false,
-    onToggleEmojiPanelPinned: () -> Unit = {},
     onInputFocused: () -> Unit,
-    recentFaceIds: List<Int>,
-    recentStickers: List<RecentStickerEntry>,
-    roamingStamps: List<StickerItem>,
-    isLoadingStamps: Boolean,
-    stickerSearchResults: List<StickerItem>,
-    isSearchingStickers: Boolean,
-    localStickerPacks: List<LocalStickerPack>,
-    isImportingLocalStickers: Boolean,
-    resolveLocalStickerFile: (String, String) -> File?,
-    initialEmojiTabKey: String = "qq_face",
-    onEmojiTabChanged: (String) -> Unit = {},
-    onSelectQqFace: (Int) -> Unit,
-    onSendSuperEmoji: (Int) -> Unit = {},
-    onBackspaceDraft: () -> Unit,
-    onRefreshStamps: () -> Unit,
-    onSearchStickers: (String) -> Unit,
-    onSendSticker: (StickerItem) -> Unit,
-    onSaveRemoteStickerToLocal: (StickerItem, String?, String?, Boolean) -> Unit,
-    onSendLocalSticker: (LocalStickerPack, LocalStickerEntry) -> Unit,
-    onDeleteLocalSticker: (String, String) -> Unit,
-    onRemoveRecentSticker: (String) -> Unit,
-    onClearRecentStickers: () -> Unit,
     onRequestImportLocalImages: (String?, String?) -> Unit,
     onRequestImportLocalZip: (String?, String?) -> Unit,
     onRequestImportLocalFolder: (String?, String?) -> Unit,
-    onRenameLocalPack: (String, String) -> Unit,
-    onMoveLocalPack: (String, Int) -> Unit,
-    onDeleteLocalPack: (String) -> Unit,
     onSend: () -> Unit,
     pendingAttachments: List<PendingMediaPreviewItem> = emptyList(),
     sendOriginalImages: Boolean = false,
@@ -6588,1072 +6715,1520 @@ private fun ChatComposer(
                     }
                 },
         ) {
-        AnimatedVisibility(visible = uploadProgress != null) {
-            uploadProgress?.let { progress ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MiuixTheme.colorScheme.surfaceContainer)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "正在上传：${progress.fileName}",
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "${(progress.progress * 100).toInt().coerceIn(0, 100)}%",
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(MiuixTheme.colorScheme.surfaceContainerHighest),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(progress.progress.coerceIn(0.02f, 1f))
-                                .background(MiuixTheme.colorScheme.primary),
-                        )
-                    }
-                }
-            }
+            ComposerUploadProgressSection(
+                store = store,
+                roomId = roomId,
+            )
+
+            ComposerMentionPopupSection(
+                store = store,
+                roomId = roomId,
+                isGroup = isGroup,
+                groupMembers = groupMembers,
+                onAddPendingMention = onAddPendingMention,
+            )
+
+            ComposerReplyBannerSection(
+                store = store,
+                roomId = roomId,
+                transitionController = transitionController,
+                onCancelReply = onCancelReply,
+            )
+
+            ComposerPendingAttachmentsSection(
+                pendingAttachments = pendingAttachments,
+                sendOriginalImages = sendOriginalImages,
+                sendOriginalVideos = sendOriginalVideos,
+                onToggleSendOriginalImages = onToggleSendOriginalImages,
+                onToggleSendOriginalVideos = onToggleSendOriginalVideos,
+                onPreviewPendingAttachment = onPreviewPendingAttachment,
+                onRemovePendingAttachment = onRemovePendingAttachment,
+                onClearPendingAttachments = onClearPendingAttachments,
+                onPickImage = onPickImage,
+            )
         }
 
-        AnimatedVisibility(visible = mentionCandidates.isNotEmpty() || isLoadingMentionCandidates) {
-            val mentionListState = rememberLazyListState()
-            LazyColumn(
-                state = mentionListState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                    .heightIn(max = 220.dp)
-                    .verticalScrollbar(mentionListState, compact = true),
-            ) {
-                itemsIndexed(
-                    items = mentionCandidates,
-                    key = { index, item -> item.mention.userId ?: -(index.toLong() + 1L) },
-                ) { index, candidate ->
-                    val member = candidate.mention
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectMention(member) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        val memberUserId = member.userId
-                        if (member.isAll || memberUserId == null) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "@",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MiuixTheme.colorScheme.primary,
-                                )
-                            }
-                        } else {
-                            ChatAvatar(
-                                id = memberUserId,
-                                name = candidate.displayName,
-                                isGroup = false,
-                                size = 32.dp,
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = candidate.displayName,
-                                fontSize = 14.sp,
-                                fontWeight = if (member.isAll) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (member.isAll) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (candidate.subtitle.isNotBlank()) {
-                                Text(
-                                    text = candidate.subtitle,
-                                    fontSize = 11.5.sp,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                    if (index < mentionCandidates.lastIndex) {
-                        HorizontalDivider(modifier = Modifier.padding(start = 54.dp))
-                    }
-                }
-                if (mentionCandidates.isEmpty() && isLoadingMentionCandidates) {
-                    item(key = "mention_loading") {
-                        Text(
-                            text = "正在加载群成员...",
-                            fontSize = 13.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        )
-                    }
-                }
-            }
-        }
+        ComposerStickerPanelSection(
+            store = store,
+            roomId = roomId,
+            showStickerPanel = showStickerPanel,
+            premountStickerPanel = premountStickerPanel,
+            dismissStickerPanelImmediately = dismissStickerPanelImmediately,
+            stickerPanelProgress = stickerPanelProgress,
+            isStickerPanelInLayout = isStickerPanelInLayout,
+            isStickerPanelSettledOpen = isStickerPanelSettledOpen,
+            onStickerPanelLayoutHeightChanged = onStickerPanelLayoutHeightChanged,
+            emojiPanelHeightDp = emojiPanelHeightDp,
+            minEmojiPanelHeightDp = minEmojiPanelHeightDp,
+            maxEmojiPanelHeightDp = maxEmojiPanelHeightDp,
+            onResizeEmojiPanelHeightDeltaDp = onResizeEmojiPanelHeightDeltaDp,
+            onResizeEmojiPanelHeightFinished = onResizeEmojiPanelHeightFinished,
+            onCloseStickerPanel = onCloseStickerPanel,
+            onRequestImportLocalImages = onRequestImportLocalImages,
+            onRequestImportLocalZip = onRequestImportLocalZip,
+            onRequestImportLocalFolder = onRequestImportLocalFolder,
+        )
 
-        LaunchedEffect(replyTo == null) {
-            if (replyTo == null) transitionController.clearReplyBannerRect()
-        }
-        AnimatedVisibility(visible = replyTo != null) {
-            replyTo?.let { reply ->
-                val textOptions = LocalChatTextDisplayOptions.current
-                val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
-                val previewText = remember(displayInfo.text, textOptions) {
-                    MessageTextPostProcessor.processPlainPreviewText(displayInfo.text, textOptions)
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                        .onGloballyPositioned { transitionController.updateReplyBannerRect(it) }
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MiuixTheme.colorScheme.surfaceContainer)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(IntrinsicSize.Min),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(MiuixTheme.colorScheme.primary),
-                        )
-                        if (displayInfo.hasThumbnail) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            ReplyThumbnailBox(
-                                roomId = roomId,
-                                replyMessageId = reply.messageId,
-                                displayInfo = displayInfo,
-                                cacheRevision = cacheRevision,
-                                tintColor = MiuixTheme.colorScheme.onSurface,
-                                containerColor = MiuixTheme.colorScheme.surfaceContainerHighest,
-                                size = 34.dp,
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
-                        ) {
-                            Text(
-                                text = "回复 ${displayInfo.username}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MiuixTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = previewText,
-                                fontSize = 12.sp,
-                                color = MiuixTheme.colorScheme.onBackgroundVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    IconButton(onClick = onCancelReply) {
-                        Icon(
-                            imageVector = MiuixIcons.Close,
-                            contentDescription = "取消回复",
-                            tint = MiuixTheme.colorScheme.onBackgroundVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-        }
+        ComposerAttachPanelSection(
+            showAttachPanel = showAttachPanel,
+            voiceRecorder = voiceRecorder,
+            isGroup = isGroup,
+            onQuickInsert = onQuickInsert,
+            onPickVideo = onPickVideo,
+            onTakePhoto = onTakePhoto,
+            onPasteImage = onPasteImage,
+            onPickFile = onPickFile,
+            onEnterVoiceReady = onEnterVoiceReady,
+        )
 
-        AnimatedVisibility(visible = pendingAttachments.isNotEmpty()) {
-            val stripContext = LocalContext.current
-            val stripRowState = rememberLazyListState()
-            val hasStagedImages = pendingAttachments.any { !it.isVideo }
-            val hasStagedVideos = pendingAttachments.any { it.isVideo }
-            val stagedImageBytes = remember(pendingAttachments) {
-                pendingAttachments.filter { !it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-            }
-            val stagedVideoBytes = remember(pendingAttachments) {
-                pendingAttachments.filter { it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-            }
+        ComposerInputRowSection(
+            store = store,
+            roomId = roomId,
+            backdrop = backdrop,
+            chatFontSizeSp = chatFontSizeSp,
+            hasPendingAttachments = pendingAttachments.isNotEmpty(),
+            showAttachPanel = showAttachPanel,
+            stickerPanelActiveIndicator = stickerPanelActiveIndicator,
+            inputFocusRequester = inputFocusRequester,
+            voiceRecorder = voiceRecorder,
+            voicePlayer = voicePlayer,
+            transitionController = transitionController,
+            onDraftChange = onDraftChange,
+            onSend = onSend,
+            onSendVoiceRecord = onSendVoiceRecord,
+            onToggleStickerPanel = onToggleStickerPanel,
+            onToggleAttachPanel = onToggleAttachPanel,
+            onPickImage = onPickImage,
+            onInputFocused = onInputFocused,
+            onBeginVoiceCapture = onBeginVoiceCapture,
+        )
+    }
+}
 
+@Composable
+private fun ComposerUploadProgressSection(
+    store: AppStore,
+    roomId: Long,
+) {
+    val uploadProgress by remember(store, roomId) {
+        derivedStateOf { store.fileUploadProgress?.takeIf { it.roomId == roomId } }
+    }
+    AnimatedVisibility(visible = uploadProgress != null) {
+        uploadProgress?.let { progress ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 6.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(ComposerBannerShape)
                     .background(MiuixTheme.colorScheme.surfaceContainer)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                LazyRow(
-                    state = stripRowState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScrollbar(stripRowState, compact = true, bottomPadding = 0.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    itemsIndexed(
-                        items = pendingAttachments,
-                        key = { idx, item -> "${idx}_${item.uri}" },
-                    ) { idx, item ->
-                        val chipShape = RoundedCornerShape(10.dp)
-                        val thumbRequest = remember(stripContext, item.uri, item.isVideo) {
-                            val data: Any = if (item.isVideo) {
-                                LocalVideoThumbnail(item.uri)
-                            } else {
-                                item.uri
-                            }
-                            ImageRequest.Builder(stripContext)
-                                .data(data)
-                                .size(180)
-                                .crossfade(false)
-                                .build()
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(58.dp)
-                                .clip(chipShape)
-                                .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                                .border(
-                                    width = 1.dp,
-                                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                                    shape = chipShape,
-                                )
-                                .clickable { onPreviewPendingAttachment(idx) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AsyncImage(
-                                model = thumbRequest,
-                                contentDescription = item.displayName.ifBlank { "待发送媒体" },
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            if (item.isVideo) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.56f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(text = "▶", fontSize = 9.5.sp, color = Color.White)
-                                }
-                                if (item.durationMs > 0L) {
-                                    Text(
-                                        text = formatVideoDuration(item.durationMs),
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(3.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(Color.Black.copy(alpha = 0.64f))
-                                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                                    )
-                                }
-                            } else if (item.isEdited) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(4.dp)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(MiuixTheme.colorScheme.primary),
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(3.dp)
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.66f))
-                                    .clickable { onRemovePendingAttachment(idx) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = MiuixIcons.Close,
-                                    contentDescription = "移除",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(11.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    if (pendingAttachments.size < OutgoingMediaPolicy.MAX_PREVIEW_IMAGES) {
-                        item(key = "add_more_pending_media") {
-                            val addShape = RoundedCornerShape(10.dp)
-                            Box(
-                                modifier = Modifier
-                                    .size(58.dp)
-                                    .clip(addShape)
-                                    .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                                    .border(
-                                        width = 1.dp,
-                                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.16f),
-                                        shape = addShape,
-                                    )
-                                    .clickable(onClick = onPickImage),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = MiuixIcons.Add,
-                                    contentDescription = "继续选择媒体",
-                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (hasStagedImages) {
-                            val imgSizeSuffix = if (sendOriginalImages && stagedImageBytes > 0L) {
-                                " · ${formatStorageSize(stagedImageBytes)}"
-                            } else {
-                                ""
-                            }
-                            ComposerOriginalToggleChip(
-                                label = "原图$imgSizeSuffix",
-                                checked = sendOriginalImages,
-                                onClick = onToggleSendOriginalImages,
-                            )
-                        }
-                        if (hasStagedVideos) {
-                            val vidSizeSuffix = if (sendOriginalVideos && stagedVideoBytes > 0L) {
-                                " · ${formatStorageSize(stagedVideoBytes)}"
-                            } else {
-                                ""
-                            }
-                            ComposerOriginalToggleChip(
-                                label = "原视频$vidSizeSuffix",
-                                checked = sendOriginalVideos,
-                                onClick = onToggleSendOriginalVideos,
-                            )
-                        }
-                    }
-
                     Text(
-                        text = "清空",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        text = "正在上传：${progress.fileName}",
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "${(progress.progress * 100).toInt().coerceIn(0, 100)}%",
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(MiuixTheme.colorScheme.surfaceContainerHighest),
+                ) {
+                    Box(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onClearPendingAttachments)
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                            .fillMaxHeight()
+                            .fillMaxWidth(progress.progress.coerceIn(0.02f, 1f))
+                            .background(MiuixTheme.colorScheme.primary),
                     )
                 }
             }
         }
-        }
+    }
+}
 
-        WarmAnimatedEmojiPanelHost(
-            roomId = roomId,
-            visible = showStickerPanel,
-            premount = premountStickerPanel,
-            dismissImmediately = dismissStickerPanelImmediately,
-            panelProgress = stickerPanelProgress,
-            isInLayout = isStickerPanelInLayout,
-            isSettledOpen = isStickerPanelSettledOpen,
-            onLayoutHeightChanged = onStickerPanelLayoutHeightChanged,
-        ) { panelVisible ->
-            EmojiStickerPanel(
-                recentFaceIds = recentFaceIds,
-                recentStickers = recentStickers,
-                roamingStamps = roamingStamps,
-                isLoadingStamps = isLoadingStamps,
-                stickerSearchResults = stickerSearchResults,
-                isSearchingStickers = isSearchingStickers,
-                localPacks = localStickerPacks,
-                isImportingLocalStickers = isImportingLocalStickers,
-                resolveLocalStickerFile = resolveLocalStickerFile,
-                initialTabKey = initialEmojiTabKey,
-                isVisible = panelVisible,
-                panelHeightDp = emojiPanelHeightDp,
-                minHeightDp = minEmojiPanelHeightDp,
-                maxHeightDp = maxEmojiPanelHeightDp,
-                onResizeHeightDeltaDp = onResizeEmojiPanelHeightDeltaDp,
-                onResizeHeightFinished = onResizeEmojiPanelHeightFinished,
-                isPinned = isEmojiPanelPinned,
-                onTogglePinned = onToggleEmojiPanelPinned,
-                onEnsureRoamingStampsLoaded = onEnsureRoamingStampsLoaded,
-                onTabChanged = onEmojiTabChanged,
-                onSelectQqFace = onSelectQqFace,
-                onSendSuperEmoji = onSendSuperEmoji,
-                onBackspace = onBackspaceDraft,
-                onRefreshStamps = onRefreshStamps,
-                onSearchStickers = onSearchStickers,
-                onSendSticker = onSendSticker,
-                onSaveRemoteStickerToLocal = onSaveRemoteStickerToLocal,
-                onSendLocalSticker = onSendLocalSticker,
-                onDeleteLocalSticker = onDeleteLocalSticker,
-                onRemoveRecentSticker = onRemoveRecentSticker,
-                onClearRecentStickers = onClearRecentStickers,
-                onRequestImportImages = onRequestImportLocalImages,
-                onRequestImportZip = onRequestImportLocalZip,
-                onRequestImportFolder = onRequestImportLocalFolder,
-                onRenameLocalPack = onRenameLocalPack,
-                onMoveLocalPack = onMoveLocalPack,
-                onDeleteLocalPack = onDeleteLocalPack,
-            )
+@Composable
+private fun ComposerMentionPopupSection(
+    store: AppStore,
+    roomId: Long,
+    isGroup: Boolean,
+    groupMembers: List<GroupMember>,
+    onAddPendingMention: (AtMention) -> Unit,
+) {
+    if (!isGroup) return
+    val mentionToken by remember(store, roomId) {
+        derivedStateOf { GroupMentionPolicy.extractMentionQuery(store.draftFor(roomId)) }
+    }
+    val hasMentionToken = mentionToken != null
+    LaunchedEffect(roomId, hasMentionToken, store.isBridgeConnected) {
+        if (hasMentionToken && store.isBridgeConnected) {
+            store.loadGroupMembersIfNeeded(roomId, forceIfStale = true)
         }
-
-        AnimatedVisibility(visible = showAttachPanel && voiceRecorder.mode == VoiceRecordingMode.IDLE) {
-            GlassCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-            ) {
-                val actionsScrollState = rememberScrollState()
+    }
+    val friendRemarks = if (hasMentionToken) store.friendRemarksByUserId else emptyMap()
+    val disableAtAll by remember(store, hasMentionToken) {
+        derivedStateOf { if (hasMentionToken) store.prefsState.disableAtAll else false }
+    }
+    val mentionCandidates = remember(mentionToken, groupMembers, friendRemarks, disableAtAll) {
+        val token = mentionToken ?: return@remember emptyList()
+        buildList {
+            val allText = "@全体成员"
+            if (!disableAtAll && GroupMentionPolicy.matchesAllMention(token.query)) {
+                add(
+                    MentionCandidate(
+                        mention = AtMention(userId = null, text = allText, isAll = true),
+                        displayName = "全体成员",
+                        subtitle = "通知所有群成员",
+                    ),
+                )
+            }
+            GroupMentionPolicy.filterAndSortMembers(groupMembers, token.query, friendRemarks)
+                .forEach { member ->
+                    add(
+                        MentionCandidate(
+                            mention = AtMention(
+                                userId = member.userId,
+                                text = "@${member.displayName}",
+                                isAll = false,
+                            ),
+                            displayName = member.displayName,
+                            subtitle = GroupMentionPolicy.formatMemberSubtitle(
+                                member = member,
+                                remark = friendRemarks[member.userId].orEmpty(),
+                            ),
+                        ),
+                    )
+                }
+        }
+    }
+    val isLoadingMentionCandidates by remember(store, roomId, hasMentionToken, groupMembers.isEmpty()) {
+        derivedStateOf {
+            hasMentionToken && groupMembers.isEmpty() && (roomId in store.loadingGroupMemberRoomIds)
+        }
+    }
+    AnimatedVisibility(visible = mentionCandidates.isNotEmpty() || isLoadingMentionCandidates) {
+        val mentionListState = rememberLazyListState()
+        LazyColumn(
+            state = mentionListState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp)
+                .clip(ComposerMentionListShape)
+                .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                .heightIn(max = 220.dp)
+                .verticalScrollbar(mentionListState, compact = true),
+        ) {
+            itemsIndexed(
+                items = mentionCandidates,
+                key = { index, item -> item.mention.userId ?: -(index.toLong() + 1L) },
+                contentType = { _, item -> if (item.mention.isAll) "mention_all" else "mention_member" },
+            ) { index, candidate ->
+                val member = candidate.mention
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScrollbar(actionsScrollState, compact = true)
-                        .horizontalScroll(actionsScrollState)
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .clickable {
+                            val token = mentionToken ?: return@clickable
+                            val currentDraft = store.draftFor(roomId)
+                            val safeStart = token.startIndex.coerceIn(0, currentDraft.length)
+                            store.updateDraft(roomId, currentDraft.substring(0, safeStart) + member.text + " ")
+                            onAddPendingMention(member)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (isGroup) {
-                        ComposerActionChip("@ 成员", onClick = { onQuickInsert("@") })
+                    val memberUserId = member.userId
+                    if (member.isAll || memberUserId == null) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "@",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MiuixTheme.colorScheme.primary,
+                            )
+                        }
+                    } else {
+                        ChatAvatar(
+                            id = memberUserId,
+                            name = candidate.displayName,
+                            isGroup = false,
+                            size = 32.dp,
+                        )
                     }
-                    ComposerActionChip("视频", onClick = onPickVideo)
-                    ComposerActionChip("拍照", onClick = onTakePhoto)
-                    ComposerActionChip("粘贴图片", onClick = onPasteImage)
-                    ComposerActionChip("文件", onClick = onPickFile)
-                    ComposerActionChip("语音", onClick = onEnterVoiceReady)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = candidate.displayName,
+                            fontSize = 14.sp,
+                            fontWeight = if (member.isAll) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (member.isAll) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (candidate.subtitle.isNotBlank()) {
+                            Text(
+                                text = candidate.subtitle,
+                                fontSize = 11.5.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (index < mentionCandidates.lastIndex) {
+                    HorizontalDivider(modifier = Modifier.padding(start = 54.dp))
+                }
+            }
+            if (mentionCandidates.isEmpty() && isLoadingMentionCandidates) {
+                item(key = "mention_loading", contentType = "mention_loading") {
+                    Text(
+                        text = "正在加载群成员...",
+                        fontSize = 13.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    )
                 }
             }
         }
+    }
+}
 
-        val context = LocalContext.current
-        val scope = rememberCoroutineScope()
-        val pillShape = RoundedCornerShape(24.dp)
-        val canSend = draft.isNotBlank() || pendingAttachments.isNotEmpty()
-        val recMode = voiceRecorder.mode
-
-        var isHoldGestureActive by remember(roomId) { mutableStateOf(false) }
-        var holdInCancelZone by remember(roomId) { mutableStateOf(false) }
-        var holdLockFraction by remember(roomId) { mutableFloatStateOf(0f) }
-        var showHoldOverlay by remember(roomId) { mutableStateOf(false) }
-        val haptics = LocalHapticFeedback.current
-        val density = LocalDensity.current
-        val exitZoneWidthPx = with(density) { 44.dp.toPx() }
-
-        LaunchedEffect(isHoldGestureActive, roomId) {
-            if (isHoldGestureActive) {
-                delay(150L)
-                showHoldOverlay = true
-            } else {
-                showHoldOverlay = false
+@Composable
+private fun ComposerReplyBannerSection(
+    store: AppStore,
+    roomId: Long,
+    transitionController: MessageEnterTransitionController,
+    onCancelReply: () -> Unit,
+) {
+    val replyTo by remember(store, roomId) {
+        derivedStateOf {
+            store.replyingTo?.takeIf { it.roomId == roomId }?.let { ReplyPreview.fromMessage(it) }
+        }
+    }
+    LaunchedEffect(replyTo == null) {
+        if (replyTo == null) transitionController.clearReplyBannerRect()
+    }
+    AnimatedVisibility(visible = replyTo != null) {
+        replyTo?.let { reply ->
+            val cacheRevision = store.cacheRevision
+            val textOptions = LocalChatTextDisplayOptions.current
+            val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+            val previewText = remember(displayInfo.text, textOptions) {
+                MessageTextPostProcessor.processPlainPreviewText(displayInfo.text, textOptions)
             }
-        }
-
-        val pulseAlpha = if (recMode == VoiceRecordingMode.HOLD_RECORDING || recMode == VoiceRecordingMode.LOCKED) {
-            val transition = rememberInfiniteTransition(label = "android_rec_dot")
-            val v by transition.animateFloat(
-                initialValue = 0.35f,
-                targetValue = 1.0f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(650),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "android_rec_dot_alpha",
-            )
-            v
-        } else {
-            1f
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            when (recMode) {
-                VoiceRecordingMode.READY,
-                VoiceRecordingMode.HOLD_RECORDING -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .onGloballyPositioned { transitionController.updateReplyBannerRect(it) }
+                    .clip(ComposerBannerShape)
+                    .background(MiuixTheme.colorScheme.surfaceContainer)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(IntrinsicSize.Min),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .glassPillSurface(
-                                shape = pillShape,
-                                backdrop = backdrop,
-                            )
-                            .clip(pillShape),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .voiceStandbyPressGesture(
-                                    key = roomId,
-                                    mode = recMode,
-                                    shouldIgnoreDown = { pos ->
-                                        recMode == VoiceRecordingMode.READY && pos.x < exitZoneWidthPx
-                                    },
-                                    onBeginHoldCapture = { onBeginVoiceCapture(VoiceRecordingMode.HOLD_RECORDING) },
-                                    onLock = { voiceRecorder.lock() },
-                                    onDiscardToReady = { voiceRecorder.discardToReady() },
-                                    onSend = {
-                                        if (voicePlayer.isPreviewMode) voicePlayer.stop()
-                                        onSendVoiceRecord()
-                                    },
-                                    onHoldStateChanged = { active, inCancel, _, lockFrac ->
-                                        isHoldGestureActive = active
-                                        holdInCancelZone = inCancel
-                                        holdLockFraction = lockFrac
-                                    },
-                                    onLockedByDrag = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (recMode == VoiceRecordingMode.READY) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    VoiceMicIcon(
-                                        tint = MiuixTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Text(
-                                        text = "点击或长按开始录音",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MiuixTheme.colorScheme.onSurface,
-                                    )
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(9.dp)
-                                            .alpha(pulseAlpha)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFFEF4444)),
-                                    )
-                                    Text(
-                                        text = VoiceWaveformCodec.formatRecordingTimer(voiceRecorder.elapsedMs),
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MiuixTheme.colorScheme.onSurface,
-                                    )
-                                    if (holdInCancelZone) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        VoiceTrashIcon(
-                                            tint = Color(0xFFEF4444),
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Text(
-                                            text = "松开取消录音",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = Color(0xFFEF4444),
-                                        )
-                                    } else {
-                                        VoiceRecordingLiveWaveform(
-                                            amplitudes = voiceRecorder.liveAmplitudes,
-                                            barColor = MiuixTheme.colorScheme.primary,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Text(
-                                            text = "← 取消  ↑ 锁定",
-                                            fontSize = 11.sp,
-                                            color = MiuixTheme.colorScheme.onBackgroundVariant,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (recMode == VoiceRecordingMode.READY) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterStart)
-                                    .padding(start = 7.dp)
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        if (voicePlayer.isPreviewMode) voicePlayer.stop()
-                                        voiceRecorder.cancel()
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = MiuixIcons.Close,
-                                    contentDescription = "退出录音",
-                                    tint = MiuixTheme.colorScheme.onBackgroundVariant,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(MiuixTheme.colorScheme.primary),
+                    )
+                    if (displayInfo.hasThumbnail) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        ReplyThumbnailBox(
+                            roomId = roomId,
+                            replyMessageId = reply.messageId,
+                            displayInfo = displayInfo,
+                            cacheRevision = cacheRevision,
+                            tintColor = MiuixTheme.colorScheme.onSurface,
+                            containerColor = MiuixTheme.colorScheme.surfaceContainerHighest,
+                            size = 34.dp,
+                        )
                     }
-                }
-
-                VoiceRecordingMode.LOCKED -> {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .glassPillSurface(
-                                shape = pillShape,
-                                backdrop = backdrop,
-                            )
-                            .clip(pillShape)
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .alpha(pulseAlpha)
-                                .clip(CircleShape)
-                                .background(Color(0xFFEF4444)),
+                        Text(
+                            text = "回复 ${displayInfo.username}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MiuixTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = VoiceWaveformCodec.formatRecordingTimer(voiceRecorder.elapsedMs),
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MiuixTheme.colorScheme.onSurface,
+                            text = previewText,
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        VoiceRecordingLiveWaveform(
-                            amplitudes = voiceRecorder.liveAmplitudes,
-                            barColor = MiuixTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .clickable { voiceRecorder.discardToReady() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            VoiceTrashIcon(tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                                .clickable { voiceRecorder.pause() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            VoicePauseBarsIcon(tint = MiuixTheme.colorScheme.onSurface, modifier = Modifier.size(13.dp))
-                        }
                     }
                 }
-
-                VoiceRecordingMode.PAUSED_PREVIEW -> {
-                    val previewFile = voiceRecorder.previewFile
-                    val isPreviewPlaying = voicePlayer.isPreviewMode && voicePlayer.isPlaying
-                    val previewProgress = if (voicePlayer.isPreviewMode) voicePlayer.progress else 0f
-                    val previewTimeMs = if (voicePlayer.isPreviewMode && (voicePlayer.isPlaying || voicePlayer.isPaused)) {
-                        voicePlayer.currentPositionMs
-                    } else {
-                        voiceRecorder.previewDurationMs
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .glassPillSurface(
-                                shape = pillShape,
-                                backdrop = backdrop,
-                            )
-                            .clip(pillShape)
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    if (voicePlayer.isPreviewMode) voicePlayer.stop()
-                                    voiceRecorder.discardToReady()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            VoiceTrashIcon(tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(17.dp))
-                                .background(MiuixTheme.colorScheme.primary)
-                                .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(MiuixTheme.colorScheme.onPrimary)
-                                    .clickable(enabled = previewFile != null) {
-                                        previewFile?.let { f ->
-                                            voicePlayer.togglePreview(f, scope) { err ->
-                                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (isPreviewPlaying) {
-                                    VoicePauseBarsIcon(
-                                        tint = MiuixTheme.colorScheme.primary,
-                                        modifier = Modifier.size(11.dp),
-                                    )
-                                } else {
-                                    VoicePlayTriangleIcon(
-                                        tint = MiuixTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(start = 1.dp).size(11.dp),
-                                    )
-                                }
-                            }
-                            VoiceWaveformSeekBar(
-                                waveform = voiceRecorder.previewWaveform,
-                                progress = previewProgress,
-                                playedColor = MiuixTheme.colorScheme.onPrimary,
-                                unplayedColor = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.42f),
-                                enabled = previewFile != null,
-                                onSeek = { frac ->
-                                    previewFile?.let { f ->
-                                        voicePlayer.seekPreview(f, frac, scope) { err ->
-                                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = VoiceWaveformCodec.formatVoiceDuration(previewTimeMs),
-                                fontSize = 11.5.sp,
-                                color = MiuixTheme.colorScheme.onPrimary,
-                                maxLines = 1,
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                                .clickable {
-                                    if (voicePlayer.isPreviewMode) voicePlayer.stop()
-                                    voiceRecorder.resume().onFailure { err ->
-                                        Toast.makeText(context, err.message ?: "无法继续录音", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            VoiceMicIcon(tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-
-                VoiceRecordingMode.IDLE -> {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 46.dp)
-                            .onGloballyPositioned { transitionController.updateInputPillRect(it) }
-                            .glassPillSurface(
-                                shape = pillShape,
-                                backdrop = backdrop,
-                            )
-                            .clip(pillShape)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        IconButton(
-                            onClick = onToggleStickerPanel,
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            if (stickerPanelActiveIndicator) {
-                                ComposerKeyboardIcon(
-                                    tint = MiuixTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            } else {
-                                ComposerSmileyIcon(
-                                    tint = MiuixTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 4.dp, vertical = 8.dp),
-                        ) {
-                            var textFieldValueState by remember(roomId) {
-                                mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
-                            }
-                            val textFieldValue = if (textFieldValueState.text == draft) {
-                                textFieldValueState
-                            } else {
-                                TextFieldValue(draft, TextRange(draft.length))
-                            }
-                            SideEffect {
-                                if (textFieldValueState != textFieldValue) {
-                                    textFieldValueState = textFieldValue
-                                }
-                            }
-                            BasicTextField(
-                                value = textFieldValue,
-                                onValueChange = { next ->
-                                    textFieldValueState = next
-                                    onDraftChange(next.text)
-                                },
-                                maxLines = 4,
-                                textStyle = MiuixTheme.textStyles.body1.copy(
-                                    color = MiuixTheme.colorScheme.onSurface,
-                                    fontSize = chatFontSizeSp.sp,
-                                ),
-                                cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(
-                                    imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default,
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onSend = {
-                                        if (enterToSend && canSend) {
-                                            onSend()
-                                        }
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(inputFocusRequester)
-                                    .onGloballyPositioned { transitionController.updateInputFieldRect(it) }
-                                    .graphicsLayer { alpha = transitionController.composerFieldAlpha }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (enterToSend &&
-                                            keyEvent.type == KeyEventType.KeyDown &&
-                                            (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
-                                            !keyEvent.isShiftPressed &&
-                                            !keyEvent.isCtrlPressed &&
-                                            !keyEvent.isAltPressed &&
-                                            !keyEvent.isMetaPressed
-                                        ) {
-                                            if (canSend) {
-                                                onSend()
-                                            }
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                    .onFocusChanged { focusState ->
-                                        if (focusState.isFocused) {
-                                            onInputFocused()
-                                        }
-                                    },
-                                decorationBox = { inner ->
-                                    if (draft.isEmpty()) {
-                                        Text(
-                                            text = composerPlaceholder,
-                                            style = MiuixTheme.textStyles.body1.copy(fontSize = chatFontSizeSp.sp),
-                                            color = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.6f),
-                                        )
-                                    }
-                                    inner()
-                                },
-                            )
-                        }
-                        IconButton(
-                            onClick = onPickImage,
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Icon(
-                                imageVector = MiuixIcons.Image,
-                                contentDescription = "相册",
-                                tint = if (pendingAttachments.isNotEmpty()) {
-                                    MiuixTheme.colorScheme.primary
-                                } else {
-                                    MiuixTheme.colorScheme.onSurface
-                                },
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        IconButton(
-                            onClick = onToggleAttachPanel,
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (showAttachPanel) MiuixIcons.Close else MiuixIcons.Add,
-                                contentDescription = "显示更多",
-                                tint = if (showAttachPanel) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
+                IconButton(onClick = onCancelReply) {
+                    Icon(
+                        imageVector = MiuixIcons.Close,
+                        contentDescription = "取消回复",
+                        tint = MiuixTheme.colorScheme.onBackgroundVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
+        }
+    }
+}
 
-            if (recMode == VoiceRecordingMode.READY || recMode == VoiceRecordingMode.HOLD_RECORDING || isHoldGestureActive) {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .onGloballyPositioned { transitionController.updateSendButtonRect(it) }
-                        .voiceStandbyPressGesture(
-                            key = roomId,
-                            mode = recMode,
-                            onBeginHoldCapture = { onBeginVoiceCapture(VoiceRecordingMode.HOLD_RECORDING) },
-                            onLock = { voiceRecorder.lock() },
-                            onDiscardToReady = { voiceRecorder.discardToReady() },
-                            onSend = {
-                                if (voicePlayer.isPreviewMode) voicePlayer.stop()
-                                onSendVoiceRecord()
-                            },
-                            onHoldStateChanged = { active, inCancel, _, lockFrac ->
-                                isHoldGestureActive = active
-                                holdInCancelZone = inCancel
-                                holdLockFraction = lockFrac
-                            },
-                            onLockedByDrag = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (recMode == VoiceRecordingMode.HOLD_RECORDING && showHoldOverlay) {
-                        VoiceMicHoldOverlay(
-                            amplitude = voiceRecorder.currentAmplitude,
-                            dragUpFraction = holdLockFraction,
-                            backdrop = backdrop,
-                            cancelHighlight = holdInCancelZone,
+@Composable
+private fun ComposerPendingAttachmentsSection(
+    pendingAttachments: List<PendingMediaPreviewItem>,
+    sendOriginalImages: Boolean,
+    sendOriginalVideos: Boolean,
+    onToggleSendOriginalImages: () -> Unit,
+    onToggleSendOriginalVideos: () -> Unit,
+    onPreviewPendingAttachment: (Int) -> Unit,
+    onRemovePendingAttachment: (Int) -> Unit,
+    onClearPendingAttachments: () -> Unit,
+    onPickImage: () -> Unit,
+) {
+    AnimatedVisibility(visible = pendingAttachments.isNotEmpty()) {
+        val stripContext = LocalContext.current
+        val stripRowState = rememberLazyListState()
+        val hasStagedImages = remember(pendingAttachments) { pendingAttachments.any { !it.isVideo } }
+        val hasStagedVideos = remember(pendingAttachments) { pendingAttachments.any { it.isVideo } }
+        val stagedImageBytes = remember(pendingAttachments) {
+            pendingAttachments.filter { !it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        }
+        val stagedVideoBytes = remember(pendingAttachments) {
+            pendingAttachments.filter { it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp)
+                .clip(ComposerBannerShape)
+                .background(MiuixTheme.colorScheme.surfaceContainer)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LazyRow(
+                state = stripRowState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScrollbar(stripRowState, compact = true, bottomPadding = 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                itemsIndexed(
+                    items = pendingAttachments,
+                    key = { idx, item -> "${idx}_${item.uri}" },
+                    contentType = { _, item -> if (item.isVideo) "pending_video" else "pending_image" },
+                ) { idx, item ->
+                    val thumbRequest = remember(stripContext, item.uri, item.isVideo) {
+                        val data: Any = if (item.isVideo) {
+                            LocalVideoThumbnail(item.uri)
+                        } else {
+                            item.uri
+                        }
+                        ImageRequest.Builder(stripContext)
+                            .data(data)
+                            .size(180)
+                            .precision(Precision.INEXACT)
+                            .crossfade(false)
+                            .build()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(ComposerMediaChipShape)
+                            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                            .border(
+                                width = 1.dp,
+                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                                shape = ComposerMediaChipShape,
+                            )
+                            .clickable { onPreviewPendingAttachment(idx) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AsyncImage(
+                            model = thumbRequest,
+                            contentDescription = item.displayName.ifBlank { "待发送媒体" },
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
                         )
-                    } else {
+                        if (item.isVideo) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.56f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(text = "▶", fontSize = 9.5.sp, color = Color.White)
+                            }
+                            if (item.durationMs > 0L) {
+                                Text(
+                                    text = formatVideoDuration(item.durationMs),
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(3.dp)
+                                        .clip(ReEditChipShape)
+                                        .background(Color.Black.copy(alpha = 0.64f))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                        } else if (item.isEdited) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(4.dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(MiuixTheme.colorScheme.primary),
+                            )
+                        }
+
                         Box(
                             modifier = Modifier
-                                .size(46.dp)
-                                .glassPillSurface(
-                                    shape = CircleShape,
-                                    backdrop = backdrop,
-                                    accentTint = MiuixTheme.colorScheme.primary.copy(
-                                        alpha = if (backdrop != null) 0.88f else 1f,
-                                    ),
-                                )
-                                .clip(CircleShape),
+                                .align(Alignment.TopEnd)
+                                .padding(3.dp)
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.66f))
+                                .clickable { onRemovePendingAttachment(idx) },
                             contentAlignment = Alignment.Center,
                         ) {
-                            VoiceMicIcon(
-                                tint = MiuixTheme.colorScheme.onPrimary,
+                            Icon(
+                                imageVector = MiuixIcons.Close,
+                                contentDescription = "移除",
+                                tint = Color.White,
+                                modifier = Modifier.size(11.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (pendingAttachments.size < OutgoingMediaPolicy.MAX_PREVIEW_IMAGES) {
+                    item(key = "add_more_pending_media", contentType = "add_more_pending_media") {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(ComposerMediaChipShape)
+                                .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                .border(
+                                    width = 1.dp,
+                                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.16f),
+                                    shape = ComposerMediaChipShape,
+                                )
+                                .clickable(onClick = onPickImage),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Add,
+                                contentDescription = "继续选择媒体",
+                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
                     }
                 }
-            } else {
-                val isVoiceSend = recMode == VoiceRecordingMode.LOCKED ||
-                    recMode == VoiceRecordingMode.PAUSED_PREVIEW
-                val sendEnabled = isVoiceSend || canSend
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .onGloballyPositioned { transitionController.updateSendButtonRect(it) }
-                        .glassPillSurface(
-                            shape = CircleShape,
-                            backdrop = backdrop,
-                            accentTint = if (sendEnabled) {
-                                MiuixTheme.colorScheme.primary.copy(alpha = if (backdrop != null) 0.88f else 1f)
-                            } else {
-                                null
-                            },
-                        )
-                        .clip(CircleShape)
-                        .clickable(
-                            enabled = sendEnabled,
-                            onClick = {
-                                if (isVoiceSend) {
-                                    if (voicePlayer.isPreviewMode) voicePlayer.stop()
-                                    onSendVoiceRecord()
-                                } else {
-                                    onSend()
-                                }
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = MiuixIcons.Send,
-                        contentDescription = if (isVoiceSend) "发送语音" else "发送",
-                        tint = if (sendEnabled) {
-                            MiuixTheme.colorScheme.onPrimary
+                    if (hasStagedImages) {
+                        val imgSizeSuffix = if (sendOriginalImages && stagedImageBytes > 0L) {
+                            " · ${formatStorageSize(stagedImageBytes)}"
                         } else {
-                            MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.7f)
-                        },
-                        modifier = Modifier.size(20.dp),
+                            ""
+                        }
+                        ComposerOriginalToggleChip(
+                            label = "原图$imgSizeSuffix",
+                            checked = sendOriginalImages,
+                            onClick = onToggleSendOriginalImages,
+                        )
+                    }
+                    if (hasStagedVideos) {
+                        val vidSizeSuffix = if (sendOriginalVideos && stagedVideoBytes > 0L) {
+                            " · ${formatStorageSize(stagedVideoBytes)}"
+                        } else {
+                            ""
+                        }
+                        ComposerOriginalToggleChip(
+                            label = "原视频$vidSizeSuffix",
+                            checked = sendOriginalVideos,
+                            onClick = onToggleSendOriginalVideos,
+                        )
+                    }
+                }
+
+                Text(
+                    text = "清空",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onClearPendingAttachments)
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerStickerPanelSection(
+    store: AppStore,
+    roomId: Long,
+    showStickerPanel: Boolean,
+    premountStickerPanel: Boolean,
+    dismissStickerPanelImmediately: Boolean,
+    stickerPanelProgress: Animatable<Float, *>,
+    isStickerPanelInLayout: Boolean,
+    isStickerPanelSettledOpen: Boolean,
+    onStickerPanelLayoutHeightChanged: (Dp) -> Unit,
+    emojiPanelHeightDp: Float,
+    minEmojiPanelHeightDp: Float,
+    maxEmojiPanelHeightDp: Float,
+    onResizeEmojiPanelHeightDeltaDp: (Float) -> Unit,
+    onResizeEmojiPanelHeightFinished: () -> Unit,
+    onCloseStickerPanel: () -> Unit,
+    onRequestImportLocalImages: (String?, String?) -> Unit,
+    onRequestImportLocalZip: (String?, String?) -> Unit,
+    onRequestImportLocalFolder: (String?, String?) -> Unit,
+) {
+    WarmAnimatedEmojiPanelHost(
+        roomId = roomId,
+        visible = showStickerPanel,
+        premount = premountStickerPanel,
+        dismissImmediately = dismissStickerPanelImmediately,
+        panelProgress = stickerPanelProgress,
+        isInLayout = isStickerPanelInLayout,
+        isSettledOpen = isStickerPanelSettledOpen,
+        onLayoutHeightChanged = onStickerPanelLayoutHeightChanged,
+    ) { panelVisible ->
+        val isEmojiPanelPinned by remember(store) {
+            derivedStateOf { store.prefsState.emojiPanelPinned }
+        }
+        val stickerIndex = store.localStickerIndex
+        val resolveLocalStickerFile = remember(store) {
+            { packId: String, fileName: String -> store.resolveLocalStickerFile(packId, fileName) }
+        }
+        val onTogglePinned = remember(store) { { store.toggleEmojiPanelPinned() } }
+        val onEnsureRoamingStampsLoaded = remember(store) { { store.loadRoamingStamps() } }
+        val onTabChanged = remember(store) { { tabKey: String -> store.updateLastEmojiPanelTab(tabKey) } }
+        val onSelectQqFace = remember(store, roomId) {
+            { faceId: Int ->
+                store.updateDraft(roomId, "${store.draftFor(roomId)}[Face: $faceId]")
+                store.recordRecentQqFace(faceId)
+            }
+        }
+        val onSendSuperEmoji = remember(store, roomId, onCloseStickerPanel) {
+            { faceId: Int ->
+                val lottieCode = QqFaceCatalog.buildSuperEmojiMessage(faceId)
+                if (lottieCode != null && store.sendMessage(roomId, lottieCode)) {
+                    store.recordRecentQqFace(faceId)
+                    if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
+                        onCloseStickerPanel()
+                    }
+                }
+            }
+        }
+        val onBackspace = remember(store, roomId) {
+            { store.updateDraft(roomId, deleteLastComposerToken(store.draftFor(roomId))) }
+        }
+        val onRefreshStamps = remember(store) { { store.loadRoamingStamps(forceRefresh = true) } }
+        val onSearchStickers = remember(store) { { query: String -> store.searchStickers(query) } }
+        val onSendSticker = remember(store, roomId, onCloseStickerPanel) {
+            { sticker: StickerItem ->
+                val url = sticker.url.ifBlank { sticker.thumbnailUrl }
+                val thumb = sticker.thumbnailUrl.ifBlank { url }
+                if (url.isNotBlank() && store.sendSticker(roomId, url, thumb)) {
+                    if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
+                        onCloseStickerPanel()
+                    }
+                }
+            }
+        }
+        val onSaveRemoteStickerToLocal = remember(store) {
+            { sticker: StickerItem, targetPackId: String?, newPackName: String?, prepend: Boolean ->
+                val url = sticker.url.ifBlank { sticker.thumbnailUrl }
+                store.saveRemoteImageToLocalStickers(
+                    url = url,
+                    targetPackId = targetPackId,
+                    newPackName = newPackName,
+                    prepend = prepend,
+                )
+            }
+        }
+        val onSendLocalSticker = remember(store, roomId, onCloseStickerPanel) {
+            { pack: LocalStickerPack, entry: LocalStickerEntry ->
+                if (store.sendLocalSticker(roomId, pack.id, entry)) {
+                    if (shouldAutoCloseEmojiPanelAfterSend(store.prefsState.emojiPanelPinned)) {
+                        onCloseStickerPanel()
+                    }
+                }
+            }
+        }
+        val onDeleteLocalSticker = remember(store) {
+            { packId: String, stickerId: String -> store.deleteLocalSticker(packId, stickerId) }
+        }
+        val onRemoveRecentSticker = remember(store) { { key: String -> store.removeRecentSticker(key) } }
+        val onClearRecentStickers = remember(store) { { store.clearRecentStickers() } }
+        val onRenameLocalPack = remember(store) {
+            { packId: String, newName: String -> store.renameLocalStickerPack(packId, newName) }
+        }
+        val onMoveLocalPack = remember(store) {
+            { packId: String, delta: Int -> store.moveLocalStickerPack(packId, delta) }
+        }
+        val onDeleteLocalPack = remember(store) { { packId: String -> store.deleteLocalStickerPack(packId) } }
+
+        EmojiStickerPanel(
+            recentFaceIds = stickerIndex.recentFaceIds,
+            recentStickers = stickerIndex.recentStickers,
+            roamingStamps = store.roamingStamps,
+            isLoadingStamps = store.isLoadingStamps,
+            stickerSearchResults = store.stickerSearchResults,
+            isSearchingStickers = store.isSearchingStickers,
+            localPacks = stickerIndex.packs,
+            isImportingLocalStickers = store.isImportingStickers,
+            resolveLocalStickerFile = resolveLocalStickerFile,
+            initialTabKey = stickerIndex.lastPanelTabKey,
+            isVisible = panelVisible,
+            panelHeightDp = emojiPanelHeightDp,
+            minHeightDp = minEmojiPanelHeightDp,
+            maxHeightDp = maxEmojiPanelHeightDp,
+            onResizeHeightDeltaDp = onResizeEmojiPanelHeightDeltaDp,
+            onResizeHeightFinished = onResizeEmojiPanelHeightFinished,
+            isPinned = isEmojiPanelPinned,
+            onTogglePinned = onTogglePinned,
+            onEnsureRoamingStampsLoaded = onEnsureRoamingStampsLoaded,
+            onTabChanged = onTabChanged,
+            onSelectQqFace = onSelectQqFace,
+            onSendSuperEmoji = onSendSuperEmoji,
+            onBackspace = onBackspace,
+            onRefreshStamps = onRefreshStamps,
+            onSearchStickers = onSearchStickers,
+            onSendSticker = onSendSticker,
+            onSaveRemoteStickerToLocal = onSaveRemoteStickerToLocal,
+            onSendLocalSticker = onSendLocalSticker,
+            onDeleteLocalSticker = onDeleteLocalSticker,
+            onRemoveRecentSticker = onRemoveRecentSticker,
+            onClearRecentStickers = onClearRecentStickers,
+            onRequestImportImages = onRequestImportLocalImages,
+            onRequestImportZip = onRequestImportLocalZip,
+            onRequestImportFolder = onRequestImportLocalFolder,
+            onRenameLocalPack = onRenameLocalPack,
+            onMoveLocalPack = onMoveLocalPack,
+            onDeleteLocalPack = onDeleteLocalPack,
+        )
+    }
+}
+
+@Composable
+private fun ComposerAttachPanelSection(
+    showAttachPanel: Boolean,
+    voiceRecorder: VoiceRecorderController,
+    isGroup: Boolean,
+    onQuickInsert: (String) -> Unit,
+    onPickVideo: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onPasteImage: () -> Unit,
+    onPickFile: () -> Unit,
+    onEnterVoiceReady: () -> Unit,
+) {
+    val isVoiceIdle by remember(voiceRecorder) {
+        derivedStateOf { voiceRecorder.mode == VoiceRecordingMode.IDLE }
+    }
+    AnimatedVisibility(visible = showAttachPanel && isVoiceIdle) {
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+        ) {
+            val actionsScrollState = rememberScrollState()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScrollbar(actionsScrollState, compact = true)
+                    .horizontalScroll(actionsScrollState)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (isGroup) {
+                    ComposerActionChip("@ 成员", onClick = { onQuickInsert("@") })
+                }
+                ComposerActionChip("视频", onClick = onPickVideo)
+                ComposerActionChip("拍照", onClick = onTakePhoto)
+                ComposerActionChip("粘贴图片", onClick = onPasteImage)
+                ComposerActionChip("文件", onClick = onPickFile)
+                ComposerActionChip("语音", onClick = onEnterVoiceReady)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerRecordingPulseDot() {
+    val transition = rememberInfiniteTransition(label = "android_rec_dot")
+    val pulseAlphaState = transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(650),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "android_rec_dot_alpha",
+    )
+    Box(
+        modifier = Modifier
+            .size(9.dp)
+            .graphicsLayer { alpha = pulseAlphaState.value }
+            .clip(CircleShape)
+            .background(Color(0xFFEF4444)),
+    )
+}
+
+@Composable
+private fun ComposerHoldRecordingContent(
+    voiceRecorder: VoiceRecorderController,
+    holdInCancelZone: Boolean,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ComposerRecordingPulseDot()
+        Text(
+            text = VoiceWaveformCodec.formatRecordingTimer(voiceRecorder.elapsedMs),
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+        if (holdInCancelZone) {
+            Spacer(modifier = Modifier.width(4.dp))
+            VoiceTrashIcon(
+                tint = Color(0xFFEF4444),
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "松开取消录音",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFFEF4444),
+            )
+        } else {
+            VoiceRecordingLiveWaveform(
+                amplitudes = voiceRecorder.liveAmplitudes,
+                barColor = MiuixTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "← 取消  ↑ 锁定",
+                fontSize = 11.sp,
+                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComposerLockedRecordingRow(
+    voiceRecorder: VoiceRecorderController,
+    backdrop: LayerBackdrop?,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .height(46.dp)
+            .glassPillSurface(
+                shape = ComposerPillShape,
+                backdrop = backdrop,
+            )
+            .clip(ComposerPillShape)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ComposerRecordingPulseDot()
+        Text(
+            text = VoiceWaveformCodec.formatRecordingTimer(voiceRecorder.elapsedMs),
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+        VoiceRecordingLiveWaveform(
+            amplitudes = voiceRecorder.liveAmplitudes,
+            barColor = MiuixTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .clickable { voiceRecorder.discardToReady() },
+            contentAlignment = Alignment.Center,
+        ) {
+            VoiceTrashIcon(tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
+        }
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                .clickable { voiceRecorder.pause() },
+            contentAlignment = Alignment.Center,
+        ) {
+            VoicePauseBarsIcon(tint = MiuixTheme.colorScheme.onSurface, modifier = Modifier.size(13.dp))
+        }
+    }
+}
+
+@Composable
+private fun ComposerPausedPreviewRow(
+    voiceRecorder: VoiceRecorderController,
+    voicePlayer: VoicePlayerController,
+    backdrop: LayerBackdrop?,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val previewFile = voiceRecorder.previewFile
+    val isPreviewPlaying = voicePlayer.isPreviewMode && voicePlayer.isPlaying
+    val previewProgress = if (voicePlayer.isPreviewMode) voicePlayer.progress else 0f
+    val previewTimeMs = if (voicePlayer.isPreviewMode && (voicePlayer.isPlaying || voicePlayer.isPaused)) {
+        voicePlayer.currentPositionMs
+    } else {
+        voiceRecorder.previewDurationMs
+    }
+
+    Row(
+        modifier = modifier
+            .height(46.dp)
+            .glassPillSurface(
+                shape = ComposerPillShape,
+                backdrop = backdrop,
+            )
+            .clip(ComposerPillShape)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .clickable {
+                    if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                    voiceRecorder.discardToReady()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            VoiceTrashIcon(tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
+        }
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(34.dp)
+                .clip(ComposerVoicePreviewPillShape)
+                .background(MiuixTheme.colorScheme.primary)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(MiuixTheme.colorScheme.onPrimary)
+                    .clickable(enabled = previewFile != null) {
+                        previewFile?.let { f ->
+                            voicePlayer.togglePreview(f, scope) { err ->
+                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isPreviewPlaying) {
+                    VoicePauseBarsIcon(
+                        tint = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.size(11.dp),
+                    )
+                } else {
+                    VoicePlayTriangleIcon(
+                        tint = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 1.dp).size(11.dp),
                     )
                 }
             }
+            VoiceWaveformSeekBar(
+                waveform = voiceRecorder.previewWaveform,
+                progress = previewProgress,
+                playedColor = MiuixTheme.colorScheme.onPrimary,
+                unplayedColor = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.42f),
+                enabled = previewFile != null,
+                onSeek = { frac ->
+                    previewFile?.let { f ->
+                        voicePlayer.seekPreview(f, frac, scope) { err ->
+                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = VoiceWaveformCodec.formatVoiceDuration(previewTimeMs),
+                fontSize = 11.5.sp,
+                color = MiuixTheme.colorScheme.onPrimary,
+                maxLines = 1,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                .clickable {
+                    if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                    voiceRecorder.resume().onFailure { err ->
+                        Toast.makeText(context, err.message ?: "无法继续录音", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            VoiceMicIcon(tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun ComposerDraftTextField(
+    store: AppStore,
+    roomId: Long,
+    chatFontSizeSp: Float,
+    hasPendingAttachments: Boolean,
+    inputFocusRequester: FocusRequester,
+    transitionController: MessageEnterTransitionController,
+    onDraftChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onInputFocused: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val draft by remember(store, roomId) {
+        derivedStateOf { store.draftFor(roomId) }
+    }
+    val enterToSend by remember(store) {
+        derivedStateOf { store.prefsState.enterToSend }
+    }
+    val composerPlaceholder by remember(store) {
+        derivedStateOf { store.prefsState.effectiveComposerPlaceholder }
+    }
+    val body1 = MiuixTheme.textStyles.body1
+    val onSurface = MiuixTheme.colorScheme.onSurface
+    val primary = MiuixTheme.colorScheme.primary
+    val placeholderColor = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.6f)
+    val textStyle = remember(body1, onSurface, chatFontSizeSp) {
+        body1.copy(color = onSurface, fontSize = chatFontSizeSp.sp)
+    }
+    val placeholderStyle = remember(body1, chatFontSizeSp) {
+        body1.copy(fontSize = chatFontSizeSp.sp)
+    }
+    val cursorBrush = remember(primary) { SolidColor(primary) }
+    val keyboardOptions = remember(enterToSend) {
+        KeyboardOptions(imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default)
+    }
+    val currentOnSend by rememberUpdatedState(onSend)
+    val currentHasPendingAttachments by rememberUpdatedState(hasPendingAttachments)
+    val keyboardActions = remember(enterToSend, store, roomId) {
+        KeyboardActions(
+            onSend = {
+                if (enterToSend && (store.draftFor(roomId).isNotBlank() || currentHasPendingAttachments)) {
+                    currentOnSend()
+                }
+            },
+        )
+    }
+    Box(
+        modifier = modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+    ) {
+        var textFieldValueState by remember(roomId) {
+            mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
+        }
+        val textFieldValue = if (textFieldValueState.text == draft) {
+            textFieldValueState
+        } else {
+            TextFieldValue(draft, TextRange(draft.length))
+        }
+        SideEffect {
+            if (textFieldValueState != textFieldValue) {
+                textFieldValueState = textFieldValue
+            }
+        }
+        BasicTextField(
+            value = textFieldValue,
+            onValueChange = { next ->
+                textFieldValueState = next
+                onDraftChange(next.text)
+            },
+            maxLines = 4,
+            textStyle = textStyle,
+            cursorBrush = cursorBrush,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(inputFocusRequester)
+                .onGloballyPositioned { transitionController.updateInputFieldRect(it) }
+                .graphicsLayer { alpha = transitionController.composerFieldAlpha }
+                .onPreviewKeyEvent { keyEvent ->
+                    if (enterToSend &&
+                        keyEvent.type == KeyEventType.KeyDown &&
+                        (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
+                        !keyEvent.isShiftPressed &&
+                        !keyEvent.isCtrlPressed &&
+                        !keyEvent.isAltPressed &&
+                        !keyEvent.isMetaPressed
+                    ) {
+                        if (store.draftFor(roomId).isNotBlank() || currentHasPendingAttachments) {
+                            currentOnSend()
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .onFocusChanged { focusState ->
+                    if (focusState.isFocused) {
+                        onInputFocused()
+                    }
+                },
+            decorationBox = { inner ->
+                if (draft.isEmpty()) {
+                    Text(
+                        text = composerPlaceholder,
+                        style = placeholderStyle,
+                        color = placeholderColor,
+                    )
+                }
+                inner()
+            },
+        )
+    }
+}
+
+@Composable
+private fun ComposerHoldMicOverlaySlot(
+    voiceRecorder: VoiceRecorderController,
+    showOverlay: Boolean,
+    dragUpFraction: Float,
+    cancelHighlight: Boolean,
+    backdrop: LayerBackdrop?,
+) {
+    if (showOverlay) {
+        VoiceMicHoldOverlay(
+            amplitude = voiceRecorder.currentAmplitude,
+            dragUpFraction = dragUpFraction,
+            backdrop = backdrop,
+            cancelHighlight = cancelHighlight,
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .glassPillSurface(
+                    shape = CircleShape,
+                    backdrop = backdrop,
+                    accentTint = MiuixTheme.colorScheme.primary.copy(
+                        alpha = if (backdrop != null) 0.88f else 1f,
+                    ),
+                )
+                .clip(CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            VoiceMicIcon(
+                tint = MiuixTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComposerSendActionButton(
+    store: AppStore,
+    roomId: Long,
+    isVoiceSend: Boolean,
+    hasPendingAttachments: Boolean,
+    backdrop: LayerBackdrop?,
+    transitionController: MessageEnterTransitionController,
+    voicePlayer: VoicePlayerController,
+    onSendVoiceRecord: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val hasDraft by remember(store, roomId) {
+        derivedStateOf { store.draftFor(roomId).isNotBlank() }
+    }
+    val sendEnabled = isVoiceSend || hasPendingAttachments || hasDraft
+    Box(
+        modifier = Modifier
+            .size(46.dp)
+            .onGloballyPositioned { transitionController.updateSendButtonRect(it) }
+            .glassPillSurface(
+                shape = CircleShape,
+                backdrop = backdrop,
+                accentTint = if (sendEnabled) {
+                    MiuixTheme.colorScheme.primary.copy(alpha = if (backdrop != null) 0.88f else 1f)
+                } else {
+                    null
+                },
+            )
+            .clip(CircleShape)
+            .clickable(
+                enabled = sendEnabled,
+                onClick = {
+                    if (isVoiceSend) {
+                        if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                        onSendVoiceRecord()
+                    } else {
+                        onSend()
+                    }
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = MiuixIcons.Send,
+            contentDescription = if (isVoiceSend) "发送语音" else "发送",
+            tint = if (sendEnabled) {
+                MiuixTheme.colorScheme.onPrimary
+            } else {
+                MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.7f)
+            },
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun ComposerInputRowSection(
+    store: AppStore,
+    roomId: Long,
+    backdrop: LayerBackdrop?,
+    chatFontSizeSp: Float,
+    hasPendingAttachments: Boolean,
+    showAttachPanel: Boolean,
+    stickerPanelActiveIndicator: Boolean,
+    inputFocusRequester: FocusRequester,
+    voiceRecorder: VoiceRecorderController,
+    voicePlayer: VoicePlayerController,
+    transitionController: MessageEnterTransitionController,
+    onDraftChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onSendVoiceRecord: () -> Unit,
+    onToggleStickerPanel: () -> Unit,
+    onToggleAttachPanel: () -> Unit,
+    onPickImage: () -> Unit,
+    onInputFocused: () -> Unit,
+    onBeginVoiceCapture: (VoiceRecordingMode) -> Boolean,
+) {
+    val recMode = voiceRecorder.mode
+
+    var isHoldGestureActive by remember(roomId) { mutableStateOf(false) }
+    var holdInCancelZone by remember(roomId) { mutableStateOf(false) }
+    var holdLockFraction by remember(roomId) { mutableFloatStateOf(0f) }
+    var showHoldOverlay by remember(roomId) { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val exitZoneWidthPx = with(density) { 44.dp.toPx() }
+
+    LaunchedEffect(isHoldGestureActive, roomId) {
+        if (isHoldGestureActive) {
+            delay(150L)
+            showHoldOverlay = true
+        } else {
+            showHoldOverlay = false
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        when (recMode) {
+            VoiceRecordingMode.READY,
+            VoiceRecordingMode.HOLD_RECORDING -> {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                        .glassPillSurface(
+                            shape = ComposerPillShape,
+                            backdrop = backdrop,
+                        )
+                        .clip(ComposerPillShape),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .voiceStandbyPressGesture(
+                                key = roomId,
+                                mode = recMode,
+                                shouldIgnoreDown = { pos ->
+                                    recMode == VoiceRecordingMode.READY && pos.x < exitZoneWidthPx
+                                },
+                                onBeginHoldCapture = { onBeginVoiceCapture(VoiceRecordingMode.HOLD_RECORDING) },
+                                onLock = { voiceRecorder.lock() },
+                                onDiscardToReady = { voiceRecorder.discardToReady() },
+                                onSend = {
+                                    if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                                    onSendVoiceRecord()
+                                },
+                                onHoldStateChanged = { active, inCancel, _, lockFrac ->
+                                    isHoldGestureActive = active
+                                    holdInCancelZone = inCancel
+                                    holdLockFraction = lockFrac
+                                },
+                                onLockedByDrag = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (recMode == VoiceRecordingMode.READY) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                VoiceMicIcon(
+                                    tint = MiuixTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "点击或长按开始录音",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                )
+                            }
+                        } else {
+                            ComposerHoldRecordingContent(
+                                voiceRecorder = voiceRecorder,
+                                holdInCancelZone = holdInCancelZone,
+                            )
+                        }
+                    }
+
+                    if (recMode == VoiceRecordingMode.READY) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 7.dp)
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                                    voiceRecorder.cancel()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Close,
+                                contentDescription = "退出录音",
+                                tint = MiuixTheme.colorScheme.onBackgroundVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            VoiceRecordingMode.LOCKED -> {
+                ComposerLockedRecordingRow(
+                    voiceRecorder = voiceRecorder,
+                    backdrop = backdrop,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            VoiceRecordingMode.PAUSED_PREVIEW -> {
+                ComposerPausedPreviewRow(
+                    voiceRecorder = voiceRecorder,
+                    voicePlayer = voicePlayer,
+                    backdrop = backdrop,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            VoiceRecordingMode.IDLE -> {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 46.dp)
+                        .onGloballyPositioned { transitionController.updateInputPillRect(it) }
+                        .glassPillSurface(
+                            shape = ComposerPillShape,
+                            backdrop = backdrop,
+                        )
+                        .clip(ComposerPillShape)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    IconButton(
+                        onClick = onToggleStickerPanel,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        if (stickerPanelActiveIndicator) {
+                            ComposerKeyboardIcon(
+                                tint = MiuixTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        } else {
+                            ComposerSmileyIcon(
+                                tint = MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                    ComposerDraftTextField(
+                        store = store,
+                        roomId = roomId,
+                        chatFontSizeSp = chatFontSizeSp,
+                        hasPendingAttachments = hasPendingAttachments,
+                        inputFocusRequester = inputFocusRequester,
+                        transitionController = transitionController,
+                        onDraftChange = onDraftChange,
+                        onSend = onSend,
+                        onInputFocused = onInputFocused,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = onPickImage,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(
+                            imageVector = MiuixIcons.Image,
+                            contentDescription = "相册",
+                            tint = if (hasPendingAttachments) {
+                                MiuixTheme.colorScheme.primary
+                            } else {
+                                MiuixTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onToggleAttachPanel,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (showAttachPanel) MiuixIcons.Close else MiuixIcons.Add,
+                            contentDescription = "显示更多",
+                            tint = if (showAttachPanel) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (recMode == VoiceRecordingMode.READY || recMode == VoiceRecordingMode.HOLD_RECORDING || isHoldGestureActive) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .onGloballyPositioned { transitionController.updateSendButtonRect(it) }
+                    .voiceStandbyPressGesture(
+                        key = roomId,
+                        mode = recMode,
+                        onBeginHoldCapture = { onBeginVoiceCapture(VoiceRecordingMode.HOLD_RECORDING) },
+                        onLock = { voiceRecorder.lock() },
+                        onDiscardToReady = { voiceRecorder.discardToReady() },
+                        onSend = {
+                            if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                            onSendVoiceRecord()
+                        },
+                        onHoldStateChanged = { active, inCancel, _, lockFrac ->
+                            isHoldGestureActive = active
+                            holdInCancelZone = inCancel
+                            holdLockFraction = lockFrac
+                        },
+                        onLockedByDrag = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                ComposerHoldMicOverlaySlot(
+                    voiceRecorder = voiceRecorder,
+                    showOverlay = recMode == VoiceRecordingMode.HOLD_RECORDING && showHoldOverlay,
+                    dragUpFraction = holdLockFraction,
+                    cancelHighlight = holdInCancelZone,
+                    backdrop = backdrop,
+                )
+            }
+        } else {
+            val isVoiceSend = recMode == VoiceRecordingMode.LOCKED ||
+                recMode == VoiceRecordingMode.PAUSED_PREVIEW
+            ComposerSendActionButton(
+                store = store,
+                roomId = roomId,
+                isVoiceSend = isVoiceSend,
+                hasPendingAttachments = hasPendingAttachments,
+                backdrop = backdrop,
+                transitionController = transitionController,
+                voicePlayer = voicePlayer,
+                onSendVoiceRecord = onSendVoiceRecord,
+                onSend = onSend,
+            )
         }
     }
 }
@@ -7847,7 +8422,7 @@ private fun ChatJumpFab(
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val arrowRotation by animateFloatAsState(
+    val arrowRotationState = animateFloatAsState(
         targetValue = if (pointsUp) 180f else 0f,
         label = "jumpChevronRotation",
     )
@@ -7877,27 +8452,30 @@ private fun ChatJumpFab(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Canvas(
+                    Box(
                         modifier = Modifier
                             .size(width = 16.dp, height = 9.dp)
-                            .graphicsLayer { rotationZ = arrowRotation },
-                    ) {
-                        val strokePx = 2.2.dp.toPx()
-                        val path = Path().apply {
-                            moveTo(0f, 0f)
-                            lineTo(size.width / 2f, size.height)
-                            lineTo(size.width, 0f)
-                        }
-                        drawPath(
-                            path = path,
-                            color = chevronColor,
-                            style = Stroke(
-                                width = strokePx,
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                            ),
-                        )
-                    }
+                            .graphicsLayer { rotationZ = arrowRotationState.value }
+                            .drawWithCache {
+                                val stroke = Stroke(
+                                    width = 2.2.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round,
+                                )
+                                val path = Path().apply {
+                                    moveTo(0f, 0f)
+                                    lineTo(size.width / 2f, size.height)
+                                    lineTo(size.width, 0f)
+                                }
+                                onDrawBehind {
+                                    drawPath(
+                                        path = path,
+                                        color = chevronColor,
+                                        style = stroke,
+                                    )
+                                }
+                            },
+                    )
                 }
 
                 if (badgeText != null) {
@@ -7942,13 +8520,13 @@ private data class ViewportTick(
 )
 
 private fun computeNewestVisibleChronoIndex(
-    listState: LazyListState,
+    layoutInfo: LazyListLayoutInfo,
     messageCount: Int,
     bottomOffset: Int,
 ): Int {
     if (messageCount <= 0) return -1
     val maxIdx = bottomOffset + messageCount
-    val items = listState.layoutInfo.visibleItemsInfo
+    val items = layoutInfo.visibleItemsInfo
     for (i in items.indices) {
         val idx = items[i].index
         if (idx >= bottomOffset && idx < maxIdx) {
@@ -7959,13 +8537,19 @@ private fun computeNewestVisibleChronoIndex(
     return -1
 }
 
-private fun computeOldestVisibleChronoIndex(
+private fun computeNewestVisibleChronoIndex(
     listState: LazyListState,
+    messageCount: Int,
+    bottomOffset: Int,
+): Int = computeNewestVisibleChronoIndex(listState.layoutInfo, messageCount, bottomOffset)
+
+private fun computeOldestVisibleChronoIndex(
+    layoutInfo: LazyListLayoutInfo,
+    firstVisibleItemIndex: Int,
     messageCount: Int,
     bottomOffset: Int,
 ): Int {
     if (messageCount <= 0) return 0
-    val layoutInfo = listState.layoutInfo
     val maxIdx = bottomOffset + messageCount
     val items = layoutInfo.visibleItemsInfo
     val viewportEnd = layoutInfo.viewportEndOffset
@@ -7989,10 +8573,21 @@ private fun computeOldestVisibleChronoIndex(
         MessageWindowReducer.listToChronoIndex(chosenIdx, messageCount, bottomOffset)
             .coerceIn(0, messageCount - 1)
     } else {
-        MessageWindowReducer.listToChronoIndex(listState.firstVisibleItemIndex, messageCount, bottomOffset)
+        MessageWindowReducer.listToChronoIndex(firstVisibleItemIndex, messageCount, bottomOffset)
             .coerceIn(0, messageCount - 1)
     }
 }
+
+private fun computeOldestVisibleChronoIndex(
+    listState: LazyListState,
+    messageCount: Int,
+    bottomOffset: Int,
+): Int = computeOldestVisibleChronoIndex(
+    layoutInfo = listState.layoutInfo,
+    firstVisibleItemIndex = listState.firstVisibleItemIndex,
+    messageCount = messageCount,
+    bottomOffset = bottomOffset,
+)
 
 private fun computeIsAtBottom(
     listState: LazyListState,
@@ -8111,19 +8706,23 @@ private fun ChatJumpFabOverlay(
     val badgeText = remember(jumpNavigator, jumpStateVersion, isSearchActive, deferredIncomingCount) {
         if (isSearchActive) null else jumpNavigator.formatBadgeText(deferredIncomingCount)
     }
-    val pointsUp by remember(listState, jumpNavigator, jumpStateVersion, bottomOffset) {
+    val peekOrigin = remember(jumpNavigator, jumpStateVersion) { jumpNavigator.peekJumpOrigin() }
+    val peekAnchorId = peekOrigin?.takeIf { !it.wasAtBottom }?.anchorMessageId
+    val pointsUp by remember(listState, peekAnchorId, bottomOffset) {
+        var cachedMsgsRef: List<Message>? = null
+        var cachedTargetIdx = -1
         derivedStateOf {
-            val peek = jumpNavigator.peekJumpOrigin()
-            if (peek == null || peek.wasAtBottom) {
+            if (peekAnchorId == null) {
                 false
             } else {
                 val msgs = displayedMessagesState.value
-                val targetChronoIdx = peek.anchorMessageId?.let { id ->
-                    msgs.indexOfFirst { it.id == id }
-                } ?: -1
-                if (targetChronoIdx >= 0) {
+                if (msgs !== cachedMsgsRef) {
+                    cachedMsgsRef = msgs
+                    cachedTargetIdx = msgs.indexOfFirst { it.id == peekAnchorId }
+                }
+                if (cachedTargetIdx >= 0) {
                     val oldestVis = computeOldestVisibleChronoIndex(listState, msgs.size, bottomOffset)
-                    targetChronoIdx < oldestVis
+                    cachedTargetIdx < oldestVis
                 } else {
                     false
                 }
@@ -8226,21 +8825,28 @@ private fun ChatMentionJumpBannerOverlay(
     modifier: Modifier = Modifier,
 ) {
     val mentionTrackerVersion = mentionTrackerVersionState.value
+    val hasPendingMentions = enabled && mentionTracker.hasPending
     val direction by remember(
         listState,
         mentionTracker,
         mentionTrackerVersion,
         bottomOffset,
         hasMoreNewer,
-        enabled,
+        hasPendingMentions,
     ) {
         derivedStateOf {
-            if (!enabled) {
+            if (!hasPendingMentions) {
                 MentionJumpDirection.ABOVE
             } else {
                 val msgs = displayedMessagesState.value
-                val oldestVis = computeOldestVisibleChronoIndex(listState, msgs.size, bottomOffset)
-                val newestVis = computeNewestVisibleChronoIndex(listState, msgs.size, bottomOffset)
+                val layoutInfo = listState.layoutInfo
+                val oldestVis = computeOldestVisibleChronoIndex(
+                    layoutInfo = layoutInfo,
+                    firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                    messageCount = msgs.size,
+                    bottomOffset = bottomOffset,
+                )
+                val newestVis = computeNewestVisibleChronoIndex(layoutInfo, msgs.size, bottomOffset)
                 mentionTracker.resolveDirection(
                     displayedMessages = msgs,
                     firstVisibleMessageIndex = oldestVis,
@@ -8303,12 +8909,17 @@ internal object MessageDayLabelFormatter {
     private val labelCache = ConcurrentHashMap<Long, String>()
 
     private val systemZone: ZoneId by lazy(LazyThreadSafetyMode.NONE) { ZoneId.systemDefault() }
+    private val fixedOffsetMs: Long? by lazy(LazyThreadSafetyMode.NONE) {
+        val rules = systemZone.rules
+        if (rules.isFixedOffset) rules.getOffset(Instant.EPOCH).totalSeconds * 1000L else null
+    }
 
     @Volatile
     private var cachedTodayEpochDay: Long = Long.MIN_VALUE
 
     private fun epochDayFor(timeMs: Long): Long {
-        val tzOffset = systemZone.rules.getOffset(Instant.ofEpochMilli(timeMs)).totalSeconds * 1000L
+        val fixed = fixedOffsetMs
+        val tzOffset = fixed ?: (systemZone.rules.getOffset(Instant.ofEpochMilli(timeMs)).totalSeconds * 1000L)
         return Math.floorDiv(timeMs + tzOffset, MILLIS_PER_DAY)
     }
 
@@ -8392,7 +9003,7 @@ internal fun SenderBadgePill(
     }
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
+            .clip(ChatBadgePillShape)
             .background(bgColor)
             .padding(horizontal = 5.dp, vertical = 1.dp),
         contentAlignment = Alignment.Center,
@@ -8418,7 +9029,7 @@ internal fun MarkdownBadgePill(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
+            .clip(ChatBadgePillShape)
             .background(backgroundColor)
             .padding(horizontal = 5.dp, vertical = 1.dp),
         contentAlignment = Alignment.Center,

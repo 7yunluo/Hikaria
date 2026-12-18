@@ -28,9 +28,6 @@ internal class InteractiveHighlight(
     private val position: (size: Size, offset: Offset) -> Offset = { _, offset -> offset },
 ) {
 
-    private val pressProgressAnimationSpec = spring(0.5f, 300f, 0.001f)
-    private val positionAnimationSpec = spring(0.5f, 300f, Offset.VisibilityThreshold)
-
     private val pressProgressAnimation = Animatable(0f, 0.001f)
     private val positionAnimation = Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
     private var startPosition = Offset.Zero
@@ -70,7 +67,7 @@ internal class InteractiveHighlight(
                         colorStops = arrayOf(
                             0.0f to spotColor,
                             0.5f to spotColor,
-                            1.0f to Color.White.copy(alpha = 0f),
+                            1.0f to TransparentWhite,
                         ),
                         center = center,
                         radius = radius,
@@ -87,7 +84,7 @@ internal class InteractiveHighlight(
             onDragStart = { down ->
                 startPosition = down.position
                 animationScope.launch {
-                    launch { pressProgressAnimation.animateTo(1f, pressProgressAnimationSpec) }
+                    launch { pressProgressAnimation.animateTo(1f, PressProgressAnimationSpec) }
                     launch { positionAnimation.snapTo(startPosition) }
                 }
             },
@@ -101,11 +98,15 @@ internal class InteractiveHighlight(
     // On release the spot springs back to the press-down point while the press fades out.
     private fun release() {
         animationScope.launch {
-            launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
-            launch { positionAnimation.animateTo(startPosition, positionAnimationSpec) }
+            launch { pressProgressAnimation.animateTo(0f, PressProgressAnimationSpec) }
+            launch { positionAnimation.animateTo(startPosition, PositionAnimationSpec) }
         }
     }
 }
+
+private val TransparentWhite = Color.White.copy(alpha = 0f)
+private val PressProgressAnimationSpec = spring(0.5f, 300f, 0.001f)
+private val PositionAnimationSpec = spring(0.5f, 300f, Offset.VisibilityThreshold)
 
 // Press spot: solid within half the radius, smoothstep falloff toward the edge.
 private const val SPOT_SHADER = """

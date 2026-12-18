@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.buildQqAvatarUrl
@@ -122,6 +123,7 @@ fun ChatAvatar(
             ImageRequest.Builder(context)
                 .data(model)
                 .size(sizePx, sizePx)
+                .precision(Precision.INEXACT)
                 .memoryCacheKey("${cacheKey}@${sizePx}#v$avatarVersion")
                 .apply {
                     if (avatarVersion > 0L) {

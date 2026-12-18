@@ -15,13 +15,12 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -48,6 +47,7 @@ import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
@@ -151,9 +151,107 @@ private class SwipeAnimHolder {
 private class ReplyArrowRenderCache {
     var cachedIconSizePx: Float = -1f
     var cachedStrokePx: Float = -1f
+    var cachedArcStrokePx: Float = -1f
     val headPath = Path()
     val tailPath = Path()
     var strokeStyle = Stroke(width = 1f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    var arcStrokeStyle = Stroke(width = 1f, cap = StrokeCap.Round)
+}
+
+@Stable
+private class SwipeToReplyRowState {
+    var swipeActive by mutableStateOf(false)
+    var currentOffsetPx by mutableFloatStateOf(0f)
+    var isDragging by mutableStateOf(false)
+    var triggeredLatched by mutableStateOf(false)
+    var beyondMax: Boolean = false
+    var snapBackJob: Job? = null
+    var anims by mutableStateOf<SwipeAnimHolder?>(null)
+
+    var appearPx: Float = 0f
+    var triggerPx: Float = 0f
+    var maxSwipePx: Float = 0f
+    var lockSlopPx: Float = 0f
+    var touchSlopPx: Float = 0f
+    var onReply: () -> Unit = {}
+    var isListScrolling: () -> Boolean = { false }
+    var isMenuOpen: () -> Boolean = { false }
+}
+
+@Composable
+private fun SwipeToReplyActiveEffects(
+    state: SwipeToReplyRowState,
+    activeAnims: SwipeAnimHolder,
+    enabled: Boolean,
+    appearPx: Float,
+) {
+    val isIndicatorVisible by remember(state, appearPx) {
+        derivedStateOf { state.swipeActive && (-state.currentOffsetPx) >= appearPx }
+    }
+
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            state.snapBackJob?.cancel()
+            state.snapBackJob = null
+            state.currentOffsetPx = 0f
+            state.isDragging = false
+            state.triggeredLatched = false
+            state.beyondMax = false
+            activeAnims.visibility.snapTo(0f)
+            activeAnims.fill.snapTo(0f)
+            activeAnims.outerRing.snapTo(0f)
+            state.swipeActive = false
+            state.anims = null
+        }
+    }
+
+    LaunchedEffect(isIndicatorVisible) {
+        activeAnims.visibility.animateTo(
+            targetValue = if (isIndicatorVisible) 1f else 0f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium,
+            ),
+        )
+        if (!isIndicatorVisible) {
+            state.triggeredLatched = false
+            state.beyondMax = false
+            activeAnims.fill.snapTo(0f)
+            activeAnims.outerRing.snapTo(0f)
+            if (!state.isDragging && state.currentOffsetPx == 0f) {
+                state.swipeActive = false
+                state.anims = null
+            }
+        }
+    }
+
+    LaunchedEffect(state.triggeredLatched) {
+        if (state.triggeredLatched) {
+            launch {
+                activeAnims.fill.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = 400f,
+                    ),
+                )
+            }
+            launch {
+                activeAnims.outerRing.snapTo(0f)
+                activeAnims.outerRing.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = 200f,
+                    ),
+                )
+            }
+        } else if (state.isDragging) {
+            state.beyondMax = false
+            launch { activeAnims.fill.animateTo(0f, tween(durationMillis = 120)) }
+            launch { activeAnims.outerRing.snapTo(0f) }
+        }
+    }
 }
 
 /**
@@ -173,11 +271,6 @@ internal fun SwipeToReplyRow(
     val density = LocalDensity.current
     val view = LocalView.current
     val viewConfig = LocalViewConfiguration.current
-    val scope = rememberCoroutineScope()
-
-    val currentOnReply by rememberUpdatedState(onReply)
-    val currentIsListScrolling by rememberUpdatedState(isListScrolling)
-    val currentIsMenuOpen by rememberUpdatedState(isMenuOpen)
 
     val appearPx = with(density) { SwipeToReplyDefaults.AppearThresholdDp.toPx() }
     val triggerPx = with(density) { SwipeToReplyDefaults.TriggerThresholdDp.toPx() }
@@ -187,177 +280,122 @@ internal fun SwipeToReplyRow(
     }
     val touchSlopPx = viewConfig.touchSlop
 
-    var swipeActive by remember(messageId) { mutableStateOf(false) }
-    var currentOffsetPx by remember(messageId) { mutableFloatStateOf(0f) }
-    var isDragging by remember(messageId) { mutableStateOf(false) }
-    var triggeredLatched by remember(messageId) { mutableStateOf(false) }
-    val beyondMaxRef = remember(messageId) { BooleanArray(1) }
-    var snapBackJob by remember(messageId) { mutableStateOf<Job?>(null) }
-    var anims by remember(messageId) { mutableStateOf<SwipeAnimHolder?>(null) }
+    val state = remember(messageId) { SwipeToReplyRowState() }
+    state.appearPx = appearPx
+    state.triggerPx = triggerPx
+    state.maxSwipePx = maxSwipePx
+    state.lockSlopPx = lockSlopPx
+    state.touchSlopPx = touchSlopPx
+    state.onReply = onReply
+    state.isListScrolling = isListScrolling
+    state.isMenuOpen = isMenuOpen
 
-    val isIndicatorVisible by remember(messageId, appearPx) {
-        derivedStateOf { swipeActive && (-currentOffsetPx) >= appearPx }
-    }
-
-    val activeAnims = anims
+    val swipeActive = state.swipeActive
+    val activeAnims = state.anims
     if (swipeActive && activeAnims != null) {
-        LaunchedEffect(enabled) {
-            if (!enabled) {
-                snapBackJob?.cancel()
-                snapBackJob = null
-                currentOffsetPx = 0f
-                isDragging = false
-                triggeredLatched = false
-                beyondMaxRef[0] = false
-                activeAnims.visibility.snapTo(0f)
-                activeAnims.fill.snapTo(0f)
-                activeAnims.outerRing.snapTo(0f)
-                swipeActive = false
-                anims = null
-            }
-        }
-
-        LaunchedEffect(isIndicatorVisible) {
-            activeAnims.visibility.animateTo(
-                targetValue = if (isIndicatorVisible) 1f else 0f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium,
-                ),
-            )
-            if (!isIndicatorVisible) {
-                triggeredLatched = false
-                beyondMaxRef[0] = false
-                activeAnims.fill.snapTo(0f)
-                activeAnims.outerRing.snapTo(0f)
-                if (!isDragging && currentOffsetPx == 0f) {
-                    swipeActive = false
-                    anims = null
-                }
-            }
-        }
-
-        LaunchedEffect(triggeredLatched) {
-            if (triggeredLatched) {
-                launch {
-                    activeAnims.fill.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = 400f,
-                        ),
-                    )
-                }
-                launch {
-                    activeAnims.outerRing.snapTo(0f)
-                    activeAnims.outerRing.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = 200f,
-                        ),
-                    )
-                }
-            } else if (isDragging) {
-                beyondMaxRef[0] = false
-                launch { activeAnims.fill.animateTo(0f, tween(durationMillis = 120)) }
-                launch { activeAnims.outerRing.snapTo(0f) }
-            }
-        }
+        SwipeToReplyActiveEffects(
+            state = state,
+            activeAnims = activeAnims,
+            enabled = enabled,
+            appearPx = appearPx,
+        )
     }
 
     val gestureModifier = if (enabled) {
-        Modifier.pointerInput(messageId, appearPx, triggerPx, maxSwipePx, lockSlopPx, touchSlopPx) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                if (currentIsListScrolling() || currentIsMenuOpen()) return@awaitEachGesture
+        Modifier.pointerInput(state) {
+            coroutineScope {
+                val gestureScope = this
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (state.isListScrolling() || state.isMenuOpen()) return@awaitEachGesture
 
-                val pointerId = down.id
-                val startPos = down.position
-                var locked = false
-                var dragOriginX = 0f
-                var wasVibrated = false
-                var completedByRelease = false
+                    val pointerId = down.id
+                    val startPos = down.position
+                    var locked = false
+                    var dragOriginX = 0f
+                    var wasVibrated = false
+                    var completedByRelease = false
 
-                try {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
-                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
 
-                        if (!change.pressed) {
-                            if (locked && event.type == PointerEventType.Release && !change.isConsumed) {
+                            if (!change.pressed) {
+                                if (locked && event.type == PointerEventType.Release && !change.isConsumed) {
+                                    change.consume()
+                                    completedByRelease = true
+                                }
+                                break
+                            }
+
+                            if (!locked) {
+                                if (change.isConsumed || state.isListScrolling()) break
+                                val totalDx = change.position.x - startPos.x
+                                val totalDy = change.position.y - startPos.y
+                                if (shouldAbortBeforeLock(totalDx, totalDy, state.touchSlopPx)) break
+                                if (shouldLockHorizontalSwipe(totalDx, totalDy, state.lockSlopPx, state.isListScrolling())) {
+                                    state.snapBackJob?.cancel()
+                                    state.snapBackJob = null
+                                    if (state.anims == null) {
+                                        state.anims = SwipeAnimHolder()
+                                    }
+                                    state.swipeActive = true
+                                    locked = true
+                                    state.isDragging = true
+                                    dragOriginX = change.position.x - state.currentOffsetPx
+                                    wasVibrated = -state.currentOffsetPx >= state.triggerPx
+                                    change.consume()
+                                }
+                            } else {
                                 change.consume()
-                                completedByRelease = true
-                            }
-                            break
-                        }
-
-                        if (!locked) {
-                            if (change.isConsumed || currentIsListScrolling()) break
-                            val totalDx = change.position.x - startPos.x
-                            val totalDy = change.position.y - startPos.y
-                            if (shouldAbortBeforeLock(totalDx, totalDy, touchSlopPx)) break
-                            if (shouldLockHorizontalSwipe(totalDx, totalDy, lockSlopPx, currentIsListScrolling())) {
-                                snapBackJob?.cancel()
-                                snapBackJob = null
-                                if (anims == null) {
-                                    anims = SwipeAnimHolder()
-                                }
-                                swipeActive = true
-                                locked = true
-                                isDragging = true
-                                dragOriginX = change.position.x - currentOffsetPx
-                                wasVibrated = -currentOffsetPx >= triggerPx
-                                change.consume()
-                            }
-                        } else {
-                            change.consume()
-                            val nextOffset = computeSwipeOffsetPx(change.position.x - dragOriginX, maxSwipePx)
-                            currentOffsetPx = nextOffset
-                            val nowTriggered = -nextOffset >= triggerPx
-                            if (nowTriggered && !wasVibrated) {
-                                wasVibrated = true
-                                triggeredLatched = true
-                                runCatching { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
-                            } else if (!nowTriggered && wasVibrated) {
-                                wasVibrated = false
-                                triggeredLatched = false
-                            }
-                        }
-                    }
-                } finally {
-                    if (locked) {
-                        val shouldFireReply = completedByRelease && (-currentOffsetPx >= triggerPx)
-                        isDragging = false
-                        if (shouldFireReply) {
-                            currentOnReply()
-                        }
-                        val startOffset = currentOffsetPx
-                        if (startOffset != 0f) {
-                            snapBackJob?.cancel()
-                            snapBackJob = scope.launch {
-                                animate(
-                                    initialValue = startOffset,
-                                    targetValue = 0f,
-                                    animationSpec = tween(
-                                        durationMillis = SwipeToReplyDefaults.SnapBackDurationMs,
-                                        easing = ReplyDecelerateEasing,
-                                    ),
-                                ) { value, _ ->
-                                    currentOffsetPx = value
-                                }
-                                currentOffsetPx = 0f
-                                val holder = anims
-                                if (!isDragging && (holder == null || holder.visibility.value <= 0.001f)) {
-                                    swipeActive = false
-                                    anims = null
+                                val nextOffset = computeSwipeOffsetPx(change.position.x - dragOriginX, state.maxSwipePx)
+                                state.currentOffsetPx = nextOffset
+                                val nowTriggered = -nextOffset >= state.triggerPx
+                                if (nowTriggered && !wasVibrated) {
+                                    wasVibrated = true
+                                    state.triggeredLatched = true
+                                    runCatching { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+                                } else if (!nowTriggered && wasVibrated) {
+                                    wasVibrated = false
+                                    state.triggeredLatched = false
                                 }
                             }
-                        } else {
-                            val holder = anims
-                            if (holder == null || holder.visibility.value <= 0.001f) {
-                                swipeActive = false
-                                anims = null
+                        }
+                    } finally {
+                        if (locked) {
+                            val shouldFireReply = completedByRelease && (-state.currentOffsetPx >= state.triggerPx)
+                            state.isDragging = false
+                            if (shouldFireReply) {
+                                state.onReply()
+                            }
+                            val startOffset = state.currentOffsetPx
+                            if (startOffset != 0f) {
+                                state.snapBackJob?.cancel()
+                                state.snapBackJob = gestureScope.launch {
+                                    animate(
+                                        initialValue = startOffset,
+                                        targetValue = 0f,
+                                        animationSpec = tween(
+                                            durationMillis = SwipeToReplyDefaults.SnapBackDurationMs,
+                                            easing = ReplyDecelerateEasing,
+                                        ),
+                                    ) { value, _ ->
+                                        state.currentOffsetPx = value
+                                    }
+                                    state.currentOffsetPx = 0f
+                                    val holder = state.anims
+                                    if (!state.isDragging && (holder == null || holder.visibility.value <= 0.001f)) {
+                                        state.swipeActive = false
+                                        state.anims = null
+                                    }
+                                }
+                            } else {
+                                val holder = state.anims
+                                if (holder == null || holder.visibility.value <= 0.001f) {
+                                    state.swipeActive = false
+                                    state.anims = null
+                                }
                             }
                         }
                     }
@@ -375,20 +413,24 @@ internal fun SwipeToReplyRow(
         val arrowCache = remember { ReplyArrowRenderCache() }
         Modifier.drawWithContent {
             drawContent()
-            val offset = currentOffsetPx
+            val offset = state.currentOffsetPx
             val iconProgress = activeAnims.visibility.value.coerceIn(0f, 1f)
             if (iconProgress <= 0.001f && offset == 0f) return@drawWithContent
 
-            val metrics = computeReplyIndicatorMetrics(offset, appearPx, triggerPx)
+            val metrics = computeReplyIndicatorMetrics(offset, state.appearPx, state.triggerPx)
             val fillProgress = activeAnims.fill.value.coerceAtLeast(0f)
             if (fillProgress > 1f) {
-                beyondMaxRef[0] = true
+                state.beyondMax = true
             }
-            val scale = if (beyondMaxRef[0]) fillProgress else iconProgress
-            val clearScale = if (beyondMaxRef[0]) 0f else (1f - fillProgress).coerceIn(0f, 1f)
+            val scale = if (state.beyondMax) fillProgress else iconProgress
+            val clearScale = if (state.beyondMax) 0f else (1f - fillProgress).coerceIn(0f, 1f)
 
             val radius = 16.dp.toPx()
             val strokeWidth = 2.dp.toPx()
+            if (arrowCache.cachedArcStrokePx != strokeWidth) {
+                arrowCache.cachedArcStrokePx = strokeWidth
+                arrowCache.arcStrokeStyle = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+            }
             val cx = size.width + offset * 0.5f
             val cy = size.height * 0.5f
             val center = Offset(cx, cy)
@@ -410,7 +452,7 @@ internal fun SwipeToReplyRow(
                     useCenter = false,
                     topLeft = Offset(cx - arcRadius, cy - arcRadius),
                     size = Size(arcRadius * 2f, arcRadius * 2f),
-                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+                    style = arrowCache.arcStrokeStyle,
                 )
             }
 
@@ -474,7 +516,7 @@ internal fun SwipeToReplyRow(
         Box(
             modifier = if (swipeActive) {
                 Modifier.graphicsLayer {
-                    translationX = currentOffsetPx
+                    translationX = state.currentOffsetPx
                 }
             } else {
                 Modifier

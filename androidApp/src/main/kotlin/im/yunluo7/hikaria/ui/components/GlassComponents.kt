@@ -54,12 +54,13 @@ import androidx.compose.ui.window.DialogProperties
 import im.yunluo7.hikaria.ui.liquid.GlassSurface
 import im.yunluo7.hikaria.ui.liquid.LiquidGlassCircleButton
 import im.yunluo7.hikaria.ui.liquid.LiquidToggle
-import im.yunluo7.hikaria.ui.liquid.iosIndicatorSpecular
+import im.yunluo7.hikaria.ui.liquid.iosIndicatorSpecularAlpha70
 import im.yunluo7.hikaria.ui.liquid.isInDarkTheme
 import im.yunluo7.hikaria.ui.liquid.lens
 import im.yunluo7.hikaria.ui.liquid.rememberGravityRotatedHighlight
 import im.yunluo7.hikaria.ui.liquid.rememberTiltState
 import im.yunluo7.hikaria.ui.liquid.vibrancy
+import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
@@ -85,6 +86,13 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private const val GLASS_CARD_ALPHA = 0.45f
 private const val HINT_INLINE_LIMIT = 12
 private val GROUP_SIDE_PADDING = 28.dp
+private val GlassCardShape = RoundedCornerShape(CardDefaults.CornerRadius)
+private val GroupedRowShapeBoth = RoundedCornerShape(CardDefaults.CornerRadius)
+private val GroupedRowShapeTop = RoundedCornerShape(topStart = CardDefaults.CornerRadius, topEnd = CardDefaults.CornerRadius)
+private val GroupedRowShapeBottom = RoundedCornerShape(bottomStart = CardDefaults.CornerRadius, bottomEnd = CardDefaults.CornerRadius)
+private val GroupedRowShapeMiddle = RoundedCornerShape(0.dp)
+private val GlassPillDarkShadow = Shadow(radius = 10.dp, color = Color.Black, alpha = 0.18f)
+private val GlassPillLightShadow = Shadow(radius = 10.dp, color = Color.Black, alpha = 0.08f)
 
 /** 卡片容器：液态玻璃开启时用半透明折射玻璃板，关闭时退回 Miuix Card。 */
 @Composable
@@ -101,7 +109,7 @@ fun GlassCard(
         }
         return
     }
-    val shape = RoundedCornerShape(CardDefaults.CornerRadius)
+    val shape = GlassCardShape
     Box(modifier = modifier) {
         GlassSurface(
             shape = shape,
@@ -191,13 +199,12 @@ fun GroupedListRowContainer(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val r = CardDefaults.CornerRadius
-    val shape = RoundedCornerShape(
-        topStart = if (isFirst) r else 0.dp,
-        topEnd = if (isFirst) r else 0.dp,
-        bottomStart = if (isLast) r else 0.dp,
-        bottomEnd = if (isLast) r else 0.dp,
-    )
+    val shape = when {
+        isFirst && isLast -> GroupedRowShapeBoth
+        isFirst -> GroupedRowShapeTop
+        isLast -> GroupedRowShapeBottom
+        else -> GroupedRowShapeMiddle
+    }
     val bg = if (LocalLiquidGlass.current) {
         MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f)
     } else {
@@ -328,25 +335,30 @@ fun GlassSearchField(
             animationSpec = spring(dampingRatio = 0.42f, stiffness = 520f),
         )
     }
-    val textStyle = if (query.isEmpty()) {
-        MiuixTheme.textStyles.body1.copy(
-            color = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.55f),
-        )
-    } else {
-        MiuixTheme.textStyles.body1
+    val isEmpty = query.isEmpty()
+    val body1 = MiuixTheme.textStyles.body1
+    val onBgVariant = MiuixTheme.colorScheme.onBackgroundVariant
+    val textStyle = remember(isEmpty, body1, onBgVariant) {
+        if (isEmpty) {
+            body1.copy(color = onBgVariant.copy(alpha = 0.55f))
+        } else {
+            body1
+        }
     }
-    val field: @Composable (Color) -> Unit = { color ->
-        val base = MiuixTheme.colorScheme
-        val colors = if (query.isEmpty()) {
-            val gray = base.onBackgroundVariant.copy(alpha = 0.55f)
-            base.copy(
+    val baseColors = MiuixTheme.colorScheme
+    val fieldColors = remember(isEmpty, baseColors) {
+        if (isEmpty) {
+            val gray = baseColors.onBackgroundVariant.copy(alpha = 0.55f)
+            baseColors.copy(
                 onSurfaceContainerHigh = gray,
                 onSurfaceContainerHighest = gray,
             )
         } else {
-            base
+            baseColors
         }
-        MiuixTheme(colors = colors) {
+    }
+    val field: @Composable (Color) -> Unit = { color ->
+        MiuixTheme(colors = fieldColors) {
             InputField(
                 query = query,
                 onQueryChange = onQueryChange,
@@ -385,13 +397,13 @@ fun GlassSearchField(
 
 @Composable
 private fun GlassPill(content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(percent = 50)
+    val shape = CircleShape
     val isDark = isInDarkTheme()
     val tint = MiuixTheme.colorScheme.surfaceContainer
     val backdrop = rememberLayerBackdrop()
-    val tilt = rememberTiltState(active = isRuntimeShaderSupported())
+    val tilt = rememberTiltState(active = LocalBackdropBlurSupported.current)
     val highlight = rememberGravityRotatedHighlight(
-        base = iosIndicatorSpecular.copy(alpha = 0.7f),
+        base = iosIndicatorSpecularAlpha70,
         extraDegrees = -45f,
         tiltState = tilt,
     )
@@ -407,11 +419,7 @@ private fun GlassPill(content: @Composable () -> Unit) {
                 .matchParentSize()
                 .dropShadow(
                     shape = shape,
-                    shadow = Shadow(
-                        radius = 10.dp,
-                        color = Color.Black,
-                        alpha = if (isDark) 0.18f else 0.08f,
-                    ),
+                    shadow = if (isDark) GlassPillDarkShadow else GlassPillLightShadow,
                 )
                 .drawBackdrop(
                     backdrop = backdrop,

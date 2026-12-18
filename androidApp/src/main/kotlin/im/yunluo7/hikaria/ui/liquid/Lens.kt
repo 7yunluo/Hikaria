@@ -33,7 +33,18 @@ fun BackdropEffectScope.lens(
         padding = refractionAmount
     }
 
-    val radii = roundedRectCornerRadii() ?: return
+    val cornerShape = shape as? CornerBasedShape ?: return
+    val sizePx = size
+    val maxRadius = sizePx.minDimension / 2f
+    val isLtr = layoutDirection == LayoutDirection.Ltr
+    val topLeft = (if (isLtr) cornerShape.topStart.toPx(sizePx, this) else cornerShape.topEnd.toPx(sizePx, this))
+        .fastCoerceAtMost(maxRadius)
+    val topRight = (if (isLtr) cornerShape.topEnd.toPx(sizePx, this) else cornerShape.topStart.toPx(sizePx, this))
+        .fastCoerceAtMost(maxRadius)
+    val bottomRight = (if (isLtr) cornerShape.bottomEnd.toPx(sizePx, this) else cornerShape.bottomStart.toPx(sizePx, this))
+        .fastCoerceAtMost(maxRadius)
+    val bottomLeft = (if (isLtr) cornerShape.bottomStart.toPx(sizePx, this) else cornerShape.bottomEnd.toPx(sizePx, this))
+        .fastCoerceAtMost(maxRadius)
 
     val dispersionEnabled = chromaticAberration > 0f
     val shaderString =
@@ -44,13 +55,16 @@ fun BackdropEffectScope.lens(
         }
     val key = if (dispersionEnabled) "LiquidGlassLensDispersion" else "LiquidGlassLens"
 
-    val sf = downscaleFactor.coerceAtLeast(1).toFloat()
-    val scaledSizeW = size.width / sf
-    val scaledSizeH = size.height / sf
-    val scaledPadding = padding / sf
-    val scaledRefractionHeight = refractionHeight / sf
-    val scaledRefractionAmount = refractionAmount / sf
-    val scaledRadii = FloatArray(radii.size) { radii[it] / sf }
+    val invSf = 1f / downscaleFactor.coerceAtLeast(1).toFloat()
+    val scaledSizeW = sizePx.width * invSf
+    val scaledSizeH = sizePx.height * invSf
+    val scaledPadding = padding * invSf
+    val scaledRefractionHeight = refractionHeight * invSf
+    val scaledRefractionAmount = refractionAmount * invSf
+    val scaledTopLeft = topLeft * invSf
+    val scaledTopRight = topRight * invSf
+    val scaledBottomRight = bottomRight * invSf
+    val scaledBottomLeft = bottomLeft * invSf
 
     runtimeShaderEffect(
         key = key,
@@ -59,7 +73,7 @@ fun BackdropEffectScope.lens(
     ) {
         setFloatUniform("size", scaledSizeW, scaledSizeH)
         setFloatUniform("offset", -scaledPadding, -scaledPadding)
-        setFloatUniform("cornerRadii", scaledRadii)
+        setFloatUniform("cornerRadii", scaledTopLeft, scaledTopRight, scaledBottomRight, scaledBottomLeft)
         setFloatUniform("refractionHeight", scaledRefractionHeight)
         setFloatUniform("refractionAmount", -scaledRefractionAmount)
         setFloatUniform("depthEffect", if (depthEffect) 1f else 0f)
@@ -67,23 +81,6 @@ fun BackdropEffectScope.lens(
             setFloatUniform("chromaticAberration", chromaticAberration)
         }
     }
-}
-
-private fun BackdropEffectScope.roundedRectCornerRadii(): FloatArray? {
-    val cornerShape = shape as? CornerBasedShape ?: return null
-    val sizePx = size
-    val maxRadius = sizePx.minDimension / 2f
-    val isLtr = layoutDirection == LayoutDirection.Ltr
-    val topLeft = if (isLtr) cornerShape.topStart.toPx(sizePx, this) else cornerShape.topEnd.toPx(sizePx, this)
-    val topRight = if (isLtr) cornerShape.topEnd.toPx(sizePx, this) else cornerShape.topStart.toPx(sizePx, this)
-    val bottomRight = if (isLtr) cornerShape.bottomEnd.toPx(sizePx, this) else cornerShape.bottomStart.toPx(sizePx, this)
-    val bottomLeft = if (isLtr) cornerShape.bottomStart.toPx(sizePx, this) else cornerShape.bottomEnd.toPx(sizePx, this)
-    return floatArrayOf(
-        topLeft.fastCoerceAtMost(maxRadius),
-        topRight.fastCoerceAtMost(maxRadius),
-        bottomRight.fastCoerceAtMost(maxRadius),
-        bottomLeft.fastCoerceAtMost(maxRadius),
-    )
 }
 
 private const val ROUNDED_RECT_SDF = """

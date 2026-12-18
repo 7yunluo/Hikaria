@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.ChatWallpaperType
 import im.yunluo7.hikaria.data.argbLuminance
@@ -59,7 +60,36 @@ private data class WallpaperImageMetrics(
     val bottomArgb: Int,
 )
 
+private data class WallpaperFileMeta(
+    val file: File,
+    val exists: Boolean,
+    val lastModified: Long,
+)
+
 private val wallpaperImageMetricsCache = ConcurrentHashMap<String, WallpaperImageMetrics>()
+private val wallpaperFileMetaCache = ConcurrentHashMap<String, WallpaperFileMeta>()
+
+@Composable
+private fun rememberWallpaperFileMeta(path: String?): WallpaperFileMeta? {
+    val cleanPath = path?.takeIf { it.isNotBlank() } ?: return null
+    val meta by produceState<WallpaperFileMeta?>(
+        initialValue = wallpaperFileMetaCache[cleanPath],
+        key1 = cleanPath,
+    ) {
+        val fresh = withContext(Dispatchers.IO) {
+            val f = File(cleanPath)
+            val exists = f.exists()
+            WallpaperFileMeta(
+                file = f,
+                exists = exists,
+                lastModified = if (exists) f.lastModified() else 0L,
+            )
+        }
+        wallpaperFileMetaCache[cleanPath] = fresh
+        value = fresh
+    }
+    return meta
+}
 
 internal fun resolveWallpaperEdgeFadeColors(
     wallpaper: ChatWallpaper,
@@ -207,15 +237,12 @@ fun rememberChatWallpaperStyle(
     val themeIsDark = LocalChatColors.current.isDark
     val fallbackBg = MiuixTheme.colorScheme.background
     val defaultVariant = MiuixTheme.colorScheme.onBackgroundVariant
-    val imageFile = remember(wallpaper.type, wallpaper.imagePath) {
-        if (wallpaper.type == ChatWallpaperType.IMAGE) {
-            wallpaper.imagePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
-        } else {
-            null
-        }
-    }
-    val cacheKey = remember(imageFile) {
-        imageFile?.let { "${it.absolutePath}:${it.lastModified()}" }
+    val fileMeta = rememberWallpaperFileMeta(
+        if (wallpaper.type == ChatWallpaperType.IMAGE) wallpaper.imagePath else null,
+    )
+    val imageFile = fileMeta?.takeIf { it.exists }?.file
+    val cacheKey = remember(fileMeta) {
+        fileMeta?.takeIf { it.exists }?.let { "${it.file.absolutePath}:${it.lastModified}" }
     }
     val imageMetrics by produceState<WallpaperImageMetrics?>(
         initialValue = cacheKey?.let { wallpaperImageMetricsCache[it] },
@@ -390,12 +417,13 @@ fun ChatWallpaperBackground(
         ChatWallpaperType.GRADIENT -> {
             val start = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else fallbackColor
             val end = if (wallpaper.secondaryColor != 0) Color(wallpaper.secondaryColor) else start
+            val gradientBrush = remember(start, end) {
+                Brush.verticalGradient(colors = listOf(start, end))
+            }
             Box(
                 modifier = modifier
                     .graphicsLayer()
-                    .background(
-                        Brush.verticalGradient(colors = listOf(start, end)),
-                    ),
+                    .background(gradientBrush),
             ) {
                 if (scrimAlpha > 0.005f) {
                     Box(
@@ -408,7 +436,7 @@ fun ChatWallpaperBackground(
         }
 
         ChatWallpaperType.IMAGE -> {
-            val path = wallpaper.imagePath
+            val fileMeta = rememberWallpaperFileMeta(wallpaper.imagePath)
             val context = LocalContext.current
             val isBlurred = wallpaper.blurDp > 0.5f
             val metrics = context.resources.displayMetrics
@@ -416,18 +444,22 @@ fun ChatWallpaperBackground(
             val maxH = metrics.heightPixels.coerceIn(720, 2400)
             val targetW = if (isBlurred) (maxW / 4).coerceAtLeast(180) else maxW
             val targetH = if (isBlurred) (maxH / 4).coerceAtLeast(180) else maxH
-            val request = remember(path, context, targetW, targetH) {
-                val file = path?.takeIf { it.isNotBlank() }?.let(::File)
-                if (file != null && file.exists()) {
+            val request = remember(fileMeta, context, targetW, targetH) {
+                val meta = fileMeta?.takeIf { it.exists }
+                if (meta != null) {
                     ImageRequest.Builder(context)
-                        .data(file)
+                        .data(meta.file)
                         .size(targetW, targetH)
-                        .memoryCacheKey("${file.absolutePath}:${file.lastModified()}:${targetW}x$targetH")
+                        .precision(Precision.INEXACT)
+                        .memoryCacheKey("${meta.file.absolutePath}:${meta.lastModified}:${targetW}x$targetH")
                         .crossfade(false)
                         .build()
                 } else {
                     null
                 }
+            }
+            val blurModifier = remember(isBlurred, wallpaper.blurDp) {
+                if (isBlurred) Modifier.blur(wallpaper.blurDp.dp) else Modifier
             }
             Box(modifier = modifier.graphicsLayer().background(fallbackColor)) {
                 if (request != null) {
@@ -437,7 +469,7 @@ fun ChatWallpaperBackground(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .then(if (wallpaper.blurDp > 0.5f) Modifier.blur(wallpaper.blurDp.dp) else Modifier),
+                            .then(blurModifier),
                     )
                     if (scrimAlpha > 0.005f) {
                         Box(

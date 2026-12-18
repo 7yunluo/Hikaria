@@ -89,6 +89,19 @@ class UnreadAboveTracker {
     private var minRemainingCount: Int = 0
     private var dismissed: Boolean = false
 
+    private var cachedAnchorMessagesRef: List<Message>? = null
+    private var cachedAnchorMessagesSize: Int = -1
+    private var cachedAnchorTargetId: String? = null
+    private var cachedAnchorBaselineId: String? = null
+    private var cachedAnchorSessionUnread: Int = -1
+    private var cachedAnchorResult: Int? = null
+
+    private fun invalidateAnchorCache() {
+        cachedAnchorMessagesRef = null
+        cachedAnchorMessagesSize = -1
+        cachedAnchorResult = null
+    }
+
     val isDismissed: Boolean get() = dismissed
     val currentTargetMessageId: String? get() = targetMessageId
 
@@ -111,27 +124,53 @@ class UnreadAboveTracker {
             baselineTailMessageId = if (allowCaptureBaseline) displayedMessages.lastOrNull()?.id else null
             minRemainingCount = unreadCount
             dismissed = false
+            invalidateAnchorCache()
         } else {
             if (cleanTarget != null && targetMessageId == null) {
                 targetMessageId = cleanTarget
+                invalidateAnchorCache()
             }
             if (baselineTailMessageId == null && allowCaptureBaseline) {
                 baselineTailMessageId = displayedMessages.lastOrNull()?.id
+                invalidateAnchorCache()
             }
         }
     }
 
     fun resolveAnchorIndex(displayedMessages: List<Message>): Int? {
         if (sessionUnreadCount <= 0 || dismissed || displayedMessages.isEmpty()) return null
-        val explicitId = targetMessageId
-        if (!explicitId.isNullOrBlank()) {
-            val exactIdx = displayedMessages.indexOfFirst { it.id == explicitId }
-            if (exactIdx >= 0) return exactIdx
+        if (cachedAnchorMessagesRef === displayedMessages &&
+            cachedAnchorMessagesSize == displayedMessages.size &&
+            cachedAnchorTargetId == targetMessageId &&
+            cachedAnchorBaselineId == baselineTailMessageId &&
+            cachedAnchorSessionUnread == sessionUnreadCount
+        ) {
+            return cachedAnchorResult
         }
-        val tailIdx = baselineTailMessageId?.let { id ->
-            displayedMessages.indexOfFirst { it.id == id }.takeIf { it >= 0 }
-        } ?: displayedMessages.lastIndex
-        return tailIdx - sessionUnreadCount + 1
+        val explicitId = targetMessageId
+        val resolved = if (!explicitId.isNullOrBlank()) {
+            val exactIdx = displayedMessages.indexOfFirst { it.id == explicitId }
+            if (exactIdx >= 0) {
+                exactIdx
+            } else {
+                val tailIdx = baselineTailMessageId?.let { id ->
+                    displayedMessages.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+                } ?: displayedMessages.lastIndex
+                tailIdx - sessionUnreadCount + 1
+            }
+        } else {
+            val tailIdx = baselineTailMessageId?.let { id ->
+                displayedMessages.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+            } ?: displayedMessages.lastIndex
+            tailIdx - sessionUnreadCount + 1
+        }
+        cachedAnchorMessagesRef = displayedMessages
+        cachedAnchorMessagesSize = displayedMessages.size
+        cachedAnchorTargetId = targetMessageId
+        cachedAnchorBaselineId = baselineTailMessageId
+        cachedAnchorSessionUnread = sessionUnreadCount
+        cachedAnchorResult = resolved
+        return resolved
     }
 
     fun resolveTargetMessageId(displayedMessages: List<Message>): String? {
@@ -173,6 +212,7 @@ class UnreadAboveTracker {
     fun dismiss() {
         dismissed = true
         minRemainingCount = 0
+        invalidateAnchorCache()
     }
 
     fun clear() {
@@ -181,6 +221,7 @@ class UnreadAboveTracker {
         baselineTailMessageId = null
         minRemainingCount = 0
         dismissed = false
+        invalidateAnchorCache()
     }
 
     fun formatBannerText(remainingCount: Int, isLoading: Boolean = false): String? {

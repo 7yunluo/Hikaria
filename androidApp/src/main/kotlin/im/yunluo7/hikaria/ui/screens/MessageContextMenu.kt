@@ -43,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -59,6 +61,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +71,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Precision
 import im.yunluo7.hikaria.data.canReactToMessage
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
@@ -107,6 +113,13 @@ import top.yukonga.miuix.kmp.icon.extended.Undo
 import top.yukonga.miuix.kmp.icon.extended.Unpin
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
+
+private val ExpandedReactionShape = RoundedCornerShape(20.dp)
+private val ReactionCapsuleShape = RoundedCornerShape(24.dp)
+private val ContextMenuShape = RoundedCornerShape(16.dp)
+private val CategoryChipShape = RoundedCornerShape(10.dp)
+private val ContextMenuShadow = Shadow(radius = 16.dp, color = Color.Black, alpha = 0.24f)
+private val ReactionCapsuleShadow = Shadow(radius = 12.dp, color = Color.Black, alpha = 0.22f)
 
 internal data class MessageMenuAnchor(
     val message: Message,
@@ -343,7 +356,12 @@ internal fun MessageContextMenu(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = (0.14f * scrimAlpha.value).coerceIn(0f, 0.14f)))
+            .drawBehind {
+                val a = (0.14f * scrimAlpha.value).coerceIn(0f, 0.14f)
+                if (a > 0.001f) {
+                    drawRect(Color.Black.copy(alpha = a))
+                }
+            }
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
@@ -373,7 +391,7 @@ internal fun MessageContextMenu(
                     if (!canReact) {
                         Box(modifier = Modifier.size(0.dp))
                     } else if (reactionExpanded) {
-                        val expandedShape = RoundedCornerShape(20.dp)
+                        val expandedShape = ExpandedReactionShape
                         val maxGridW = (maxWidth - 24.dp).coerceAtLeast(220.dp)
                         val panelWidth = minOf(344.dp, maxGridW)
                         val maxGridH = (maxHeight - 32.dp).coerceAtLeast(180.dp)
@@ -392,7 +410,7 @@ internal fun MessageContextMenu(
                                 }
                                 .dropShadow(
                                     shape = expandedShape,
-                                    shadow = Shadow(radius = 16.dp, color = Color.Black, alpha = 0.24f),
+                                    shadow = ContextMenuShadow,
                                 )
                                 .clip(expandedShape)
                                 .background(MiuixTheme.colorScheme.surfaceContainerHigh)
@@ -415,7 +433,7 @@ internal fun MessageContextMenu(
                                     val active = selectedCategory == cat
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(CategoryChipShape)
                                             .background(
                                                 if (active) MiuixTheme.colorScheme.primary.copy(alpha = 0.20f)
                                                 else Color.Transparent,
@@ -463,7 +481,7 @@ internal fun MessageContextMenu(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                items(expandedChoices, key = { it.key }) { choice ->
+                                items(expandedChoices, key = { it.key }, contentType = { "reaction_choice" }) { choice ->
                                     val isActive = msg.reactions.any {
                                         it.id == choice.id && it.type == choice.type && it.isClicked
                                     }
@@ -488,7 +506,7 @@ internal fun MessageContextMenu(
                             }
                         }
                     } else {
-                        val capsuleShape = RoundedCornerShape(24.dp)
+                        val capsuleShape = ReactionCapsuleShape
                         Row(
                             modifier = Modifier
                                 .graphicsLayer {
@@ -503,7 +521,7 @@ internal fun MessageContextMenu(
                                 }
                                 .dropShadow(
                                     shape = capsuleShape,
-                                    shadow = Shadow(radius = 12.dp, color = Color.Black, alpha = 0.22f),
+                                    shadow = ReactionCapsuleShadow,
                                 )
                                 .clip(capsuleShape)
                                 .background(MiuixTheme.colorScheme.surfaceContainerHigh)
@@ -545,11 +563,12 @@ internal fun MessageContextMenu(
                                     )
                                 }
                             }
-                            val expandScale = emojiScales.lastOrNull()?.value?.coerceAtLeast(0f) ?: 1f
+                            val lastEmojiAnim = emojiScales.lastOrNull()
                             Box(
                                 modifier = Modifier
                                     .size(32.dp)
                                     .graphicsLayer {
+                                        val expandScale = lastEmojiAnim?.value?.coerceAtLeast(0f) ?: 1f
                                         scaleX = expandScale
                                         scaleY = expandScale
                                         alpha = (expandScale * 1.25f).coerceIn(0f, 1f)
@@ -573,7 +592,7 @@ internal fun MessageContextMenu(
                         }
                     }
 
-                    val menuShape = RoundedCornerShape(16.dp)
+                    val menuShape = ContextMenuShape
                     val dangerColor = if (chatColors.isDark) Color(0xFFFF6B6B) else Color(0xFFE53935)
                     Column(
                         modifier = Modifier
@@ -589,7 +608,7 @@ internal fun MessageContextMenu(
                             }
                             .dropShadow(
                                 shape = menuShape,
-                                shadow = Shadow(radius = 16.dp, color = Color.Black, alpha = 0.24f),
+                                shadow = ContextMenuShadow,
                             )
                             .clip(menuShape)
                             .background(MiuixTheme.colorScheme.surfaceContainerHigh)
@@ -963,8 +982,19 @@ private fun AndroidReactionChoiceContent(
     }
     when {
         faceUri != null -> {
+            val context = LocalContext.current
+            val density = LocalDensity.current
+            val sizePx = with(density) { faceSizeDp.dp.roundToPx().coerceAtLeast(1) }
+            val request = remember(context, faceUri, sizePx) {
+                ImageRequest.Builder(context)
+                    .data(faceUri)
+                    .size(sizePx, sizePx)
+                    .precision(Precision.INEXACT)
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = faceUri,
+                model = request,
                 contentDescription = choice.label,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.size(faceSizeDp.dp),
@@ -995,30 +1025,31 @@ private fun AndroidChevronIcon(
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val path = Path().apply {
-            if (pointUp) {
-                moveTo(0.22f * w, 0.62f * h)
-                lineTo(0.50f * w, 0.34f * h)
-                lineTo(0.78f * w, 0.62f * h)
-            } else {
-                moveTo(0.22f * w, 0.38f * h)
-                lineTo(0.50f * w, 0.66f * h)
-                lineTo(0.78f * w, 0.38f * h)
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val path = Path().apply {
+                if (pointUp) {
+                    moveTo(0.22f * w, 0.62f * h)
+                    lineTo(0.50f * w, 0.34f * h)
+                    lineTo(0.78f * w, 0.62f * h)
+                } else {
+                    moveTo(0.22f * w, 0.38f * h)
+                    lineTo(0.50f * w, 0.66f * h)
+                    lineTo(0.78f * w, 0.38f * h)
+                }
             }
-        }
-        drawPath(
-            path = path,
-            color = tint,
-            style = Stroke(
+            val stroke = Stroke(
                 width = 2.dp.toPx(),
                 cap = StrokeCap.Round,
                 join = StrokeJoin.Round,
-            ),
-        )
-    }
+            )
+            onDrawBehind {
+                drawPath(path = path, color = tint, style = stroke)
+            }
+        },
+    )
 }
 
 @Composable

@@ -31,6 +31,9 @@ import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
  * @param refractionAmount 折射的弯折量
  * @param vibrant 是否提饱和，小面积的强调色玻璃要关掉，否则颜色会压不住
  */
+private val GlassSurfaceDarkShadow = Shadow(radius = 8.dp, color = Color.Black, alpha = 0.18f)
+private val GlassSurfaceLightShadow = Shadow(radius = 8.dp, color = Color.Black, alpha = 0.08f)
+
 @Composable
 internal fun GlassSurface(
     shape: Shape,
@@ -64,11 +67,7 @@ internal fun GlassSurface(
                 .matchParentSize()
                 .dropShadow(
                     shape = shape,
-                    shadow = Shadow(
-                        radius = 8.dp,
-                        color = Color.Black,
-                        alpha = if (isDark) 0.18f else 0.08f,
-                    ),
+                    shadow = if (isDark) GlassSurfaceDarkShadow else GlassSurfaceLightShadow,
                 )
                 .drawBackdrop(
                     backdrop = backdrop,

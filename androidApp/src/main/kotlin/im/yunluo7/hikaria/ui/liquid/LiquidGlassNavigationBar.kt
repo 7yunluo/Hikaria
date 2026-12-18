@@ -185,6 +185,24 @@ internal val iosIndicatorSpecular: Highlight = Highlight(
     ),
 )
 
+internal val zeroAlphaSpecularHighlight: Highlight = iosIndicatorSpecular.copy(alpha = 0f)
+internal val iosIndicatorSpecularAlpha70: Highlight = iosIndicatorSpecular.copy(alpha = 0.70f)
+internal val iosIndicatorSpecularAlpha75: Highlight = iosIndicatorSpecular.copy(alpha = 0.75f)
+internal val iosIndicatorSpecularAlpha85: Highlight = iosIndicatorSpecular.copy(alpha = 0.85f)
+internal val iosIndicatorSpecularAlpha92: Highlight = iosIndicatorSpecular.copy(alpha = 0.92f)
+internal val iosIndicatorSpecularAlpha95: Highlight = iosIndicatorSpecular.copy(alpha = 0.95f)
+
+private val NavLiquidDarkShadow = Shadow(radius = 10.dp, color = Color.Black, alpha = 0.2f)
+private val NavLiquidLightShadow = Shadow(radius = 10.dp, color = Color.Black, alpha = 0.1f)
+private val NavFrostedDarkShadow = Shadow(radius = 8.dp, color = Color.Black, alpha = 0.22f)
+private val NavFrostedLightShadow = Shadow(radius = 8.dp, color = Color.Black, alpha = 0.10f)
+private val TabBadgeEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+private val TabBadgeTextStyle = TextStyle(
+    fontSize = 10.sp,
+    fontWeight = FontWeight.Bold,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
+
 // Mirrors HighlightStyle.kt's LIGHT_REF — keep in sync.
 private const val LIGHT_REF_X = 0.5f
 private const val LIGHT_REF_Y = 0.7f
@@ -478,7 +496,7 @@ internal fun LiquidGlassNavigationBar(
     }
 
     val baseHighlight = if (useLiquidGlass) {
-        rememberGravityRotatedHighlight(iosIndicatorSpecular, extraDegrees = -45f, tiltState = tilt)
+        rememberGravityRotatedHighlight(iosIndicatorSpecularAlpha75, extraDegrees = -45f, tiltState = tilt)
     } else {
         null
     }
@@ -561,20 +579,11 @@ internal fun LiquidGlassNavigationBar(
             when {
                 useLiquidGlass -> Modifier.dropShadow(
                     shape = pillShape,
-                    shadow = Shadow(
-                        radius = 10.dp,
-                        color = Color.Black,
-                        // Lighter in light theme to avoid a visible gray fringe.
-                        alpha = if (isDark) 0.2f else 0.1f,
-                    ),
+                    shadow = if (isDark) NavLiquidDarkShadow else NavLiquidLightShadow,
                 )
                 useFrostedGlass -> Modifier.dropShadow(
                     shape = pillShape,
-                    shadow = Shadow(
-                        radius = 8.dp,
-                        color = Color.Black,
-                        alpha = if (isDark) 0.22f else 0.10f,
-                    ),
+                    shadow = if (isDark) NavFrostedDarkShadow else NavFrostedLightShadow,
                 )
                 else -> Modifier.shadow(
                     elevation = 4.dp,
@@ -605,7 +614,7 @@ internal fun LiquidGlassNavigationBar(
                                 refractionAmount = 24.dp.toPx(),
                             )
                         },
-                        highlight = { baseHighlight.value.copy(alpha = 0.75f) },
+                        highlight = { baseHighlight.value },
                         layerBlock = {
                             val extent = size.height.coerceAtLeast(1f)
                             val s = lerp(1f, 1f + 16.dp.toPx() / extent, dampedDrag.pressProgress)
@@ -689,8 +698,9 @@ internal fun LiquidGlassNavigationBar(
             }
 
             if (useLiquidGlass && backdrop != null) {
+                val railTabScaleProvider = remember(dampedDrag) { { lerp(1f, 1.2f, dampedDrag.pressProgress) } }
                 CompositionLocalProvider(
-                    LocalIosTabScale provides { lerp(1f, 1.2f, dampedDrag.pressProgress) },
+                    LocalIosTabScale provides railTabScaleProvider,
                     LocalContentColor provides accentColor,
                 ) {
                     Column(
@@ -726,7 +736,14 @@ internal fun LiquidGlassNavigationBar(
                                         chromaticAberration = 0.5f,
                                     )
                                 },
-                                highlight = { pillHighlight.value.copy(alpha = dampedDrag.pressProgress) },
+                                highlight = {
+                                    val p = dampedDrag.pressProgress
+                                    when {
+                                        p <= 0.001f -> zeroAlphaSpecularHighlight
+                                        p >= 0.999f -> pillHighlight.value
+                                        else -> pillHighlight.value.copy(alpha = p)
+                                    }
+                                },
                                 layerBlock = {
                                     scaleX = dampedDrag.scaleY
                                     scaleY = dampedDrag.scaleX
@@ -822,25 +839,17 @@ private fun TabItemContent(
         lastNonEmptyText = badgeText
     }
 
-    val badgeEasing = remember { CubicBezierEasing(0.23f, 1f, 0.32f, 1f) }
     val badgeScale by animateFloatAsState(
         targetValue = if (badgeText != null) 1f else 0f,
-        animationSpec = tween(durationMillis = 380, easing = badgeEasing),
+        animationSpec = tween(durationMillis = 380, easing = TabBadgeEasing),
         label = "tabBadgeScale",
     )
 
     val textMeasurer = rememberTextMeasurer()
     val displayText = badgeText ?: lastNonEmptyText
-    val badgeTextStyle = remember {
-        TextStyle(
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            platformStyle = PlatformTextStyle(includeFontPadding = false),
-        )
-    }
-    val textLayout = remember(displayText, textMeasurer, badgeTextStyle) {
+    val textLayout = remember(displayText, textMeasurer) {
         if (displayText.isNotEmpty()) {
-            textMeasurer.measure(text = displayText, style = badgeTextStyle, maxLines = 1)
+            textMeasurer.measure(text = displayText, style = TabBadgeTextStyle, maxLines = 1)
         } else {
             null
         }
@@ -858,7 +867,7 @@ private fun TabItemContent(
     }
     val animatedWidthPx by animateFloatAsState(
         targetValue = targetWidthPx,
-        animationSpec = tween(durationMillis = 220, easing = badgeEasing),
+        animationSpec = tween(durationMillis = 220, easing = TabBadgeEasing),
         label = "tabBadgeWidth",
     )
 
@@ -1105,7 +1114,7 @@ internal fun LiquidGlassPillBar(
     // 重力方向只有玻璃高光用得到，扁平版不注册传感器，避免传感器事件一直触发重绘
     val tilt: State<DeviceTilt> = tiltState ?: rememberTiltState(active = liquidGlassActive)
     val baseHighlight = if (liquidGlassActive) {
-        rememberGravityRotatedHighlight(iosIndicatorSpecular, extraDegrees = -45f, tiltState = tilt)
+        rememberGravityRotatedHighlight(iosIndicatorSpecularAlpha75, extraDegrees = -45f, tiltState = tilt)
     } else {
         null
     }
@@ -1182,20 +1191,11 @@ internal fun LiquidGlassPillBar(
             when {
                 liquidGlassActive -> Modifier.dropShadow(
                     shape = pillShape,
-                    shadow = Shadow(
-                        radius = 10.dp,
-                        color = Color.Black,
-                        // Lighter in light theme to avoid a visible gray fringe.
-                        alpha = if (isDark) 0.2f else 0.1f,
-                    ),
+                    shadow = if (isDark) NavLiquidDarkShadow else NavLiquidLightShadow,
                 )
                 frostedActive -> Modifier.dropShadow(
                     shape = pillShape,
-                    shadow = Shadow(
-                        radius = 8.dp,
-                        color = Color.Black,
-                        alpha = if (isDark) 0.22f else 0.10f,
-                    ),
+                    shadow = if (isDark) NavFrostedDarkShadow else NavFrostedLightShadow,
                 )
                 elevated -> Modifier.shadow(
                     elevation = 4.dp,
@@ -1227,7 +1227,7 @@ internal fun LiquidGlassPillBar(
                                 refractionAmount = refraction,
                             )
                         },
-                        highlight = { baseHighlight.value.copy(alpha = 0.75f) },
+                        highlight = { baseHighlight.value },
                         layerBlock = {
                             val extent = size.width.coerceAtLeast(1f)
                             val maxExpand = minOf(16.dp.toPx(), barHeightPx * 0.25f)
@@ -1336,8 +1336,9 @@ internal fun LiquidGlassPillBar(
         }
 
         if (liquidGlassActive && effectiveBackdrop != null && totalExtentPx > 0f && barHeightPx > 0f) {
+            val pillTabScaleProvider = remember(dampedDrag) { { lerp(1f, 1.2f, dampedDrag.pressProgress) } }
             CompositionLocalProvider(
-                LocalIosTabScale provides { lerp(1f, 1.2f, dampedDrag.pressProgress) },
+                LocalIosTabScale provides pillTabScaleProvider,
                 LocalContentColor provides accentColor,
             ) {
                 Row(
@@ -1374,7 +1375,14 @@ internal fun LiquidGlassPillBar(
                                     chromaticAberration = 0.5f,
                                 )
                             },
-                            highlight = { pillHighlight.value.copy(alpha = dampedDrag.pressProgress) },
+                            highlight = {
+                                val p = dampedDrag.pressProgress
+                                when {
+                                    p <= 0.001f -> zeroAlphaSpecularHighlight
+                                    p >= 0.999f -> pillHighlight.value
+                                    else -> pillHighlight.value.copy(alpha = p)
+                                }
+                            },
                             layerBlock = {
                                 scaleX = dampedDrag.scaleX
                                 scaleY = dampedDrag.scaleY
@@ -1546,7 +1554,11 @@ private fun LiquidGlassButtonSurface(
     }
     val resolvedTilt = tiltState ?: rememberTiltState(active = useLiquidGlass)
     val baseHighlight = if (useLiquidGlass) {
-        rememberGravityRotatedHighlight(iosIndicatorSpecular, extraDegrees = -45f, tiltState = resolvedTilt)
+        rememberGravityRotatedHighlight(
+            base = if (active) iosIndicatorSpecularAlpha95 else iosIndicatorSpecularAlpha75,
+            extraDegrees = -45f,
+            tiltState = resolvedTilt,
+        )
     } else {
         null
     }
@@ -1571,19 +1583,11 @@ private fun LiquidGlassButtonSurface(
                 when {
                     useLiquidGlass -> Modifier.dropShadow(
                         shape = shape,
-                        shadow = Shadow(
-                            radius = 10.dp,
-                            color = Color.Black,
-                            alpha = if (isDark) 0.2f else 0.1f,
-                        ),
+                        shadow = if (isDark) NavLiquidDarkShadow else NavLiquidLightShadow,
                     )
                     useFrostedGlass -> Modifier.dropShadow(
                         shape = shape,
-                        shadow = Shadow(
-                            radius = 8.dp,
-                            color = Color.Black,
-                            alpha = if (isDark) 0.22f else 0.10f,
-                        ),
+                        shadow = if (isDark) NavFrostedDarkShadow else NavFrostedLightShadow,
                     )
                     else -> Modifier.shadow(
                         elevation = 4.dp,
@@ -1609,7 +1613,7 @@ private fun LiquidGlassButtonSurface(
                                     refractionAmount = sizeDp.toPx() * 0.34f,
                                 )
                             },
-                            highlight = { baseHighlight.value.copy(alpha = if (active) 0.95f else 0.75f) },
+                            highlight = { baseHighlight.value },
                             onDrawSurface = { drawRect(containerColor) },
                         )
                     }

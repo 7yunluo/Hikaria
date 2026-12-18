@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -464,6 +465,9 @@ internal fun computeOverlayParallaxProgress(
     return (effectiveOverlay * (1f - dismissProgress)).coerceIn(0f, 1f)
 }
 
+private var cachedSwipeEdgeShadowWidthPx: Float = -1f
+private var cachedSwipeEdgeShadowBrush: Brush? = null
+
 fun DrawScope.drawSwipeBackEdgeShadow(swipeProgress: Float) {
     if (swipeProgress <= 0.001f || swipeProgress >= 0.999f) return
     val shadowWidthPx = SwipeBackDefaults.EdgeShadowWidthDp.toPx()
@@ -471,13 +475,21 @@ fun DrawScope.drawSwipeBackEdgeShadow(swipeProgress: Float) {
     val leftX = rightX - shadowWidthPx
     val alpha = SwipeBackDefaults.EdgeShadowMaxAlpha * (1f - swipeProgress).coerceIn(0f, 1f)
     if (alpha <= 0.001f) return
-    drawRect(
-        brush = Brush.horizontalGradient(
-            colors = listOf(Color.Transparent, Color.Black.copy(alpha = alpha)),
-            startX = leftX,
-            endX = rightX,
-        ),
-        topLeft = Offset(leftX, 0f),
-        size = Size(shadowWidthPx, size.height),
-    )
+    val brush = cachedSwipeEdgeShadowBrush?.takeIf { cachedSwipeEdgeShadowWidthPx == shadowWidthPx }
+        ?: Brush.horizontalGradient(
+            colors = listOf(Color.Transparent, Color.Black),
+            startX = 0f,
+            endX = shadowWidthPx,
+        ).also {
+            cachedSwipeEdgeShadowWidthPx = shadowWidthPx
+            cachedSwipeEdgeShadowBrush = it
+        }
+    translate(left = leftX, top = 0f) {
+        drawRect(
+            brush = brush,
+            topLeft = Offset.Zero,
+            size = Size(shadowWidthPx, size.height),
+            alpha = alpha,
+        )
+    }
 }

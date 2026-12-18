@@ -29,6 +29,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -172,8 +173,9 @@ internal fun LiquidToggle(
     }
 
     val tilt = rememberTiltState(active = blurActive)
-    val trackHighlight = rememberGravityRotatedHighlight(iosIndicatorSpecular, extraDegrees = -45f, tiltState = tilt)
+    val trackHighlight = rememberGravityRotatedHighlight(toggleTrackHighlightBase, extraDegrees = -45f, tiltState = tilt)
     val thumbHighlight = rememberGravityRotatedHighlight(toggleHighlight, extraDegrees = 90f, tiltState = tilt)
+    val onTint = remember(accentColor) { accentColor.copy(alpha = 0.88f) }
 
     // 底层采样与合成层分开：轨道折射卡片底色，滑块透镜折射轨道与边缘底色
     val surfaceBackdrop = rememberLayerBackdrop()
@@ -248,11 +250,7 @@ internal fun LiquidToggle(
                 .graphicsLayer { translationX = panelOffset }
                 .dropShadow(
                     shape = CircleShape,
-                    shadow = Shadow(
-                        radius = 6.dp,
-                        color = Color.Black,
-                        alpha = if (isDark) 0.18f else 0.08f,
-                    ),
+                    shadow = if (isDark) ToggleTrackDarkShadow else ToggleTrackLightShadow,
                 )
                 .then(
                     if (blurActive) {
@@ -271,7 +269,7 @@ internal fun LiquidToggle(
                                         refractionAmount = refraction,
                                     )
                                 },
-                                highlight = { trackHighlight.value.copy(alpha = 0.65f) },
+                                highlight = { trackHighlight.value },
                                 layerBlock = {
                                     val extent = size.width.coerceAtLeast(1f)
                                     val s = lerp(1f, 1f + 4.dp.toPx() / extent, dampedDragAnimation.pressProgress)
@@ -279,13 +277,16 @@ internal fun LiquidToggle(
                                     scaleY = s
                                 },
                                 onDrawSurface = {
-                                    val onTint = accentColor.copy(alpha = 0.88f)
                                     drawRect(lerp(trackColor, onTint, dampedDragAnimation.value))
                                 },
                             )
                             .then(interactiveHighlight.modifier)
                     } else {
-                        Modifier.background(lerp(trackColor, accentColor, dampedDragAnimation.value), CircleShape)
+                        Modifier
+                            .clip(CircleShape)
+                            .drawBehind {
+                                drawRect(lerp(trackColor, accentColor, dampedDragAnimation.value))
+                            }
                     },
                 ),
         )
@@ -304,11 +305,7 @@ internal fun LiquidToggle(
                 }
                 .dropShadow(
                     shape = CircleShape,
-                    shadow = Shadow(
-                        radius = 4.dp,
-                        color = Color.Black,
-                        alpha = if (isDark) 0.22f else 0.14f,
-                    ),
+                    shadow = if (isDark) ToggleThumbDarkShadow else ToggleThumbLightShadow,
                 )
                 .then(
                     if (blurActive) {
@@ -326,7 +323,14 @@ internal fun LiquidToggle(
                                         chromaticAberration = 1.5f * progress,
                                     )
                                 },
-                                highlight = { thumbHighlight.value.copy(alpha = dampedDragAnimation.pressProgress) },
+                                highlight = {
+                                    val p = dampedDragAnimation.pressProgress
+                                    when {
+                                        p <= 0.001f -> zeroAlphaSpecularHighlight
+                                        p >= 0.999f -> thumbHighlight.value
+                                        else -> thumbHighlight.value.copy(alpha = p)
+                                    }
+                                },
                                 layerBlock = {
                                     scaleX = dampedDragAnimation.scaleX
                                     scaleY = dampedDragAnimation.scaleY
@@ -367,3 +371,8 @@ private val SAMPLE_MARGIN = 14.dp
 
 /** 滑块按住时的玻璃描边高光。 */
 private val toggleHighlight = iosIndicatorSpecular.copy(width = 1.dp)
+private val toggleTrackHighlightBase = iosIndicatorSpecular.copy(alpha = 0.65f)
+private val ToggleTrackDarkShadow = Shadow(radius = 6.dp, color = Color.Black, alpha = 0.18f)
+private val ToggleTrackLightShadow = Shadow(radius = 6.dp, color = Color.Black, alpha = 0.08f)
+private val ToggleThumbDarkShadow = Shadow(radius = 4.dp, color = Color.Black, alpha = 0.22f)
+private val ToggleThumbLightShadow = Shadow(radius = 4.dp, color = Color.Black, alpha = 0.14f)

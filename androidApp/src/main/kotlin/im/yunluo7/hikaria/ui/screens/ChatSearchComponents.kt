@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -287,6 +288,9 @@ private val ChevronDownIcon: ImageVector by lazy {
     }.build()
 }
 
+private val SearchTimeRangeBarShape = RoundedCornerShape(22.dp)
+private val SearchKeyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+
 @Composable
 internal fun ChatSearchTopBar(
     insets: WindowInsets,
@@ -306,7 +310,17 @@ internal fun ChatSearchTopBar(
     edgeFadeBackdrop: LayerBackdrop? = null,
     edgeFadeColor: Color = MiuixTheme.colorScheme.background,
 ) {
-    val pillShape = RoundedCornerShape(percent = 50)
+    val pillShape = CircleShape
+    val body1 = MiuixTheme.textStyles.body1
+    val onSurface = MiuixTheme.colorScheme.onSurface
+    val primary = MiuixTheme.colorScheme.primary
+    val searchTextStyle = remember(body1, onSurface) {
+        body1.copy(fontSize = 16.sp, color = onSurface)
+    }
+    val cursorBrush = remember(primary) { SolidColor(primary) }
+    val keyboardActions = remember(onSubmitSearch) {
+        KeyboardActions(onSearch = { onSubmitSearch() })
+    }
     Box(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
@@ -356,13 +370,10 @@ internal fun ChatSearchTopBar(
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
-                    textStyle = MiuixTheme.textStyles.body1.copy(
-                        fontSize = 16.sp,
-                        color = MiuixTheme.colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
+                    textStyle = searchTextStyle,
+                    cursorBrush = cursorBrush,
+                    keyboardOptions = SearchKeyboardOptions,
+                    keyboardActions = keyboardActions,
                     modifier = Modifier
                         .weight(1f)
                         .focusRequester(focusRequester),
@@ -449,7 +460,7 @@ internal fun ChatSearchBottomBar(
     showQuickCloudAction: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val pillShape = RoundedCornerShape(percent = 50)
+    val pillShape = CircleShape
     val primary = MiuixTheme.colorScheme.primary
     val inactiveTint = MiuixTheme.colorScheme.onBackgroundVariant
 
@@ -465,10 +476,10 @@ internal fun ChatSearchBottomBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .glassPillSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = SearchTimeRangeBarShape,
                         backdrop = backdrop,
                     )
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(SearchTimeRangeBarShape)
                     .horizontalScrollbar(rangeScrollState, compact = true)
                     .horizontalScroll(rangeScrollState)
                     .padding(horizontal = 10.dp, vertical = 6.dp),

@@ -19,11 +19,12 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,18 +49,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
-import im.yunluo7.hikaria.ui.liquid.iosIndicatorSpecular
+import im.yunluo7.hikaria.ui.liquid.iosIndicatorSpecularAlpha85
+import im.yunluo7.hikaria.ui.liquid.iosIndicatorSpecularAlpha92
 import im.yunluo7.hikaria.ui.liquid.isInDarkTheme
 import im.yunluo7.hikaria.ui.liquid.lens
 import im.yunluo7.hikaria.ui.liquid.rememberGravityRotatedHighlight
 import im.yunluo7.hikaria.ui.liquid.rememberTiltState
 import im.yunluo7.hikaria.ui.liquid.vibrancy
+import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.blur
 import top.yukonga.miuix.kmp.blur.drawBackdrop
-import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private const val COLLAPSED_TITLE_SP = 24f
@@ -204,7 +206,7 @@ fun CompactChatTopBar(
     contentEndPadding: Dp = 0.dp,
     titleContent: @Composable RowScope.() -> Unit,
 ) {
-    val pillShape = RoundedCornerShape(percent = 50)
+    val pillShape = CircleShape
     Box(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
@@ -269,21 +271,27 @@ internal const val GLASS_FROSTED_BLUR_DP = 18f
 internal const val GLASS_FROSTED_TINT_ALPHA_DARK = 0.76f
 internal const val GLASS_FROSTED_TINT_ALPHA_LIGHT = 0.78f
 
-internal fun glassFrostedRimBrush(isDark: Boolean): Brush = if (isDark) {
-    Brush.verticalGradient(
-        listOf(
-            Color.White.copy(alpha = 0.16f),
-            Color.White.copy(alpha = 0.07f),
-        ),
-    )
-} else {
-    Brush.verticalGradient(
-        listOf(
-            Color.Black.copy(alpha = 0.06f),
-            Color.Black.copy(alpha = 0.11f),
-        ),
-    )
-}
+private val GlassFrostedRimBrushDark = Brush.verticalGradient(
+    listOf(
+        Color.White.copy(alpha = 0.16f),
+        Color.White.copy(alpha = 0.07f),
+    ),
+)
+
+private val GlassFrostedRimBrushLight = Brush.verticalGradient(
+    listOf(
+        Color.Black.copy(alpha = 0.06f),
+        Color.Black.copy(alpha = 0.11f),
+    ),
+)
+
+private val GlassPillLiquidDarkShadow = Shadow(radius = 10.dp, color = Color.Black, alpha = 0.22f)
+private val GlassPillLiquidLightShadow = Shadow(radius = 10.dp, color = Color.Black, alpha = 0.12f)
+private val GlassPillFrostedDarkShadow = Shadow(radius = 8.dp, color = Color.Black, alpha = 0.22f)
+private val GlassPillFrostedLightShadow = Shadow(radius = 8.dp, color = Color.Black, alpha = 0.10f)
+
+internal fun glassFrostedRimBrush(isDark: Boolean): Brush =
+    if (isDark) GlassFrostedRimBrushDark else GlassFrostedRimBrushLight
 
 @Composable
 fun Modifier.glassPillSurface(
@@ -294,29 +302,30 @@ fun Modifier.glassPillSurface(
     val isDark = isInDarkTheme()
     val surfaceColor = MiuixTheme.colorScheme.surfaceContainer
     val liquidGlass = LocalLiquidGlass.current
-    val useLiquidGlass = liquidGlass && backdrop != null && isRuntimeShaderSupported()
+    val useLiquidGlass = liquidGlass && backdrop != null && LocalBackdropBlurSupported.current
     val tilt = rememberTiltState(active = useLiquidGlass)
     val dynamicHighlight = if (useLiquidGlass) {
         rememberGravityRotatedHighlight(
-            base = iosIndicatorSpecular,
+            base = if (accentTint != null) iosIndicatorSpecularAlpha92 else iosIndicatorSpecularAlpha85,
             extraDegrees = -45f,
             tiltState = tilt,
         )
     } else {
         null
     }
+    val pillShadow = when {
+        useLiquidGlass && isDark -> GlassPillLiquidDarkShadow
+        useLiquidGlass -> GlassPillLiquidLightShadow
+        isDark -> GlassPillFrostedDarkShadow
+        else -> GlassPillFrostedLightShadow
+    }
+    val liquidFill = remember(accentTint, isDark, surfaceColor) {
+        accentTint ?: if (isDark) surfaceColor.copy(alpha = 0.58f) else Color.White.copy(alpha = 0.74f)
+    }
     return this
         .dropShadow(
             shape = shape,
-            shadow = Shadow(
-                radius = if (useLiquidGlass) 10.dp else 8.dp,
-                color = Color.Black,
-                alpha = when {
-                    isDark -> 0.22f
-                    useLiquidGlass -> 0.12f
-                    else -> 0.10f
-                },
-            ),
+            shadow = pillShadow,
         )
         .then(
             when {
@@ -333,14 +342,8 @@ fun Modifier.glassPillSurface(
                                 refractionAmount = 14.dp.toPx(),
                             )
                         },
-                        highlight = { dynamicHighlight.value.copy(alpha = if (accentTint != null) 0.92f else 0.85f) },
-                        onDrawSurface = {
-                            drawRect(
-                                accentTint
-                                    ?: if (isDark) surfaceColor.copy(alpha = 0.58f)
-                                    else Color.White.copy(alpha = 0.74f),
-                            )
-                        },
+                        highlight = { dynamicHighlight.value },
+                        onDrawSurface = { drawRect(liquidFill) },
                     )
                 }
                 backdrop != null -> {
@@ -427,22 +430,24 @@ fun Modifier.edgeFadeBackground(
                 onDrawSurface = {},
             )
     }
-    val stops = if (fromTop) {
-        arrayOf(
-            0.00f to edgeColor.copy(alpha = 0.82f),
-            0.33f to edgeColor.copy(alpha = 0.62f),
-            0.67f to edgeColor.copy(alpha = 0.34f),
-            1.00f to Color.Transparent,
-        )
-    } else {
-        arrayOf(
-            0.00f to Color.Transparent,
-            0.33f to edgeColor.copy(alpha = 0.34f),
-            0.67f to edgeColor.copy(alpha = 0.62f),
-            1.00f to edgeColor.copy(alpha = 0.82f),
-        )
+    val fadeBrush = remember(edgeColor, fromTop) {
+        if (fromTop) {
+            Brush.verticalGradient(
+                0.00f to edgeColor.copy(alpha = 0.82f),
+                0.33f to edgeColor.copy(alpha = 0.62f),
+                0.67f to edgeColor.copy(alpha = 0.34f),
+                1.00f to Color.Transparent,
+            )
+        } else {
+            Brush.verticalGradient(
+                0.00f to Color.Transparent,
+                0.33f to edgeColor.copy(alpha = 0.34f),
+                0.67f to edgeColor.copy(alpha = 0.62f),
+                1.00f to edgeColor.copy(alpha = 0.82f),
+            )
+        }
     }
-    return this.background(Brush.verticalGradient(*stops))
+    return this.background(fadeBrush)
 }
 
 private val BlurFadeMaskBrush = Brush.verticalGradient(

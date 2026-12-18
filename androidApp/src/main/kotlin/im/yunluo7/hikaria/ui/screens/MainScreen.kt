@@ -203,56 +203,35 @@ fun MainScreen(store: AppStore) {
         store.markNotificationPermissionPrompted()
         store.onNotificationPermissionChanged(granted)
     }
-    LaunchedEffect(Unit) {
-        val cfg = store.prefsState.bridgeConfig
-        if (cfg.serverUrl.isNotBlank() && Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)) {
-            withLocalNetwork(cfg.serverUrls) {
-                store.connectIfConfigured()
-            }
-        }
-    }
-    LaunchedEffect(
-        store.prefsState.notificationsEnabled,
-        store.prefsState.hasPromptedNotificationPermission,
-        store.sessionState,
-    ) {
-        val cfg = store.prefsState.bridgeConfig
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            store.prefsState.notificationsEnabled &&
-            !store.prefsState.hasPromptedNotificationPermission &&
-            !KeepAliveHelper.hasPostNotificationRuntimePermission(context) &&
-            !cfg.serverUrls.any { needsLocalNetworkPermission(context, it) }
-        ) {
-            store.markNotificationPermissionPrompted()
-            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
-    LaunchedEffect(store) {
-        store.toastEvents.collect { msg ->
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-        }
-    }
-    val onStatusPillClick: () -> Unit = {
-        val serverUrls = store.prefsState.bridgeConfig.serverUrls
-        when (val session = store.sessionState) {
-            is BridgeSessionState.NeedSetup -> store.openLoginDialog()
-            is BridgeSessionState.Connected -> {
-                if (!session.account.online) {
-                    store.reLoginQq()
-                } else {
-                    withLocalNetwork(serverUrls) {
-                        scope.launch { store.testBridgeConnection() }
+    MainScreenSideEffects(
+        store = store,
+        context = context,
+        withLocalNetwork = withLocalNetwork,
+        notifPermissionLauncher = notifPermissionLauncher,
+    )
+    val onStatusPillClick = remember(store, withLocalNetwork, scope) {
+        {
+            val serverUrls = store.prefsState.bridgeConfig.serverUrls
+            when (val session = store.sessionState) {
+                is BridgeSessionState.NeedSetup -> store.openLoginDialog()
+                is BridgeSessionState.Connected -> {
+                    if (!session.account.online) {
+                        store.reLoginQq()
+                    } else {
+                        withLocalNetwork(serverUrls) {
+                            scope.launch { store.testBridgeConnection() }
+                        }
                     }
                 }
-            }
-            else -> {
-                if (Ed25519Auth.isValidPrivateKeyHex(store.prefsState.bridgeConfig.privateKey)) {
-                    withLocalNetwork(serverUrls) {
-                        store.connectBridge()
-                    }
-                } else {
-                    withLocalNetwork(serverUrls) {
-                        scope.launch { store.testBridgeConnection() }
+                else -> {
+                    if (Ed25519Auth.isValidPrivateKeyHex(store.prefsState.bridgeConfig.privateKey)) {
+                        withLocalNetwork(serverUrls) {
+                            store.connectBridge()
+                        }
+                    } else {
+                        withLocalNetwork(serverUrls) {
+                            scope.launch { store.testBridgeConnection() }
+                        }
                     }
                 }
             }
@@ -260,7 +239,9 @@ fun MainScreen(store: AppStore) {
     }
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
-    val uiScale = store.prefsState.uiScale.coerceAtLeast(0.5f)
+    val uiScale by remember(store) {
+        derivedStateOf { store.prefsState.uiScale.coerceAtLeast(0.5f) }
+    }
     val screenW = (configuration.screenWidthDp / uiScale).toInt().coerceAtLeast(1)
     val screenH = (configuration.screenHeightDp / uiScale).toInt().coerceAtLeast(1)
 
@@ -268,7 +249,11 @@ fun MainScreen(store: AppStore) {
     val imeBottomPx = remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) } }
     val imeHidden by remember(imeBottomPx) { derivedStateOf { imeBottomPx.value == 0 } }
     val imeOpen = rememberImeTargetVisible() || !imeHidden
-    val insetResetKey = Triple(configuration.orientation, screenW, screenH)
+    val insetResetKey = remember(configuration.orientation, screenW, screenH) {
+        (configuration.orientation.toLong() shl 40) or
+            ((screenW.toLong() and 0xFFFFFL) shl 20) or
+            (screenH.toLong() and 0xFFFFFL)
+    }
     val systemLive = WindowInsets.systemBars
     val stableSystemInsets = rememberStableInsets(systemLive, imeOpen, insetResetKey)
 
@@ -281,10 +266,14 @@ fun MainScreen(store: AppStore) {
     val bottomBarMargin = if (barInset != 0.dp) 8.dp + barInset else 20.dp
     val rootBottomSpacer = bottomBarMargin + NAVIGATION_BAR_THICKNESS + 16.dp
 
-    val selectedRoom by remember(store) {
-        derivedStateOf { store.rooms.firstOrNull { it.roomId == store.selectedRoomId } }
+    val selectedRoomId = store.selectedRoomId
+    val hasSelectedRoom by remember(store) {
+        derivedStateOf {
+            val id = store.selectedRoomId ?: return@derivedStateOf false
+            store.rooms.any { it.roomId == id }
+        }
     }
-    val showSinglePaneChat = !twoPane && selectedRoom != null
+    val showSinglePaneChat = !twoPane && hasSelectedRoom
     val settingsBackStack = remember { mutableStateListOf<SettingsDestination>() }
     val cachedSettingsDestRef = remember { arrayOfNulls<SettingsDestination>(1) }
     val currentSettingsDest = settingsBackStack.lastOrNull()
@@ -305,20 +294,18 @@ fun MainScreen(store: AppStore) {
         }
     }
 
-    val cachedSinglePaneRoomRef = remember { arrayOfNulls<Room>(1) }
-    val refreshedCachedRoom by remember(store) {
-        derivedStateOf {
-            selectedRoom ?: cachedSinglePaneRoomRef[0]?.roomId?.let { prevRoomId ->
-                store.rooms.firstOrNull { it.roomId == prevRoomId }
-            }
-        }
+    var cachedSinglePaneRoomId by remember { mutableStateOf<Long?>(null) }
+    if (hasSelectedRoom && selectedRoomId != null && cachedSinglePaneRoomId != selectedRoomId) {
+        cachedSinglePaneRoomId = selectedRoomId
     }
-    refreshedCachedRoom?.let { cachedSinglePaneRoomRef[0] = it }
 
     var showGroupAssistant by remember { mutableStateOf(false) }
     val showSinglePaneGroupAssistant = !twoPane && showGroupAssistant
-    LaunchedEffect(store.selectedTab, store.effectiveNotificationMode) {
-        if (store.selectedTab != AppTab.ROOMS || store.effectiveNotificationMode != NotificationMode.QQ_NATIVE) {
+    val effectiveNotificationMode by remember(store) {
+        derivedStateOf { store.effectiveNotificationMode }
+    }
+    LaunchedEffect(store.selectedTab, effectiveNotificationMode) {
+        if (store.selectedTab != AppTab.ROOMS || effectiveNotificationMode != NotificationMode.QQ_NATIVE) {
             showGroupAssistant = false
         }
     }
@@ -337,12 +324,54 @@ fun MainScreen(store: AppStore) {
 
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val clearInputFocus: () -> Unit = {
-        focusManager.clearFocus(force = true)
-        keyboardController?.hide()
+    val clearInputFocus = remember(focusManager, keyboardController) {
+        {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            Unit
+        }
     }
+    val onOpenRoom = remember(store, clearInputFocus) {
+        { roomId: Long ->
+            clearInputFocus()
+            store.openRoom(roomId)
+        }
+    }
+    val onOpenGroupAssistant = remember(clearInputFocus) {
+        {
+            clearInputFocus()
+            skipNextAssistantExitAnim = false
+            showGroupAssistant = true
+        }
+    }
+    val onOpenContact = remember(store, clearInputFocus) {
+        { contact: im.yunluo7.hikaria.model.ContactItem ->
+            clearInputFocus()
+            store.openContact(contact)
+        }
+    }
+    val onOpenSettingsDestination = remember(clearInputFocus, settingsBackStack) {
+        { dest: SettingsDestination ->
+            clearInputFocus()
+            settingsBackStack.add(dest)
+            Unit
+        }
+    }
+    val onOpenRoomWallpaper = remember(settingsBackStack) {
+        { rid: Long ->
+            settingsBackStack.add(SettingsDestination.ChatWallpaper(rid))
+            Unit
+        }
+    }
+    val onCloseSinglePaneChat = remember(store, clearInputFocus) {
+        {
+            clearInputFocus()
+            store.closeRoom()
+        }
+    }
+    val onSwipeBackEnabledChanged = remember { { enabled: Boolean -> chatSwipeBackEnabled = enabled } }
 
-    LaunchedEffect(showSinglePaneChat, selectedRoom?.roomId) {
+    LaunchedEffect(showSinglePaneChat, selectedRoomId) {
         if (showSinglePaneChat) {
             clearInputFocus()
             chatBackState.reset()
@@ -488,64 +517,32 @@ fun MainScreen(store: AppStore) {
                 NavigationItem(label = AppTab.SETTINGS.label, icon = MiuixIcons.Settings),
             )
         }
-        val notifyUnreadSessions by remember(store) {
-            derivedStateOf { store.notifyUnreadSessionCount() }
-        }
-        val chatColors = LocalChatColors.current
-
-        val roomsTopBarActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
-            val selfAccount = store.selfAccount
-            val activeProfile = app?.accountRegistry?.active
-            val openAccountSwitcher = {
+        val onOpenAccountSwitcher = remember(haptic) {
+            {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 accountMenuAnchorBounds = topBarAccountBoundsRef[0]
             }
-            Row(
-                modifier = Modifier.onPlaced { topBarAccountBoundsRef[0] = it.boundsInRoot() },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                BridgeStatusPill(
-                    sessionState = store.sessionState,
-                    connectionState = store.connectionState,
-                    onClick = onStatusPillClick,
-                    onLongClick = openAccountSwitcher,
-                )
-                val avatarUin = selfAccount?.uin?.takeIf { it > 0L }
-                    ?: activeProfile?.uin?.takeIf { it > 0L }
-                if (avatarUin != null) {
-                    val avatarName = selfAccount?.nick?.ifBlank { activeProfile?.displayName.orEmpty() }
-                        ?: activeProfile?.displayName
-                        ?: avatarUin.toString()
-                    ChatAvatar(
-                        id = avatarUin,
-                        name = avatarName,
-                        isGroup = false,
-                        size = 30.dp,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .combinedClickable(
-                                onClick = onStatusPillClick,
-                                onLongClick = openAccountSwitcher,
-                            ),
-                    )
-                }
-            }
+        }
+
+        val roomsTopBarActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+            RoomsTopBarActions(
+                store = store,
+                app = app,
+                topBarAccountBoundsRef = topBarAccountBoundsRef,
+                onStatusPillClick = onStatusPillClick,
+                onOpenAccountSwitcher = onOpenAccountSwitcher,
+            )
         }
 
         val navBarContent: @Composable (Modifier, LayerBackdrop?) -> Unit = { navModifier, activeBackdrop ->
-            LiquidGlassNavigationBar(
-                items = navItems,
-                selectedIndex = store.selectedTab.ordinal,
-                onItemClick = { idx -> tabs.getOrNull(idx)?.let(store::selectTab) },
-                backdrop = activeBackdrop,
-                isBlurActive = glass && activeBackdrop != null,
-                vertical = false,
-                bottomInsetOverride = barInset,
+            MainNavBarHost(
+                store = store,
+                navItems = navItems,
+                tabs = tabs,
+                activeBackdrop = activeBackdrop,
+                glass = glass,
+                barInset = barInset,
                 modifier = navModifier,
-                badgeCount = { index -> if (index == 0) notifyUnreadSessions else 0 },
-                badgeContainerColor = chatColors.unreadBadge,
-                badgeContentColor = chatColors.onUnreadBadge,
             )
         }
 
@@ -584,21 +581,24 @@ fun MainScreen(store: AppStore) {
                 val firstFilteredRoomId by remember(store) {
                     derivedStateOf { store.firstFilteredRoomId() }
                 }
-                LaunchedEffect(twoPane, selectedRoom?.roomId, firstFilteredRoomId) {
-                    if (twoPane && selectedRoom == null && firstFilteredRoomId != null) {
+                LaunchedEffect(twoPane, hasSelectedRoom, firstFilteredRoomId) {
+                    if (twoPane && !hasSelectedRoom && firstFilteredRoomId != null) {
                         store.openRoom(firstFilteredRoomId!!)
                     }
                 }
-                val paneRoom = selectedRoom
+                val paneRoomId = if (hasSelectedRoom) selectedRoomId else null
                 val leftInsets = stableSystemInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.Start)
                 val rightInsets = stableSystemInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.End)
                 var isDraggingDivider by remember { mutableStateOf(false) }
-                var liveLeftRatio by remember { mutableFloatStateOf(store.prefsState.twoPaneLeftRatio) }
+                val prefTwoPaneLeftRatio by remember(store) {
+                    derivedStateOf { store.prefsState.twoPaneLeftRatio }
+                }
+                var liveLeftRatio by remember { mutableFloatStateOf(prefTwoPaneLeftRatio) }
                 var resetRatioJob by remember { mutableStateOf<Job?>(null) }
                 val twoPaneContainerCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
-                LaunchedEffect(store.prefsState.twoPaneLeftRatio, isDraggingDivider) {
+                LaunchedEffect(prefTwoPaneLeftRatio, isDraggingDivider) {
                     if (!isDraggingDivider && resetRatioJob?.isActive != true) {
-                        liveLeftRatio = store.prefsState.twoPaneLeftRatio
+                        liveLeftRatio = prefTwoPaneLeftRatio
                     }
                 }
                 BoxWithConstraints(
@@ -679,16 +679,9 @@ fun MainScreen(store: AppStore) {
                                                 topPadding = leftTopPadding,
                                                 bottomSpacer = rootBottomSpacer,
                                                 collapse = titleCollapse,
-                                                selectedRoomId = paneRoom?.roomId,
-                                                onOpenRoom = {
-                                                    clearInputFocus()
-                                                    store.openRoom(it)
-                                                },
-                                                onOpenGroupAssistant = {
-                                                    clearInputFocus()
-                                                    skipNextAssistantExitAnim = false
-                                                    showGroupAssistant = true
-                                                },
+                                                selectedRoomId = paneRoomId,
+                                                onOpenRoom = onOpenRoom,
+                                                onOpenGroupAssistant = onOpenGroupAssistant,
                                                 searchEnabled = leftPaneSearchEnabled,
                                                 modifier = leftPaneModifier,
                                             )
@@ -700,10 +693,7 @@ fun MainScreen(store: AppStore) {
                                                 topPadding = leftTopPadding,
                                                 bottomSpacer = rootBottomSpacer,
                                                 collapse = titleCollapse,
-                                                onOpenContact = {
-                                                    clearInputFocus()
-                                                    store.openContact(it)
-                                                },
+                                                onOpenContact = onOpenContact,
                                                 searchEnabled = leftPaneSearchEnabled,
                                                 modifier = leftPaneModifier,
                                             )
@@ -715,10 +705,7 @@ fun MainScreen(store: AppStore) {
                                                 topPadding = leftTopPadding,
                                                 bottomSpacer = rootBottomSpacer,
                                                 collapse = titleCollapse,
-                                                onOpenDestination = { dest ->
-                                                    clearInputFocus()
-                                                    settingsBackStack.add(dest)
-                                                },
+                                                onOpenDestination = onOpenSettingsDestination,
                                                 modifier = leftPaneModifier,
                                             )
                                         }
@@ -755,9 +742,9 @@ fun MainScreen(store: AppStore) {
                                 GroupAssistantScreen(
                                     store = store,
                                     insets = leftInsets,
-                                    selectedRoomId = paneRoom?.roomId,
+                                    selectedRoomId = paneRoomId,
                                     onBack = { showGroupAssistant = false },
-                                    onOpenRoom = { store.openRoom(it) },
+                                    onOpenRoom = onOpenRoom,
                                     embedded = false,
                                     bottomSpacer = rootBottomSpacer,
                                     compactTopBar = true,
@@ -787,20 +774,16 @@ fun MainScreen(store: AppStore) {
                             .fillMaxHeight()
                             .clipToBounds(),
                     ) {
-                        if (paneRoom != null) {
-                            key(paneRoom.roomId) {
-                                ChatScreen(
-                                    store = store,
-                                    room = paneRoom,
-                                    insets = rightInsets,
-                                    showBack = false,
-                                    onBack = {},
-                                    showTopBar = true,
-                                    onOpenRoomWallpaper = { rid ->
-                                        settingsBackStack.add(SettingsDestination.ChatWallpaper(rid))
-                                    },
-                                )
-                            }
+                        if (paneRoomId != null) {
+                            SelectedChatPaneHost(
+                                store = store,
+                                roomId = paneRoomId,
+                                insets = rightInsets,
+                                showBack = false,
+                                onBack = {},
+                                showTopBar = true,
+                                onOpenRoomWallpaper = onOpenRoomWallpaper,
+                            )
                         } else {
                             Box(
                                 modifier = Modifier
@@ -901,15 +884,8 @@ fun MainScreen(store: AppStore) {
                                     bottomSpacer = rootBottomSpacer,
                                     collapse = titleCollapse,
                                     selectedRoomId = null,
-                                    onOpenRoom = {
-                                        clearInputFocus()
-                                        store.openRoom(it)
-                                    },
-                                    onOpenGroupAssistant = {
-                                        clearInputFocus()
-                                        skipNextAssistantExitAnim = false
-                                        showGroupAssistant = true
-                                    },
+                                    onOpenRoom = onOpenRoom,
+                                    onOpenGroupAssistant = onOpenGroupAssistant,
                                     searchEnabled = singlePaneRootSearchEnabled,
                                 )
                             }
@@ -920,10 +896,7 @@ fun MainScreen(store: AppStore) {
                                     topPadding = topInset,
                                     bottomSpacer = rootBottomSpacer,
                                     collapse = titleCollapse,
-                                    onOpenContact = {
-                                        clearInputFocus()
-                                        store.openContact(it)
-                                    },
+                                    onOpenContact = onOpenContact,
                                     searchEnabled = singlePaneRootSearchEnabled,
                                 )
                             }
@@ -934,10 +907,7 @@ fun MainScreen(store: AppStore) {
                                     topPadding = topInset,
                                     bottomSpacer = rootBottomSpacer,
                                     collapse = titleCollapse,
-                                    onOpenDestination = { dest ->
-                                        clearInputFocus()
-                                        settingsBackStack.add(dest)
-                                    },
+                                    onOpenDestination = onOpenSettingsDestination,
                                 )
                             }
                         }
@@ -1137,8 +1107,8 @@ fun MainScreen(store: AppStore) {
                     chatBackState.reset()
                 }
             }
-            val roomToRender = selectedRoom ?: cachedSinglePaneRoomRef[0]
-            if (roomToRender != null) {
+            val roomIdToRender = (if (hasSelectedRoom) selectedRoomId else null) ?: cachedSinglePaneRoomId
+            if (roomIdToRender != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1193,22 +1163,16 @@ fun MainScreen(store: AppStore) {
                             onClick = {},
                         ),
                 ) {
-                    key(roomToRender.roomId) {
-                        ChatScreen(
-                            store = store,
-                            room = roomToRender,
-                            insets = stableSystemInsets,
-                            showBack = true,
-                            onBack = {
-                                clearInputFocus()
-                                store.closeRoom()
-                            },
-                            onOpenRoomWallpaper = { rid ->
-                                settingsBackStack.add(SettingsDestination.ChatWallpaper(rid))
-                            },
-                            onSwipeBackEnabledChanged = { chatSwipeBackEnabled = it },
-                        )
-                    }
+                    SelectedChatPaneHost(
+                        store = store,
+                        roomId = roomIdToRender,
+                        insets = stableSystemInsets,
+                        showBack = true,
+                        onBack = onCloseSinglePaneChat,
+                        showTopBar = true,
+                        onOpenRoomWallpaper = onOpenRoomWallpaper,
+                        onSwipeBackEnabledChanged = onSwipeBackEnabledChanged,
+                    )
                 }
             }
         }
@@ -1335,6 +1299,183 @@ fun MainScreen(store: AppStore) {
         }
     }
 
+    MainScreenDialogs(
+        store = store,
+        app = app,
+        context = context,
+        showSystemRequestsFromNotification = showSystemRequestsFromNotification,
+        onDismissSystemRequests = { showSystemRequestsFromNotification = false },
+        showAddAccountDialog = showAddAccountDialog,
+        onDismissAddAccount = { showAddAccountDialog = false },
+    )
+}
+
+@Composable
+private fun MainScreenSideEffects(
+    store: AppStore,
+    context: android.content.Context,
+    withLocalNetwork: (List<String>, () -> Unit) -> Unit,
+    notifPermissionLauncher: androidx.activity.compose.ManagedActivityResultLauncher<String, Boolean>,
+) {
+    LaunchedEffect(Unit) {
+        val cfg = store.prefsState.bridgeConfig
+        if (cfg.serverUrl.isNotBlank() && Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)) {
+            withLocalNetwork(cfg.serverUrls) {
+                store.connectIfConfigured()
+            }
+        }
+    }
+    val notificationsEnabled by remember(store) {
+        derivedStateOf { store.prefsState.notificationsEnabled }
+    }
+    val hasPromptedNotificationPermission by remember(store) {
+        derivedStateOf { store.prefsState.hasPromptedNotificationPermission }
+    }
+    LaunchedEffect(
+        notificationsEnabled,
+        hasPromptedNotificationPermission,
+        store.sessionState,
+    ) {
+        val cfg = store.prefsState.bridgeConfig
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            notificationsEnabled &&
+            !hasPromptedNotificationPermission &&
+            !KeepAliveHelper.hasPostNotificationRuntimePermission(context) &&
+            !cfg.serverUrls.any { needsLocalNetworkPermission(context, it) }
+        ) {
+            store.markNotificationPermissionPrompted()
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(store) {
+        store.toastEvents.collect { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RoomsTopBarActions(
+    store: AppStore,
+    app: HikariaApplication?,
+    topBarAccountBoundsRef: Array<Rect>,
+    onStatusPillClick: () -> Unit,
+    onOpenAccountSwitcher: () -> Unit,
+) {
+    val selfAccount = store.selfAccount
+    val activeProfile = app?.accountRegistry?.active
+    Row(
+        modifier = Modifier.onPlaced { topBarAccountBoundsRef[0] = it.boundsInRoot() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        BridgeStatusPill(
+            sessionState = store.sessionState,
+            connectionState = store.connectionState,
+            onClick = onStatusPillClick,
+            onLongClick = onOpenAccountSwitcher,
+        )
+        val avatarUin = selfAccount?.uin?.takeIf { it > 0L }
+            ?: activeProfile?.uin?.takeIf { it > 0L }
+        if (avatarUin != null) {
+            val avatarName = selfAccount?.nick?.ifBlank { activeProfile?.displayName.orEmpty() }
+                ?: activeProfile?.displayName
+                ?: avatarUin.toString()
+            ChatAvatar(
+                id = avatarUin,
+                name = avatarName,
+                isGroup = false,
+                size = 30.dp,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        onClick = onStatusPillClick,
+                        onLongClick = onOpenAccountSwitcher,
+                    ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MainNavBarHost(
+    store: AppStore,
+    navItems: List<NavigationItem>,
+    tabs: List<AppTab>,
+    activeBackdrop: LayerBackdrop?,
+    glass: Boolean,
+    barInset: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
+) {
+    val notifyUnreadSessions by remember(store) {
+        derivedStateOf { store.notifyUnreadSessionCount() }
+    }
+    val chatColors = LocalChatColors.current
+    val onItemClick = remember(store, tabs) {
+        { idx: Int ->
+            val tab = tabs.getOrNull(idx)
+            if (tab != null) store.selectTab(tab)
+        }
+    }
+    LiquidGlassNavigationBar(
+        items = navItems,
+        selectedIndex = store.selectedTab.ordinal,
+        onItemClick = onItemClick,
+        backdrop = activeBackdrop,
+        isBlurActive = glass && activeBackdrop != null,
+        vertical = false,
+        bottomInsetOverride = barInset,
+        modifier = modifier,
+        badgeCount = { index -> if (index == 0) notifyUnreadSessions else 0 },
+        badgeContainerColor = chatColors.unreadBadge,
+        badgeContentColor = chatColors.onUnreadBadge,
+    )
+}
+
+@Composable
+private fun SelectedChatPaneHost(
+    store: AppStore,
+    roomId: Long,
+    insets: WindowInsets,
+    showBack: Boolean,
+    onBack: () -> Unit,
+    showTopBar: Boolean,
+    onOpenRoomWallpaper: (Long) -> Unit,
+    onSwipeBackEnabledChanged: (Boolean) -> Unit = {},
+) {
+    val cachedRoomRef = remember(roomId) { arrayOfNulls<Room>(1) }
+    val liveRoom by remember(store, roomId) {
+        derivedStateOf { store.rooms.firstOrNull { it.roomId == roomId } }
+    }
+    if (liveRoom != null) {
+        cachedRoomRef[0] = liveRoom
+    }
+    val resolvedRoom = liveRoom ?: cachedRoomRef[0] ?: return
+    key(roomId) {
+        ChatScreen(
+            store = store,
+            room = resolvedRoom,
+            insets = insets,
+            showBack = showBack,
+            onBack = onBack,
+            showTopBar = showTopBar,
+            onOpenRoomWallpaper = onOpenRoomWallpaper,
+            onSwipeBackEnabledChanged = onSwipeBackEnabledChanged,
+        )
+    }
+}
+
+@Composable
+private fun MainScreenDialogs(
+    store: AppStore,
+    app: HikariaApplication?,
+    context: android.content.Context,
+    showSystemRequestsFromNotification: Boolean,
+    onDismissSystemRequests: () -> Unit,
+    showAddAccountDialog: Boolean,
+    onDismissAddAccount: () -> Unit,
+) {
     val setupState = store.activeLoginDialogState
     if (store.showLoginDialog && setupState != null) {
         BridgeLoginDialog(
@@ -1405,15 +1546,15 @@ fun MainScreen(store: AppStore) {
     if (showSystemRequestsFromNotification) {
         SystemRequestsDialog(
             store = store,
-            onDismiss = { showSystemRequestsFromNotification = false },
+            onDismiss = onDismissSystemRequests,
         )
     }
 
     if (showAddAccountDialog && app != null) {
         AddAccountDialog(
-            onDismiss = { showAddAccountDialog = false },
+            onDismiss = onDismissAddAccount,
             onAdd = { serverUrl, privateKey, label ->
-                showAddAccountDialog = false
+                onDismissAddAccount()
                 app.addAccount(serverUrl, privateKey, label, activate = true)
             },
         )

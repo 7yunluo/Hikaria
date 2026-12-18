@@ -16,10 +16,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -130,9 +129,9 @@ fun TwoPaneResizeHandleOverlay(
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentOnResetToDefault by rememberUpdatedState(onResetToDefault)
 
-    val handleCoordsHolder = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val handleCoordsHolder = remember { HandleCoordsRef() }
 
-    val dragProgress by animateFloatAsState(
+    val dragProgressState = animateFloatAsState(
         targetValue = if (isDragging) 1f else 0f,
         animationSpec = tween(140),
         label = "twoPaneHandleDrag",
@@ -157,7 +156,7 @@ fun TwoPaneResizeHandleOverlay(
                 .fillMaxHeight()
                 .width(2.dp)
                 .offset { IntOffset((seamCenterXPx - highlightHalfPx).roundToInt(), 0) }
-                .graphicsLayer { alpha = dragProgress }
+                .graphicsLayer { alpha = dragProgressState.value }
                 .background(primary.copy(alpha = 0.65f)),
         )
 
@@ -298,25 +297,24 @@ fun TwoPaneResizeHandleOverlay(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            val pillShape = RoundedCornerShape(50)
             Box(
                 modifier = Modifier
                     .width(pillWidth)
                     .height(pillHeight)
                     .shadow(
                         elevation = if (isDragging) 4.dp else 1.5.dp,
-                        shape = pillShape,
+                        shape = CircleShape,
                         ambientColor = Color.Black.copy(alpha = 0.22f),
                         spotColor = Color.Black.copy(alpha = 0.22f),
                     )
                     .background(
                         MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (isDragging) 0.96f else 0.88f),
-                        pillShape,
+                        CircleShape,
                     )
                     .border(
                         0.75.dp,
                         if (isDragging) primary.copy(alpha = 0.65f) else MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.9f),
-                        pillShape,
+                        CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -326,10 +324,12 @@ fun TwoPaneResizeHandleOverlay(
                         .height(gripHeight)
                         .background(
                             if (isDragging) primary else MiuixTheme.colorScheme.onSurfaceVariantActions.copy(alpha = 0.65f),
-                            RoundedCornerShape(50),
+                            CircleShape,
                         ),
                 )
             }
         }
     }
 }
+
+private class HandleCoordsRef(var value: LayoutCoordinates? = null)

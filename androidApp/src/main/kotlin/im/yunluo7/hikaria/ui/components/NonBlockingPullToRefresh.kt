@@ -501,6 +501,8 @@ private class NonBlockingPullToRefreshState(
  * Pull-to-refresh container that allows the user to scroll and fling the child list freely
  * immediately after triggering a refresh, collapsing or re-revealing the refresh header seamlessly.
  */
+private val DefaultPullRefreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成")
+
 @Composable
 fun NonBlockingPullToRefresh(
     isRefreshing: Boolean,
@@ -508,7 +510,7 @@ fun NonBlockingPullToRefresh(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     color: Color = MiuixTheme.colorScheme.onBackgroundVariant,
-    refreshTexts: List<String> = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成"),
+    refreshTexts: List<String> = DefaultPullRefreshTexts,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -662,30 +664,38 @@ private fun PullRefreshPhaseIndicator(
         PullToRefreshPhase.Pulling,
         PullToRefreshPhase.ThresholdReached,
         -> {
+            val density = LocalDensity.current
+            val arcStroke = remember(density) {
+                Stroke(width = with(density) { 2.dp.toPx() }, cap = StrokeCap.Round)
+            }
+            val trackColor = remember(color) { color.copy(alpha = 0.2f) }
             Canvas(modifier = modifier.size(18.dp)) {
-                val strokePx = 2.dp.toPx()
-                val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
                 drawArc(
-                    color = color.copy(alpha = 0.2f),
+                    color = trackColor,
                     startAngle = 0f,
                     sweepAngle = 360f,
                     useCenter = false,
-                    style = stroke,
+                    style = arcStroke,
                 )
                 drawArc(
                     color = color,
                     startAngle = -90f,
                     sweepAngle = (progressProvider() * 300f).coerceIn(24f, 300f),
                     useCenter = false,
-                    style = stroke,
+                    style = arcStroke,
                 )
             }
         }
         PullToRefreshPhase.RefreshComplete -> {
+            val density = LocalDensity.current
             val checkPath = remember { Path() }
+            val ringStroke = remember(density) {
+                Stroke(width = with(density) { 2.dp.toPx() }, cap = StrokeCap.Round)
+            }
+            val checkStroke = remember(density) {
+                Stroke(width = with(density) { 2.dp.toPx() }, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            }
             Canvas(modifier = modifier.size(18.dp)) {
-                val strokePx = 2.dp.toPx()
-                val ringStroke = Stroke(width = strokePx, cap = StrokeCap.Round)
                 drawArc(
                     color = color,
                     startAngle = 0f,
@@ -700,11 +710,7 @@ private fun PullRefreshPhaseIndicator(
                 drawPath(
                     path = checkPath,
                     color = color,
-                    style = Stroke(
-                        width = strokePx,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                    ),
+                    style = checkStroke,
                 )
             }
         }

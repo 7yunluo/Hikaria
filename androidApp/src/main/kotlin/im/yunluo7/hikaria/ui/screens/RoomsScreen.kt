@@ -63,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -270,6 +271,12 @@ private fun rememberRoomListClockState(): RoomListClockState {
     return clockState
 }
 
+private val DefaultRoomsRefreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成")
+private val RoomBadgeTagShape = RoundedCornerShape(6.dp)
+private val RoomOptionShape = RoundedCornerShape(10.dp)
+private val RoomCandidateContainerShape = RoundedCornerShape(12.dp)
+private val RoomCandidateItemShape = RoundedCornerShape(8.dp)
+
 @Composable
 fun RoomsScreen(
     store: AppStore,
@@ -285,8 +292,15 @@ fun RoomsScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val clockState = rememberRoomListClockState()
-    val notificationMode = store.effectiveNotificationMode
-    val notifyPriority = store.prefsState.notifyPriority.coerceIn(1, 5)
+    val notificationMode by remember(store) {
+        derivedStateOf { store.effectiveNotificationMode }
+    }
+    val notifyPriority by remember(store) {
+        derivedStateOf { store.prefsState.notifyPriority.coerceIn(1, 5) }
+    }
+    val disableAtAll by remember(store) {
+        derivedStateOf { store.prefsState.disableAtAll }
+    }
     val rooms = remember(store.rooms, store.contacts, store.selectedFilter, store.roomQuery, store.chatGroups, notificationMode) {
         store.filteredRooms()
     }
@@ -315,9 +329,6 @@ fun RoomsScreen(
         listOf("全部", "未读", "群聊") + store.chatGroups.map { it.name }
     }
     var actionRoomId by remember { mutableStateOf<Long?>(null) }
-    val actionRoom = remember(actionRoomId, store.rooms) {
-        actionRoomId?.let { id -> store.rooms.firstOrNull { it.roomId == id } }
-    }
     var showGroupManager by remember { mutableStateOf(false) }
     var selectedSearchRange by remember { mutableStateOf(SearchTimeRange.ALL) }
     var showSenderFilter by remember { mutableStateOf(false) }
@@ -378,17 +389,25 @@ fun RoomsScreen(
         resolvedSearchSenderId != null ||
         searchSenderInput.isNotBlank()
 
-    val connectedSession = store.sessionState as? BridgeSessionState.Connected
-    val showQqOfflineBanner = connectedSession != null && !connectedSession.account.online
-    val activeSyncProgress = store.historySyncProgress?.takeIf { it.active && it.syncedMessages > 0 }
+    val showQqOfflineBanner by remember(store) {
+        derivedStateOf {
+            val session = store.sessionState as? BridgeSessionState.Connected
+            session != null && !session.account.online
+        }
+    }
+    val showHistorySyncBanner by remember(store) {
+        derivedStateOf {
+            val p = store.historySyncProgress
+            p != null && p.active && p.syncedMessages > 0
+        }
+    }
     // !isSearchMode && entries.isNotEmpty() 时：search(0), [qq_offline_banner], [history_sync_banner], filters, rooms_top_spacer
     val entryStartLazyIndex = computeRoomsEntryStartLazyIndex(
         showQqOfflineBanner = showQqOfflineBanner,
-        showHistorySyncBanner = activeSyncProgress != null,
+        showHistorySyncBanner = showHistorySyncBanner,
     )
 
     val listState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
     var highlightedEntryKey by remember { mutableStateOf<String?>(null) }
     var highlightSeq by remember { mutableIntStateOf(0) }
     LaunchedEffect(highlightSeq) {
@@ -422,14 +441,38 @@ fun RoomsScreen(
         )
     }
 
+    val onRefreshRooms = remember(store) { { store.syncRoomsAndHistory() } }
+    val onLongClickRoom = remember { { roomId: Long -> actionRoomId = roomId } }
+    val onHighlightEntry = remember {
+        { key: String ->
+            highlightedEntryKey = key
+            highlightSeq += 1
+        }
+    }
+
+    val searchRoomNameById = remember(isSearchMode, store.rooms, store.contacts) {
+        if (!isSearchMode) {
+            emptyMap()
+        } else {
+            buildMap<Long, String>(store.rooms.size + store.contacts.size) {
+                for (r in store.rooms) {
+                    if (r.roomName.isNotBlank()) putIfAbsent(r.roomId, r.roomName)
+                }
+                for (c in store.contacts) {
+                    if (c.name.isNotBlank()) putIfAbsent(c.id, c.name)
+                }
+            }
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
     NonBlockingPullToRefresh(
         isRefreshing = store.isRefreshingRooms,
-        onRefresh = { store.syncRoomsAndHistory() },
+        onRefresh = onRefreshRooms,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = topPadding),
         color = MiuixTheme.colorScheme.onBackgroundVariant,
-        refreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成"),
+        refreshTexts = DefaultRoomsRefreshTexts,
     ) {
         LazyColumn(
             state = listState,
@@ -439,7 +482,7 @@ fun RoomsScreen(
                 .verticalScrollbar(listState),
             contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomSpacer),
         ) {
-        item(key = "search") {
+        item(key = "search", contentType = "search") {
             GlassSearchField(
                 query = store.roomQuery,
                 onQueryChange = { next ->
@@ -459,58 +502,15 @@ fun RoomsScreen(
         }
 
         if (showQqOfflineBanner) {
-            item(key = "qq_offline_banner") {
-                GlassCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFE67E22)),
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Bridge 上的 QQ 号已掉线",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MiuixTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = store.qqOfflineReason ?: "当前无法收发消息，点击右侧尝试重新登录",
-                                fontSize = 12.sp,
-                                color = MiuixTheme.colorScheme.onBackgroundVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        TextButton(
-                            text = if (store.isReLoggingInQq) "重登中…" else "重登 QQ",
-                            enabled = !store.isReLoggingInQq,
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            onClick = { store.reLoginQq() },
-                        )
-                    }
-                }
+            item(key = "qq_offline_banner", contentType = "qq_offline_banner") {
+                QqOfflineBannerHost(store = store)
             }
         }
 
-        if (activeSyncProgress != null) {
-            item(key = "history_sync_banner") {
-                HistorySyncProgressBanner(
-                    progress = activeSyncProgress,
+        if (showHistorySyncBanner) {
+            item(key = "history_sync_banner", contentType = "history_sync_banner") {
+                HistorySyncProgressBannerHost(
+                    store = store,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -519,7 +519,7 @@ fun RoomsScreen(
         }
 
         if (!isSearchMode) {
-            item(key = "filters") {
+            item(key = "filters", contentType = "filters") {
                 val filtersScrollState = rememberScrollState()
                 Row(
                     modifier = Modifier
@@ -544,7 +544,7 @@ fun RoomsScreen(
                 }
             }
         } else {
-            item(key = "search_filters") {
+            item(key = "search_filters", contentType = "search_filters") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -607,7 +607,7 @@ fun RoomsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoomCandidateContainerShape)
                                     .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                                     .padding(4.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -616,7 +616,7 @@ fun RoomsScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(RoomCandidateItemShape)
                                             .clickable {
                                                 selectedSearchSender = candidate
                                                 searchSenderInput = candidate.displayName
@@ -697,8 +697,8 @@ fun RoomsScreen(
                                 notifyPriority = notifyPriority,
                                 is24Hour = clockState.is24Hour,
                                 nowEpochMs = clockState.nowEpochMs,
-                                onClick = { onOpenRoom(room.roomId) },
-                                onLongClick = { actionRoomId = room.roomId },
+                                onOpenRoom = onOpenRoom,
+                                onLongClickRoom = onLongClickRoom,
                             )
                         }
                         is RoomListEntry.GroupAssistant -> {
@@ -725,7 +725,7 @@ fun RoomsScreen(
             }
             when {
                 store.isGlobalSearching && searchResults.isEmpty() -> {
-                    item(key = "search_messages_loading") {
+                    item(key = "search_messages_loading", contentType = "status_box") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -741,7 +741,7 @@ fun RoomsScreen(
                     }
                 }
                 searchResults.isEmpty() -> {
-                    item(key = "search_messages_empty") {
+                    item(key = "search_messages_empty", contentType = "status_box") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -762,8 +762,12 @@ fun RoomsScreen(
                         key = { _, msg -> "search_msg_${msg.roomId}_${msg.id}" },
                         contentType = { _, _ -> "search_message_row" },
                     ) { index, msg ->
-                        val roomLabel = remember(msg.roomId, msg.roomName, store.rooms, store.contacts) {
-                            resolveSearchRoomLabel(msg, store.rooms, store.contacts)
+                        val roomLabel = remember(msg.roomId, msg.roomName, searchRoomNameById) {
+                            msg.roomName?.takeIf { it.isNotBlank() }
+                                ?: searchRoomNameById[msg.roomId]
+                                ?: if (msg.roomId == 0L) "未知会话"
+                                else if (msg.roomId < 0L) "群聊 ${kotlin.math.abs(msg.roomId)}"
+                                else "QQ ${msg.roomId}"
                         }
                         GroupedListRowContainer(
                             isFirst = index == 0,
@@ -782,7 +786,7 @@ fun RoomsScreen(
                         }
                     }
                     if (store.globalSearchHasMore) {
-                        item(key = "search_messages_load_more") {
+                        item(key = "search_messages_load_more", contentType = "load_more") {
                             GroupedListRowContainer(isFirst = false, isLast = true) {
                                 Row(
                                     modifier = Modifier
@@ -815,7 +819,7 @@ fun RoomsScreen(
             }
         } else if (entries.isEmpty() && !store.isInitialCacheLoading) {
             val isFiltering = store.selectedFilter != "全部"
-            item(key = "empty") {
+            item(key = "empty", contentType = "status_box") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -839,55 +843,20 @@ fun RoomsScreen(
         entryStartLazyIndex = entryStartLazyIndex,
         isSearchMode = isSearchMode,
         selectedFilter = store.selectedFilter,
-        prefsState = store.prefsState,
-        onHighlightEntry = { key ->
-            highlightedEntryKey = key
-            highlightSeq += 1
-        },
+        disableAtAll = disableAtAll,
+        onHighlightEntry = onHighlightEntry,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .padding(top = topPadding + 8.dp, start = 16.dp, end = 16.dp),
     )
     }
 
-    actionRoom?.let { room ->
-        RoomActionDialog(
-            room = room,
-            chatGroups = store.chatGroups,
-            notificationMode = notificationMode,
-            onDismiss = { actionRoomId = null },
-            onTogglePin = {
-                store.togglePinRoom(room.roomId)
-                actionRoomId = null
-            },
-            onToggleRead = {
-                if (room.unreadCount > 0 || room.effectiveMention != MentionType.NONE) {
-                    store.markRoomRead(room.roomId)
-                } else {
-                    store.markRoomUnread(room.roomId)
-                }
-                actionRoomId = null
-            },
-            onSetNotifyMode = { mode ->
-                store.setRoomNotifyMode(room.roomId, mode)
-            },
-            onSetPriority = { priority ->
-                store.setRoomPriority(room.roomId, priority)
-            },
-            onToggleGroup = { groupName ->
-                store.toggleRoomInChatGroup(groupName, room.roomId)
-            },
-            isFetchingCloudHistory = room.roomId in store.fetchingCloudHistoryRoomIds,
-            onFetchCloudHistory = {
-                store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST)
-                actionRoomId = null
-            },
-            onIgnoreRoom = {
-                store.ignoreRoom(room.roomId)
-                actionRoomId = null
-            },
-        )
-    }
+    RoomActionDialogHost(
+        store = store,
+        actionRoomId = actionRoomId,
+        notificationMode = notificationMode,
+        onDismiss = { actionRoomId = null },
+    )
 
     if (showGroupManager) {
         ChatGroupManagerDialog(
@@ -895,6 +864,118 @@ fun RoomsScreen(
             onDismiss = { showGroupManager = false },
         )
     }
+}
+
+@Composable
+private fun QqOfflineBannerHost(store: AppStore) {
+    GlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFE67E22)),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Bridge 上的 QQ 号已掉线",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = store.qqOfflineReason ?: "当前无法收发消息，点击右侧尝试重新登录",
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(
+                text = if (store.isReLoggingInQq) "重登中…" else "重登 QQ",
+                enabled = !store.isReLoggingInQq,
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = { store.reLoginQq() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun HistorySyncProgressBannerHost(
+    store: AppStore,
+    modifier: Modifier = Modifier,
+) {
+    val progress = store.historySyncProgress?.takeIf { it.active && it.syncedMessages > 0 } ?: return
+    HistorySyncProgressBanner(
+        progress = progress,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun RoomActionDialogHost(
+    store: AppStore,
+    actionRoomId: Long?,
+    notificationMode: NotificationMode,
+    onDismiss: () -> Unit,
+) {
+    if (actionRoomId == null) return
+    val room = remember(actionRoomId, store.rooms) {
+        store.rooms.firstOrNull { it.roomId == actionRoomId }
+    } ?: return
+    val isFetchingCloudHistory by remember(store, room.roomId) {
+        derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
+    }
+    RoomActionDialog(
+        room = room,
+        chatGroups = store.chatGroups,
+        notificationMode = notificationMode,
+        onDismiss = onDismiss,
+        onTogglePin = {
+            store.togglePinRoom(room.roomId)
+            onDismiss()
+        },
+        onToggleRead = {
+            if (room.unreadCount > 0 || room.effectiveMention != MentionType.NONE) {
+                store.markRoomRead(room.roomId)
+            } else {
+                store.markRoomUnread(room.roomId)
+            }
+            onDismiss()
+        },
+        onSetNotifyMode = { mode ->
+            store.setRoomNotifyMode(room.roomId, mode)
+        },
+        onSetPriority = { priority ->
+            store.setRoomPriority(room.roomId, priority)
+        },
+        onToggleGroup = { groupName ->
+            store.toggleRoomInChatGroup(groupName, room.roomId)
+        },
+        isFetchingCloudHistory = isFetchingCloudHistory,
+        onFetchCloudHistory = {
+            store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST)
+            onDismiss()
+        },
+        onIgnoreRoom = {
+            store.ignoreRoom(room.roomId)
+            onDismiss()
+        },
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1002,14 +1083,18 @@ fun GroupAssistantScreen(
     modifier: Modifier = Modifier,
 ) {
     val clockState = rememberRoomListClockState()
+    val notificationMode by remember(store) {
+        derivedStateOf { store.effectiveNotificationMode }
+    }
+    val notifyPriority by remember(store) {
+        derivedStateOf { store.prefsState.notifyPriority.coerceIn(1, 5) }
+    }
     val assistantRooms = remember(store.rooms) { store.groupAssistantRooms() }
     val hasUnread = remember(assistantRooms) {
         assistantRooms.any { it.unreadCount > 0 || it.effectiveMention != MentionType.NONE }
     }
     var actionRoomId by remember { mutableStateOf<Long?>(null) }
-    val actionRoom = remember(actionRoomId, store.rooms) {
-        actionRoomId?.let { id -> store.rooms.firstOrNull { it.roomId == id } }
-    }
+    val onLongClickRoom = remember { { roomId: Long -> actionRoomId = roomId } }
     val markAllRead: () -> Unit = {
         assistantRooms.forEach { room ->
             if (room.unreadCount > 0 || room.effectiveMention != MentionType.NONE) {
@@ -1049,17 +1134,17 @@ fun GroupAssistantScreen(
                             room = room,
                             draftText = draftText,
                             selected = room.roomId == selectedRoomId,
-                            notificationMode = store.effectiveNotificationMode,
-                            notifyPriority = store.prefsState.notifyPriority.coerceIn(1, 5),
+                            notificationMode = notificationMode,
+                            notifyPriority = notifyPriority,
                             is24Hour = clockState.is24Hour,
                             nowEpochMs = clockState.nowEpochMs,
-                            onClick = { onOpenRoom(room.roomId) },
-                            onLongClick = { actionRoomId = room.roomId },
+                            onOpenRoom = onOpenRoom,
+                            onLongClickRoom = onLongClickRoom,
                         )
                     }
                 }
             } else {
-                item(key = "assistant_empty") {
+                item(key = "assistant_empty", contentType = "status_box") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1157,44 +1242,12 @@ fun GroupAssistantScreen(
         }
     }
 
-    actionRoom?.let { room ->
-        RoomActionDialog(
-            room = room,
-            chatGroups = store.chatGroups,
-            notificationMode = store.effectiveNotificationMode,
-            onDismiss = { actionRoomId = null },
-            onTogglePin = {
-                store.togglePinRoom(room.roomId)
-                actionRoomId = null
-            },
-            onToggleRead = {
-                if (room.unreadCount > 0 || room.effectiveMention != MentionType.NONE) {
-                    store.markRoomRead(room.roomId)
-                } else {
-                    store.markRoomUnread(room.roomId)
-                }
-                actionRoomId = null
-            },
-            onSetNotifyMode = { mode ->
-                store.setRoomNotifyMode(room.roomId, mode)
-            },
-            onSetPriority = { priority ->
-                store.setRoomPriority(room.roomId, priority)
-            },
-            onToggleGroup = { groupName ->
-                store.toggleRoomInChatGroup(groupName, room.roomId)
-            },
-            isFetchingCloudHistory = room.roomId in store.fetchingCloudHistoryRoomIds,
-            onFetchCloudHistory = {
-                store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST)
-                actionRoomId = null
-            },
-            onIgnoreRoom = {
-                store.ignoreRoom(room.roomId)
-                actionRoomId = null
-            },
-        )
-    }
+    RoomActionDialogHost(
+        store = store,
+        actionRoomId = actionRoomId,
+        notificationMode = notificationMode,
+        onDismiss = { actionRoomId = null },
+    )
 }
 
 @Composable
@@ -1204,7 +1257,7 @@ private fun RoomsNotificationJumpOverlay(
     entryStartLazyIndex: Int,
     isSearchMode: Boolean,
     selectedFilter: String,
-    prefsState: AppPreferencesState,
+    disableAtAll: Boolean,
     onHighlightEntry: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1217,18 +1270,31 @@ private fun RoomsNotificationJumpOverlay(
                 val info = listState.layoutInfo
                 val contentBottom = (info.viewportEndOffset - info.afterContentPadding).coerceAtLeast(0)
                 val endLazyIndex = entryStartLazyIndex + entries.size
-                val entryItems = info.visibleItemsInfo.filter { it.index in entryStartLazyIndex until endLazyIndex }
-                if (entryItems.isEmpty()) {
+                val items = info.visibleItemsInfo
+                var firstAny = -1
+                var lastAny = -1
+                var firstMostly = -1
+                var lastMostly = -1
+                for (i in items.indices) {
+                    val item = items[i]
+                    val idx = item.index
+                    if (idx < entryStartLazyIndex || idx >= endLazyIndex) continue
+                    if (firstAny < 0) firstAny = idx
+                    lastAny = idx
+                    val top = maxOf(item.offset, 0)
+                    val bottom = minOf(item.offset + item.size, contentBottom)
+                    if (item.size > 0 && (bottom - top) * 3 >= item.size) {
+                        if (firstMostly < 0) firstMostly = idx
+                        lastMostly = idx
+                    }
+                }
+                if (firstAny < 0) {
                     IntRange.EMPTY
                 } else {
-                    val mostlyVisible = entryItems.filter { item ->
-                        val top = maxOf(item.offset, 0)
-                        val bottom = minOf(item.offset + item.size, contentBottom)
-                        item.size > 0 && (bottom - top) * 3 >= item.size
-                    }
-                    val active = mostlyVisible.ifEmpty { entryItems }
-                    val first = (active.first().index - entryStartLazyIndex).coerceIn(0, entries.lastIndex)
-                    val last = (active.last().index - entryStartLazyIndex).coerceIn(first, entries.lastIndex)
+                    val rawFirst = if (firstMostly >= 0) firstMostly else firstAny
+                    val rawLast = if (firstMostly >= 0) lastMostly else lastAny
+                    val first = (rawFirst - entryStartLazyIndex).coerceIn(0, entries.lastIndex)
+                    val last = (rawLast - entryStartLazyIndex).coerceIn(first, entries.lastIndex)
                     first..last
                 }
             }
@@ -1236,20 +1302,20 @@ private fun RoomsNotificationJumpOverlay(
     }
     val notificationTracker = remember(selectedFilter) { RoomListNotificationTracker() }
     var trackerRevision by remember(selectedFilter) { mutableIntStateOf(0) }
-    LaunchedEffect(entries, prefsState, visibleEntryRange, isSearchMode, notificationTracker) {
-        if (notificationTracker.observe(entries, prefsState, visibleEntryRange, isSearchMode)) {
+    LaunchedEffect(entries, disableAtAll, visibleEntryRange, isSearchMode, notificationTracker) {
+        if (notificationTracker.observe(entries, disableAtAll, visibleEntryRange, isSearchMode)) {
             trackerRevision += 1
         }
     }
     val notificationBanner = remember(
         entries,
-        prefsState,
+        disableAtAll,
         visibleEntryRange,
         isSearchMode,
         trackerRevision,
         notificationTracker,
     ) {
-        notificationTracker.resolve(entries, prefsState, visibleEntryRange, isSearchMode)
+        notificationTracker.resolve(entries, disableAtAll, visibleEntryRange, isSearchMode)
     }
     var lastRenderedBanner by remember { mutableStateOf<RoomListNotificationBanner?>(null) }
     LaunchedEffect(notificationBanner) {
@@ -1305,16 +1371,17 @@ private fun GroupAssistantEntryRow(
     onClick: () -> Unit,
 ) {
     val chatColors = LocalChatColors.current
+    val highlightPrimary = MiuixTheme.colorScheme.primary
     var highlightActivated by remember { mutableStateOf(false) }
     if (highlighted) highlightActivated = true
-    val highlightAlpha = if (highlightActivated) {
+    val highlightAlphaState = if (highlightActivated) {
         animateFloatAsState(
             targetValue = if (highlighted) 1f else 0f,
             animationSpec = tween(durationMillis = if (highlighted) 180 else 550),
             label = "android_assistant_row_highlight",
-        ).value
+        )
     } else {
-        0f
+        null
     }
     val latest = entry.latestRoom
     val totalUnread = entry.totalUnread
@@ -1324,9 +1391,17 @@ private fun GroupAssistantEntryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                if (highlightAlpha > 0.01f) MiuixTheme.colorScheme.primary.copy(alpha = 0.16f * highlightAlpha)
-                else Color.Transparent,
+            .then(
+                if (highlightAlphaState != null) {
+                    Modifier.drawBehind {
+                        val a = highlightAlphaState.value
+                        if (a > 0.01f) {
+                            drawRect(highlightPrimary.copy(alpha = 0.16f * a))
+                        }
+                    }
+                } else {
+                    Modifier
+                },
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1508,40 +1583,51 @@ private fun RoomRow(
     notifyPriority: Int = 3,
     is24Hour: Boolean = true,
     nowEpochMs: Long = System.currentTimeMillis(),
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onOpenRoom: (Long) -> Unit,
+    onLongClickRoom: (Long) -> Unit,
 ) {
     val isRoomMuted = room.isMutedIn(notificationMode, notifyPriority)
     val isRoomBlocked = room.isBlockedIn(notificationMode)
     val chatColors = LocalChatColors.current
+    val highlightPrimary = MiuixTheme.colorScheme.primary
     var highlightActivated by remember { mutableStateOf(false) }
     if (highlighted) highlightActivated = true
-    val highlightAlpha = if (highlightActivated) {
+    val highlightAlphaState = if (highlightActivated) {
         animateFloatAsState(
             targetValue = if (highlighted) 1f else 0f,
             animationSpec = tween(durationMillis = if (highlighted) 180 else 550),
             label = "android_room_row_highlight",
-        ).value
+        )
     } else {
-        0f
+        null
     }
     val baseBg = if (selected) {
         MiuixTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
     } else {
         Color.Transparent
     }
-    val rowBg = if (highlightAlpha > 0.01f) {
-        MiuixTheme.colorScheme.primary.copy(alpha = 0.16f * highlightAlpha).compositeOver(baseBg)
-    } else {
-        baseBg
-    }
+    val roomId = room.roomId
+    val onRowClick = remember(roomId, onOpenRoom) { { onOpenRoom(roomId) } }
+    val onRowLongClick = remember(roomId, onLongClickRoom) { { onLongClickRoom(roomId) } }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(rowBg)
+            .then(if (baseBg != Color.Transparent) Modifier.background(baseBg) else Modifier)
+            .then(
+                if (highlightAlphaState != null) {
+                    Modifier.drawBehind {
+                        val a = highlightAlphaState.value
+                        if (a > 0.01f) {
+                            drawRect(highlightPrimary.copy(alpha = 0.16f * a))
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
+                onClick = onRowClick,
+                onLongClick = onRowLongClick,
             )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1572,7 +1658,7 @@ private fun RoomRow(
                     Spacer(modifier = Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoomBadgeTagShape)
                             .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                             .padding(horizontal = 5.dp, vertical = 1.dp),
                     ) {

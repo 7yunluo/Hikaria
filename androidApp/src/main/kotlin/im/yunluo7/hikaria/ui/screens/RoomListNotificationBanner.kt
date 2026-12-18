@@ -41,18 +41,21 @@ private val TargetOrder: Comparator<NotifiableEntry> =
         .thenByDescending { it.signature.mention == MentionType.ME }
         .thenBy { it.index }
 
-internal fun isRoomNotifiableUnread(room: Room, prefs: AppPreferencesState): Boolean {
+internal fun isRoomNotifiableUnread(room: Room, disableAtAll: Boolean): Boolean {
     if (room.unreadCount <= 0) return false
     return when (room.effectiveNotifyMode) {
         RoomNotifyMode.BLOCK -> false
         RoomNotifyMode.NOTIFY -> true
         RoomNotifyMode.RECEIVE_NO_NOTIFY, RoomNotifyMode.GROUP_ASSISTANT -> when (room.effectiveMention) {
             MentionType.ME -> true
-            MentionType.ALL -> !prefs.disableAtAll
+            MentionType.ALL -> !disableAtAll
             MentionType.NONE -> false
         }
     }
 }
+
+internal fun isRoomNotifiableUnread(room: Room, prefs: AppPreferencesState): Boolean =
+    isRoomNotifiableUnread(room, prefs.disableAtAll)
 
 /**
  * 追踪会话列表中“当前视口之外”的通知型未读会话，用于顶部悬浮跳转胶囊。
@@ -64,44 +67,75 @@ internal class RoomListNotificationTracker {
     private val pendingBelow = LinkedHashMap<String, RoomUnreadSignature>()
     private val dismissed = HashMap<String, RoomUnreadSignature>()
 
+    private var cachedEntriesRef: List<RoomListEntry>? = null
+    private var cachedDisableAtAll: Boolean = false
+    private var cachedCandidates: List<NotifiableEntry> = emptyList()
+
+    private fun candidatesFor(entries: List<RoomListEntry>, disableAtAll: Boolean): List<NotifiableEntry> {
+        if (cachedEntriesRef === entries && cachedDisableAtAll == disableAtAll) {
+            return cachedCandidates
+        }
+        val fresh = collect(entries, disableAtAll)
+        cachedEntriesRef = entries
+        cachedDisableAtAll = disableAtAll
+        cachedCandidates = fresh
+        return fresh
+    }
+
     /** @return 内部状态（待提示 / 已关闭）是否发生变化，调用方据此触发重算 */
     fun observe(
         entries: List<RoomListEntry>,
         prefs: AppPreferencesState,
         visibleRange: IntRange,
         searchActive: Boolean,
+    ): Boolean = observe(entries, prefs.disableAtAll, visibleRange, searchActive)
+
+    fun observe(
+        entries: List<RoomListEntry>,
+        disableAtAll: Boolean,
+        visibleRange: IntRange,
+        searchActive: Boolean,
     ): Boolean {
         if (searchActive) return false
-        val candidates = collect(entries, prefs)
-        val byKey = candidates.associateBy { it.key }
+        val candidates = candidatesFor(entries, disableAtAll)
+        val byKey = if (dismissed.isNotEmpty() || pendingBelow.isNotEmpty()) {
+            candidates.associateBy { it.key }
+        } else {
+            emptyMap()
+        }
         val hasViewport = !visibleRange.isEmpty()
         var changed = false
 
-        val dismissedIt = dismissed.entries.iterator()
-        while (dismissedIt.hasNext()) {
-            val e = dismissedIt.next()
-            val c = byKey[e.key]
-            val nowVisible = c != null && hasViewport && c.index in visibleRange
-            if (c == null || c.signature != e.value || nowVisible) {
-                dismissedIt.remove()
-                changed = true
+        if (dismissed.isNotEmpty()) {
+            val dismissedIt = dismissed.entries.iterator()
+            while (dismissedIt.hasNext()) {
+                val e = dismissedIt.next()
+                val c = byKey[e.key]
+                val nowVisible = c != null && hasViewport && c.index in visibleRange
+                if (c == null || c.signature != e.value || nowVisible) {
+                    dismissedIt.remove()
+                    changed = true
+                }
             }
         }
 
-        val pendingIt = pendingBelow.entries.iterator()
-        while (pendingIt.hasNext()) {
-            val e = pendingIt.next()
-            val c = byKey[e.key]
-            val stillBelow = c != null && hasViewport && c.index > visibleRange.last
-            val isDismissed = c != null && dismissed[e.key] == c.signature
-            if (c == null || !stillBelow || isDismissed) {
-                pendingIt.remove()
-                changed = true
+        if (pendingBelow.isNotEmpty()) {
+            val pendingIt = pendingBelow.entries.iterator()
+            while (pendingIt.hasNext()) {
+                val e = pendingIt.next()
+                val c = byKey[e.key]
+                val stillBelow = c != null && hasViewport && c.index > visibleRange.last
+                val isDismissed = c != null && dismissed[e.key] == c.signature
+                if (c == null || !stillBelow || isDismissed) {
+                    pendingIt.remove()
+                    changed = true
+                }
             }
         }
 
         if (initialized && hasViewport) {
-            for (c in candidates) {
+            for (i in candidates.indices) {
+                val c = candidates[i]
                 if (c.index <= visibleRange.last) continue
                 if (dismissed[c.key] == c.signature) continue
                 val prev = previousSignatures[c.key]
@@ -113,7 +147,10 @@ internal class RoomListNotificationTracker {
 
         if (entries.isNotEmpty()) {
             previousSignatures.clear()
-            candidates.forEach { previousSignatures[it.key] = it.signature }
+            for (i in candidates.indices) {
+                val c = candidates[i]
+                previousSignatures[c.key] = c.signature
+            }
             initialized = true
         }
         return changed
@@ -124,18 +161,39 @@ internal class RoomListNotificationTracker {
         prefs: AppPreferencesState,
         visibleRange: IntRange,
         searchActive: Boolean,
+    ): RoomListNotificationBanner? = resolve(entries, prefs.disableAtAll, visibleRange, searchActive)
+
+    fun resolve(
+        entries: List<RoomListEntry>,
+        disableAtAll: Boolean,
+        visibleRange: IntRange,
+        searchActive: Boolean,
     ): RoomListNotificationBanner? {
         if (searchActive || visibleRange.isEmpty() || entries.isEmpty()) return null
-        val candidates = collect(entries, prefs)
+        val candidates = candidatesFor(entries, disableAtAll)
+        if (candidates.isEmpty()) return null
 
-        val above = candidates.filter { it.index < visibleRange.first && dismissed[it.key] != it.signature }
-        if (above.isNotEmpty()) {
+        var above: ArrayList<NotifiableEntry>? = null
+        for (i in candidates.indices) {
+            val c = candidates[i]
+            if (c.index < visibleRange.first && dismissed[c.key] != c.signature) {
+                if (above == null) above = ArrayList()
+                above.add(c)
+            }
+        }
+        if (above != null) {
             return buildBanner(above, RoomBannerDirection.UP)
         }
-        val below = candidates.filter {
-            it.index > visibleRange.last && pendingBelow.containsKey(it.key) && dismissed[it.key] != it.signature
+        if (pendingBelow.isEmpty()) return null
+        var below: ArrayList<NotifiableEntry>? = null
+        for (i in candidates.indices) {
+            val c = candidates[i]
+            if (c.index > visibleRange.last && pendingBelow.containsKey(c.key) && dismissed[c.key] != c.signature) {
+                if (below == null) below = ArrayList()
+                below.add(c)
+            }
         }
-        if (below.isNotEmpty()) {
+        if (below != null) {
             return buildBanner(below, RoomBannerDirection.DOWN)
         }
         return null
@@ -149,7 +207,21 @@ internal class RoomListNotificationTracker {
     }
 
     private fun buildBanner(group: List<NotifiableEntry>, direction: RoomBannerDirection): RoomListNotificationBanner {
-        val target = group.sortedWith(TargetOrder).first()
+        var target = group[0]
+        var totalUnread = 0
+        var hasMentionMe = false
+        val signatures = LinkedHashMap<String, RoomUnreadSignature>(group.size * 2)
+        for (i in group.indices) {
+            val item = group[i]
+            if (i > 0 && TargetOrder.compare(item, target) < 0) {
+                target = item
+            }
+            totalUnread += item.signature.unreadCount
+            if (item.signature.mention == MentionType.ME) {
+                hasMentionMe = true
+            }
+            signatures[item.key] = item.signature
+        }
         return RoomListNotificationBanner(
             targetEntryKey = target.key,
             targetIndex = target.index,
@@ -157,9 +229,9 @@ internal class RoomListNotificationTracker {
             targetRoomId = target.roomId,
             direction = direction,
             offscreenRoomCount = group.size,
-            totalUnreadCount = group.sumOf { it.signature.unreadCount },
-            hasMentionMe = group.any { it.signature.mention == MentionType.ME },
-            candidateSignatures = group.associate { it.key to it.signature },
+            totalUnreadCount = totalUnread,
+            hasMentionMe = hasMentionMe,
+            candidateSignatures = signatures,
         )
     }
 
@@ -171,51 +243,73 @@ internal class RoomListNotificationTracker {
             (cur.mention == MentionType.ALL && prev.mention == MentionType.NONE)
     }
 
-    private fun collect(entries: List<RoomListEntry>, prefs: AppPreferencesState): List<NotifiableEntry> =
-        entries.mapIndexedNotNull { index, entry ->
-            when (entry) {
+    private fun collect(entries: List<RoomListEntry>, disableAtAll: Boolean): List<NotifiableEntry> {
+        val result = ArrayList<NotifiableEntry>()
+        for (index in entries.indices) {
+            when (val entry = entries[index]) {
                 is RoomListEntry.Conversation -> {
                     val room = entry.room
-                    if (!isRoomNotifiableUnread(room, prefs)) {
-                        null
-                    } else {
-                        NotifiableEntry(
-                            key = entry.key,
-                            index = index,
-                            roomId = room.roomId,
-                            label = room.roomName.ifBlank { room.roomId.toString() },
-                            signature = RoomUnreadSignature(room.unreadCount, room.utime, room.effectiveMention),
+                    if (isRoomNotifiableUnread(room, disableAtAll)) {
+                        result.add(
+                            NotifiableEntry(
+                                key = entry.key,
+                                index = index,
+                                roomId = room.roomId,
+                                label = room.roomName.ifBlank { room.roomId.toString() },
+                                signature = RoomUnreadSignature(room.unreadCount, room.utime, room.effectiveMention),
+                            ),
                         )
                     }
                 }
 
                 is RoomListEntry.GroupAssistant -> {
-                    val matched = entry.rooms.filter { isRoomNotifiableUnread(it, prefs) }
-                    if (matched.isEmpty()) {
-                        null
-                    } else {
+                    var matchedCount = 0
+                    var singleMatched: Room? = null
+                    var unreadSum = 0
+                    var maxUtime = Long.MIN_VALUE
+                    var hasMe = false
+                    var hasAll = false
+                    for (rIdx in entry.rooms.indices) {
+                        val r = entry.rooms[rIdx]
+                        if (isRoomNotifiableUnread(r, disableAtAll)) {
+                            matchedCount += 1
+                            if (matchedCount == 1) singleMatched = r
+                            unreadSum += r.unreadCount
+                            if (r.utime > maxUtime) maxUtime = r.utime
+                            if (r.mention == MentionType.ME) hasMe = true
+                            else if (r.mention == MentionType.ALL) hasAll = true
+                        }
+                    }
+                    if (matchedCount > 0) {
                         val mention = when {
-                            matched.any { it.mention == MentionType.ME } -> MentionType.ME
-                            matched.any { it.mention == MentionType.ALL } -> MentionType.ALL
+                            hasMe -> MentionType.ME
+                            hasAll -> MentionType.ALL
                             else -> MentionType.NONE
                         }
-                        val label = matched.singleOrNull()?.let { it.roomName.ifBlank { it.roomId.toString() } }
-                            ?: "群助手"
-                        NotifiableEntry(
-                            key = entry.key,
-                            index = index,
-                            roomId = null,
-                            label = label,
-                            signature = RoomUnreadSignature(
-                                unreadCount = matched.sumOf { it.unreadCount },
-                                utime = matched.maxOf { it.utime },
-                                mention = mention,
+                        val label = if (matchedCount == 1 && singleMatched != null) {
+                            singleMatched.roomName.ifBlank { singleMatched.roomId.toString() }
+                        } else {
+                            "群助手"
+                        }
+                        result.add(
+                            NotifiableEntry(
+                                key = entry.key,
+                                index = index,
+                                roomId = null,
+                                label = label,
+                                signature = RoomUnreadSignature(
+                                    unreadCount = unreadSum,
+                                    utime = maxUtime,
+                                    mention = mention,
+                                ),
                             ),
                         )
                     }
                 }
             }
         }
+        return result
+    }
 }
 
 internal fun formatRoomNotificationBannerText(banner: RoomListNotificationBanner): String = when {

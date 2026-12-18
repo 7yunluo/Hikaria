@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.ui.components
 
+import android.util.SparseIntArray
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
@@ -155,6 +156,9 @@ internal fun defaultAndroidScrollbarColor(): Color {
     return MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = if (isDark) 0.48f else 0.38f)
 }
 
+private const val SCROLLBAR_STATE_CANNOT_SCROLL = -1L
+private const val SCROLLBAR_STATE_SCROLLING = -2L
+
 @Composable
 private fun rememberAndroidScrollbarAlphaState(
     scrollableState: ScrollableState,
@@ -169,54 +173,64 @@ private fun rememberAndroidScrollbarAlphaState(
         var lastKey: Long? = null
         var hideJob: Job? = null
         snapshotFlow {
-            Triple(
-                currentCanScrollProvider(),
-                scrollableState.isScrollInProgress,
-                currentPositionKeyProvider(),
-            )
-        }.collect { (canScroll, isScrolling, key) ->
-            val prev = lastKey
-            lastKey = key
+            val canScroll = currentCanScrollProvider()
             if (!canScroll) {
-                hideJob?.cancel()
-                hideJob = null
-                if (alphaAnim.targetValue != 0f) {
-                    launch {
-                        alphaAnim.animateTo(
-                            targetValue = 0f,
-                            animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_OUT_MILLIS),
-                        )
-                    }
-                }
-            } else if (isScrolling) {
-                hideJob?.cancel()
-                hideJob = null
-                if (alphaAnim.targetValue != 1f) {
-                    launch {
-                        alphaAnim.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_IN_MILLIS),
-                        )
-                    }
-                }
+                SCROLLBAR_STATE_CANNOT_SCROLL
+            } else if (scrollableState.isScrollInProgress) {
+                // Skip reading scroll pixel offsets while actively scrolling so we emit once on drag start/stop instead of 120Hz.
+                SCROLLBAR_STATE_SCROLLING
             } else {
-                val woke = prev != null && shouldWakeAndroidScrollbarOnPositionChange(canScroll, prev, key)
-                if (woke && alphaAnim.targetValue != 1f) {
-                    launch {
-                        alphaAnim.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_IN_MILLIS),
-                        )
+                currentPositionKeyProvider() and Long.MAX_VALUE
+            }
+        }.collect { token ->
+            when (token) {
+                SCROLLBAR_STATE_CANNOT_SCROLL -> {
+                    hideJob?.cancel()
+                    hideJob = null
+                    if (alphaAnim.targetValue != 0f) {
+                        launch {
+                            alphaAnim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_OUT_MILLIS),
+                            )
+                        }
                     }
                 }
-                if (woke || alphaAnim.value > 0.005f || alphaAnim.targetValue > 0.005f) {
+
+                SCROLLBAR_STATE_SCROLLING -> {
                     hideJob?.cancel()
-                    hideJob = launch {
-                        delay(ANDROID_SCROLLBAR_HIDE_DELAY_MILLIS)
-                        alphaAnim.animateTo(
-                            targetValue = 0f,
-                            animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_OUT_MILLIS),
-                        )
+                    hideJob = null
+                    if (alphaAnim.targetValue != 1f) {
+                        launch {
+                            alphaAnim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_IN_MILLIS),
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    val prev = lastKey
+                    lastKey = token
+                    val woke = prev != null && shouldWakeAndroidScrollbarOnPositionChange(true, prev, token)
+                    if (woke && alphaAnim.targetValue != 1f) {
+                        launch {
+                            alphaAnim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_IN_MILLIS),
+                            )
+                        }
+                    }
+                    if (woke || alphaAnim.value > 0.005f || alphaAnim.targetValue > 0.005f) {
+                        hideJob?.cancel()
+                        hideJob = launch {
+                            delay(ANDROID_SCROLLBAR_HIDE_DELAY_MILLIS)
+                            alphaAnim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = ANDROID_SCROLLBAR_FADE_OUT_MILLIS),
+                            )
+                        }
                     }
                 }
             }
@@ -251,12 +265,16 @@ fun Modifier.verticalScrollbar(
         if (currentAlpha <= 0.005f) return@drawWithContent
         val info = state.layoutInfo
         val visibleItems = info.visibleItemsInfo
+        var sumOfVisibleSizes = 0
+        for (i in visibleItems.indices) {
+            sumOfVisibleSizes += visibleItems[i].size
+        }
         val metrics = estimateAndroidLazyListMetrics(
             totalItemsCount = info.totalItemsCount,
             visibleItemsCount = visibleItems.size,
             firstVisibleItemIndex = state.firstVisibleItemIndex,
             firstVisibleItemScrollOffset = state.firstVisibleItemScrollOffset,
-            sumOfVisibleItemSizes = visibleItems.sumOf { it.size },
+            sumOfVisibleItemSizes = sumOfVisibleSizes,
             mainAxisItemSpacing = info.mainAxisItemSpacing,
             viewportSize = info.viewportSize.height,
             beforeContentPadding = info.beforeContentPadding,
@@ -315,12 +333,16 @@ fun Modifier.horizontalScrollbar(
         if (currentAlpha <= 0.005f) return@drawWithContent
         val info = state.layoutInfo
         val visibleItems = info.visibleItemsInfo
+        var sumOfVisibleSizes = 0
+        for (i in visibleItems.indices) {
+            sumOfVisibleSizes += visibleItems[i].size
+        }
         val metrics = estimateAndroidLazyListMetrics(
             totalItemsCount = info.totalItemsCount,
             visibleItemsCount = visibleItems.size,
             firstVisibleItemIndex = state.firstVisibleItemIndex,
             firstVisibleItemScrollOffset = state.firstVisibleItemScrollOffset,
-            sumOfVisibleItemSizes = visibleItems.sumOf { it.size },
+            sumOfVisibleItemSizes = sumOfVisibleSizes,
             mainAxisItemSpacing = info.mainAxisItemSpacing,
             viewportSize = info.viewportSize.width,
             beforeContentPadding = info.beforeContentPadding,
@@ -373,6 +395,7 @@ fun Modifier.verticalScrollbar(
         canScrollProvider = { state.canScrollForward || state.canScrollBackward },
         positionKeyProvider = { packLazyPositionKey(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset) },
     )
+    val rowMaxSizes = remember(state) { SparseIntArray() }
     drawWithContent {
         drawContent()
         val currentAlpha = alphaState.value
@@ -380,20 +403,30 @@ fun Modifier.verticalScrollbar(
         val info = state.layoutInfo
         val visibleItems = info.visibleItemsInfo
         if (visibleItems.isEmpty()) return@drawWithContent
-        val rowMaxSizes = HashMap<Int, Int>()
-        for (item in visibleItems) {
+        rowMaxSizes.clear()
+        for (i in visibleItems.indices) {
+            val item = visibleItems[i]
             val row = item.row
             val h = item.size.height
-            val cur = rowMaxSizes[row]
-            if (cur == null || h > cur) rowMaxSizes[row] = h
+            val existingIdx = rowMaxSizes.indexOfKey(row)
+            if (existingIdx < 0) {
+                rowMaxSizes.put(row, h)
+            } else if (h > rowMaxSizes.valueAt(existingIdx)) {
+                rowMaxSizes.setValueAt(existingIdx, h)
+            }
+        }
+        var sumOfLineSizes = 0
+        val distinctLines = rowMaxSizes.size()
+        for (i in 0 until distinctLines) {
+            sumOfLineSizes += rowMaxSizes.valueAt(i)
         }
         val metrics = estimateAndroidLazyGridMetrics(
             totalItemsCount = info.totalItemsCount,
             visibleItemsCount = visibleItems.size,
-            distinctLinesCount = rowMaxSizes.size,
+            distinctLinesCount = distinctLines,
             firstVisibleItemIndex = state.firstVisibleItemIndex,
             firstVisibleItemScrollOffset = state.firstVisibleItemScrollOffset,
-            sumOfLineSizes = rowMaxSizes.values.sum(),
+            sumOfLineSizes = sumOfLineSizes,
             mainAxisItemSpacing = info.mainAxisItemSpacing,
             viewportSize = info.viewportSize.height,
             beforeContentPadding = info.beforeContentPadding,
@@ -446,6 +479,7 @@ fun Modifier.horizontalScrollbar(
         canScrollProvider = { state.canScrollForward || state.canScrollBackward },
         positionKeyProvider = { packLazyPositionKey(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset) },
     )
+    val colMaxSizes = remember(state) { SparseIntArray() }
     drawWithContent {
         drawContent()
         val currentAlpha = alphaState.value
@@ -453,20 +487,30 @@ fun Modifier.horizontalScrollbar(
         val info = state.layoutInfo
         val visibleItems = info.visibleItemsInfo
         if (visibleItems.isEmpty()) return@drawWithContent
-        val colMaxSizes = HashMap<Int, Int>()
-        for (item in visibleItems) {
+        colMaxSizes.clear()
+        for (i in visibleItems.indices) {
+            val item = visibleItems[i]
             val col = item.column
             val w = item.size.width
-            val cur = colMaxSizes[col]
-            if (cur == null || w > cur) colMaxSizes[col] = w
+            val existingIdx = colMaxSizes.indexOfKey(col)
+            if (existingIdx < 0) {
+                colMaxSizes.put(col, w)
+            } else if (w > colMaxSizes.valueAt(existingIdx)) {
+                colMaxSizes.setValueAt(existingIdx, w)
+            }
+        }
+        var sumOfLineSizes = 0
+        val distinctLines = colMaxSizes.size()
+        for (i in 0 until distinctLines) {
+            sumOfLineSizes += colMaxSizes.valueAt(i)
         }
         val metrics = estimateAndroidLazyGridMetrics(
             totalItemsCount = info.totalItemsCount,
             visibleItemsCount = visibleItems.size,
-            distinctLinesCount = colMaxSizes.size,
+            distinctLinesCount = distinctLines,
             firstVisibleItemIndex = state.firstVisibleItemIndex,
             firstVisibleItemScrollOffset = state.firstVisibleItemScrollOffset,
-            sumOfLineSizes = colMaxSizes.values.sum(),
+            sumOfLineSizes = sumOfLineSizes,
             mainAxisItemSpacing = info.mainAxisItemSpacing,
             viewportSize = info.viewportSize.width,
             beforeContentPadding = info.beforeContentPadding,

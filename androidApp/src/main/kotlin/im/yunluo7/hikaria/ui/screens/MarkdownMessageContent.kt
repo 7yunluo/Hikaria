@@ -5,6 +5,7 @@ package im.yunluo7.hikaria.ui.screens
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -61,8 +63,10 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.MarkdownBlock
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.protocol.MarkdownInline
@@ -83,6 +87,46 @@ private val MarkdownImageShape = RoundedCornerShape(8.dp)
 private val MarkdownCodeShape = RoundedCornerShape(8.dp)
 private val MarkdownPillShape = RoundedCornerShape(6.dp)
 private val MarkdownTableShape = RoundedCornerShape(8.dp)
+private val MarkdownQuoteBarShape = RoundedCornerShape(2.dp)
+
+private val MarkdownBoldStyle = SpanStyle(fontWeight = FontWeight.Bold)
+private val MarkdownBoldUnderlineStyle = SpanStyle(
+    fontWeight = FontWeight.Bold,
+    textDecoration = TextDecoration.Underline,
+)
+private val MarkdownItalicStyle = SpanStyle(fontStyle = FontStyle.Italic)
+private val MarkdownBoldItalicStyle = SpanStyle(
+    fontWeight = FontWeight.Bold,
+    fontStyle = FontStyle.Italic,
+)
+private val MarkdownStrikethroughStyle = SpanStyle(textDecoration = TextDecoration.LineThrough)
+
+private data class MarkdownParseCacheKey(
+    val content: String,
+    val options: ChatTextDisplayOptions,
+)
+
+private val markdownBlocksCache = object : LruCache<MarkdownParseCacheKey, List<MarkdownBlock>>(256) {}
+
+private fun parseAndProcessMarkdownCached(
+    content: String,
+    options: ChatTextDisplayOptions,
+): List<MarkdownBlock> {
+    if (content.length > 16_384) {
+        return MessageTextPostProcessor.processMarkdownBlocks(
+            MessageMarkdownParser.parse(content),
+            options,
+        )
+    }
+    val key = MarkdownParseCacheKey(content, options)
+    markdownBlocksCache.get(key)?.let { return it }
+    val computed = MessageTextPostProcessor.processMarkdownBlocks(
+        MessageMarkdownParser.parse(content),
+        options,
+    )
+    markdownBlocksCache.put(key, computed)
+    return computed
+}
 
 @Composable
 internal fun MarkdownMessageContent(
@@ -96,10 +140,7 @@ internal fun MarkdownMessageContent(
 ) {
     val textOptions = LocalChatTextDisplayOptions.current
     val blocks = remember(content, textOptions) {
-        MessageTextPostProcessor.processMarkdownBlocks(
-            MessageMarkdownParser.parse(content),
-            textOptions,
-        )
+        parseAndProcessMarkdownCached(content, textOptions)
     }
     val chatFontSizeSp = LocalChatFontSizeSp.current
     val linkColor = if (textColor == MiuixTheme.colorScheme.onPrimary) {
@@ -173,14 +214,17 @@ private fun MarkdownBlockColumn(
                             onLinkClick = linkClickForwarder,
                         )
                     }
-                    BasicText(
-                        text = annotated,
-                        style = TextStyle(
+                    val headingStyle = remember(textColor, fontSize, lineHeight) {
+                        TextStyle(
                             color = textColor,
                             fontSize = fontSize,
                             lineHeight = lineHeight,
                             fontWeight = FontWeight.Bold,
-                        ),
+                        )
+                    }
+                    BasicText(
+                        text = annotated,
+                        style = headingStyle,
                     )
                 }
 
@@ -207,7 +251,7 @@ private fun MarkdownBlockColumn(
                             modifier = Modifier
                                 .width(3.dp)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(2.dp))
+                                .clip(MarkdownQuoteBarShape)
                                 .background(textColor.copy(alpha = 0.28f)),
                         )
                         Spacer(modifier = Modifier.width(9.dp))
@@ -288,6 +332,13 @@ private fun MarkdownParagraphBlock(
 ) {
     val parts = remember(lines) { splitParagraphParts(lines) }
     val lineHeightSp = baseFontSizeSp * 1.42f
+    val paragraphStyle = remember(textColor, baseFontSizeSp, lineHeightSp) {
+        TextStyle(
+            color = textColor,
+            fontSize = baseFontSizeSp.sp,
+            lineHeight = lineHeightSp.sp,
+        )
+    }
     val currentOnLinkClick by rememberUpdatedState(onLinkClick)
     val linkClickForwarder: (String) -> Unit = remember { { url -> currentOnLinkClick(url) } }
 
@@ -318,11 +369,7 @@ private fun MarkdownParagraphBlock(
                     }
                     BasicText(
                         text = annotated,
-                        style = TextStyle(
-                            color = textColor,
-                            fontSize = baseFontSizeSp.sp,
-                            lineHeight = lineHeightSp.sp,
-                        ),
+                        style = paragraphStyle,
                     )
                 }
             }
@@ -378,6 +425,9 @@ private fun MarkdownImageBlock(
     onLongClick: () -> Unit,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val maxWidthPx = with(density) { 260.dp.roundToPx().coerceAtLeast(1) }
+    val maxHeightPx = with(density) { (if (image.widthPx != null && image.heightPx != null) 280.dp else 240.dp).roundToPx().coerceAtLeast(1) }
     var failed by remember(image.url) { mutableStateOf(false) }
     var isLoading by remember(image.url) { mutableStateOf(false) }
     var retryNonce by remember(image.url) { mutableIntStateOf(0) }
@@ -440,9 +490,11 @@ private fun MarkdownImageBlock(
                     image.url
                 }
             }
-            val request = remember(context, requestData, retryNonce) {
+            val request = remember(context, requestData, retryNonce, maxWidthPx, maxHeightPx) {
                 ImageRequest.Builder(context)
                     .data(requestData)
+                    .size(maxWidthPx, maxHeightPx)
+                    .precision(Precision.INEXACT)
                     .crossfade(true)
                     .apply {
                         if (retryNonce > 0) {
@@ -599,14 +651,17 @@ private fun MarkdownCodeBlock(
                 .horizontalScrollbar(codeScrollState, compact = true)
                 .horizontalScroll(codeScrollState),
         ) {
-            BasicText(
-                text = block.code,
-                style = TextStyle(
+            val codeTextStyle = remember(textColor, baseFontSizeSp) {
+                TextStyle(
                     color = textColor,
                     fontFamily = FontFamily.Monospace,
                     fontSize = (baseFontSizeSp * 0.86f).sp,
                     lineHeight = (baseFontSizeSp * 1.24f).sp,
-                ),
+                )
+            }
+            BasicText(
+                text = block.code,
+                style = codeTextStyle,
             )
         }
     }
@@ -621,6 +676,13 @@ private fun MarkdownDisplayMathBlock(
     val singleStyled = block.nodes.singleOrNull() as? MarkdownTexNode.Styled
     val pillBgColor = singleStyled?.backgroundColor?.let(::parseCssColor)
 
+    val mathTextStyle = remember(textColor, baseFontSizeSp) {
+        TextStyle(
+            color = textColor,
+            fontSize = baseFontSizeSp.sp,
+            lineHeight = (baseFontSizeSp * 1.35f).sp,
+        )
+    }
     if (pillBgColor != null) {
         val annotated = remember(singleStyled, textColor, baseFontSizeSp) {
             buildAnnotatedString {
@@ -639,11 +701,7 @@ private fun MarkdownDisplayMathBlock(
         ) {
             BasicText(
                 text = annotated,
-                style = TextStyle(
-                    color = textColor,
-                    fontSize = baseFontSizeSp.sp,
-                    lineHeight = (baseFontSizeSp * 1.35f).sp,
-                ),
+                style = mathTextStyle,
             )
         }
     } else {
@@ -666,11 +724,7 @@ private fun MarkdownDisplayMathBlock(
         ) {
             BasicText(
                 text = annotated,
-                style = TextStyle(
-                    color = textColor,
-                    fontSize = baseFontSizeSp.sp,
-                    lineHeight = (baseFontSizeSp * 1.35f).sp,
-                ),
+                style = mathTextStyle,
             )
         }
     }
@@ -689,6 +743,21 @@ private fun MarkdownTableBlock(
     val headerBg = textColor.copy(alpha = 0.08f)
     val cellFontSize = (baseFontSizeSp * 0.9f).sp
     val cellLineHeight = (baseFontSizeSp * 1.3f).sp
+    val headerCellStyle = remember(textColor, cellFontSize, cellLineHeight) {
+        TextStyle(
+            color = textColor,
+            fontSize = cellFontSize,
+            lineHeight = cellLineHeight,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+    val bodyCellStyle = remember(textColor, cellFontSize, cellLineHeight) {
+        TextStyle(
+            color = textColor,
+            fontSize = cellFontSize,
+            lineHeight = cellLineHeight,
+        )
+    }
 
     val currentOnLinkClick by rememberUpdatedState(onLinkClick)
     val linkClickForwarder: (String) -> Unit = remember { { url -> currentOnLinkClick(url) } }
@@ -726,12 +795,7 @@ private fun MarkdownTableBlock(
                     }
                     BasicText(
                         text = annotated,
-                        style = TextStyle(
-                            color = textColor,
-                            fontSize = cellFontSize,
-                            lineHeight = cellLineHeight,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
+                        style = headerCellStyle,
                         modifier = Modifier
                             .widthIn(min = 64.dp, max = 180.dp)
                             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -760,11 +824,7 @@ private fun MarkdownTableBlock(
                         }
                         BasicText(
                             text = annotated,
-                            style = TextStyle(
-                                color = textColor,
-                                fontSize = cellFontSize,
-                                lineHeight = cellLineHeight,
-                            ),
+                            style = bodyCellStyle,
                             modifier = Modifier
                                 .widthIn(min = 64.dp, max = 180.dp)
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -776,6 +836,29 @@ private fun MarkdownTableBlock(
     }
 }
 
+private class InlineStyleCache(
+    val textColor: Color,
+    val linkColor: Color,
+    val baseFontSizeSp: Float,
+) {
+    val codeSpanStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
+        SpanStyle(
+            fontFamily = FontFamily.Monospace,
+            fontSize = (baseFontSizeSp * 0.88f).sp,
+            background = textColor.copy(alpha = 0.10f),
+        )
+    }
+    val linkSpanStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
+        SpanStyle(
+            color = linkColor,
+            textDecoration = TextDecoration.Underline,
+        )
+    }
+    val linkTextStyles: TextLinkStyles by lazy(LazyThreadSafetyMode.NONE) {
+        TextLinkStyles(style = linkSpanStyle)
+    }
+}
+
 private fun buildInlineAnnotatedString(
     lines: List<List<MarkdownInline>>,
     textColor: Color,
@@ -784,13 +867,12 @@ private fun buildInlineAnnotatedString(
     previewMode: Boolean,
     onLinkClick: (String) -> Unit,
 ): AnnotatedString = buildAnnotatedString {
-    lines.forEachIndexed { idx, line ->
+    val styles = InlineStyleCache(textColor, linkColor, baseFontSizeSp)
+    for (idx in lines.indices) {
         if (idx > 0) append('\n')
         appendInlines(
-            inlines = line,
-            textColor = textColor,
-            linkColor = linkColor,
-            baseFontSizeSp = baseFontSizeSp,
+            inlines = lines[idx],
+            styles = styles,
             previewMode = previewMode,
             onLinkClick = onLinkClick,
         )
@@ -799,76 +881,54 @@ private fun buildInlineAnnotatedString(
 
 private fun AnnotatedString.Builder.appendInlines(
     inlines: List<MarkdownInline>,
-    textColor: Color,
-    linkColor: Color,
-    baseFontSizeSp: Float,
+    styles: InlineStyleCache,
     previewMode: Boolean,
     onLinkClick: (String) -> Unit,
 ) {
-    inlines.forEach { inline ->
-        when (inline) {
+    for (i in inlines.indices) {
+        when (val inline = inlines[i]) {
             is MarkdownInline.Text -> append(inline.text)
 
-            is MarkdownInline.Code -> withStyle(
-                SpanStyle(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = (baseFontSizeSp * 0.88f).sp,
-                    background = textColor.copy(alpha = 0.10f),
-                ),
-            ) {
-                append(" ${inline.code} ")
+            is MarkdownInline.Code -> withStyle(styles.codeSpanStyle) {
+                append(" ")
+                append(inline.code)
+                append(" ")
             }
 
-            is MarkdownInline.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                appendInlines(inline.children, textColor, linkColor, baseFontSizeSp, previewMode, onLinkClick)
+            is MarkdownInline.Bold -> withStyle(MarkdownBoldStyle) {
+                appendInlines(inline.children, styles, previewMode, onLinkClick)
             }
 
-            is MarkdownInline.BoldUnderline -> withStyle(
-                SpanStyle(
-                    fontWeight = FontWeight.Bold,
-                    textDecoration = TextDecoration.Underline,
-                ),
-            ) {
-                appendInlines(inline.children, textColor, linkColor, baseFontSizeSp, previewMode, onLinkClick)
+            is MarkdownInline.BoldUnderline -> withStyle(MarkdownBoldUnderlineStyle) {
+                appendInlines(inline.children, styles, previewMode, onLinkClick)
             }
 
-            is MarkdownInline.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                appendInlines(inline.children, textColor, linkColor, baseFontSizeSp, previewMode, onLinkClick)
+            is MarkdownInline.Italic -> withStyle(MarkdownItalicStyle) {
+                appendInlines(inline.children, styles, previewMode, onLinkClick)
             }
 
-            is MarkdownInline.BoldItalic -> withStyle(
-                SpanStyle(
-                    fontWeight = FontWeight.Bold,
-                    fontStyle = FontStyle.Italic,
-                ),
-            ) {
-                appendInlines(inline.children, textColor, linkColor, baseFontSizeSp, previewMode, onLinkClick)
+            is MarkdownInline.BoldItalic -> withStyle(MarkdownBoldItalicStyle) {
+                appendInlines(inline.children, styles, previewMode, onLinkClick)
             }
 
-            is MarkdownInline.Strikethrough -> withStyle(
-                SpanStyle(textDecoration = TextDecoration.LineThrough),
-            ) {
-                appendInlines(inline.children, textColor, linkColor, baseFontSizeSp, previewMode, onLinkClick)
+            is MarkdownInline.Strikethrough -> withStyle(MarkdownStrikethroughStyle) {
+                appendInlines(inline.children, styles, previewMode, onLinkClick)
             }
 
             is MarkdownInline.Link -> {
-                val linkStyle = SpanStyle(
-                    color = linkColor,
-                    textDecoration = TextDecoration.Underline,
-                )
                 if (previewMode) {
-                    withStyle(linkStyle) {
-                        appendInlines(inline.label, textColor, linkColor, baseFontSizeSp, true, onLinkClick)
+                    withStyle(styles.linkSpanStyle) {
+                        appendInlines(inline.label, styles, true, onLinkClick)
                     }
                 } else {
                     withLink(
                         LinkAnnotation.Clickable(
                             tag = inline.url,
-                            styles = TextLinkStyles(style = linkStyle),
+                            styles = styles.linkTextStyles,
                             linkInteractionListener = { onLinkClick(inline.url) },
                         ),
                     ) {
-                        appendInlines(inline.label, textColor, linkColor, baseFontSizeSp, false, onLinkClick)
+                        appendInlines(inline.label, styles, false, onLinkClick)
                     }
                 }
             }
@@ -881,8 +941,8 @@ private fun AnnotatedString.Builder.appendInlines(
             is MarkdownInline.InlineMath -> {
                 appendTexNodes(
                     nodes = inline.nodes,
-                    defaultColor = textColor,
-                    baseFontSizeSp = baseFontSizeSp,
+                    defaultColor = styles.textColor,
+                    baseFontSizeSp = styles.baseFontSizeSp,
                 )
             }
         }
