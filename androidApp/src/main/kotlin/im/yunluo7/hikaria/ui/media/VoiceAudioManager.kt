@@ -78,6 +78,7 @@ object AndroidAudioDecoder {
     private const val MAX_COMPRESSED_DECODE_MS = 5_000L
     private const val MAX_TRY_AGAIN_AFTER_EOS = 50
     private val inFlightKeys = ConcurrentHashMap.newKeySet<String>()
+    private val decodePermits = java.util.concurrent.Semaphore(2)
 
     fun analyzeFile(cacheKey: String, url: String, file: File): VoiceAnalysisResult? {
         if (!file.exists() || !file.isFile || file.length() <= 0L) return null
@@ -87,11 +88,18 @@ object AndroidAudioDecoder {
         }
         val dedupKey = cacheKey.ifBlank { file.absolutePath }
         if (!inFlightKeys.add(dedupKey)) return null
+        var acquired = false
         return try {
+            decodePermits.acquire()
+            acquired = true
             val result = decodeWaveformAndDuration(file) ?: return null
             VoiceMetadataCache.put(cacheKey, url, result)
             result
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
         } finally {
+            if (acquired) decodePermits.release()
             inFlightKeys.remove(dedupKey)
         }
     }
@@ -155,7 +163,9 @@ object AndroidAudioDecoder {
             } else {
                 1
             }
-            val collected = ArrayList<Short>(min(MAX_ANALYZE_SAMPLES, estTotalFrames.toInt().coerceAtLeast(4096)))
+            val initialCap = min(MAX_ANALYZE_SAMPLES, estTotalFrames.toInt().coerceAtLeast(4096))
+            var collected = ShortArray(initialCap)
+            var collectedCount = 0
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
@@ -209,15 +219,19 @@ object AndroidAudioDecoder {
                             val frames = totalShorts / channelCount
                             totalDecodedFrames += frames
                             for (f in 0 until frames) {
-                                val monoVal = if (channelCount == 1) {
-                                    shortBuf.get(f)
-                                } else {
-                                    val l = shortBuf.get(f * channelCount).toInt()
-                                    val r = shortBuf.get(f * channelCount + 1).toInt()
-                                    ((l + r) / 2).toShort()
-                                }
-                                if (frameIdx % stride == 0L && collected.size < MAX_ANALYZE_SAMPLES) {
-                                    collected.add(monoVal)
+                                if (frameIdx % stride == 0L && collectedCount < MAX_ANALYZE_SAMPLES) {
+                                    val monoVal = if (channelCount == 1) {
+                                        shortBuf.get(f)
+                                    } else {
+                                        val l = shortBuf.get(f * channelCount).toInt()
+                                        val r = shortBuf.get(f * channelCount + 1).toInt()
+                                        ((l + r) / 2).toShort()
+                                    }
+                                    if (collectedCount >= collected.size) {
+                                        val nextCap = min(MAX_ANALYZE_SAMPLES, collected.size * 2)
+                                        collected = collected.copyOf(nextCap)
+                                    }
+                                    collected[collectedCount++] = monoVal
                                 }
                                 frameIdx++
                             }
@@ -233,8 +247,8 @@ object AndroidAudioDecoder {
             if (durationMs <= 0L && totalDecodedFrames > 0L) {
                 durationMs = (totalDecodedFrames * 1000L) / sampleRate.toLong()
             }
-            if (collected.isEmpty()) return null
-            val shorts = ShortArray(collected.size) { collected[it] }
+            if (collectedCount == 0) return null
+            val shorts = if (collectedCount == collected.size) collected else collected.copyOf(collectedCount)
             val waveform = VoiceWaveformCodec.computeWaveformFromPcm16(shorts, barCount = 100)
             VoiceAnalysisResult(durationMs = durationMs, waveform = waveform)
         } catch (_: Throwable) {
@@ -546,8 +560,8 @@ class VoicePlayerController(context: Context) {
                     return@launch
                 }
                 val targetFile = File(targetSource)
-                if (targetFile.exists() && targetFile.isFile) {
-                    withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
+                    if (targetFile.exists() && targetFile.isFile) {
                         AndroidAudioDecoder.analyzeFile(cacheKey, resolvedUrl, targetFile)
                     }
                 }
@@ -807,8 +821,10 @@ class VoicePlayerController(context: Context) {
                 if (mp != null) {
                     val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(currentPositionMs)
                     val dur = durationMs.coerceAtLeast(1L)
-                    currentPositionMs = pos.coerceIn(0L, dur)
-                    progress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    val clampedPos = pos.coerceIn(0L, dur)
+                    val nextProgress = (clampedPos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    if (currentPositionMs != clampedPos) currentPositionMs = clampedPos
+                    if (kotlin.math.abs(progress - nextProgress) >= 0.0005f) progress = nextProgress
                 }
                 delay(40L)
             }
@@ -1158,7 +1174,12 @@ class VoiceRecorderController(private val context: Context) {
                             if (captureSession == mySession && mode.isCapturing) {
                                 elapsedMs = totalDurationMs
                                 currentAmplitude = amp
-                                liveAmplitudes = (liveAmplitudes + amp).takeLast(48)
+                                val prev = liveAmplitudes
+                                val drop = if (prev.size >= 48) prev.size - 47 else 0
+                                val next = ArrayList<Float>(prev.size - drop + 1)
+                                for (i in drop until prev.size) next.add(prev[i])
+                                next.add(amp)
+                                liveAmplitudes = next
                             }
                         }
                     }
@@ -1230,10 +1251,16 @@ suspend fun saveImageUrlToGallery(
     cachedFile: File? = null,
 ): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
-        val (bytes, contentType) = if (cachedFile != null && cachedFile.exists() && cachedFile.length() > 0L) {
-            val fileBytes = cachedFile.readBytes()
-            val detected = detectImageMime(fileBytes, cachedFile.extension)
-            fileBytes to detected
+        val localFile = cachedFile?.takeIf { it.exists() && it.length() > 0L }
+        val contentType: String
+        var downloadedBytes: ByteArray? = null
+        if (localFile != null) {
+            val head = ByteArray(16)
+            val headLen = localFile.inputStream().use { it.read(head) }.coerceAtLeast(0)
+            contentType = detectImageMime(
+                if (headLen == head.size) head else head.copyOf(headLen),
+                localFile.extension,
+            )
         } else {
             require(url.isNotBlank()) { "图片地址为空" }
             fun executeRequest(targetUrl: String): Response {
@@ -1254,12 +1281,14 @@ suspend fun saveImageUrlToGallery(
                 val fallbackUrl = QqImageUrlPolicy.toHttpFallbackOnSslError(url) ?: throw sslErr
                 executeRequest(fallbackUrl)
             }
-            response.use { resp ->
+            val (bodyBytes, mime) = response.use { resp ->
                 if (!resp.isSuccessful) error("下载图片失败 (HTTP ${resp.code})")
-                val bodyBytes = resp.body?.bytes() ?: error("图片内容为空")
-                val mime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-                bodyBytes to mime
+                val bytes = resp.body?.bytes() ?: error("图片内容为空")
+                val headerMime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+                bytes to headerMime
             }
+            downloadedBytes = bodyBytes
+            contentType = mime
         }
         val (mimeType, ext) = when (contentType) {
             "image/png" -> "image/png" to "png"
@@ -1282,7 +1311,11 @@ suspend fun saveImageUrlToGallery(
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: error("无法创建相册图片记录")
         resolver.openOutputStream(uri)?.use { out ->
-            out.write(bytes)
+            if (localFile != null) {
+                localFile.inputStream().use { input -> input.copyTo(out, 16 * 1024) }
+            } else {
+                out.write(downloadedBytes!!)
+            }
         } ?: error("无法写入相册图片")
         values.clear()
         values.put(MediaStore.Images.Media.IS_PENDING, 0)

@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.LruCache
 import coil3.DrawableImage
 import coil3.ImageLoader
 import coil3.asImage
@@ -50,13 +51,18 @@ import im.yunluo7.hikaria.data.ApngDisposeOp
 import im.yunluo7.hikaria.data.GifStreamSanitizer
 import im.yunluo7.hikaria.data.ImageContainerInspector
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okio.Buffer
 import okio.BufferedSource
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.CRC32
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -67,6 +73,87 @@ private const val MAX_APNG_CANVAS_EDGE = 2048
 private const val MAX_APNG_CANVAS_PIXELS = 4_194_304L
 private const val MAX_APNG_TOTAL_BYTES = 8L * 1024L * 1024L
 private const val MAX_ANIMATED_DECODE_EDGE_PX = 1280
+private const val MAX_APNG_CACHE_KIB = 12 * 1024
+
+private val sharedApngMainHandler = Handler(Looper.getMainLooper())
+private val apngDecodeSemaphore = Semaphore(3)
+private val gifDecodeSemaphore = Semaphore(4)
+
+private data class CachedApngSequence(
+    val width: Int,
+    val height: Int,
+    val frames: List<Bitmap>,
+    val durationsMs: List<Long>,
+    val numPlays: Int,
+    val isSampled: Boolean,
+    val sizeKiB: Int,
+)
+
+private object ApngFrameSequenceCache {
+    private sealed interface InFlightOutcome {
+        data class Done(val value: CachedApngSequence?) : InFlightOutcome
+        data object Cancelled : InFlightOutcome
+    }
+
+    private val cache = object : LruCache<String, CachedApngSequence>(MAX_APNG_CACHE_KIB) {
+        override fun sizeOf(key: String, value: CachedApngSequence): Int = value.sizeKiB.coerceAtLeast(1)
+    }
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<InFlightOutcome>>()
+
+    fun get(key: String): CachedApngSequence? = cache.get(key)
+
+    fun put(key: String, value: CachedApngSequence) {
+        if (value.sizeKiB <= MAX_APNG_CACHE_KIB) {
+            cache.put(key, value)
+        }
+    }
+
+    suspend fun getOrDecode(
+        key: String,
+        decoder: suspend () -> CachedApngSequence?,
+    ): CachedApngSequence? {
+        while (true) {
+            cache.get(key)?.let { return it }
+            val created = CompletableDeferred<InFlightOutcome>()
+            val existing = inFlight.putIfAbsent(key, created)
+            if (existing != null) {
+                when (val outcome = existing.await()) {
+                    is InFlightOutcome.Done -> return outcome.value
+                    InFlightOutcome.Cancelled -> continue
+                }
+            }
+            return try {
+                val decoded = decoder()
+                if (decoded != null) {
+                    put(key, decoded)
+                }
+                created.complete(InFlightOutcome.Done(decoded))
+                decoded
+            } catch (ce: CancellationException) {
+                inFlight.remove(key, created)
+                created.complete(InFlightOutcome.Cancelled)
+                throw ce
+            } catch (t: Throwable) {
+                created.complete(InFlightOutcome.Done(null))
+                throw t
+            } finally {
+                inFlight.remove(key, created)
+            }
+        }
+    }
+
+    fun trimToHalf() {
+        cache.trimToSize(MAX_APNG_CACHE_KIB / 2)
+    }
+
+    fun clear() {
+        cache.evictAll()
+    }
+}
+
+internal fun clearApngFrameCache() {
+    ApngFrameSequenceCache.clear()
+}
 
 internal object AnimatedDrawableLifecycle {
     private val activeApngDrawables = java.util.Collections.newSetFromMap(
@@ -86,6 +173,9 @@ internal object AnimatedDrawableLifecycle {
 
     fun setAppResumed(resumed: Boolean) {
         appResumed = resumed
+        if (!resumed) {
+            ApngFrameSequenceCache.trimToHalf()
+        }
         val snapshot = synchronized(activeApngDrawables) { activeApngDrawables.toList() }
         for (drawable in snapshot) {
             drawable.onAppResumedChanged(resumed)
@@ -110,7 +200,77 @@ internal class ApngDecoder(
 ) : Decoder {
 
     override suspend fun decode(): DecodeResult? = withContext(Dispatchers.Default) {
-        val bytes = source.use { readSourceBytesBounded(it, MAX_ANIMATED_SOURCE_BYTES) } ?: return@withContext null
+        try {
+            val sizeSuffix = buildSizeKeySuffix(options)
+            val backingFile = source.fileOrNull()?.toFile()
+            val fileCacheKey = if (backingFile != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val len = backingFile.length()
+                        val mtime = backingFile.lastModified()
+                        if (len in 1L..MAX_ANIMATED_SOURCE_BYTES) {
+                            "file:${backingFile.absolutePath}|$len|$mtime|$sizeSuffix"
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                }
+            } else {
+                null
+            }
+
+            if (fileCacheKey != null) {
+                ApngFrameSequenceCache.get(fileCacheKey)?.let { cached ->
+                    return@withContext cached.toDecodeResult()
+                }
+            }
+
+            val cached = if (fileCacheKey != null) {
+                ApngFrameSequenceCache.getOrDecode(fileCacheKey) {
+                    val bytes = withContext(Dispatchers.IO) {
+                        source.use { readSourceBytesBounded(it, MAX_ANIMATED_SOURCE_BYTES) }
+                    } ?: return@getOrDecode null
+                    apngDecodeSemaphore.withPermit {
+                        decodeApngSequence(bytes, options)
+                    }
+                }
+            } else {
+                val bytes = withContext(Dispatchers.IO) {
+                    source.use { readSourceBytesBounded(it, MAX_ANIMATED_SOURCE_BYTES) }
+                } ?: return@withContext null
+                val crc = CRC32().apply { update(bytes) }.value
+                val memCacheKey = "mem:${bytes.size}:$crc|$sizeSuffix"
+                ApngFrameSequenceCache.getOrDecode(memCacheKey) {
+                    apngDecodeSemaphore.withPermit {
+                        decodeApngSequence(bytes, options)
+                    }
+                }
+            } ?: return@withContext null
+
+            cached.toDecodeResult()
+        } finally {
+            runCatching { source.close() }
+        }
+    }
+
+    private fun CachedApngSequence.toDecodeResult(): DecodeResult {
+        val drawable = ApngAnimationDrawable(
+            intrinsicWidth = width,
+            intrinsicHeight = height,
+            frames = frames,
+            durationsMs = durationsMs,
+            numPlays = numPlays,
+        )
+        return DecodeResult(
+            image = drawable.asImage(shareable = false),
+            isSampled = isSampled,
+        )
+    }
+
+    private suspend fun decodeApngSequence(
+        bytes: ByteArray,
+        options: Options,
+    ): CachedApngSequence? = withContext(Dispatchers.Default) {
         val seq = ApngCodec.extractFrames(bytes, maxFrames = MAX_APNG_FRAMES) ?: return@withContext null
 
         val canvasW = seq.canvasWidth
@@ -137,6 +297,10 @@ internal class ApngDecoder(
         val clearPaint = Paint().apply {
             xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
         }
+        val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        val scaleCanvas = Canvas()
+        val dstRect = Rect()
+        val targetRect = Rect(0, 0, targetW, targetH)
         val outFrames = ArrayList<Bitmap>(seq.frames.size)
         val durations = ArrayList<Long>(seq.frames.size)
 
@@ -157,13 +321,13 @@ internal class ApngDecoder(
                 val subBmp = BitmapFactory.decodeByteArray(frame.pngBytes, 0, frame.pngBytes.size, decodeOpts)
                     ?.apply { density = Bitmap.DENSITY_NONE }
                     ?: continue
+                dstRect.set(
+                    frame.xOffset,
+                    frame.yOffset,
+                    frame.xOffset + frame.width,
+                    frame.yOffset + frame.height,
+                )
                 try {
-                    val dstRect = Rect(
-                        frame.xOffset,
-                        frame.yOffset,
-                        frame.xOffset + frame.width,
-                        frame.yOffset + frame.height,
-                    )
                     if (frame.blendOp == ApngBlendOp.SOURCE) {
                         workCanvas.drawRect(dstRect, clearPaint)
                         workCanvas.drawBitmap(subBmp, null, dstRect, srcPaint)
@@ -175,11 +339,16 @@ internal class ApngDecoder(
                 }
 
                 val frameBitmap = if (targetW == canvasW && targetH == canvasH) {
-                    workCanvasBmp.copy(Bitmap.Config.ARGB_8888, false)
+                    workCanvasBmp.copy(Bitmap.Config.ARGB_8888, false)?.apply {
+                        density = Bitmap.DENSITY_NONE
+                    }
                 } else {
-                    Bitmap.createScaledBitmap(workCanvasBmp, targetW, targetH, true)
-                }?.apply {
-                    density = Bitmap.DENSITY_NONE
+                    Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888).apply {
+                        density = Bitmap.DENSITY_NONE
+                        scaleCanvas.setBitmap(this)
+                        scaleCanvas.drawBitmap(workCanvasBmp, null, targetRect, scalePaint)
+                        scaleCanvas.setBitmap(null)
+                    }
                 }
                 if (frameBitmap != null) {
                     outFrames.add(frameBitmap)
@@ -189,13 +358,7 @@ internal class ApngDecoder(
                 when (frame.disposeOp) {
                     ApngDisposeOp.NONE -> Unit
                     ApngDisposeOp.BACKGROUND -> {
-                        val clearRect = Rect(
-                            frame.xOffset,
-                            frame.yOffset,
-                            frame.xOffset + frame.width,
-                            frame.yOffset + frame.height,
-                        )
-                        workCanvas.drawRect(clearRect, clearPaint)
+                        workCanvas.drawRect(dstRect, clearPaint)
                     }
                     ApngDisposeOp.PREVIOUS -> {
                         val saved = previousCopy
@@ -211,6 +374,7 @@ internal class ApngDecoder(
             outFrames.forEach { it.recycle() }
             throw t
         } finally {
+            scaleCanvas.setBitmap(null)
             previousCopy?.recycle()
             workCanvasBmp.recycle()
         }
@@ -220,16 +384,17 @@ internal class ApngDecoder(
             return@withContext null
         }
 
-        val drawable = ApngAnimationDrawable(
-            intrinsicWidth = targetW,
-            intrinsicHeight = targetH,
+        val sizeKiB = ((outFrames.size.toLong() * targetW.toLong() * targetH.toLong() * 4L) / 1024L)
+            .toInt()
+            .coerceAtLeast(1)
+        CachedApngSequence(
+            width = targetW,
+            height = targetH,
             frames = outFrames,
             durationsMs = durations,
             numPlays = seq.numPlays,
-        )
-        DecodeResult(
-            image = drawable.asImage(shareable = false),
             isSampled = isSampled,
+            sizeKiB = sizeKiB,
         )
     }
 
@@ -246,26 +411,34 @@ internal class ApngDecoder(
     }
 
     companion object {
+        private fun buildSizeKeySuffix(options: Options): String {
+            val w = (options.size.width as? Dimension.Pixels)?.px ?: -1
+            val h = (options.size.height as? Dimension.Pixels)?.px ?: -1
+            return "${w}x${h}:${options.scale.ordinal}"
+        }
+
         private fun peekIsApng(source: BufferedSource): Boolean {
             val peek = source.peek()
             if (!peek.request(8L)) return false
-            val sig = ByteArray(8)
-            for (i in 0 until 8) {
-                sig[i] = peek.buffer[i.toLong()]
+            val buf = peek.buffer
+            // Fast zero-allocation PNG 8-byte signature check so non-PNG images skip all allocations.
+            if (buf[0L] != 0x89.toByte() ||
+                buf[1L] != 0x50.toByte() ||
+                buf[2L] != 0x4E.toByte() ||
+                buf[3L] != 0x47.toByte() ||
+                buf[4L] != 0x0D.toByte() ||
+                buf[5L] != 0x0A.toByte() ||
+                buf[6L] != 0x1A.toByte() ||
+                buf[7L] != 0x0A.toByte()
+            ) {
+                return false
             }
-            if (!ImageContainerInspector.isPngHeader(sig, sig.size)) return false
             // Read up to 64 KiB of chunk headers to detect acTL before IDAT.
             peek.request(64L * 1024L)
             val prefixLen = peek.buffer.size.coerceAtMost(64L * 1024L).toInt()
             if (prefixLen < 20) return false
-            val prefix = ByteArray(prefixLen)
-            var offset = 0
-            while (offset < prefixLen) {
-                val read = peek.read(prefix, offset, prefixLen - offset)
-                if (read <= 0) break
-                offset += read
-            }
-            return ImageContainerInspector.isApngBytes(prefix, offset)
+            val prefix = peek.readByteArray(prefixLen.toLong())
+            return ImageContainerInspector.isApngBytes(prefix, prefix.size)
         }
     }
 }
@@ -278,7 +451,6 @@ internal class ApngAnimationDrawable(
     private val numPlays: Int,
 ) : Drawable(), Animatable {
 
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     @Volatile
     private var running = false
@@ -315,7 +487,7 @@ internal class ApngAnimationDrawable(
                 scheduleNextFrame()
             }
         } else {
-            mainHandler.removeCallbacks(tickRunnable)
+            sharedApngMainHandler.removeCallbacks(tickRunnable)
         }
     }
 
@@ -353,7 +525,7 @@ internal class ApngAnimationDrawable(
                 scheduleNextFrame()
             }
         } else {
-            mainHandler.removeCallbacks(tickRunnable)
+            sharedApngMainHandler.removeCallbacks(tickRunnable)
         }
         return changed
     }
@@ -371,14 +543,14 @@ internal class ApngAnimationDrawable(
 
     override fun stop() {
         running = false
-        mainHandler.removeCallbacks(tickRunnable)
+        sharedApngMainHandler.removeCallbacks(tickRunnable)
     }
 
     private fun scheduleNextFrame() {
-        mainHandler.removeCallbacks(tickRunnable)
+        sharedApngMainHandler.removeCallbacks(tickRunnable)
         if (!running || !isVisible || !AnimatedDrawableLifecycle.isAppResumed()) return
         val delay = durationsMs.getOrElse(frameIndex) { 100L }.coerceAtLeast(20L)
-        mainHandler.postAtTime(tickRunnable, SystemClock.uptimeMillis() + delay)
+        sharedApngMainHandler.postAtTime(tickRunnable, SystemClock.uptimeMillis() + delay)
     }
 }
 
@@ -392,40 +564,40 @@ internal class ResilientGifDecoder(
     private val enforceMinimumFrameDelay: Boolean = Build.VERSION.SDK_INT < 34,
 ) : Decoder {
 
-    override suspend fun decode(): DecodeResult? {
+    override suspend fun decode(): DecodeResult? = gifDecodeSemaphore.withPermit {
         val backingFile = source.fileOrNull()?.toFile()
         if (backingFile != null) {
             val primaryResult = runCatching {
                 AnimatedImageDecoder(source, options, enforceMinimumFrameDelay).decode()
             }.getOrNull()
             if (primaryResult != null && primaryResult.image !is coil3.BitmapImage) {
-                return primaryResult
+                return@withPermit primaryResult
             }
             val rawBytes = withContext(Dispatchers.IO) {
                 runCatching {
                     backingFile.takeIf { it.exists() && it.length() in 1L..MAX_ANIMATED_SOURCE_BYTES }?.readBytes()
                 }.getOrNull()
-            } ?: return primaryResult
+            } ?: return@withPermit primaryResult
             if (primaryResult != null && GifStreamSanitizer.sanitizeTruncatedOrMissingTrailer(rawBytes) == null) {
-                return primaryResult
+                return@withPermit primaryResult
             }
-            return decodeResilientFromBytes(rawBytes) ?: primaryResult
+            return@withPermit decodeResilientFromBytes(rawBytes) ?: primaryResult
         }
 
         val rawBytes = withContext(Dispatchers.IO) {
             source.use { readSourceBytesBounded(it, MAX_ANIMATED_SOURCE_BYTES) }
-        } ?: return null
+        } ?: return@withPermit null
         val memSource = ImageSource(Buffer().write(rawBytes), options.fileSystem)
         val primaryResult = runCatching {
             AnimatedImageDecoder(memSource, options, enforceMinimumFrameDelay).decode()
         }.getOrNull()
         if (primaryResult != null && primaryResult.image !is coil3.BitmapImage) {
-            return primaryResult
+            return@withPermit primaryResult
         }
         if (primaryResult != null && GifStreamSanitizer.sanitizeTruncatedOrMissingTrailer(rawBytes) == null) {
-            return primaryResult
+            return@withPermit primaryResult
         }
-        return decodeResilientFromBytes(rawBytes) ?: primaryResult
+        decodeResilientFromBytes(rawBytes) ?: primaryResult
     }
 
     private suspend fun decodeResilientFromBytes(rawBytes: ByteArray): DecodeResult? {
@@ -529,11 +701,18 @@ internal class ResilientGifDecoder(
         ): Decoder? {
             val peek = result.source.source().peek()
             if (!peek.request(6L)) return null
-            val hdr = ByteArray(6)
-            for (i in 0 until 6) {
-                hdr[i] = peek.buffer[i.toLong()]
+            val buf = peek.buffer
+            // Fast zero-allocation GIF87a / GIF89a header check.
+            val b4 = buf[4L]
+            if (buf[0L] != 'G'.code.toByte() ||
+                buf[1L] != 'I'.code.toByte() ||
+                buf[2L] != 'F'.code.toByte() ||
+                buf[3L] != '8'.code.toByte() ||
+                (b4 != '7'.code.toByte() && b4 != '9'.code.toByte()) ||
+                buf[5L] != 'a'.code.toByte()
+            ) {
+                return null
             }
-            if (!ImageContainerInspector.isGifHeader(hdr, hdr.size)) return null
             return ResilientGifDecoder(result.source, capAnimatedDecodeOptions(options), enforceMinimumFrameDelay)
         }
     }
@@ -605,13 +784,16 @@ internal class ResilientStaticImageDecoder(
     }
 
     class Factory : Decoder.Factory {
-        private val bitmapFactory = BitmapFactoryDecoder.Factory()
-
         override fun create(
             result: SourceFetchResult,
             options: Options,
             imageLoader: ImageLoader,
-        ): Decoder = ResilientStaticImageDecoder(result, options, imageLoader, bitmapFactory)
+        ): Decoder = ResilientStaticImageDecoder(result, options, imageLoader, SharedBitmapFactoryDecoderFactory)
+
+        companion object {
+            internal val SharedBitmapFactoryDecoderFactory = BitmapFactoryDecoder.Factory()
+            internal val SharedFactory = Factory()
+        }
     }
 }
 
@@ -705,8 +887,13 @@ private fun computePowerOfTwoSampleSize(
 }
 
 private fun capAnimatedDecodeOptions(options: Options): Options {
-    val reqW = (options.size.width as? Dimension.Pixels)?.px ?: return options
-    val reqH = (options.size.height as? Dimension.Pixels)?.px ?: return options
+    val reqW = (options.size.width as? Dimension.Pixels)?.px
+    val reqH = (options.size.height as? Dimension.Pixels)?.px
+    if (reqW == null || reqH == null) {
+        val cappedW = reqW?.coerceAtMost(MAX_ANIMATED_DECODE_EDGE_PX) ?: MAX_ANIMATED_DECODE_EDGE_PX
+        val cappedH = reqH?.coerceAtMost(MAX_ANIMATED_DECODE_EDGE_PX) ?: MAX_ANIMATED_DECODE_EDGE_PX
+        return options.copy(size = Size(cappedW, cappedH), scale = Scale.FIT)
+    }
     val longest = maxOf(reqW, reqH)
     if (longest <= MAX_ANIMATED_DECODE_EDGE_PX) return options
     val ratio = MAX_ANIMATED_DECODE_EDGE_PX.toDouble() / longest.toDouble()

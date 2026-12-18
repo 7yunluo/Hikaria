@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -96,6 +97,8 @@ import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
+import coil3.size.Scale
 import im.yunluo7.hikaria.R
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
@@ -129,6 +132,12 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val VIDEO_SPEED_OPTIONS = floatArrayOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f)
+private val VideoTopScrimBrush = Brush.verticalGradient(
+    colors = listOf(Color.Black.copy(alpha = 0.68f), Color.Transparent),
+)
+private val VideoBottomScrimBrush = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
+)
 
 internal fun clampSeekTargetMs(targetMs: Long, durationMs: Long): Long {
     val safeDuration = durationMs.coerceAtLeast(0L)
@@ -183,19 +192,12 @@ fun VideoPlayerDialog(
         videoUrl.startsWith("content://", ignoreCase = true) || videoUrl.startsWith("file://", ignoreCase = true)
     }
 
-    var localVideoFile by remember {
-        mutableStateOf<File?>(
-            if (videoUrl.startsWith("file://", ignoreCase = true)) {
-                Uri.parse(videoUrl).path?.let(::File)?.takeIf { it.exists() }
-            } else {
-                null
-            },
-        )
-    }
+    var localVideoFile by remember { mutableStateOf<File?>(null) }
+    var localVideoSizeBytes by remember { mutableLongStateOf(0L) }
     var posterFile by remember {
         mutableStateOf(
             if (file != null) {
-                VideoPosterManager.getCachedPosterIfPresent(roomId, messageId, file, mediaCache)?.posterFile
+                VideoPosterManager.peekCachedPoster(roomId, messageId, file, mediaCache)?.posterFile
             } else {
                 null
             },
@@ -256,13 +258,17 @@ fun VideoPlayerDialog(
 
     // Load cached poster and download video locally if needed
     LaunchedEffect(videoUrl, roomId, messageId) {
-        localVideoFile = if (videoUrl.startsWith("file://", ignoreCase = true)) {
-            Uri.parse(videoUrl).path?.let(::File)?.takeIf { it.exists() }
+        val resolvedLocal = if (videoUrl.startsWith("file://", ignoreCase = true)) {
+            withContext(Dispatchers.IO) {
+                Uri.parse(videoUrl).path?.let(::File)?.takeIf { it.exists() }?.let { f -> f to f.length() }
+            }
         } else {
             null
         }
+        localVideoFile = resolvedLocal?.first
+        localVideoSizeBytes = resolvedLocal?.second ?: 0L
         posterFile = if (file != null) {
-            VideoPosterManager.getCachedPosterIfPresent(roomId, messageId, file, mediaCache)?.posterFile
+            VideoPosterManager.peekCachedPoster(roomId, messageId, file, mediaCache)?.posterFile
         } else {
             null
         }
@@ -302,11 +308,13 @@ fun VideoPlayerDialog(
         }
 
         val cacheKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
-        val cached = withContext(Dispatchers.IO) {
-            mediaCache.getCachedFile(cacheKey, touchAccess = true)
+        val cachedWithSize = withContext(Dispatchers.IO) {
+            mediaCache.getCachedFile(cacheKey, touchAccess = true)?.let { it to it.length() }
         }
-        if (cached != null) {
+        if (cachedWithSize != null) {
+            val (cached, cachedSize) = cachedWithSize
             localVideoFile = cached
+            localVideoSizeBytes = cachedSize
             activeUri = Uri.fromFile(cached)
             loadingText = null
             if (posterFile == null) {
@@ -338,6 +346,7 @@ fun VideoPlayerDialog(
             )
             res.onSuccess { downloaded ->
                 localVideoFile = downloaded
+                localVideoSizeBytes = withContext(Dispatchers.IO) { downloaded.length() }
                 activeUri = Uri.fromFile(downloaded)
                 loadingText = null
                 if (posterFile == null) {
@@ -449,19 +458,23 @@ fun VideoPlayerDialog(
         exoPlayer.setPlaybackSpeed(playbackSpeed)
     }
 
-    LaunchedEffect(exoPlayer, activeUri, isScrubbing) {
-        while (true) {
-            if (!isScrubbing && activeUri != null) {
-                val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-                val dur = exoPlayer.duration
-                positionMs = cur
-                bufferedMs = buf
-                if (dur > 0L && dur != C.TIME_UNSET) {
-                    durationMs = dur
-                }
+    LaunchedEffect(exoPlayer, activeUri, isPlaying, isBuffering, isScrubbing) {
+        if (activeUri == null || isScrubbing) return@LaunchedEffect
+        fun syncPosition() {
+            val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration
+            if (positionMs != cur) positionMs = cur
+            if (bufferedMs != buf) bufferedMs = buf
+            if (dur > 0L && dur != C.TIME_UNSET && durationMs != dur) {
+                durationMs = dur
             }
+        }
+        syncPosition()
+        if (!isPlaying && !isBuffering) return@LaunchedEffect
+        while (true) {
             delay(200L)
+            syncPosition()
         }
     }
 
@@ -658,14 +671,21 @@ fun VideoPlayerDialog(
                 contentAlignment = Alignment.Center,
             ) {
                 val activePoster = posterFile
-                if (!firstFrameRendered && activePoster != null && activePoster.exists()) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
+                if (!firstFrameRendered && activePoster != null) {
+                    val posterRequest = remember(context, activePoster) {
+                        ImageRequest.Builder(context)
                             .data(activePoster)
+                            .size(1280, 1280)
+                            .scale(Scale.FIT)
+                            .precision(Precision.INEXACT)
                             .crossfade(false)
-                            .build(),
+                            .build()
+                    }
+                    AsyncImage(
+                        model = posterRequest,
                         contentDescription = title,
                         contentScale = ContentScale.Fit,
+                        onError = { posterFile = null },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -737,19 +757,25 @@ fun VideoPlayerDialog(
                             .clickable { togglePlayPause() },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Canvas(modifier = Modifier.size(26.dp)) {
-                            val left = size.width * 0.28f
-                            val right = size.width * 0.84f
-                            val top = size.height * 0.16f
-                            val bottom = size.height * 0.84f
-                            val path = Path().apply {
-                                moveTo(left, top)
-                                lineTo(right, size.height * 0.5f)
-                                lineTo(left, bottom)
-                                close()
-                            }
-                            drawPath(path, Color.White)
-                        }
+                        Spacer(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .drawWithCache {
+                                    val left = size.width * 0.28f
+                                    val right = size.width * 0.84f
+                                    val top = size.height * 0.16f
+                                    val bottom = size.height * 0.84f
+                                    val path = Path().apply {
+                                        moveTo(left, top)
+                                        lineTo(right, size.height * 0.5f)
+                                        lineTo(left, bottom)
+                                        close()
+                                    }
+                                    onDrawBehind {
+                                        drawPath(path, Color.White)
+                                    }
+                                },
+                        )
                     }
                 }
 
@@ -782,11 +808,7 @@ fun VideoPlayerDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Black.copy(alpha = 0.68f), Color.Transparent),
-                            ),
-                        )
+                        .background(VideoTopScrimBrush)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -804,15 +826,17 @@ fun VideoPlayerDialog(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val metaParts = buildList {
-                            if (videoWidth > 0 && videoHeight > 0) add("${videoWidth}×${videoHeight}")
-                            if (durationMs > 0L) add(OutgoingMediaPolicy.formatDurationClock(durationMs))
-                            val sz = localVideoFile?.length()?.takeIf { it > 0L } ?: file?.size?.takeIf { it > 0L }
-                            if (sz != null) add(formatStorageSize(sz))
+                        val metaLine = remember(videoWidth, videoHeight, durationMs, localVideoSizeBytes, file?.size) {
+                            buildList {
+                                if (videoWidth > 0 && videoHeight > 0) add("${videoWidth}×${videoHeight}")
+                                if (durationMs > 0L) add(OutgoingMediaPolicy.formatDurationClock(durationMs))
+                                val sz = localVideoSizeBytes.takeIf { it > 0L } ?: file?.size?.takeIf { it > 0L }
+                                if (sz != null) add(formatStorageSize(sz))
+                            }.joinToString(" · ")
                         }
-                        if (metaParts.isNotEmpty()) {
+                        if (metaLine.isNotEmpty()) {
                             Text(
-                                text = metaParts.joinToString(" · "),
+                                text = metaLine,
                                 fontSize = 12.sp,
                                 color = Color.White.copy(alpha = 0.72f),
                                 maxLines = 1,
@@ -841,11 +865,7 @@ fun VideoPlayerDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
-                            ),
-                        )
+                        .background(VideoBottomScrimBrush)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -948,33 +968,42 @@ fun VideoPlayerDialog(
                                     .clickable { togglePlayPause() },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Canvas(modifier = Modifier.size(16.dp)) {
-                                    if (isPlaying) {
-                                        val barW = size.width * 0.26f
-                                        val gap = size.width * 0.24f
-                                        val startX = (size.width - (barW * 2 + gap)) / 2f
-                                        drawRoundRect(
-                                            color = Color.White,
-                                            topLeft = Offset(startX, size.height * 0.15f),
-                                            size = Size(barW, size.height * 0.70f),
-                                            cornerRadius = CornerRadius(2f, 2f),
-                                        )
-                                        drawRoundRect(
-                                            color = Color.White,
-                                            topLeft = Offset(startX + barW + gap, size.height * 0.15f),
-                                            size = Size(barW, size.height * 0.70f),
-                                            cornerRadius = CornerRadius(2f, 2f),
-                                        )
-                                    } else {
-                                        val path = Path().apply {
-                                            moveTo(size.width * 0.25f, size.height * 0.15f)
-                                            lineTo(size.width * 0.85f, size.height * 0.50f)
-                                            lineTo(size.width * 0.25f, size.height * 0.85f)
-                                            close()
-                                        }
-                                        drawPath(path, Color.White)
-                                    }
-                                }
+                                Spacer(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .drawWithCache {
+                                            val barW = size.width * 0.26f
+                                            val gap = size.width * 0.24f
+                                            val startX = (size.width - (barW * 2 + gap)) / 2f
+                                            val barTop = size.height * 0.15f
+                                            val barSize = Size(barW, size.height * 0.70f)
+                                            val corner = CornerRadius(2f, 2f)
+                                            val playPath = Path().apply {
+                                                moveTo(size.width * 0.25f, size.height * 0.15f)
+                                                lineTo(size.width * 0.85f, size.height * 0.50f)
+                                                lineTo(size.width * 0.25f, size.height * 0.85f)
+                                                close()
+                                            }
+                                            onDrawBehind {
+                                                if (isPlaying) {
+                                                    drawRoundRect(
+                                                        color = Color.White,
+                                                        topLeft = Offset(startX, barTop),
+                                                        size = barSize,
+                                                        cornerRadius = corner,
+                                                    )
+                                                    drawRoundRect(
+                                                        color = Color.White,
+                                                        topLeft = Offset(startX + barW + gap, barTop),
+                                                        size = barSize,
+                                                        cornerRadius = corner,
+                                                    )
+                                                } else {
+                                                    drawPath(playPath, Color.White)
+                                                }
+                                            }
+                                        },
+                                )
                             }
                             ViewerPillButton(
                                 label = if (isMuted) "静音" else "声音",

@@ -65,6 +65,7 @@ internal class AndroidTiledImageSession private constructor(
 ) {
     private val decoderLock = Any()
     private val cacheLock = Any()
+    private val reusableRegionRect = Rect()
 
     @Volatile
     private var closed = false
@@ -117,11 +118,9 @@ internal class AndroidTiledImageSession private constructor(
 
         val rawBitmap = synchronized(decoderLock) {
             if (closed) return null
+            reusableRegionRect.set(rawRect.left, rawRect.top, rawRect.right, rawRect.bottom)
             runCatching {
-                decoder.decodeRegion(
-                    Rect(rawRect.left, rawRect.top, rawRect.right, rawRect.bottom),
-                    decodeOpts,
-                )
+                decoder.decodeRegion(reusableRegionRect, decodeOpts)
             }.getOrNull()
         } ?: return null
 
@@ -163,6 +162,11 @@ internal class AndroidTiledImageSession private constructor(
         }
 
         private fun applyExifOrientationIfNeeded(bitmap: Bitmap, exifOrientation: Int): Bitmap {
+            if (exifOrientation == ExifInterface.ORIENTATION_NORMAL ||
+                exifOrientation == ExifInterface.ORIENTATION_UNDEFINED
+            ) {
+                return bitmap
+            }
             val matrix = Matrix()
             when (exifOrientation) {
                 ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)

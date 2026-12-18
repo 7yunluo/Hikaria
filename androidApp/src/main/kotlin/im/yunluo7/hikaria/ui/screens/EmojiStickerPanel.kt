@@ -46,6 +46,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -76,10 +78,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.DrawableImage
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
-import coil3.decode.BitmapFactoryDecoder
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.request.transitionFactory
@@ -110,7 +114,10 @@ import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.media.ResilientStaticImageDecoder
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
@@ -147,6 +154,10 @@ internal const val EMOJI_PANEL_HEIGHT_DP = 310
 internal const val EMOJI_PANEL_BOTTOM_PADDING_DP = 8
 private const val MAX_PICKER_STICKER_DECODE_PX = 240
 private const val MAX_PREVIEW_STICKER_DECODE_PX = 360
+private val StickerCellShape = RoundedCornerShape(10.dp)
+private val FaceCellShape = RoundedCornerShape(8.dp)
+private val TabCoverShape = RoundedCornerShape(6.dp)
+private val PanelDialogRowShape = RoundedCornerShape(12.dp)
 
 internal fun shouldAutoCloseEmojiPanelAfterSend(isPinned: Boolean): Boolean = !isPinned
 
@@ -207,16 +218,25 @@ internal object QqFaceThumbnailPrewarmer {
 
         withContext(Dispatchers.IO) {
             val loader = SingletonImageLoader.get(appContext)
-            for ((faceId, px) in targets) {
-                val uri = QqFaceCatalog.assetUri(faceId) ?: continue
-                val req = ImageRequest.Builder(appContext)
-                    .data(uri)
-                    .size(px, px)
-                    .decoderFactory(BitmapFactoryDecoder.Factory())
-                    .crossfade(false)
-                    .memoryCacheKey("qq_face_${faceId}_$px")
-                    .build()
-                runCatching { loader.execute(req) }
+            val semaphore = Semaphore(4)
+            coroutineScope {
+                for ((faceId, px) in targets) {
+                    val uri = QqFaceCatalog.assetUri(faceId) ?: continue
+                    launch {
+                        semaphore.withPermit {
+                            val req = ImageRequest.Builder(appContext)
+                                .data(uri)
+                                .size(px, px)
+                                .scale(Scale.FIT)
+                                .precision(Precision.INEXACT)
+                                .decoderFactory(ResilientStaticImageDecoder.Factory.SharedBitmapFactoryDecoderFactory)
+                                .crossfade(false)
+                                .memoryCacheKey("qq_face_${faceId}_$px")
+                                .build()
+                            runCatching { loader.execute(req) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -235,7 +255,9 @@ private fun rememberQqFaceImageRequest(
             ImageRequest.Builder(context)
                 .data(it)
                 .size(resolvedPx, resolvedPx)
-                .decoderFactory(BitmapFactoryDecoder.Factory())
+                .scale(Scale.FIT)
+                .precision(Precision.INEXACT)
+                .decoderFactory(ResilientStaticImageDecoder.Factory.SharedBitmapFactoryDecoderFactory)
                 .crossfade(false)
                 .apply {
                     if (!memoryCacheKey.isNullOrBlank()) {
@@ -262,7 +284,7 @@ private fun rememberStaticPickerImageRequest(
                 .size(resolvedPx, resolvedPx)
                 .scale(Scale.FIT)
                 .precision(Precision.INEXACT)
-                .decoderFactory(ResilientStaticImageDecoder.Factory())
+                .decoderFactory(ResilientStaticImageDecoder.Factory.SharedFactory)
                 .transitionFactory(Transition.Factory.NONE)
                 .crossfade(false)
                 .apply {
@@ -310,8 +332,23 @@ private fun StickerPanelMediaImage(
     onSuccess: ((coil3.Image, Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
     val animationsActive = LocalAnimationsActive.current
-    val shouldPlay = isAnimatingAllowed && animationsActive
+    var lifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> lifecycleStarted = true
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> lifecycleStarted = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val shouldPlay = isAnimatingAllowed && animationsActive && lifecycleStarted
     val currentShouldPlay by rememberUpdatedState(shouldPlay)
     val request = rememberStickerImageRequest(
         data = data,
@@ -491,38 +528,43 @@ internal fun ComposerBackspaceIcon(
     tint: Color,
     modifier: Modifier = Modifier.size(20.dp),
 ) {
-    Canvas(modifier = modifier) {
-        val strokeWidth = size.minDimension * 0.085f
-        val w = size.width
-        val h = size.height
-        val outline = Path().apply {
-            moveTo(w * 0.34f, h * 0.24f)
-            lineTo(w * 0.90f, h * 0.24f)
-            lineTo(w * 0.90f, h * 0.76f)
-            lineTo(w * 0.34f, h * 0.76f)
-            lineTo(w * 0.10f, h * 0.50f)
-            close()
-        }
-        drawPath(
-            path = outline,
-            color = tint,
-            style = Stroke(width = strokeWidth, join = StrokeJoin.Round, cap = StrokeCap.Round),
-        )
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.48f, h * 0.39f),
-            end = Offset(w * 0.72f, h * 0.61f),
-            strokeWidth = strokeWidth,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.72f, h * 0.39f),
-            end = Offset(w * 0.48f, h * 0.61f),
-            strokeWidth = strokeWidth,
-            cap = StrokeCap.Round,
-        )
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val strokeWidth = size.minDimension * 0.085f
+            val w = size.width
+            val h = size.height
+            val outline = Path().apply {
+                moveTo(w * 0.34f, h * 0.24f)
+                lineTo(w * 0.90f, h * 0.24f)
+                lineTo(w * 0.90f, h * 0.76f)
+                lineTo(w * 0.34f, h * 0.76f)
+                lineTo(w * 0.10f, h * 0.50f)
+                close()
+            }
+            val outlineStroke = Stroke(width = strokeWidth, join = StrokeJoin.Round, cap = StrokeCap.Round)
+            onDrawBehind {
+                drawPath(
+                    path = outline,
+                    color = tint,
+                    style = outlineStroke,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.48f, h * 0.39f),
+                    end = Offset(w * 0.72f, h * 0.61f),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.72f, h * 0.39f),
+                    end = Offset(w * 0.48f, h * 0.61f),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Round,
+                )
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -576,6 +618,7 @@ internal fun EmojiStickerPanel(
         resolveEmojiPanelPage(initialTabKey, localPacks).coerceIn(0, pageCount - 1)
     }
     val pagerState = rememberPagerState(initialPage = initialPage) { pageCount }
+    val currentPage by remember { derivedStateOf { pagerState.currentPage } }
     val tabRowState = rememberLazyListState()
 
     var faceQuery by remember { mutableStateOf("") }
@@ -626,12 +669,12 @@ internal fun EmojiStickerPanel(
         prevLocalPackCount = localPacks.size
     }
 
-    LaunchedEffect(isVisible, pagerState.currentPage, localPacks) {
+    LaunchedEffect(isVisible, currentPage, localPacks) {
         if (!isVisible) return@LaunchedEffect
-        val tabIndex = (if (pagerState.currentPage >= PAGE_LOCAL_START) {
-            pagerState.currentPage + 1
+        val tabIndex = (if (currentPage >= PAGE_LOCAL_START) {
+            currentPage + 1
         } else {
-            pagerState.currentPage
+            currentPage
         }).coerceAtLeast(0)
         val layoutInfo = tabRowState.layoutInfo
         val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == tabIndex }
@@ -646,12 +689,12 @@ internal fun EmojiStickerPanel(
             }
         }
         hasSyncedInitialTab = true
-        val encoded = encodeEmojiPanelTabKey(pagerState.currentPage, localPacks)
+        val encoded = encodeEmojiPanelTabKey(currentPage, localPacks)
         if (encoded != lastReportedTabKey) {
             lastReportedTabKey = encoded
             onTabChanged(encoded)
         }
-        if (pagerState.currentPage == PAGE_ROAMING_STAMPS &&
+        if (currentPage == PAGE_ROAMING_STAMPS &&
             roamingStamps.isEmpty() &&
             !isLoadingStamps
         ) {
@@ -688,7 +731,7 @@ internal fun EmojiStickerPanel(
                     .fillMaxWidth()
                     .weight(1f),
             ) { page ->
-                val isPageActive = shouldAnimateStickerPanelPage(isVisible, pagerState.currentPage, page)
+                val isPageActive = shouldAnimateStickerPanelPage(isVisible, currentPage, page)
                 when (page) {
                     PAGE_QQ_FACE -> {
                         QqFacePage(
@@ -861,17 +904,17 @@ internal fun EmojiStickerPanel(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    item(key = "tab_qq_face") {
+                    item(key = "tab_qq_face", contentType = "tab_icon") {
                         PanelTabButton(
-                            selected = pagerState.currentPage == PAGE_QQ_FACE,
+                            selected = currentPage == PAGE_QQ_FACE,
                             onClick = { scope.launch { pagerState.animateScrollToPage(PAGE_QQ_FACE) } },
                         ) { tint ->
                             ComposerSmileyIcon(tint = tint, modifier = Modifier.size(20.dp))
                         }
                     }
-                    item(key = "tab_roaming") {
+                    item(key = "tab_roaming", contentType = "tab_icon") {
                         PanelTabButton(
-                            selected = pagerState.currentPage == PAGE_ROAMING_STAMPS,
+                            selected = currentPage == PAGE_ROAMING_STAMPS,
                             onClick = { scope.launch { pagerState.animateScrollToPage(PAGE_ROAMING_STAMPS) } },
                         ) { tint ->
                             Icon(
@@ -882,9 +925,9 @@ internal fun EmojiStickerPanel(
                             )
                         }
                     }
-                    item(key = "tab_recent") {
+                    item(key = "tab_recent", contentType = "tab_icon") {
                         PanelTabButton(
-                            selected = pagerState.currentPage == PAGE_RECENT_STICKERS,
+                            selected = currentPage == PAGE_RECENT_STICKERS,
                             onClick = { scope.launch { pagerState.animateScrollToPage(PAGE_RECENT_STICKERS) } },
                         ) { tint ->
                             Icon(
@@ -895,9 +938,9 @@ internal fun EmojiStickerPanel(
                             )
                         }
                     }
-                    item(key = "tab_search") {
+                    item(key = "tab_search", contentType = "tab_icon") {
                         PanelTabButton(
-                            selected = pagerState.currentPage == PAGE_STICKER_SEARCH,
+                            selected = currentPage == PAGE_STICKER_SEARCH,
                             onClick = { scope.launch { pagerState.animateScrollToPage(PAGE_STICKER_SEARCH) } },
                         ) { tint ->
                             Icon(
@@ -908,7 +951,7 @@ internal fun EmojiStickerPanel(
                             )
                         }
                     }
-                    item(key = "tab_divider") {
+                    item(key = "tab_divider", contentType = "tab_divider") {
                         Box(
                             modifier = Modifier
                                 .padding(horizontal = 3.dp)
@@ -918,9 +961,9 @@ internal fun EmojiStickerPanel(
                         )
                     }
                     if (localPacks.isEmpty()) {
-                        item(key = "tab_local_empty") {
+                        item(key = "tab_local_empty", contentType = "tab_icon") {
                             PanelTabButton(
-                                selected = pagerState.currentPage == PAGE_LOCAL_START,
+                                selected = currentPage == PAGE_LOCAL_START,
                                 onClick = { scope.launch { pagerState.animateScrollToPage(PAGE_LOCAL_START) } },
                             ) { tint ->
                                 Icon(
@@ -932,12 +975,18 @@ internal fun EmojiStickerPanel(
                             }
                         }
                     } else {
-                        itemsIndexed(localPacks, key = { _, pack -> "tab_pack_${pack.id}" }) { idx, pack ->
+                        itemsIndexed(
+                            items = localPacks,
+                            key = { _, pack -> "tab_pack_${pack.id}" },
+                            contentType = { _, _ -> "tab_pack" },
+                        ) { idx, pack ->
                             val targetPage = PAGE_LOCAL_START + idx
-                            val selected = pagerState.currentPage == targetPage
+                            val selected = currentPage == targetPage
                             val firstEntry = pack.stickers.firstOrNull()
-                            val coverFile = firstEntry?.let { first ->
-                                resolveLocalStickerFile(pack.id, first.fileName)
+                            val coverFile = remember(pack.id, firstEntry?.fileName) {
+                                firstEntry?.let { first ->
+                                    resolveLocalStickerFile(pack.id, first.fileName)
+                                }
                             }
                             PanelTabButton(
                                 selected = selected,
@@ -958,7 +1007,7 @@ internal fun EmojiStickerPanel(
                                         onError = { coverFailed = true },
                                         modifier = Modifier
                                             .size(24.dp)
-                                            .clip(RoundedCornerShape(6.dp)),
+                                            .clip(TabCoverShape),
                                     )
                                 } else {
                                     Icon(
@@ -971,7 +1020,7 @@ internal fun EmojiStickerPanel(
                             }
                         }
                     }
-                    item(key = "tab_import_add") {
+                    item(key = "tab_import_add", contentType = "tab_icon") {
                         PanelTabButton(
                             selected = false,
                             onClick = { openImportDialog(targetPackId = null) },
@@ -989,7 +1038,7 @@ internal fun EmojiStickerPanel(
                 Spacer(modifier = Modifier.width(4.dp))
 
                 when {
-                    pagerState.currentPage == PAGE_QQ_FACE -> {
+                    currentPage == PAGE_QQ_FACE -> {
                         IconButton(
                             onClick = onBackspace,
                             modifier = Modifier.size(36.dp),
@@ -1001,7 +1050,7 @@ internal fun EmojiStickerPanel(
                         }
                     }
 
-                    pagerState.currentPage == PAGE_ROAMING_STAMPS -> {
+                    currentPage == PAGE_ROAMING_STAMPS -> {
                         IconButton(
                             onClick = onRefreshStamps,
                             modifier = Modifier.size(36.dp),
@@ -1015,7 +1064,7 @@ internal fun EmojiStickerPanel(
                         }
                     }
 
-                    pagerState.currentPage == PAGE_RECENT_STICKERS && validRecentStickers.isNotEmpty() -> {
+                    currentPage == PAGE_RECENT_STICKERS && validRecentStickers.isNotEmpty() -> {
                         IconButton(
                             onClick = { showClearRecentDialog = true },
                             modifier = Modifier.size(36.dp),
@@ -1029,8 +1078,8 @@ internal fun EmojiStickerPanel(
                         }
                     }
 
-                    pagerState.currentPage >= PAGE_LOCAL_START && localPacks.isNotEmpty() -> {
-                        val packIdx = (pagerState.currentPage - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
+                    currentPage >= PAGE_LOCAL_START && localPacks.isNotEmpty() -> {
+                        val packIdx = (currentPage - PAGE_LOCAL_START).coerceIn(0, localPacks.lastIndex)
                         val activePack = localPacks[packIdx]
                         IconButton(
                             onClick = {
@@ -1556,7 +1605,7 @@ private fun QqFacePage(
         ) {
             if (query.isNotBlank()) {
                 if (filteredIds.isEmpty()) {
-                    item(key = "face_search_empty", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "face_search_empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1571,7 +1620,7 @@ private fun QqFacePage(
                         }
                     }
                 } else {
-                    items(filteredIds, key = { "search_$it" }) { faceId ->
+                    items(filteredIds, key = { "search_$it" }, contentType = { "face_cell" }) { faceId ->
                         val isSuper = QqFaceCatalog.isSuperEmoji(faceId)
                         QqFaceCell(
                             faceId = faceId,
@@ -1584,10 +1633,10 @@ private fun QqFacePage(
                 }
             } else {
                 if (validRecent.isNotEmpty()) {
-                    item(key = "hdr_recent", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "hdr_recent", span = { GridItemSpan(maxLineSpan) }, contentType = "face_header") {
                         FaceSectionTitle("最近使用")
                     }
-                    items(validRecent, key = { "recent_$it" }) { faceId ->
+                    items(validRecent, key = { "recent_$it" }, contentType = { "face_cell" }) { faceId ->
                         val isSuper = QqFaceCatalog.isSuperEmoji(faceId)
                         QqFaceCell(
                             faceId = faceId,
@@ -1599,13 +1648,13 @@ private fun QqFacePage(
                     }
                 }
                 if (superIds.isNotEmpty()) {
-                    item(key = "hdr_super", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "hdr_super", span = { GridItemSpan(maxLineSpan) }, contentType = "face_header") {
                         FaceSectionTitle(
                             title = "超级表情",
                             subtitle = "点击发送大表情 · 长按插入文本",
                         )
                     }
-                    items(superIds, key = { "super_$it" }) { faceId ->
+                    items(superIds, key = { "super_$it" }, contentType = { "super_face_cell" }) { faceId ->
                         QqFaceCell(
                             faceId = faceId,
                             iconSize = 30.dp,
@@ -1615,10 +1664,10 @@ private fun QqFacePage(
                         )
                     }
                 }
-                item(key = "hdr_common", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "hdr_common", span = { GridItemSpan(maxLineSpan) }, contentType = "face_header") {
                     FaceSectionTitle("经典表情")
                 }
-                items(QqFaceCatalog.commonPickerIds, key = { "common_$it" }) { faceId ->
+                items(QqFaceCatalog.commonPickerIds, key = { "common_$it" }, contentType = { "face_cell" }) { faceId ->
                     val isSuper = QqFaceCatalog.isSuperEmoji(faceId)
                     QqFaceCell(
                         faceId = faceId,
@@ -1629,10 +1678,10 @@ private fun QqFacePage(
                     )
                 }
                 if (remainingIds.isNotEmpty()) {
-                    item(key = "hdr_more", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "hdr_more", span = { GridItemSpan(maxLineSpan) }, contentType = "face_header") {
                         FaceSectionTitle("全部表情")
                     }
-                    items(remainingIds, key = { "more_$it" }) { faceId ->
+                    items(remainingIds, key = { "more_$it" }, contentType = { "face_cell" }) { faceId ->
                         QqFaceCell(
                             faceId = faceId,
                             iconSize = 28.dp,
@@ -1697,7 +1746,7 @@ private fun QqFaceCell(
         modifier = Modifier
             .fillMaxWidth()
             .height(40.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(FaceCellShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -1762,13 +1811,17 @@ private fun RecentStickersPage(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(items, key = { it.key }) { entry ->
+            items(
+                items = items,
+                key = { it.key },
+                contentType = { if (it is RecentStickerEntry.Remote) "recent_remote" else "recent_local" },
+            ) { entry ->
                 when (entry) {
                     is RecentStickerEntry.Remote -> {
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(StickerCellShape)
                                 .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                                 .combinedClickable(
                                     onClick = { onTapRemote(entry) },
@@ -1802,11 +1855,13 @@ private fun RecentStickersPage(
                     }
 
                     is RecentStickerEntry.Local -> {
-                        val file = resolveLocalStickerFile(entry.packId, entry.fileName)
+                        val file = remember(entry.packId, entry.fileName) {
+                            resolveLocalStickerFile(entry.packId, entry.fileName)
+                        }
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(StickerCellShape)
                                 .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                                 .combinedClickable(
                                     onClick = { onTapLocal(entry) },
@@ -1867,11 +1922,15 @@ private fun RemoteStickerGridPage(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            itemsIndexed(items, key = { idx, it -> "${idx}_${it.url.ifBlank { it.thumbnailUrl }}" }) { _, sticker ->
+            itemsIndexed(
+                items = items,
+                key = { idx, it -> "${idx}_${it.url.ifBlank { it.thumbnailUrl }}" },
+                contentType = { _, _ -> "remote_sticker" },
+            ) { _, sticker ->
                 Box(
                     modifier = Modifier
                         .aspectRatio(1f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(StickerCellShape)
                         .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                         .combinedClickable(
                             onClick = { onTapSticker(sticker) },
@@ -2077,12 +2136,18 @@ private fun LocalStickerPackPage(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(pack.stickers, key = { "${pack.id}_${it.id}" }) { entry ->
-                    val file = resolveLocalStickerFile(pack.id, entry.fileName)
+                items(
+                    items = pack.stickers,
+                    key = { "${pack.id}_${it.id}" },
+                    contentType = { "local_sticker" },
+                ) { entry ->
+                    val file = remember(pack.id, entry.fileName) {
+                        resolveLocalStickerFile(pack.id, entry.fileName)
+                    }
                     Box(
                         modifier = Modifier
                             .aspectRatio(1f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(StickerCellShape)
                             .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                             .combinedClickable(
                                 onClick = { onTapSticker(entry) },
@@ -2464,10 +2529,12 @@ internal fun SaveToLocalStickerPackDialog(
                     .verticalScrollbar(packsListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(packs, key = { it.id }) { pack ->
+                items(packs, key = { it.id }, contentType = { "save_pack_row" }) { pack ->
                     val firstEntry = pack.stickers.firstOrNull()
-                    val coverFile = firstEntry?.let { first ->
-                        resolveLocalStickerFile(pack.id, first.fileName)
+                    val coverFile = remember(pack.id, firstEntry?.fileName) {
+                        firstEntry?.let { first ->
+                            resolveLocalStickerFile(pack.id, first.fileName)
+                        }
                     }
                     val coverReq = rememberStaticPickerImageRequest(
                         data = coverFile,
@@ -2476,7 +2543,7 @@ internal fun SaveToLocalStickerPackDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(PanelDialogRowShape)
                             .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                             .clickable { onSelectPack(pack.id, prependToHead) }
                             .padding(horizontal = 10.dp, vertical = 8.dp),

@@ -49,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -114,7 +116,7 @@ import im.yunluo7.hikaria.ui.media.PhotoTextEntity
 import im.yunluo7.hikaria.ui.media.PhotoTextFont
 import im.yunluo7.hikaria.ui.media.PhotoTextStyle
 import im.yunluo7.hikaria.ui.media.PHOTO_EDITOR_PALETTE
-import im.yunluo7.hikaria.ui.media.toAndroidMatrix
+import im.yunluo7.hikaria.ui.media.fillAndroidMatrix
 import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -143,6 +145,19 @@ import kotlin.math.sin
 private val EditorBgColor = Color(0xFF0A0B0F)
 private val EditorPanelBg = Color(0xFF14161D)
 private val EditorChipBg = Color(0xFF21242F)
+private val EditorSnapGuideColor = Color(0xFF4DA3FF).copy(alpha = 0.75f)
+private val EditorSnapGuideEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+private val EditorMirrorDashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
+private val EditorComparePaint = android.graphics.Paint(
+    android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG,
+)
+private val EditorCropScrimColor = Color.Black.copy(alpha = 0.58f)
+private val EditorCropGridColor = Color.White.copy(alpha = 0.42f)
+private val EditorCropBorderColor = Color.White.copy(alpha = 0.9f)
+private val EditorRounded10Shape = RoundedCornerShape(10.dp)
+private val EditorRounded14Shape = RoundedCornerShape(14.dp)
+private val EditorAdjustKnobXs = floatArrayOf(0.24f, 0.5f, 0.76f)
+private val EditorAdjustKnobYs = floatArrayOf(0.36f, 0.68f, 0.45f)
 
 @Composable
 fun PhotoEditorDialog(
@@ -178,6 +193,7 @@ fun PhotoEditorDialog(
     var brushColor by remember { mutableStateOf(PHOTO_EDITOR_PALETTE.first()) }
     var brushWidthFraction by remember { mutableFloatStateOf(0.014f) }
     var activeStroke by remember { mutableStateOf<PhotoStroke?>(null) }
+    var activeStrokeRevision by remember { mutableIntStateOf(0) }
     var isShapeSubMode by remember { mutableStateOf(false) }
     var selectedShapeType by remember { mutableStateOf(PhotoShapeType.RECTANGLE) }
     var shapeFilled by remember { mutableStateOf(false) }
@@ -250,10 +266,16 @@ fun PhotoEditorDialog(
     }
 
     // Lazily create blur/mosaic caches when selected or already in strokes
-    val needsBlurCache = (activeTab == PhotoEditorTab.DRAW && !isShapeSubMode && selectedBrush == PhotoBrushType.BLUR) ||
+    val hasBlurStroke = remember(editState.strokes) {
         editState.strokes.any { it.brushType == PhotoBrushType.BLUR }
-    val needsMosaicCache = (activeTab == PhotoEditorTab.DRAW && !isShapeSubMode && selectedBrush == PhotoBrushType.MOSAIC) ||
+    }
+    val hasMosaicStroke = remember(editState.strokes) {
         editState.strokes.any { it.brushType == PhotoBrushType.MOSAIC }
+    }
+    val needsBlurCache = (activeTab == PhotoEditorTab.DRAW && !isShapeSubMode && selectedBrush == PhotoBrushType.BLUR) ||
+        hasBlurStroke
+    val needsMosaicCache = (activeTab == PhotoEditorTab.DRAW && !isShapeSubMode && selectedBrush == PhotoBrushType.MOSAIC) ||
+        hasMosaicStroke
 
     LaunchedEffect(sourceBitmap, needsBlurCache) {
         val base = sourceBitmap ?: return@LaunchedEffect
@@ -299,6 +321,7 @@ fun PhotoEditorDialog(
             blurredBitmap = null
             mosaicBitmap = null
             trackedBitmaps.clear()
+            PhotoEditorRenderer.clearPreviewScratch()
         }
     }
 
@@ -566,7 +589,8 @@ fun PhotoEditorDialog(
                                             fun sampleColorAt(pos: Offset): Int? {
                                                 val lx = (pos.x - latestDrawLeft).coerceIn(0f, dW - 1f)
                                                 val ly = (pos.y - latestDrawTop).coerceIn(0f, dH - 1f)
-                                                val (sx, sy) = inverse.mapPoint(lx, ly)
+                                                val sx = inverse.mapX(lx, ly)
+                                                val sy = inverse.mapY(lx, ly)
                                                 val px = sx.roundToInt().coerceIn(0, activePreviewBmp.width - 1)
                                                 val py = sy.roundToInt().coerceIn(0, activePreviewBmp.height - 1)
                                                 return activePreviewBmp.getPixel(px, py)
@@ -603,49 +627,57 @@ fun PhotoEditorDialog(
                                         }
 
                                         if (latestActiveTab == PhotoEditorTab.DRAW && !latestIsShapeMode) {
-                                            // Freehand stroke drawing
-                                            val (sx0, sy0) = inverse.mapPoint(
-                                                localX.coerceIn(0f, dW),
-                                                localY.coerceIn(0f, dH),
-                                            )
-                                            val pts = mutableListOf(
-                                                NormalizedPoint(
-                                                    (sx0 / sW).coerceIn(0f, 1f),
-                                                    (sy0 / sH).coerceIn(0f, 1f),
-                                                ),
-                                            )
+                                            // Freehand stroke drawing: mutate backing ArrayList in-place during drag
+                                            // and bump activeStrokeRevision (read in Draw phase) to avoid O(N^2) copies.
+                                            val clampedX0 = localX.coerceIn(0f, dW)
+                                            val clampedY0 = localY.coerceIn(0f, dH)
+                                            val sx0 = inverse.mapX(clampedX0, clampedY0)
+                                            val sy0 = inverse.mapY(clampedX0, clampedY0)
+                                            val pts = ArrayList<NormalizedPoint>(64).apply {
+                                                add(
+                                                    NormalizedPoint(
+                                                        (sx0 / sW).coerceIn(0f, 1f),
+                                                        (sy0 / sH).coerceIn(0f, 1f),
+                                                    ),
+                                                )
+                                            }
                                             val strokeId = nextEntityId++
-                                            val baseStroke = PhotoStroke(
+                                            val liveStroke = PhotoStroke(
                                                 id = strokeId,
                                                 brushType = latestBrush,
                                                 colorArgb = latestBrushColor,
                                                 widthFraction = latestBrushWidth,
-                                                points = pts.toList(),
+                                                points = pts,
                                             )
-                                            activeStroke = baseStroke
+                                            activeStroke = liveStroke
+                                            activeStrokeRevision++
                                             firstDown.consume()
 
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                val activeChange = event.changes.firstOrNull { it.id == firstDown.id }
-                                                    ?: event.changes.firstOrNull()
-                                                    ?: break
-                                                if (!activeChange.pressed) break
-                                                val lx = (activeChange.position.x - latestDrawLeft).coerceIn(0f, dW)
-                                                val ly = (activeChange.position.y - latestDrawTop).coerceIn(0f, dH)
-                                                val (sx, sy) = inverse.mapPoint(lx, ly)
-                                                val nx = (sx / sW).coerceIn(0f, 1f)
-                                                val ny = (sy / sH).coerceIn(0f, 1f)
-                                                val prev = pts.last()
-                                                if (hypot(nx - prev.x, ny - prev.y) >= 0.002f) {
-                                                    pts.add(NormalizedPoint(nx, ny))
-                                                    activeStroke = baseStroke.copy(points = pts.toList())
+                                            try {
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val activeChange = event.changes.firstOrNull { it.id == firstDown.id }
+                                                        ?: event.changes.firstOrNull()
+                                                        ?: break
+                                                    if (!activeChange.pressed) break
+                                                    val lx = (activeChange.position.x - latestDrawLeft).coerceIn(0f, dW)
+                                                    val ly = (activeChange.position.y - latestDrawTop).coerceIn(0f, dH)
+                                                    val sx = inverse.mapX(lx, ly)
+                                                    val sy = inverse.mapY(lx, ly)
+                                                    val nx = (sx / sW).coerceIn(0f, 1f)
+                                                    val ny = (sy / sH).coerceIn(0f, 1f)
+                                                    val prev = pts[pts.lastIndex]
+                                                    if (hypot(nx - prev.x, ny - prev.y) >= 0.002f) {
+                                                        pts.add(NormalizedPoint(nx, ny))
+                                                        activeStrokeRevision++
+                                                    }
+                                                    activeChange.consume()
                                                 }
-                                                activeChange.consume()
+                                            } finally {
+                                                activeStroke = null
                                             }
-                                            val finished = activeStroke
-                                            activeStroke = null
-                                            if (finished != null && finished.points.isNotEmpty()) {
+                                            if (pts.isNotEmpty()) {
+                                                val finished = liveStroke.copy(points = pts.toList())
                                                 commitEditState(
                                                     latestEditState.copy(
                                                         strokes = latestEditState.strokes + finished,
@@ -789,7 +821,10 @@ fun PhotoEditorDialog(
                                 },
                         ) {
                             // Rendered photo canvas
+                            val compareMatrix = remember { android.graphics.Matrix() }
+                            val compareMatrixTmp = remember { FloatArray(9) }
                             Canvas(modifier = Modifier.fillMaxSize()) {
+                                val liveActiveStroke = if (activeStrokeRevision >= 0) activeStroke else null
                                 val bmpToDraw = if (isComparingOriginal) rawBmp else activePreviewBmp
                                 drawIntoCanvas { canvas ->
                                     val nc = canvas.nativeCanvas
@@ -797,22 +832,15 @@ fun PhotoEditorDialog(
                                     nc.translate(drawLeft, drawTop)
                                     nc.clipRect(0f, 0f, drawW, drawH)
                                     if (isComparingOriginal) {
-                                        val fitMatrix = PhotoEditorMath.buildSourceToOutputTransform(
+                                        PhotoEditorMath.buildSourceToOutputTransform(
                                             srcW = rawBmp.width.toFloat(),
                                             srcH = rawBmp.height.toFloat(),
                                             crop = PhotoCropState(),
                                             dstW = drawW,
                                             dstH = drawH,
                                             applyCrop = false,
-                                        ).toAndroidMatrix()
-                                        nc.drawBitmap(
-                                            rawBmp,
-                                            fitMatrix,
-                                            android.graphics.Paint(
-                                                android.graphics.Paint.ANTI_ALIAS_FLAG or
-                                                    android.graphics.Paint.FILTER_BITMAP_FLAG,
-                                            ),
-                                        )
+                                        ).fillAndroidMatrix(compareMatrix, compareMatrixTmp)
+                                        nc.drawBitmap(rawBmp, compareMatrix, EditorComparePaint)
                                     } else {
                                         PhotoEditorRenderer.drawPhotoEditorScene(
                                             canvas = nc,
@@ -824,7 +852,7 @@ fun PhotoEditorDialog(
                                             dstHeight = drawH,
                                             applyCrop = activeTab != PhotoEditorTab.CROP,
                                             applyColorMatrix = true,
-                                            activeStroke = activeStroke,
+                                            activeStroke = liveActiveStroke,
                                             selectedShapeId = if (activeTab == PhotoEditorTab.DRAW && isShapeSubMode) {
                                                 selectedShapeId
                                             } else {
@@ -843,20 +871,19 @@ fun PhotoEditorDialog(
                                 }
 
                                 if (snapGuidesActive && activeTab == PhotoEditorTab.TEXT && !isComparingOriginal) {
-                                    val guideColor = Color(0xFF4DA3FF).copy(alpha = 0.75f)
                                     drawLine(
-                                        color = guideColor,
+                                        color = EditorSnapGuideColor,
                                         start = Offset(drawLeft + drawW * 0.5f, drawTop),
                                         end = Offset(drawLeft + drawW * 0.5f, drawTop + drawH),
                                         strokeWidth = 1.5f,
-                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
+                                        pathEffect = EditorSnapGuideEffect,
                                     )
                                     drawLine(
-                                        color = guideColor,
+                                        color = EditorSnapGuideColor,
                                         start = Offset(drawLeft, drawTop + drawH * 0.5f),
                                         end = Offset(drawLeft + drawW, drawTop + drawH * 0.5f),
                                         strokeWidth = 1.5f,
-                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
+                                        pathEffect = EditorSnapGuideEffect,
                                     )
                                 }
                             }
@@ -1516,7 +1543,7 @@ fun PhotoEditorDialog(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(EditorRounded14Shape)
                             .background(EditorPanelBg)
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                     ) {
@@ -1660,73 +1687,82 @@ private fun CropAreaOverlay(
                 }
             },
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val rect = cropState.cropRect
-            val cLeft = drawLeft + rect.left * drawWidth
-            val cTop = drawTop + rect.top * drawHeight
-            val cRight = drawLeft + rect.right * drawWidth
-            val cBottom = drawTop + rect.bottom * drawHeight
-            val cW = (cRight - cLeft).coerceAtLeast(1f)
-            val cH = (cBottom - cTop).coerceAtLeast(1f)
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val gridStrokePx = 1.dp.toPx()
+                    val borderStroke = Stroke(width = 1.5.dp.toPx())
+                    val maxCornerLenPx = 20.dp.toPx()
+                    val cornerStrokePx = 3.2.dp.toPx()
+                    val maxEdgeLenPx = 18.dp.toPx()
+                    onDrawBehind {
+                        val rect = cropState.cropRect
+                        val cLeft = drawLeft + rect.left * drawWidth
+                        val cTop = drawTop + rect.top * drawHeight
+                        val cRight = drawLeft + rect.right * drawWidth
+                        val cBottom = drawTop + rect.bottom * drawHeight
+                        val cW = (cRight - cLeft).coerceAtLeast(1f)
+                        val cH = (cBottom - cTop).coerceAtLeast(1f)
 
-            // Scrim outside crop rectangle (within photo bounds)
-            val scrimColor = Color.Black.copy(alpha = 0.58f)
-            if (cTop > drawTop) {
-                drawRect(scrimColor, Offset(drawLeft, drawTop), Size(drawWidth, cTop - drawTop))
-            }
-            if (cBottom < drawTop + drawHeight) {
-                drawRect(scrimColor, Offset(drawLeft, cBottom), Size(drawWidth, drawTop + drawHeight - cBottom))
-            }
-            if (cLeft > drawLeft) {
-                drawRect(scrimColor, Offset(drawLeft, cTop), Size(cLeft - drawLeft, cH))
-            }
-            if (cRight < drawLeft + drawWidth) {
-                drawRect(scrimColor, Offset(cRight, cTop), Size(drawLeft + drawWidth - cRight, cH))
-            }
+                        // Scrim outside crop rectangle (within photo bounds)
+                        if (cTop > drawTop) {
+                            drawRect(EditorCropScrimColor, Offset(drawLeft, drawTop), Size(drawWidth, cTop - drawTop))
+                        }
+                        if (cBottom < drawTop + drawHeight) {
+                            drawRect(EditorCropScrimColor, Offset(drawLeft, cBottom), Size(drawWidth, drawTop + drawHeight - cBottom))
+                        }
+                        if (cLeft > drawLeft) {
+                            drawRect(EditorCropScrimColor, Offset(drawLeft, cTop), Size(cLeft - drawLeft, cH))
+                        }
+                        if (cRight < drawLeft + drawWidth) {
+                            drawRect(EditorCropScrimColor, Offset(cRight, cTop), Size(drawLeft + drawWidth - cRight, cH))
+                        }
 
-            // 3x3 rule-of-thirds grid
-            val gridColor = Color.White.copy(alpha = 0.42f)
-            for (i in 1..2) {
-                val gx = cLeft + cW * (i / 3f)
-                val gy = cTop + cH * (i / 3f)
-                drawLine(gridColor, Offset(gx, cTop), Offset(gx, cBottom), strokeWidth = 1.dp.toPx())
-                drawLine(gridColor, Offset(cLeft, gy), Offset(cRight, gy), strokeWidth = 1.dp.toPx())
-            }
+                        // 3x3 rule-of-thirds grid
+                        for (i in 1..2) {
+                            val gx = cLeft + cW * (i / 3f)
+                            val gy = cTop + cH * (i / 3f)
+                            drawLine(EditorCropGridColor, Offset(gx, cTop), Offset(gx, cBottom), strokeWidth = gridStrokePx)
+                            drawLine(EditorCropGridColor, Offset(cLeft, gy), Offset(cRight, gy), strokeWidth = gridStrokePx)
+                        }
 
-            // Crisp border
-            drawRect(
-                color = Color.White.copy(alpha = 0.9f),
-                topLeft = Offset(cLeft, cTop),
-                size = Size(cW, cH),
-                style = Stroke(width = 1.5.dp.toPx()),
-            )
+                        // Crisp border
+                        drawRect(
+                            color = EditorCropBorderColor,
+                            topLeft = Offset(cLeft, cTop),
+                            size = Size(cW, cH),
+                            style = borderStroke,
+                        )
 
-            // L-shaped corner brackets and edge mid bars
-            val cornerLen = min(20.dp.toPx(), min(cW, cH) * 0.35f)
-            val cornerStroke = 3.2.dp.toPx()
-            val edgeLen = min(18.dp.toPx(), min(cW, cH) * 0.25f)
+                        // L-shaped corner brackets and edge mid bars
+                        val minCropDim = min(cW, cH)
+                        val cornerLen = min(maxCornerLenPx, minCropDim * 0.35f)
+                        val edgeLen = min(maxEdgeLenPx, minCropDim * 0.25f)
 
-            // Top-left
-            drawLine(Color.White, Offset(cLeft, cTop), Offset(cLeft + cornerLen, cTop), strokeWidth = cornerStroke)
-            drawLine(Color.White, Offset(cLeft, cTop), Offset(cLeft, cTop + cornerLen), strokeWidth = cornerStroke)
-            // Top-right
-            drawLine(Color.White, Offset(cRight - cornerLen, cTop), Offset(cRight, cTop), strokeWidth = cornerStroke)
-            drawLine(Color.White, Offset(cRight, cTop), Offset(cRight, cTop + cornerLen), strokeWidth = cornerStroke)
-            // Bottom-left
-            drawLine(Color.White, Offset(cLeft, cBottom), Offset(cLeft + cornerLen, cBottom), strokeWidth = cornerStroke)
-            drawLine(Color.White, Offset(cLeft, cBottom - cornerLen), Offset(cLeft, cBottom), strokeWidth = cornerStroke)
-            // Bottom-right
-            drawLine(Color.White, Offset(cRight - cornerLen, cBottom), Offset(cRight, cBottom), strokeWidth = cornerStroke)
-            drawLine(Color.White, Offset(cRight, cBottom - cornerLen), Offset(cRight, cBottom), strokeWidth = cornerStroke)
+                        // Top-left
+                        drawLine(Color.White, Offset(cLeft, cTop), Offset(cLeft + cornerLen, cTop), strokeWidth = cornerStrokePx)
+                        drawLine(Color.White, Offset(cLeft, cTop), Offset(cLeft, cTop + cornerLen), strokeWidth = cornerStrokePx)
+                        // Top-right
+                        drawLine(Color.White, Offset(cRight - cornerLen, cTop), Offset(cRight, cTop), strokeWidth = cornerStrokePx)
+                        drawLine(Color.White, Offset(cRight, cTop), Offset(cRight, cTop + cornerLen), strokeWidth = cornerStrokePx)
+                        // Bottom-left
+                        drawLine(Color.White, Offset(cLeft, cBottom), Offset(cLeft + cornerLen, cBottom), strokeWidth = cornerStrokePx)
+                        drawLine(Color.White, Offset(cLeft, cBottom - cornerLen), Offset(cLeft, cBottom), strokeWidth = cornerStrokePx)
+                        // Bottom-right
+                        drawLine(Color.White, Offset(cRight - cornerLen, cBottom), Offset(cRight, cBottom), strokeWidth = cornerStrokePx)
+                        drawLine(Color.White, Offset(cRight, cBottom - cornerLen), Offset(cRight, cBottom), strokeWidth = cornerStrokePx)
 
-            // Mid edge bars
-            val midX = (cLeft + cRight) * 0.5f
-            val midY = (cTop + cBottom) * 0.5f
-            drawLine(Color.White, Offset(midX - edgeLen * 0.5f, cTop), Offset(midX + edgeLen * 0.5f, cTop), strokeWidth = cornerStroke)
-            drawLine(Color.White, Offset(midX - edgeLen * 0.5f, cBottom), Offset(midX + edgeLen * 0.5f, cBottom), strokeWidth = cornerStroke)
-            drawLine(Color.White, Offset(cLeft, midY - edgeLen * 0.5f), Offset(cLeft, midY + edgeLen * 0.5f), strokeWidth = cornerStroke)
-            drawLine(Color.White, Offset(cRight, midY - edgeLen * 0.5f), Offset(cRight, midY + edgeLen * 0.5f), strokeWidth = cornerStroke)
-        }
+                        // Mid edge bars
+                        val midX = (cLeft + cRight) * 0.5f
+                        val midY = (cTop + cBottom) * 0.5f
+                        drawLine(Color.White, Offset(midX - edgeLen * 0.5f, cTop), Offset(midX + edgeLen * 0.5f, cTop), strokeWidth = cornerStrokePx)
+                        drawLine(Color.White, Offset(midX - edgeLen * 0.5f, cBottom), Offset(midX + edgeLen * 0.5f, cBottom), strokeWidth = cornerStrokePx)
+                        drawLine(Color.White, Offset(cLeft, midY - edgeLen * 0.5f), Offset(cLeft, midY + edgeLen * 0.5f), strokeWidth = cornerStrokePx)
+                        drawLine(Color.White, Offset(cRight, midY - edgeLen * 0.5f), Offset(cRight, midY + edgeLen * 0.5f), strokeWidth = cornerStrokePx)
+                    }
+                },
+        )
     }
 }
 
@@ -1752,7 +1788,11 @@ private fun CropSubPanel(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.horizontalScrollbar(aspectRowState, compact = true, bottomPadding = 0.dp),
         ) {
-            items(CropAspectPreset.entries) { preset ->
+            items(
+                items = CropAspectPreset.entries,
+                key = { it.name },
+                contentType = { "aspect_preset" },
+            ) { preset ->
                 val selected = cropState.aspectPreset == preset
                 val label = when {
                     preset == CropAspectPreset.FREE || preset == CropAspectPreset.ORIGINAL || preset == CropAspectPreset.SQUARE_1_1 -> preset.label
@@ -1771,7 +1811,7 @@ private fun CropSubPanel(
             if (cropState.aspectPreset != CropAspectPreset.FREE &&
                 cropState.aspectPreset != CropAspectPreset.SQUARE_1_1
             ) {
-                item(key = "flip_aspect") {
+                item(key = "flip_aspect", contentType = "aspect_flip") {
                     EditorPillChip(
                         label = if (cropState.aspectPortrait) "竖向" else "横向",
                         selected = false,
@@ -1861,53 +1901,64 @@ private fun StraightenTickWheel(
     var dragAccumDeg by remember { mutableFloatStateOf(degrees) }
     val primaryColor = MiuixTheme.colorScheme.primary
 
-    Canvas(
-        modifier = modifier.pointerInput(Unit) {
-            detectDragGestures(
-                onDragStart = { dragAccumDeg = latestDeg },
-                onDragEnd = { latestOnCommit(dragAccumDeg) },
-                onDragCancel = { latestOnCommit(dragAccumDeg) },
-                onDrag = { change, dragAmount ->
-                    change.consume()
-                    val deltaDeg = -(dragAmount.x / size.width.coerceAtLeast(1)) * 60f
-                    val raw = (dragAccumDeg + deltaDeg).coerceIn(-45f, 45f)
-                    dragAccumDeg = if (abs(raw) < 0.8f && abs(deltaDeg) < 1.2f) 0f else raw
-                    latestOnChanging(dragAccumDeg)
-                },
-            )
-        },
-    ) {
-        val midX = size.width * 0.5f
-        val midY = size.height * 0.55f
-        val pxPerDegree = size.width / 56f
-
-        for (tickDeg in -45..45 step 2) {
-            val x = midX + (tickDeg - degrees) * pxPerDegree
-            if (x < 0f || x > size.width) continue
-            val isMajor = tickDeg % 10 == 0
-            val isZero = tickDeg == 0
-            val distRatio = (1f - abs(x - midX) / (size.width * 0.5f)).coerceIn(0.15f, 1f)
-            val tickH = if (isZero) 15.dp.toPx() else if (isMajor) 12.dp.toPx() else 7.dp.toPx()
-            val color = when {
-                isZero -> primaryColor.copy(alpha = distRatio)
-                isMajor -> Color.White.copy(alpha = 0.85f * distRatio)
-                else -> Color.White.copy(alpha = 0.42f * distRatio)
+    Spacer(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { dragAccumDeg = latestDeg },
+                    onDragEnd = { latestOnCommit(dragAccumDeg) },
+                    onDragCancel = { latestOnCommit(dragAccumDeg) },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        val deltaDeg = -(dragAmount.x / size.width.coerceAtLeast(1)) * 60f
+                        val raw = (dragAccumDeg + deltaDeg).coerceIn(-45f, 45f)
+                        dragAccumDeg = if (abs(raw) < 0.8f && abs(deltaDeg) < 1.2f) 0f else raw
+                        latestOnChanging(dragAccumDeg)
+                    },
+                )
             }
-            drawLine(
-                color = color,
-                start = Offset(x, midY - tickH * 0.5f),
-                end = Offset(x, midY + tickH * 0.5f),
-                strokeWidth = if (isMajor || isZero) 1.6.dp.toPx() else 1.dp.toPx(),
-            )
-        }
-        // Center indicator triangle/needle
-        drawLine(
-            color = primaryColor,
-            start = Offset(midX, 2.dp.toPx()),
-            end = Offset(midX, size.height - 2.dp.toPx()),
-            strokeWidth = 2.dp.toPx(),
-        )
-    }
+            .drawWithCache {
+                val midX = size.width * 0.5f
+                val midY = size.height * 0.55f
+                val pxPerDegree = size.width / 56f
+                val zeroTickH = 15.dp.toPx()
+                val majorTickH = 12.dp.toPx()
+                val minorTickH = 7.dp.toPx()
+                val majorStroke = 1.6.dp.toPx()
+                val minorStroke = 1.dp.toPx()
+                val needleTop = 2.dp.toPx()
+                val needleBottom = size.height - 2.dp.toPx()
+                val needleStroke = 2.dp.toPx()
+                onDrawBehind {
+                    for (tickDeg in -45..45 step 2) {
+                        val x = midX + (tickDeg - degrees) * pxPerDegree
+                        if (x < 0f || x > size.width) continue
+                        val isMajor = tickDeg % 10 == 0
+                        val isZero = tickDeg == 0
+                        val distRatio = (1f - abs(x - midX) / midX).coerceIn(0.15f, 1f)
+                        val tickH = if (isZero) zeroTickH else if (isMajor) majorTickH else minorTickH
+                        val color = when {
+                            isZero -> primaryColor.copy(alpha = distRatio)
+                            isMajor -> Color.White.copy(alpha = 0.85f * distRatio)
+                            else -> Color.White.copy(alpha = 0.42f * distRatio)
+                        }
+                        drawLine(
+                            color = color,
+                            start = Offset(x, midY - tickH * 0.5f),
+                            end = Offset(x, midY + tickH * 0.5f),
+                            strokeWidth = if (isMajor || isZero) majorStroke else minorStroke,
+                        )
+                    }
+                    // Center indicator triangle/needle
+                    drawLine(
+                        color = primaryColor,
+                        start = Offset(midX, needleTop),
+                        end = Offset(midX, needleBottom),
+                        strokeWidth = needleStroke,
+                    )
+                }
+            },
+    )
 }
 
 @Composable
@@ -1943,14 +1994,18 @@ private fun DrawSubPanel(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.horizontalScrollbar(brushRowState, compact = true, bottomPadding = 0.dp),
         ) {
-            items(PhotoBrushType.entries) { brush ->
+            items(
+                items = PhotoBrushType.entries,
+                key = { it.name },
+                contentType = { "brush_type" },
+            ) { brush ->
                 EditorPillChip(
                     label = brush.label,
                     selected = !isShapeMode && selectedBrush == brush,
                     onClick = { onSelectBrush(brush) },
                 )
             }
-            item(key = "shape_mode") {
+            item(key = "shape_mode", contentType = "shape_mode") {
                 EditorPillChip(
                     label = "图形+",
                     selected = isShapeMode,
@@ -1969,14 +2024,18 @@ private fun DrawSubPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.horizontalScrollbar(shapeRowState, compact = true, bottomPadding = 0.dp),
             ) {
-                items(PhotoShapeType.entries) { shapeType ->
+                items(
+                    items = PhotoShapeType.entries,
+                    key = { it.name },
+                    contentType = { "shape_type" },
+                ) { shapeType ->
                     EditorPillChip(
                         label = "+ ${shapeType.label}",
                         selected = selectedShapeType == shapeType,
                         onClick = { onAddShape(shapeType) },
                     )
                 }
-                item(key = "shape_fill_toggle") {
+                item(key = "shape_fill_toggle", contentType = "shape_fill") {
                     EditorPillChip(
                         label = if (shapeFilled) "实心" else "空心",
                         selected = shapeFilled,
@@ -2054,28 +2113,32 @@ private fun TextSubPanel(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.horizontalScrollbar(textStyleRowState, compact = true, bottomPadding = 0.dp),
         ) {
-            item(key = "add_text") {
+            item(key = "add_text", contentType = "text_action") {
                 EditorPillChip(
                     label = "+ 添加文字",
                     selected = true,
                     onClick = onAddNewText,
                 )
             }
-            item(key = "style_cycle") {
+            item(key = "style_cycle", contentType = "text_action") {
                 EditorPillChip(
                     label = "样式: ${activeStyle.label}",
                     selected = false,
                     onClick = onCycleStyle,
                 )
             }
-            item(key = "align_cycle") {
+            item(key = "align_cycle", contentType = "text_action") {
                 EditorPillChip(
                     label = "对齐: ${activeAlign.label}",
                     selected = false,
                     onClick = onCycleAlign,
                 )
             }
-            items(PhotoTextFont.entries) { font ->
+            items(
+                items = PhotoTextFont.entries,
+                key = { it.name },
+                contentType = { "text_font" },
+            ) { font ->
                 EditorPillChip(
                     label = font.label,
                     selected = activeFont == font,
@@ -2146,7 +2209,11 @@ private fun AdjustSubPanel(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.horizontalScrollbar(presetRowState, compact = true, bottomPadding = 0.dp),
         ) {
-            items(PhotoFilterPreset.entries) { preset ->
+            items(
+                items = PhotoFilterPreset.entries,
+                key = { it.name },
+                contentType = { "filter_preset" },
+            ) { preset ->
                 val isSelected = preset.state == adjustments
                 EditorPillChip(
                     label = preset.label,
@@ -2167,14 +2234,18 @@ private fun AdjustSubPanel(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.horizontalScrollbar(toolRowState, compact = true, bottomPadding = 0.dp),
         ) {
-            items(PhotoAdjustTool.entries) { tool ->
+            items(
+                items = PhotoAdjustTool.entries,
+                key = { it.name },
+                contentType = { "adjust_tool" },
+            ) { tool ->
                 val active = tool == selectedTool
                 val rawVal = tool.get(adjustments)
                 val intVal = (rawVal * 100f).roundToInt()
                 val hasValue = abs(intVal) > 0
                 Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(EditorRounded10Shape)
                         .clickable { onSelectTool(tool) }
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -2278,7 +2349,7 @@ private fun ColorPaletteStrip(
         modifier = Modifier.horizontalScrollbar(paletteRowState, compact = true, bottomPadding = 0.dp),
     ) {
         if (showEyedropper) {
-            item(key = "eyedropper") {
+            item(key = "eyedropper", contentType = "eyedropper") {
                 Box(
                     modifier = Modifier
                         .size(28.dp)
@@ -2298,7 +2369,11 @@ private fun ColorPaletteStrip(
                 }
             }
         }
-        items(PHOTO_EDITOR_PALETTE) { colorArgb ->
+        items(
+            items = PHOTO_EDITOR_PALETTE,
+            key = { it },
+            contentType = { "palette_color" },
+        ) { colorArgb ->
             val selected = colorArgb == selectedColor
             Box(
                 modifier = Modifier
@@ -2417,14 +2492,14 @@ private fun TextInputOverlay(
         ) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(EditorRounded14Shape)
                     .background(previewBgColor)
                     .then(
                         if (style == PhotoTextStyle.OUTLINE) {
                             Modifier.border(
                                 1.dp,
                                 Color.White.copy(alpha = 0.28f),
-                                RoundedCornerShape(14.dp),
+                                EditorRounded14Shape,
                             )
                         } else {
                             Modifier
@@ -2590,20 +2665,13 @@ private fun EditorTabIcon(
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
-        val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val w = size.width
-        val h = size.height
-        when (tab) {
-            PhotoEditorTab.CROP -> {
-                drawLine(tint, Offset(w * 0.25f, h * 0.08f), Offset(w * 0.25f, h * 0.75f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.25f, h * 0.75f), Offset(w * 0.92f, h * 0.75f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.08f, h * 0.25f), Offset(w * 0.75f, h * 0.25f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.75f, h * 0.25f), Offset(w * 0.75f, h * 0.92f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-            }
-
-            PhotoEditorTab.DRAW -> {
-                val path = Path().apply {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val w = size.width
+            val h = size.height
+            val drawPath = if (tab == PhotoEditorTab.DRAW) {
+                Path().apply {
                     moveTo(w * 0.16f, h * 0.84f)
                     lineTo(w * 0.24f, h * 0.56f)
                     lineTo(w * 0.72f, h * 0.12f)
@@ -2611,134 +2679,175 @@ private fun EditorTabIcon(
                     lineTo(w * 0.44f, h * 0.76f)
                     close()
                 }
-                drawPath(path, tint, style = stroke)
+            } else {
+                null
             }
+            val knobRadiusPx = 2.6.dp.toPx()
+            onDrawBehind {
+                when (tab) {
+                    PhotoEditorTab.CROP -> {
+                        drawLine(tint, Offset(w * 0.25f, h * 0.08f), Offset(w * 0.25f, h * 0.75f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(tint, Offset(w * 0.25f, h * 0.75f), Offset(w * 0.92f, h * 0.75f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(tint, Offset(w * 0.08f, h * 0.25f), Offset(w * 0.75f, h * 0.25f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(tint, Offset(w * 0.75f, h * 0.25f), Offset(w * 0.75f, h * 0.92f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                    }
 
-            PhotoEditorTab.TEXT -> {
-                drawLine(tint, Offset(w * 0.18f, h * 0.22f), Offset(w * 0.82f, h * 0.22f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.5f, h * 0.22f), Offset(w * 0.5f, h * 0.84f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.36f, h * 0.84f), Offset(w * 0.64f, h * 0.84f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-            }
+                    PhotoEditorTab.DRAW -> {
+                        drawPath?.let { drawPath(it, tint, style = stroke) }
+                    }
 
-            PhotoEditorTab.ADJUST -> {
-                val xs = listOf(0.24f, 0.5f, 0.76f)
-                val knobYs = listOf(0.36f, 0.68f, 0.45f)
-                xs.forEachIndexed { idx, xFrac ->
-                    val x = w * xFrac
-                    val ky = h * knobYs[idx]
-                    drawLine(tint, Offset(x, h * 0.14f), Offset(x, h * 0.86f), strokeWidth = stroke.width * 0.85f, cap = StrokeCap.Round)
-                    drawCircle(EditorPanelBg, radius = 2.6.dp.toPx(), center = Offset(x, ky))
-                    drawCircle(tint, radius = 2.6.dp.toPx(), center = Offset(x, ky), style = stroke)
+                    PhotoEditorTab.TEXT -> {
+                        drawLine(tint, Offset(w * 0.18f, h * 0.22f), Offset(w * 0.82f, h * 0.22f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(tint, Offset(w * 0.5f, h * 0.22f), Offset(w * 0.5f, h * 0.84f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(tint, Offset(w * 0.36f, h * 0.84f), Offset(w * 0.64f, h * 0.84f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                    }
+
+                    PhotoEditorTab.ADJUST -> {
+                        for (idx in EditorAdjustKnobXs.indices) {
+                            val x = w * EditorAdjustKnobXs[idx]
+                            val ky = h * EditorAdjustKnobYs[idx]
+                            drawLine(tint, Offset(x, h * 0.14f), Offset(x, h * 0.86f), strokeWidth = stroke.width * 0.85f, cap = StrokeCap.Round)
+                            drawCircle(EditorPanelBg, radius = knobRadiusPx, center = Offset(x, ky))
+                            drawCircle(tint, radius = knobRadiusPx, center = Offset(x, ky), style = stroke)
+                        }
+                    }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 @Composable
 private fun UndoIcon(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val sw = 1.9.dp.toPx()
-        val path = Path().apply {
-            moveTo(w * 0.22f, h * 0.42f)
-            lineTo(w * 0.58f, h * 0.42f)
-            cubicTo(w * 0.84f, h * 0.42f, w * 0.84f, h * 0.78f, w * 0.58f, h * 0.78f)
-            lineTo(w * 0.38f, h * 0.78f)
-        }
-        drawPath(path, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawLine(tint, Offset(w * 0.36f, h * 0.26f), Offset(w * 0.18f, h * 0.42f), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(tint, Offset(w * 0.36f, h * 0.58f), Offset(w * 0.18f, h * 0.42f), strokeWidth = sw, cap = StrokeCap.Round)
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = 1.9.dp.toPx()
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val path = Path().apply {
+                moveTo(w * 0.22f, h * 0.42f)
+                lineTo(w * 0.58f, h * 0.42f)
+                cubicTo(w * 0.84f, h * 0.42f, w * 0.84f, h * 0.78f, w * 0.58f, h * 0.78f)
+                lineTo(w * 0.38f, h * 0.78f)
+            }
+            onDrawBehind {
+                drawPath(path, tint, style = stroke)
+                drawLine(tint, Offset(w * 0.36f, h * 0.26f), Offset(w * 0.18f, h * 0.42f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.36f, h * 0.58f), Offset(w * 0.18f, h * 0.42f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+        },
+    )
 }
 
 @Composable
 private fun RedoIcon(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val sw = 1.9.dp.toPx()
-        val path = Path().apply {
-            moveTo(w * 0.78f, h * 0.42f)
-            lineTo(w * 0.42f, h * 0.42f)
-            cubicTo(w * 0.16f, h * 0.42f, w * 0.16f, h * 0.78f, w * 0.42f, h * 0.78f)
-            lineTo(w * 0.62f, h * 0.78f)
-        }
-        drawPath(path, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawLine(tint, Offset(w * 0.64f, h * 0.26f), Offset(w * 0.82f, h * 0.42f), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(tint, Offset(w * 0.64f, h * 0.58f), Offset(w * 0.82f, h * 0.42f), strokeWidth = sw, cap = StrokeCap.Round)
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = 1.9.dp.toPx()
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val path = Path().apply {
+                moveTo(w * 0.78f, h * 0.42f)
+                lineTo(w * 0.42f, h * 0.42f)
+                cubicTo(w * 0.16f, h * 0.42f, w * 0.16f, h * 0.78f, w * 0.42f, h * 0.78f)
+                lineTo(w * 0.62f, h * 0.78f)
+            }
+            onDrawBehind {
+                drawPath(path, tint, style = stroke)
+                drawLine(tint, Offset(w * 0.64f, h * 0.26f), Offset(w * 0.82f, h * 0.42f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.64f, h * 0.58f), Offset(w * 0.82f, h * 0.42f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+        },
+    )
 }
 
 @Composable
 private fun Rotate90Icon(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val sw = 1.8.dp.toPx()
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(w * 0.18f, h * 0.38f),
-            size = Size(w * 0.48f, h * 0.46f),
-            cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
-            style = Stroke(width = sw),
-        )
-        val arc = Path().apply {
-            moveTo(w * 0.54f, h * 0.18f)
-            cubicTo(w * 0.78f, h * 0.18f, w * 0.84f, h * 0.34f, w * 0.84f, h * 0.52f)
-        }
-        drawPath(arc, tint, style = Stroke(width = sw, cap = StrokeCap.Round))
-        drawLine(tint, Offset(w * 0.74f, h * 0.42f), Offset(w * 0.84f, h * 0.54f), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(tint, Offset(w * 0.94f, h * 0.42f), Offset(w * 0.84f, h * 0.54f), strokeWidth = sw, cap = StrokeCap.Round)
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = 1.8.dp.toPx()
+            val rectStroke = Stroke(width = sw)
+            val arcStroke = Stroke(width = sw, cap = StrokeCap.Round)
+            val cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+            val arc = Path().apply {
+                moveTo(w * 0.54f, h * 0.18f)
+                cubicTo(w * 0.78f, h * 0.18f, w * 0.84f, h * 0.34f, w * 0.84f, h * 0.52f)
+            }
+            onDrawBehind {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.18f, h * 0.38f),
+                    size = Size(w * 0.48f, h * 0.46f),
+                    cornerRadius = cornerRadius,
+                    style = rectStroke,
+                )
+                drawPath(arc, tint, style = arcStroke)
+                drawLine(tint, Offset(w * 0.74f, h * 0.42f), Offset(w * 0.84f, h * 0.54f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.94f, h * 0.42f), Offset(w * 0.84f, h * 0.54f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+        },
+    )
 }
 
 @Composable
 private fun MirrorHorizontalIcon(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val sw = 1.8.dp.toPx()
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.5f, h * 0.14f),
-            end = Offset(w * 0.5f, h * 0.86f),
-            strokeWidth = sw,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)),
-        )
-        val leftTri = Path().apply {
-            moveTo(w * 0.38f, h * 0.24f)
-            lineTo(w * 0.14f, h * 0.74f)
-            lineTo(w * 0.38f, h * 0.74f)
-            close()
-        }
-        val rightTri = Path().apply {
-            moveTo(w * 0.62f, h * 0.24f)
-            lineTo(w * 0.86f, h * 0.74f)
-            lineTo(w * 0.62f, h * 0.74f)
-            close()
-        }
-        drawPath(leftTri, tint, style = Stroke(width = sw, join = StrokeJoin.Round))
-        drawPath(rightTri, tint, style = Stroke(width = sw, join = StrokeJoin.Round))
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = 1.8.dp.toPx()
+            val triStroke = Stroke(width = sw, join = StrokeJoin.Round)
+            val leftTri = Path().apply {
+                moveTo(w * 0.38f, h * 0.24f)
+                lineTo(w * 0.14f, h * 0.74f)
+                lineTo(w * 0.38f, h * 0.74f)
+                close()
+            }
+            val rightTri = Path().apply {
+                moveTo(w * 0.62f, h * 0.24f)
+                lineTo(w * 0.86f, h * 0.74f)
+                lineTo(w * 0.62f, h * 0.74f)
+                close()
+            }
+            onDrawBehind {
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.5f, h * 0.14f),
+                    end = Offset(w * 0.5f, h * 0.86f),
+                    strokeWidth = sw,
+                    pathEffect = EditorMirrorDashEffect,
+                )
+                drawPath(leftTri, tint, style = triStroke)
+                drawPath(rightTri, tint, style = triStroke)
+            }
+        },
+    )
 }
 
 @Composable
 private fun EyedropperIcon(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val sw = 1.6.dp.toPx()
-        val path = Path().apply {
-            moveTo(w * 0.18f, h * 0.82f)
-            lineTo(w * 0.28f, h * 0.58f)
-            lineTo(w * 0.64f, h * 0.22f)
-            lineTo(w * 0.78f, h * 0.36f)
-            lineTo(w * 0.42f, h * 0.72f)
-            close()
-        }
-        drawPath(path, tint, style = Stroke(width = sw, join = StrokeJoin.Round))
-        drawLine(tint, Offset(w * 0.56f, h * 0.18f), Offset(w * 0.82f, h * 0.44f), strokeWidth = sw, cap = StrokeCap.Round)
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = 1.6.dp.toPx()
+            val stroke = Stroke(width = sw, join = StrokeJoin.Round)
+            val path = Path().apply {
+                moveTo(w * 0.18f, h * 0.82f)
+                lineTo(w * 0.28f, h * 0.58f)
+                lineTo(w * 0.64f, h * 0.22f)
+                lineTo(w * 0.78f, h * 0.36f)
+                lineTo(w * 0.42f, h * 0.72f)
+                close()
+            }
+            onDrawBehind {
+                drawPath(path, tint, style = stroke)
+                drawLine(tint, Offset(w * 0.56f, h * 0.18f), Offset(w * 0.82f, h * 0.44f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+        },
+    )
 }

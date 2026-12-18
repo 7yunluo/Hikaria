@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,6 +59,8 @@ import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
+import coil3.size.Scale
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
@@ -80,6 +83,10 @@ import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
+
+private val PreviewVideoCardShape = RoundedCornerShape(16.dp)
+private val PreviewThumbShape = RoundedCornerShape(10.dp)
+private val PreviewCaptionShape = RoundedCornerShape(18.dp)
 
 data class PendingMediaPreviewItem(
     val uri: Uri,
@@ -159,7 +166,13 @@ fun MediaSendPreviewDialog(
     }
 
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val previewMaxEdgePx = remember(context) {
+        val dm = context.resources.displayMetrics
+        maxOf(dm.widthPixels, dm.heightPixels).coerceIn(1080, 1920)
+    }
+    val stripThumbPx = with(density) { 54.dp.roundToPx().coerceIn(64, 240) }
     var captionText by remember { mutableStateOf(initialCaption) }
     val clampedInitialPage = initialPage.coerceIn(0, items.lastIndex)
     val pagerState = rememberPagerState(initialPage = clampedInitialPage, pageCount = { items.size })
@@ -290,14 +303,15 @@ fun MediaSendPreviewDialog(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(PreviewVideoCardShape)
                                 .background(Color(0xFF151820)),
                             contentAlignment = Alignment.Center,
                         ) {
                             val bmp = meta?.thumbnail
                             if (bmp != null) {
+                                val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                                 Image(
-                                    bitmap = bmp.asImageBitmap(),
+                                    bitmap = imageBitmap,
                                     contentDescription = item.displayName,
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize(),
@@ -370,12 +384,18 @@ fun MediaSendPreviewDialog(
                             }
                         }
                     } else {
+                        val previewRequest = remember(context, item.uri, previewMaxEdgePx) {
+                            ImageRequest.Builder(context)
+                                .data(item.uri)
+                                .size(previewMaxEdgePx, previewMaxEdgePx)
+                                .scale(Scale.FIT)
+                                .precision(Precision.INEXACT)
+                                .crossfade(true)
+                                .build()
+                        }
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(item.uri)
-                                    .crossfade(true)
-                                    .build(),
+                                model = previewRequest,
                                 contentDescription = item.displayName.ifBlank { "图片预览" },
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize(),
@@ -436,16 +456,20 @@ fun MediaSendPreviewDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    itemsIndexed(items, key = { idx, it -> "${idx}_${it.uri}" }) { idx, item ->
+                    itemsIndexed(
+                        items = items,
+                        key = { idx, it -> "${idx}_${it.uri}" },
+                        contentType = { _, it -> if (it.isVideo) "video_thumb" else "image_thumb" },
+                    ) { idx, item ->
                         val selected = idx == currentPage
                         Box(
                             modifier = Modifier
                                 .size(54.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(PreviewThumbShape)
                                 .border(
                                     width = if (selected) 2.dp else 1.dp,
                                     color = if (selected) MiuixTheme.colorScheme.primary else Color.White.copy(alpha = 0.24f),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = PreviewThumbShape,
                                 )
                                 .background(Color(0xFF1A1D26))
                                 .clickable {
@@ -456,8 +480,9 @@ fun MediaSendPreviewDialog(
                             if (item.isVideo) {
                                 val thumb = videoMetaMap[item.uri]?.thumbnail
                                 if (thumb != null) {
+                                    val thumbBitmap = remember(thumb) { thumb.asImageBitmap() }
                                     Image(
-                                        bitmap = thumb.asImageBitmap(),
+                                        bitmap = thumbBitmap,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),
@@ -473,11 +498,17 @@ fun MediaSendPreviewDialog(
                                     Text(text = "▶", fontSize = 10.sp, color = Color.White)
                                 }
                             } else {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
+                                val thumbRequest = remember(context, item.uri, stripThumbPx) {
+                                    ImageRequest.Builder(context)
                                         .data(item.uri)
-                                        .crossfade(true)
-                                        .build(),
+                                        .size(stripThumbPx, stripThumbPx)
+                                        .scale(Scale.FILL)
+                                        .precision(Precision.INEXACT)
+                                        .crossfade(false)
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = thumbRequest,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
@@ -496,13 +527,13 @@ fun MediaSendPreviewDialog(
                         }
                     }
                     if (items.size < OutgoingMediaPolicy.MAX_PREVIEW_IMAGES) {
-                        item(key = "add_more_images") {
+                        item(key = "add_more_images", contentType = "add_more") {
                             Box(
                                 modifier = Modifier
                                     .size(54.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(PreviewThumbShape)
                                     .background(Color.White.copy(alpha = 0.12f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.28f), PreviewThumbShape)
                                     .clickable(onClick = onAddMoreImages),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -572,7 +603,7 @@ fun MediaSendPreviewDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(PreviewCaptionShape)
                     .background(Color.White.copy(alpha = 0.10f))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
@@ -719,13 +750,17 @@ fun MediaSendPreviewDialog(
                     )
                     onUpdateItemAt(editingIndex, updatedItem)
                 } else {
-                    val restored = buildPendingMediaPreviewItem(
-                        context = context,
-                        uri = targetItem.sourceUri,
-                        isVideo = false,
-                        cleanupFile = targetItem.sourceCleanupFile,
-                    )
-                    onUpdateItemAt(editingIndex, restored)
+                    scope.launch {
+                        val restored = withContext(Dispatchers.IO) {
+                            buildPendingMediaPreviewItem(
+                                context = context,
+                                uri = targetItem.sourceUri,
+                                isVideo = false,
+                                cleanupFile = targetItem.sourceCleanupFile,
+                            )
+                        }
+                        onUpdateItemAt(editingIndex, restored)
+                    }
                 }
                 activeEditorTab = null
             },

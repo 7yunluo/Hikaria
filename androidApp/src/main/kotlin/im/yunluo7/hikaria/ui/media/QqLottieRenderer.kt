@@ -7,6 +7,7 @@ import android.content.Context
 import android.util.LruCache
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,23 +17,42 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
+import coil3.size.Scale
 import com.airbnb.lottie.LottieComposition
 import com.airbnb.lottie.LottieCompositionFactory
 import com.airbnb.lottie.compose.LottieAnimation
 import com.airbnb.lottie.compose.rememberLottieAnimatable
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 
+private sealed interface SuperEmojiLottieLoadOutcome {
+    data class Done(val composition: LottieComposition?) : SuperEmojiLottieLoadOutcome
+    data object Cancelled : SuperEmojiLottieLoadOutcome
+}
+
 private val superEmojiLottieCache = LruCache<String, LottieComposition>(32)
+private val missingSuperEmojiPaths = ConcurrentHashMap.newKeySet<String>()
+private val inFlightSuperEmojiLoads = ConcurrentHashMap<String, CompletableDeferred<SuperEmojiLottieLoadOutcome>>()
 
 internal fun clearQqLottieCache() {
     superEmojiLottieCache.evictAll()
+    missingSuperEmojiPaths.clear()
+    clearApngFrameCache()
 }
 
 internal fun loadAndroidLottieComposition(
@@ -40,18 +60,55 @@ internal fun loadAndroidLottieComposition(
     assetPath: String,
 ): LottieComposition? {
     superEmojiLottieCache.get(assetPath)?.let { return it }
-    return runCatching {
+    if (missingSuperEmojiPaths.contains(assetPath)) return null
+    val comp = runCatching {
         val json = context.assets.open(assetPath).use { raw ->
             GZIPInputStream(raw).use { gz ->
                 gz.bufferedReader(Charsets.UTF_8).readText()
             }
         }
-        val comp = LottieCompositionFactory.fromJsonStringSync(json, "asset_$assetPath").value
-        if (comp != null) {
-            superEmojiLottieCache.put(assetPath, comp)
-        }
-        comp
+        LottieCompositionFactory.fromJsonStringSync(json, "asset_$assetPath").value
     }.getOrNull()
+    if (comp != null) {
+        superEmojiLottieCache.put(assetPath, comp)
+    } else if (missingSuperEmojiPaths.size < 256) {
+        missingSuperEmojiPaths.add(assetPath)
+    }
+    return comp
+}
+
+private suspend fun loadAndroidLottieCompositionDedup(
+    context: Context,
+    assetPath: String,
+): LottieComposition? {
+    while (true) {
+        superEmojiLottieCache.get(assetPath)?.let { return it }
+        if (missingSuperEmojiPaths.contains(assetPath)) return null
+        val created = CompletableDeferred<SuperEmojiLottieLoadOutcome>()
+        val existing = inFlightSuperEmojiLoads.putIfAbsent(assetPath, created)
+        if (existing != null) {
+            when (val outcome = existing.await()) {
+                is SuperEmojiLottieLoadOutcome.Done -> return outcome.composition
+                SuperEmojiLottieLoadOutcome.Cancelled -> continue
+            }
+        }
+        return try {
+            val loaded = withContext(Dispatchers.IO) {
+                loadAndroidLottieComposition(context.applicationContext, assetPath)
+            }
+            created.complete(SuperEmojiLottieLoadOutcome.Done(loaded))
+            loaded
+        } catch (ce: CancellationException) {
+            inFlightSuperEmojiLoads.remove(assetPath, created)
+            created.complete(SuperEmojiLottieLoadOutcome.Cancelled)
+            throw ce
+        } catch (_: Throwable) {
+            created.complete(SuperEmojiLottieLoadOutcome.Done(null))
+            null
+        } finally {
+            inFlightSuperEmojiLoads.remove(assetPath, created)
+        }
+    }
 }
 
 @Composable
@@ -63,7 +120,22 @@ internal fun QqSuperEmojiLottie(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val animationsActive = LocalAnimationsActive.current
+    var lifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> lifecycleStarted = true
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> lifecycleStarted = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val paths = remember(faceId, resultId) {
         QqFaceCatalog.resolveSuperEmojiLottiePaths(faceId, resultId)
     }
@@ -83,17 +155,14 @@ internal fun QqSuperEmojiLottie(
         if (primaryComp != null && (paths.resultAssetPath == null || resultComp != null)) {
             return@LaunchedEffect
         }
-        val (first, second) = withContext(Dispatchers.IO) {
-            val loadedPrimary = loadAndroidLottieComposition(context, paths.primaryAssetPath)
-                ?: QqFaceCatalog.resolveSuperEmojiLottiePaths(faceId, null)?.primaryAssetPath
-                    ?.let { fallbackPath -> loadAndroidLottieComposition(context, fallbackPath) }
-            val loadedResult = paths.resultAssetPath?.let { path ->
-                loadAndroidLottieComposition(context, path)
-            }
-            loadedPrimary to loadedResult
+        val loadedPrimary = loadAndroidLottieCompositionDedup(context, paths.primaryAssetPath)
+            ?: QqFaceCatalog.resolveSuperEmojiLottiePaths(faceId, null)?.primaryAssetPath
+                ?.let { fallbackPath -> loadAndroidLottieCompositionDedup(context, fallbackPath) }
+        val loadedResult = paths.resultAssetPath?.let { path ->
+            loadAndroidLottieCompositionDedup(context, path)
         }
-        primaryComp = first
-        resultComp = second
+        primaryComp = loadedPrimary
+        resultComp = loadedResult
     }
 
     val first = primaryComp
@@ -102,7 +171,7 @@ internal fun QqSuperEmojiLottie(
         val animatable = rememberLottieAnimatable()
         var activeComp by remember(first, second, replayToken) { mutableStateOf(first) }
         var settledReplayToken by remember(first, second) { mutableIntStateOf(-1) }
-        val shouldPlay = animationsActive && settledReplayToken != replayToken
+        val shouldPlay = animationsActive && lifecycleStarted && settledReplayToken != replayToken
 
         LaunchedEffect(first, second, replayToken, shouldPlay) {
             if (!shouldPlay) return@LaunchedEffect
@@ -139,9 +208,13 @@ internal fun QqSuperEmojiLottie(
     } else {
         val uri = QqFaceCatalog.assetUri(faceId)
         if (uri != null) {
-            val fallbackReq = remember(context, uri) {
+            val fallbackPx = with(LocalDensity.current) { 132.dp.roundToPx().coerceAtLeast(1) }
+            val fallbackReq = remember(context, uri, fallbackPx) {
                 ImageRequest.Builder(context)
                     .data(uri)
+                    .size(fallbackPx, fallbackPx)
+                    .scale(Scale.FIT)
+                    .precision(Precision.INEXACT)
                     .crossfade(false)
                     .build()
             }

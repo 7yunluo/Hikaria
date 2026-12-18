@@ -3,6 +3,8 @@
 
 package im.yunluo7.hikaria.ui.media
 
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
@@ -42,6 +44,7 @@ enum class CropHandle {
     BOTTOM,
 }
 
+@Immutable
 data class NormalizedRect(
     val left: Float = 0f,
     val top: Float = 0f,
@@ -74,6 +77,7 @@ data class NormalizedRect(
     }
 }
 
+@Immutable
 data class PhotoCropState(
     val cropRect: NormalizedRect = NormalizedRect(),
     val rotationSteps90: Int = 0,
@@ -101,11 +105,13 @@ enum class PhotoBrushType(val label: String) {
     ERASER("橡皮"),
 }
 
+@Immutable
 data class NormalizedPoint(
     val x: Float,
     val y: Float,
 )
 
+@Stable
 data class PhotoStroke(
     val id: Long,
     val brushType: PhotoBrushType,
@@ -122,6 +128,7 @@ enum class PhotoShapeType(val label: String) {
     BUBBLE("气泡"),
 }
 
+@Immutable
 data class PhotoShapeEntity(
     val id: Long,
     val type: PhotoShapeType,
@@ -156,6 +163,7 @@ enum class PhotoTextFont(val label: String) {
     ITALIC("斜体"),
 }
 
+@Immutable
 data class PhotoTextEntity(
     val id: Long,
     val text: String,
@@ -169,6 +177,7 @@ data class PhotoTextEntity(
     val font: PhotoTextFont = PhotoTextFont.SANS,
 )
 
+@Immutable
 data class PhotoAdjustmentState(
     val enhance: Float = 0f,
     val exposure: Float = 0f,
@@ -275,6 +284,7 @@ val PHOTO_EDITOR_PALETTE: List<Int> = listOf(
     0xFFBADC9F.toInt(),
 )
 
+@Immutable
 data class PhotoEditState(
     val crop: PhotoCropState = PhotoCropState(),
     val strokes: List<PhotoStroke> = emptyList(),
@@ -347,6 +357,7 @@ class PhotoEditorUndoStack(
  * x' = a * x + c * y + tx
  * y' = b * x + d * y + ty
  */
+@Immutable
 data class Affine2D(
     val a: Float = 1f,
     val b: Float = 0f,
@@ -355,6 +366,10 @@ data class Affine2D(
     val tx: Float = 0f,
     val ty: Float = 0f,
 ) {
+    fun mapX(x: Float, y: Float): Float = a * x + c * y + tx
+
+    fun mapY(x: Float, y: Float): Float = b * x + d * y + ty
+
     fun mapPoint(x: Float, y: Float): Pair<Float, Float> {
         return (a * x + c * y + tx) to (b * x + d * y + ty)
     }

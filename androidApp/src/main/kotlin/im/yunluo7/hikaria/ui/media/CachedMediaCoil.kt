@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.ui.media
 
+import android.util.LruCache
 import coil3.ImageLoader
 import coil3.decode.DataSource
 import coil3.decode.ImageSource
@@ -14,9 +15,15 @@ import coil3.request.Options
 import im.yunluo7.hikaria.data.ImageContainerInspector
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
+import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 data class CachedMediaImage(
     val cacheKey: String,
@@ -34,55 +41,123 @@ class CachedMediaImageKeyer : Keyer<CachedMediaImage> {
         if (data.preferThumbnail) "${data.cacheKey}:thumb720" else data.cacheKey
 }
 
+private data class ResolvedCachedMedia(
+    val file: File,
+    val mimeType: String?,
+    val dataSource: DataSource,
+)
+
+private sealed interface CachedMediaFetchOutcome {
+    data class Success(val media: ResolvedCachedMedia) : CachedMediaFetchOutcome
+    data class Failure(val error: Throwable) : CachedMediaFetchOutcome
+    data object Cancelled : CachedMediaFetchOutcome
+}
+
+private object CachedMediaFetchCoordinator {
+    private val sniffedMimeCache = LruCache<String, String>(512)
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<CachedMediaFetchOutcome>>()
+
+    fun sniffMimeCached(file: File, fallbackMime: String): String? {
+        val len = file.length()
+        val mtime = file.lastModified()
+        val key = "${file.absolutePath}|$len|$mtime"
+        sniffedMimeCache.get(key)?.let { cached ->
+            return cached.ifEmpty { fallbackMime.takeIf { it.isNotBlank() } }
+        }
+        val sniffed = ImageContainerInspector.sniffFileMimeType(file)
+        sniffedMimeCache.put(key, sniffed.orEmpty())
+        return sniffed ?: fallbackMime.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun resolveDedup(
+        dedupKey: String,
+        resolver: suspend () -> ResolvedCachedMedia,
+    ): ResolvedCachedMedia {
+        while (true) {
+            val created = CompletableDeferred<CachedMediaFetchOutcome>()
+            val existing = inFlight.putIfAbsent(dedupKey, created)
+            if (existing != null) {
+                when (val outcome = existing.await()) {
+                    is CachedMediaFetchOutcome.Success -> return outcome.media
+                    is CachedMediaFetchOutcome.Failure -> throw outcome.error
+                    CachedMediaFetchOutcome.Cancelled -> continue
+                }
+            }
+            return try {
+                val resolved = resolver()
+                created.complete(CachedMediaFetchOutcome.Success(resolved))
+                resolved
+            } catch (ce: CancellationException) {
+                inFlight.remove(dedupKey, created)
+                created.complete(CachedMediaFetchOutcome.Cancelled)
+                throw ce
+            } catch (t: Throwable) {
+                created.complete(CachedMediaFetchOutcome.Failure(t))
+                throw t
+            } finally {
+                inFlight.remove(dedupKey, created)
+            }
+        }
+    }
+}
+
 class CachedMediaImageFetcher(
     private val data: CachedMediaImage,
     private val mediaCache: MediaCacheManager,
 ) : Fetcher {
 
     override suspend fun fetch(): FetchResult {
-        val existing = mediaCache.getCachedOriginalFile(data.cacheKey, data.url, touchAccess = true)
-            ?: if (data.preferThumbnail) {
-                mediaCache.getCachedThumbnailFile(data.cacheKey, data.url, touchAccess = true)
-            } else {
-                null
-            }
-        if (existing != null) {
-            val resolvedMime = ImageContainerInspector.sniffFileMimeType(existing)
-                ?: data.mimeType.takeIf { it.isNotBlank() }
-            return SourceFetchResult(
-                source = ImageSource(
-                    file = existing.toOkioPath(),
-                    fileSystem = FileSystem.SYSTEM,
-                    diskCacheKey = null,
-                ),
-                mimeType = resolvedMime,
-                dataSource = DataSource.DISK,
-            )
+        val dedupKey = if (data.preferThumbnail) {
+            "${data.cacheKey}:thumb720:${data.url}"
+        } else {
+            "${data.cacheKey}:${data.url}"
         }
-        if (data.url.isBlank()) {
-            throw IOException("Empty media URL")
-        }
-        val downloaded = mediaCache.downloadAndCache(
-            cacheKey = data.cacheKey,
-            roomId = data.roomId,
-            messageId = data.messageId,
-            category = data.category,
-            url = data.url,
-            suggestedName = data.fileName,
-            mimeType = data.mimeType,
-            preferThumbnail = data.preferThumbnail,
-        ).getOrThrow()
+        val resolved = CachedMediaFetchCoordinator.resolveDedup(dedupKey) {
+            withContext(Dispatchers.IO) {
+                val existing = mediaCache.getCachedOriginalFile(data.cacheKey, data.url, touchAccess = true)
+                    ?: if (data.preferThumbnail) {
+                        mediaCache.getCachedThumbnailFile(data.cacheKey, data.url, touchAccess = true)
+                    } else {
+                        null
+                    }
+                if (existing != null) {
+                    val resolvedMime = CachedMediaFetchCoordinator.sniffMimeCached(existing, data.mimeType)
+                    return@withContext ResolvedCachedMedia(
+                        file = existing,
+                        mimeType = resolvedMime,
+                        dataSource = DataSource.DISK,
+                    )
+                }
+                if (data.url.isBlank()) {
+                    throw IOException("Empty media URL")
+                }
+                val downloaded = mediaCache.downloadAndCache(
+                    cacheKey = data.cacheKey,
+                    roomId = data.roomId,
+                    messageId = data.messageId,
+                    category = data.category,
+                    url = data.url,
+                    suggestedName = data.fileName,
+                    mimeType = data.mimeType,
+                    preferThumbnail = data.preferThumbnail,
+                ).getOrThrow()
 
-        val resolvedMime = ImageContainerInspector.sniffFileMimeType(downloaded)
-            ?: data.mimeType.takeIf { it.isNotBlank() }
+                val resolvedMime = CachedMediaFetchCoordinator.sniffMimeCached(downloaded, data.mimeType)
+                ResolvedCachedMedia(
+                    file = downloaded,
+                    mimeType = resolvedMime,
+                    dataSource = DataSource.NETWORK,
+                )
+            }
+        }
         return SourceFetchResult(
             source = ImageSource(
-                file = downloaded.toOkioPath(),
+                file = resolved.file.toOkioPath(),
                 fileSystem = FileSystem.SYSTEM,
                 diskCacheKey = null,
             ),
-            mimeType = resolvedMime,
-            dataSource = DataSource.NETWORK,
+            mimeType = resolved.mimeType,
+            dataSource = resolved.dataSource,
         )
     }
 

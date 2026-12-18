@@ -38,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -48,6 +50,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -62,6 +65,7 @@ import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.VoicePlaybackSpeed
 import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
 import im.yunluo7.hikaria.ui.components.glassPillSurface
+import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -69,6 +73,10 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
+
+private val VoiceTopBarPillShape = RoundedCornerShape(18.dp)
+private val VoiceSpeedBadgeShape = RoundedCornerShape(8.dp)
+private val VoiceLockPillShape = RoundedCornerShape(18.dp)
 
 @Composable
 fun VoiceWaveformSeekBar(
@@ -84,10 +92,12 @@ fun VoiceWaveformSeekBar(
 ) {
     var draggingFraction by remember { mutableStateOf<Float?>(null) }
     var currentFraction by remember { mutableFloatStateOf(0f) }
+    val animationsActive = LocalAnimationsActive.current
+    val animateShimmer = isLoading && animationsActive
 
-    val shimmerOffset = if (isLoading) {
+    val shimmerState = if (animateShimmer) {
         val transition = rememberInfiniteTransition(label = "android_voice_shimmer")
-        val value by transition.animateFloat(
+        transition.animateFloat(
             initialValue = -0.35f,
             targetValue = 1.35f,
             animationSpec = infiniteRepeatable(
@@ -96,28 +106,30 @@ fun VoiceWaveformSeekBar(
             ),
             label = "android_voice_shimmer_x",
         )
-        value
     } else {
-        -1f
+        null
     }
 
-    val effectiveProgress = (draggingFraction ?: progress).coerceIn(0f, 1f)
+    val currentProgress by rememberUpdatedState(progress)
+    val currentIsLoading by rememberUpdatedState(isLoading)
+    val currentPlayedColor by rememberUpdatedState(playedColor)
+    val currentUnplayedColor by rememberUpdatedState(unplayedColor)
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnScrubbingProgress by rememberUpdatedState(onScrubbingProgress)
 
-    Canvas(
+    Spacer(
         modifier = modifier
             .height(22.dp)
             .then(
                 if (enabled) {
                     Modifier
-                        .pointerInput(waveform, enabled) {
+                        .pointerInput(enabled) {
                             detectTapGestures { offset ->
                                 val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
                                 currentOnSeek(frac)
                             }
                         }
-                        .pointerInput(waveform, enabled) {
+                        .pointerInput(enabled) {
                             detectHorizontalDragGestures(
                                 onDragStart = { offset ->
                                     val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
@@ -147,67 +159,79 @@ fun VoiceWaveformSeekBar(
                 } else {
                     Modifier
                 },
-            ),
-    ) {
-        val barWidthPx = 2.dp.toPx()
-        val pitchPx = 3.dp.toPx()
-        val barCount = (size.width / pitchPx).toInt().coerceAtLeast(1)
-        val normalizedBars = VoiceWaveformCodec.resampleWaveform(waveform, barCount)
-        val centerY = size.height / 2f
-        val maxHalfSpan = (size.height * 0.42f).coerceAtLeast(barWidthPx)
+            )
+            .drawWithCache {
+                // Resample and compute static bar geometry only when waveform or view size changes.
+                val barWidthPx = 2.dp.toPx()
+                val pitchPx = 3.dp.toPx()
+                val barCount = (size.width / pitchPx).toInt().coerceAtLeast(1)
+                val normalizedBars = VoiceWaveformCodec.resampleWaveform(waveform, barCount)
+                val centerY = size.height / 2f
+                val maxHalfSpan = (size.height * 0.42f).coerceAtLeast(barWidthPx)
+                val halfBarW = barWidthPx / 2f
+                val cornerRadius = CornerRadius(halfBarW, halfBarW)
+                val barHeights = FloatArray(barCount) { i ->
+                    val amp = normalizedBars[i]
+                    if (amp <= 0.001f) 0f else (barWidthPx + amp * (maxHalfSpan * 2f - barWidthPx)).coerceAtMost(size.height)
+                }
 
-        fun drawAllBars(color: Color, brush: Brush? = null) {
-            for (i in 0 until barCount) {
-                val amp = normalizedBars[i]
-                val x = i * pitchPx
-                if (amp <= 0.001f) {
-                    val r = barWidthPx / 2f
-                    if (brush != null) {
-                        drawCircle(brush = brush, radius = r, center = Offset(x + r, centerY))
-                    } else {
-                        drawCircle(color = color, radius = r, center = Offset(x + r, centerY))
+                onDrawBehind {
+                    val unplayed = currentUnplayedColor
+                    val played = currentPlayedColor
+                    val effectiveProgress = (draggingFraction ?: currentProgress).coerceIn(0f, 1f)
+                    val shimmerOffset = shimmerState?.value ?: -1f
+
+                    fun drawAllBars(color: Color, brush: Brush? = null) {
+                        for (i in 0 until barCount) {
+                            val barHeight = barHeights[i]
+                            val x = i * pitchPx
+                            if (barHeight <= 0f) {
+                                if (brush != null) {
+                                    drawCircle(brush = brush, radius = halfBarW, center = Offset(x + halfBarW, centerY))
+                                } else {
+                                    drawCircle(color = color, radius = halfBarW, center = Offset(x + halfBarW, centerY))
+                                }
+                            } else {
+                                val top = centerY - barHeight / 2f
+                                if (brush != null) {
+                                    drawRoundRect(
+                                        brush = brush,
+                                        topLeft = Offset(x, top),
+                                        size = Size(barWidthPx, barHeight),
+                                        cornerRadius = cornerRadius,
+                                    )
+                                } else {
+                                    drawRoundRect(
+                                        color = color,
+                                        topLeft = Offset(x, top),
+                                        size = Size(barWidthPx, barHeight),
+                                        cornerRadius = cornerRadius,
+                                    )
+                                }
+                            }
+                        }
                     }
-                } else {
-                    val barHeight = (barWidthPx + amp * (maxHalfSpan * 2f - barWidthPx)).coerceAtMost(size.height)
-                    val top = centerY - barHeight / 2f
-                    val radius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
-                    if (brush != null) {
-                        drawRoundRect(
-                            brush = brush,
-                            topLeft = Offset(x, top),
-                            size = Size(barWidthPx, barHeight),
-                            cornerRadius = radius,
+
+                    drawAllBars(unplayed)
+
+                    if (currentIsLoading && shimmerOffset >= -0.35f) {
+                        val bandW = (size.width * 0.42f).coerceAtLeast(24f)
+                        val startX = shimmerOffset * size.width - bandW / 2f
+                        val shimmerBrush = Brush.horizontalGradient(
+                            colors = listOf(unplayed, played, unplayed),
+                            startX = startX,
+                            endX = startX + bandW,
                         )
-                    } else {
-                        drawRoundRect(
-                            color = color,
-                            topLeft = Offset(x, top),
-                            size = Size(barWidthPx, barHeight),
-                            cornerRadius = radius,
-                        )
+                        drawAllBars(played, brush = shimmerBrush)
+                    } else if (effectiveProgress > 0f) {
+                        val clipRight = (effectiveProgress * size.width).coerceIn(0f, size.width)
+                        clipRect(left = 0f, top = 0f, right = clipRight, bottom = size.height) {
+                            drawAllBars(played)
+                        }
                     }
                 }
-            }
-        }
-
-        drawAllBars(unplayedColor)
-
-        if (isLoading && shimmerOffset >= -0.35f) {
-            val bandW = (size.width * 0.42f).coerceAtLeast(24f)
-            val startX = shimmerOffset * size.width - bandW / 2f
-            val shimmerBrush = Brush.horizontalGradient(
-                colors = listOf(unplayedColor, playedColor, unplayedColor),
-                startX = startX,
-                endX = startX + bandW,
-            )
-            drawAllBars(playedColor, brush = shimmerBrush)
-        } else if (effectiveProgress > 0f) {
-            val clipRight = (effectiveProgress * size.width).coerceIn(0f, size.width)
-            clipRect(left = 0f, top = 0f, right = clipRight, bottom = size.height) {
-                drawAllBars(playedColor)
-            }
-        }
-    }
+            },
+    )
 }
 
 @Composable
@@ -387,17 +411,18 @@ fun VoicePlaybackTopBar(
     val speedObj = VoicePlaybackSpeed.fromRate(playbackSpeed)
     val posText = VoiceWaveformCodec.formatVoiceDuration(currentPositionMs)
     val durText = VoiceWaveformCodec.formatVoiceDuration(durationMs)
-    val pillShape = RoundedCornerShape(18.dp)
+    val trackColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    val fillColor = MiuixTheme.colorScheme.primary
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
             .glassPillSurface(
-                shape = pillShape,
+                shape = VoiceTopBarPillShape,
                 backdrop = backdrop,
             )
-            .clip(pillShape),
+            .clip(VoiceTopBarPillShape),
     ) {
         Row(
             modifier = Modifier
@@ -453,7 +478,7 @@ fun VoicePlaybackTopBar(
 
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(VoiceSpeedBadgeShape)
                     .background(
                         if (speedObj != VoicePlaybackSpeed.X1) MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)
                         else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f),
@@ -462,7 +487,7 @@ fun VoicePlaybackTopBar(
                         0.6.dp,
                         if (speedObj != VoicePlaybackSpeed.X1) MiuixTheme.colorScheme.primary.copy(alpha = 0.45f)
                         else MiuixTheme.colorScheme.outline.copy(alpha = 0.25f),
-                        RoundedCornerShape(8.dp),
+                        VoiceSpeedBadgeShape,
                     )
                     .clickable(onClick = onCycleSpeed)
                     .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -491,19 +516,18 @@ fun VoicePlaybackTopBar(
             }
         }
 
-        Box(
+        Spacer(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(2.dp)
-                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .height(2.dp)
-                    .fillMaxWidth(progress.coerceIn(0f, 1f))
-                    .background(MiuixTheme.colorScheme.primary),
-            )
-        }
+                .drawBehind {
+                    drawRect(color = trackColor)
+                    val clamped = progress.coerceIn(0f, 1f)
+                    if (clamped > 0f) {
+                        drawRect(color = fillColor, size = Size(size.width * clamped, size.height))
+                    }
+                },
+        )
     }
 }
 
@@ -519,17 +543,20 @@ fun VoiceRecordingLiveWaveform(
         val maxBars = (size.width / pitchPx).toInt().coerceAtLeast(1)
         val centerY = size.height / 2f
         val maxHalfSpan = (size.height * 0.44f).coerceAtLeast(barWidthPx)
-        val slice = if (amplitudes.size > maxBars) amplitudes.takeLast(maxBars) else amplitudes
-        val offsetBars = maxBars - slice.size
+        val radius = barWidthPx / 2f
+        val cornerRadius = CornerRadius(radius, radius)
+        val faintBarColor = barColor.copy(alpha = 0.45f)
+        val startIdx = (amplitudes.size - maxBars).coerceAtLeast(0)
+        val sliceSize = amplitudes.size - startIdx
+        val offsetBars = maxBars - sliceSize
         for (i in 0 until maxBars) {
             val x = i * pitchPx
-            val amp = if (i < offsetBars) 0f else slice[i - offsetBars].coerceIn(0f, 1f)
+            val amp = if (i < offsetBars) 0f else amplitudes[startIdx + i - offsetBars].coerceIn(0f, 1f)
             if (amp <= 0.02f) {
-                val r = barWidthPx / 2f
                 drawCircle(
-                    color = barColor.copy(alpha = 0.45f),
-                    radius = r,
-                    center = Offset(x + r, centerY),
+                    color = faintBarColor,
+                    radius = radius,
+                    center = Offset(x + radius, centerY),
                 )
             } else {
                 val h = (barWidthPx + amp * (maxHalfSpan * 2f - barWidthPx)).coerceAtMost(size.height)
@@ -537,7 +564,7 @@ fun VoiceRecordingLiveWaveform(
                     color = barColor,
                     topLeft = Offset(x, centerY - h / 2f),
                     size = Size(barWidthPx, h),
-                    cornerRadius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f),
+                    cornerRadius = cornerRadius,
                 )
             }
         }
@@ -567,10 +594,10 @@ fun VoiceMicHoldOverlay(
                     .offset { IntOffset(0, lockOffsetDp.roundToPx()) }
                     .size(width = 36.dp, height = 46.dp)
                     .glassPillSurface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = VoiceLockPillShape,
                         backdrop = backdrop,
                     )
-                    .clip(RoundedCornerShape(18.dp)),
+                    .clip(VoiceLockPillShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
@@ -590,11 +617,15 @@ fun VoiceMicHoldOverlay(
             }
         }
 
-        val haloSize = 46.dp + (amplitude.coerceIn(0f, 1f) * 26f).dp
         val activeCircleColor = if (cancelHighlight) cancelRed else primary
         Box(
             modifier = Modifier
-                .size(haloSize)
+                .size(72.dp)
+                .graphicsLayer {
+                    val scale = (46f + amplitude.coerceIn(0f, 1f) * 26f) / 72f
+                    scaleX = scale
+                    scaleY = scale
+                }
                 .clip(CircleShape)
                 .background(activeCircleColor.copy(alpha = 0.24f)),
         )
@@ -619,25 +650,35 @@ fun VoiceLoadingRing(
     tint: Color,
     modifier: Modifier = Modifier.size(20.dp),
 ) {
-    val transition = rememberInfiniteTransition(label = "android_voice_ring")
-    val startAngle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "android_voice_ring_angle",
-    )
-    Canvas(modifier = modifier) {
-        drawArc(
-            color = tint,
-            startAngle = startAngle,
-            sweepAngle = 260f,
-            useCenter = false,
-            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+    val animationsActive = LocalAnimationsActive.current
+    val angleState = if (animationsActive) {
+        val transition = rememberInfiniteTransition(label = "android_voice_ring")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "android_voice_ring_angle",
         )
+    } else {
+        null
     }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            onDrawBehind {
+                drawArc(
+                    color = tint,
+                    startAngle = angleState?.value ?: 0f,
+                    sweepAngle = 260f,
+                    useCenter = false,
+                    style = stroke,
+                )
+            }
+        },
+    )
 }
 
 @Composable
@@ -645,17 +686,21 @@ fun VoicePlayTriangleIcon(
     tint: Color,
     modifier: Modifier = Modifier.size(16.dp),
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val path = Path().apply {
-            moveTo(w * 0.16f, h * 0.10f)
-            lineTo(w * 0.90f, h * 0.50f)
-            lineTo(w * 0.16f, h * 0.90f)
-            close()
-        }
-        drawPath(path = path, color = tint)
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val path = Path().apply {
+                moveTo(w * 0.16f, h * 0.10f)
+                lineTo(w * 0.90f, h * 0.50f)
+                lineTo(w * 0.16f, h * 0.90f)
+                close()
+            }
+            onDrawBehind {
+                drawPath(path = path, color = tint)
+            }
+        },
+    )
 }
 
 @Composable
@@ -663,26 +708,31 @@ fun VoicePauseBarsIcon(
     tint: Color,
     modifier: Modifier = Modifier.size(16.dp),
 ) {
-    Canvas(modifier = modifier) {
-        val barW = (size.width * 0.25f).coerceAtLeast(2.dp.toPx())
-        val barH = size.height * 0.78f
-        val top = (size.height - barH) / 2f
-        val leftX = size.width * 0.20f
-        val rightX = size.width * 0.55f
-        val radius = CornerRadius(barW / 2f, barW / 2f)
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(leftX, top),
-            size = Size(barW, barH),
-            cornerRadius = radius,
-        )
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(rightX, top),
-            size = Size(barW, barH),
-            cornerRadius = radius,
-        )
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val barW = (size.width * 0.25f).coerceAtLeast(2.dp.toPx())
+            val barH = size.height * 0.78f
+            val top = (size.height - barH) / 2f
+            val leftX = size.width * 0.20f
+            val rightX = size.width * 0.55f
+            val radius = CornerRadius(barW / 2f, barW / 2f)
+            val barSize = Size(barW, barH)
+            onDrawBehind {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(leftX, top),
+                    size = barSize,
+                    cornerRadius = radius,
+                )
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(rightX, top),
+                    size = barSize,
+                    cornerRadius = radius,
+                )
+            }
+        },
+    )
 }
 
 @Composable
@@ -690,47 +740,56 @@ fun VoiceMicIcon(
     tint: Color,
     modifier: Modifier = Modifier.size(20.dp),
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = (w * 0.095f).coerceAtLeast(1.5.dp.toPx())
-        val capW = w * 0.34f
-        val capH = h * 0.48f
-        val capLeft = (w - capW) / 2f
-        val capTop = h * 0.10f
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(capLeft, capTop),
-            size = Size(capW, capH),
-            cornerRadius = CornerRadius(capW / 2f, capW / 2f),
-            style = Stroke(width = stroke),
-        )
-        val arcW = w * 0.58f
-        val arcH = h * 0.44f
-        drawArc(
-            color = tint,
-            startAngle = 0f,
-            sweepAngle = 180f,
-            useCenter = false,
-            topLeft = Offset((w - arcW) / 2f, h * 0.28f),
-            size = Size(arcW, arcH),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        drawLine(
-            color = tint,
-            start = Offset(w / 2f, h * 0.72f),
-            end = Offset(w / 2f, h * 0.88f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.32f, h * 0.88f),
-            end = Offset(w * 0.68f, h * 0.88f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val strokeW = (w * 0.095f).coerceAtLeast(1.5.dp.toPx())
+            val stroke = Stroke(width = strokeW)
+            val roundStroke = Stroke(width = strokeW, cap = StrokeCap.Round)
+            val capW = w * 0.34f
+            val capH = h * 0.48f
+            val capTopLeft = Offset((w - capW) / 2f, h * 0.10f)
+            val capSize = Size(capW, capH)
+            val capCorner = CornerRadius(capW / 2f, capW / 2f)
+            val arcW = w * 0.58f
+            val arcH = h * 0.44f
+            val arcTopLeft = Offset((w - arcW) / 2f, h * 0.28f)
+            val arcSize = Size(arcW, arcH)
+            onDrawBehind {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = capTopLeft,
+                    size = capSize,
+                    cornerRadius = capCorner,
+                    style = stroke,
+                )
+                drawArc(
+                    color = tint,
+                    startAngle = 0f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = arcTopLeft,
+                    size = arcSize,
+                    style = roundStroke,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w / 2f, h * 0.72f),
+                    end = Offset(w / 2f, h * 0.88f),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.32f, h * 0.88f),
+                    end = Offset(w * 0.68f, h * 0.88f),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+            }
+        },
+    )
 }
 
 @Composable
@@ -738,31 +797,42 @@ fun VoiceLockIcon(
     tint: Color,
     modifier: Modifier = Modifier.size(16.dp),
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = (w * 0.10f).coerceAtLeast(1.4.dp.toPx())
-        val shackleW = w * 0.46f
-        val shackleH = h * 0.38f
-        drawArc(
-            color = tint,
-            startAngle = 180f,
-            sweepAngle = 180f,
-            useCenter = false,
-            topLeft = Offset((w - shackleW) / 2f, h * 0.12f),
-            size = Size(shackleW, shackleH),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        val bodyW = w * 0.66f
-        val bodyH = h * 0.44f
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset((w - bodyW) / 2f, h * 0.44f),
-            size = Size(bodyW, bodyH),
-            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
-            style = Stroke(width = stroke, join = StrokeJoin.Round),
-        )
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val strokeW = (w * 0.10f).coerceAtLeast(1.4.dp.toPx())
+            val arcStroke = Stroke(width = strokeW, cap = StrokeCap.Round)
+            val bodyStroke = Stroke(width = strokeW, join = StrokeJoin.Round)
+            val shackleW = w * 0.46f
+            val shackleH = h * 0.38f
+            val shackleTopLeft = Offset((w - shackleW) / 2f, h * 0.12f)
+            val shackleSize = Size(shackleW, shackleH)
+            val bodyW = w * 0.66f
+            val bodyH = h * 0.44f
+            val bodyTopLeft = Offset((w - bodyW) / 2f, h * 0.44f)
+            val bodySize = Size(bodyW, bodyH)
+            val bodyCorner = CornerRadius(w * 0.12f, w * 0.12f)
+            onDrawBehind {
+                drawArc(
+                    color = tint,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = shackleTopLeft,
+                    size = shackleSize,
+                    style = arcStroke,
+                )
+                drawRoundRect(
+                    color = tint,
+                    topLeft = bodyTopLeft,
+                    size = bodySize,
+                    cornerRadius = bodyCorner,
+                    style = bodyStroke,
+                )
+            }
+        },
+    )
 }
 
 @Composable
@@ -770,34 +840,39 @@ fun VoiceTrashIcon(
     tint: Color,
     modifier: Modifier = Modifier.size(18.dp),
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = (w * 0.095f).coerceAtLeast(1.4.dp.toPx())
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.18f, h * 0.28f),
-            end = Offset(w * 0.82f, h * 0.28f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.38f, h * 0.16f),
-            end = Offset(w * 0.62f, h * 0.16f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        val bodyPath = Path().apply {
-            moveTo(w * 0.26f, h * 0.30f)
-            lineTo(w * 0.32f, h * 0.84f)
-            lineTo(w * 0.68f, h * 0.84f)
-            lineTo(w * 0.74f, h * 0.30f)
-        }
-        drawPath(
-            path = bodyPath,
-            color = tint,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val strokeW = (w * 0.095f).coerceAtLeast(1.4.dp.toPx())
+            val bodyStroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val bodyPath = Path().apply {
+                moveTo(w * 0.26f, h * 0.30f)
+                lineTo(w * 0.32f, h * 0.84f)
+                lineTo(w * 0.68f, h * 0.84f)
+                lineTo(w * 0.74f, h * 0.30f)
+            }
+            onDrawBehind {
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.18f, h * 0.28f),
+                    end = Offset(w * 0.82f, h * 0.28f),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.38f, h * 0.16f),
+                    end = Offset(w * 0.62f, h * 0.16f),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                drawPath(
+                    path = bodyPath,
+                    color = tint,
+                    style = bodyStroke,
+                )
+            }
+        },
+    )
 }

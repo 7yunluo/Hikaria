@@ -76,10 +76,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -114,6 +116,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
+import coil3.size.Scale
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
@@ -155,6 +159,13 @@ import top.yukonga.miuix.kmp.icon.extended.Ok
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val PickerSheetMaxCornerShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+private val PickerTileCornerShape = RoundedCornerShape(10.dp)
+private val PickerTileSquareShape = RoundedCornerShape(0.dp)
+private val PickerBadgeShape = RoundedCornerShape(4.dp)
+private val PickerAlbumCoverShape = RoundedCornerShape(8.dp)
+private val PickerDragCardShape = RoundedCornerShape(12.dp)
 
 private data class ActiveSwipeSendDrag(
     val image: LocalGalleryImage,
@@ -231,6 +242,11 @@ fun InAppImagePickerSheet(
         filterImagesByAlbum(allImages, selectedBucketId)
     }
     val imagesByKey = remember(allImages) { allImages.associateBy { it.uriString } }
+    val selectedIndexByKey = remember(selectedKeys) {
+        HashMap<String, Int>(selectedKeys.size * 2).apply {
+            selectedKeys.forEachIndexed { idx, key -> put(key, idx + 1) }
+        }
+    }
     val selectedItems = remember(selectedKeys, imagesByKey, initialBySourceKey) {
         selectedKeys.mapNotNull { key ->
             initialBySourceKey[key] ?: imagesByKey[key]?.toPendingPreviewItem()
@@ -492,11 +508,14 @@ fun InAppImagePickerSheet(
                     .graphicsLayer {
                         val fraction = ((sheetHeightPx.value - halfHeightPx) / (fullHeightPx - halfHeightPx).coerceAtLeast(1f))
                             .coerceIn(0f, 1f)
-                        val radiusPx = maxCornerPx * (1f - fraction)
-                        shape = RoundedCornerShape(
-                            topStart = radiusPx,
-                            topEnd = radiusPx,
-                        )
+                        shape = when {
+                            fraction <= 0.001f -> PickerSheetMaxCornerShape
+                            fraction >= 0.999f -> RectangleShape
+                            else -> {
+                                val radiusPx = maxCornerPx * (1f - fraction)
+                                RoundedCornerShape(topStart = radiusPx, topEnd = radiusPx)
+                            }
+                        }
                         clip = true
                     }
                     .background(surfaceColor)
@@ -699,14 +718,24 @@ fun InAppImagePickerSheet(
                 } else {
                     with(density) { 57.dp.toPx() } + navBarBottomPx
                 }
-                val visibleContentHeightPx = computePickerVisibleContentHeightPx(
-                    sheetHeightPx = sheetHeightPx.value,
-                    halfHeightPx = halfHeightPx,
-                    contentTopInSheetPx = effectiveContentTopPx,
-                    bottomBarHeightPx = effectiveBottomBarPx,
-                    minVisibleContentPx = minVisibleContentPx,
-                )
-                val visibleContentHeightDp = with(density) { visibleContentHeightPx.toDp() }
+                val stripHeightDp by remember(
+                    halfHeightPx,
+                    effectiveContentTopPx,
+                    effectiveBottomBarPx,
+                    minVisibleContentPx,
+                    density,
+                ) {
+                    derivedStateOf {
+                        val visiblePx = computePickerVisibleContentHeightPx(
+                            sheetHeightPx = sheetHeightPx.value,
+                            halfHeightPx = halfHeightPx,
+                            contentTopInSheetPx = effectiveContentTopPx,
+                            bottomBarHeightPx = effectiveBottomBarPx,
+                            minVisibleContentPx = minVisibleContentPx,
+                        )
+                        with(density) { visiblePx.toDp() }.coerceAtMost(240.dp)
+                    }
+                }
                 val takePhotoHandler = if (mediaType != PickerMediaType.VIDEOS && selectedBucketId == null) {
                     onTakePhoto?.let { handler ->
                         { handler(selectedItems, sendOriginalImages, sendOriginalVideos) }
@@ -719,6 +748,28 @@ fun InAppImagePickerSheet(
                     PickerMediaType.ALL -> "最多选择 $maxItems 项媒体"
                     PickerMediaType.IMAGES -> "最多选择 $maxItems 张图片"
                     PickerMediaType.VIDEOS -> "最多选择 $maxItems 个视频"
+                }
+                val currentSelectedKeysState by rememberUpdatedState(selectedKeys)
+                val currentMaxItems by rememberUpdatedState(maxItems)
+                val currentLimitToast by rememberUpdatedState(maxLimitToastText)
+                val onToggleSelectKey: (String) -> Unit = remember(context) {
+                    { targetKey ->
+                        val currentKeys = currentSelectedKeysState
+                        val updated = toggleMediaSelection(
+                            selectedKeys = currentKeys,
+                            targetKey = targetKey,
+                            maxItems = currentMaxItems,
+                        )
+                        if (updated.size == currentKeys.size && targetKey !in currentKeys) {
+                            Toast.makeText(
+                                context,
+                                currentLimitToast,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        } else {
+                            selectedKeys = updated
+                        }
+                    }
                 }
 
                 Box(
@@ -816,7 +867,6 @@ fun InAppImagePickerSheet(
                         }
 
                         !isExpanded -> {
-                            val stripHeightDp = visibleContentHeightDp.coerceAtMost(240.dp)
                             val swipeTriggerPx = with(density) { SwipeUpSendDefaults.TRIGGER_THRESHOLD_DP.dp.toPx() }
                             val swipeMaxLiftPx = with(density) { SwipeUpSendDefaults.MAX_LIFT_DP.dp.toPx() }
                             val swipeFlyOutPx = with(density) { 120.dp.toPx() }
@@ -848,7 +898,7 @@ fun InAppImagePickerSheet(
                                                 modifier = Modifier
                                                     .fillMaxHeight()
                                                     .aspectRatio(0.9f)
-                                                    .clip(RoundedCornerShape(10.dp)),
+                                                    .clip(PickerTileCornerShape),
                                             )
                                         }
                                     }
@@ -856,9 +906,9 @@ fun InAppImagePickerSheet(
                                     items(
                                         items = visibleImages,
                                         key = { it.uriString },
-                                        contentType = { "gallery_image" },
+                                        contentType = { if (it.isVideo) "gallery_video" else "gallery_image" },
                                     ) { image ->
-                                        val selectionIndex = selectedKeys.indexOf(image.uriString)
+                                        val selectionNumber = selectedIndexByKey[image.uriString]
                                         val isBeingDraggedOut = activeSwipeSendDrag?.image?.uriString == image.uriString
                                         var tileOriginInRoot by remember(image.uriString) { mutableStateOf(Offset.Zero) }
                                         var tileSizePx by remember(image.uriString) { mutableStateOf(IntSize.Zero) }
@@ -981,35 +1031,20 @@ fun InAppImagePickerSheet(
 
                                         GalleryImageTile(
                                             image = image,
-                                            selectionNumber = if (selectionIndex >= 0) selectionIndex + 1 else null,
+                                            selectionNumber = selectionNumber,
                                             columnCount = MIN_GALLERY_COLUMNS,
-                                            cornerShape = RoundedCornerShape(10.dp),
+                                            cornerShape = PickerTileCornerShape,
                                             modifier = Modifier
                                                 .fillMaxHeight()
                                                 .aspectRatio(0.9f)
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .clip(PickerTileCornerShape)
                                                 .alpha(if (isBeingDraggedOut) 0.22f else 1f)
                                                 .onGloballyPositioned { coords ->
                                                     tileOriginInRoot = coords.positionInRoot()
                                                     tileSizePx = coords.size
                                                 },
                                             innerGestureModifier = swipeModifier,
-                                            onClick = {
-                                                val updated = toggleMediaSelection(
-                                                    selectedKeys = selectedKeys,
-                                                    targetKey = image.uriString,
-                                                    maxItems = maxItems,
-                                                )
-                                                if (updated.size == selectedKeys.size && image.uriString !in selectedKeys) {
-                                                    Toast.makeText(
-                                                        context,
-                                                        maxLimitToastText,
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                } else {
-                                                    selectedKeys = updated
-                                                }
-                                            },
+                                            onSelectKey = onToggleSelectKey,
                                         )
                                     }
                                 }
@@ -1091,30 +1126,15 @@ fun InAppImagePickerSheet(
                                     items(
                                         items = visibleImages,
                                         key = { it.uriString },
-                                        contentType = { "gallery_image" },
+                                        contentType = { if (it.isVideo) "gallery_video" else "gallery_image" },
                                     ) { image ->
-                                        val selectionIndex = selectedKeys.indexOf(image.uriString)
+                                        val selectionNumber = selectedIndexByKey[image.uriString]
                                         GalleryImageTile(
                                             image = image,
-                                            selectionNumber = if (selectionIndex >= 0) selectionIndex + 1 else null,
+                                            selectionNumber = selectionNumber,
                                             columnCount = verticalColumnCount,
                                             modifier = Modifier.aspectRatio(1f),
-                                            onClick = {
-                                                val updated = toggleMediaSelection(
-                                                    selectedKeys = selectedKeys,
-                                                    targetKey = image.uriString,
-                                                    maxItems = maxItems,
-                                                )
-                                                if (updated.size == selectedKeys.size && image.uriString !in selectedKeys) {
-                                                    Toast.makeText(
-                                                        context,
-                                                        maxLimitToastText,
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                } else {
-                                                    selectedKeys = updated
-                                                }
-                                            },
+                                            onSelectKey = onToggleSelectKey,
                                         )
                                     }
                                 }
@@ -1151,6 +1171,7 @@ fun InAppImagePickerSheet(
                         exit = fadeOut(tween(150)),
                     ) {
                         val albumListState = rememberLazyListState()
+                        val albumCoverPx = with(density) { 48.dp.roundToPx().coerceIn(64, 200) }
                         LazyColumn(
                             state = albumListState,
                             contentPadding = PaddingValues(bottom = bottomBarHeightDp),
@@ -1162,6 +1183,7 @@ fun InAppImagePickerSheet(
                             items(
                                 items = albums,
                                 key = { it.bucketId ?: Long.MIN_VALUE },
+                                contentType = { "album_row" },
                             ) { album ->
                                 val isSelected = album.bucketId == currentAlbum.bucketId
                                 Row(
@@ -1181,13 +1203,13 @@ fun InAppImagePickerSheet(
                                     Box(
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(PickerAlbumCoverShape)
                                             .background(MiuixTheme.colorScheme.surfaceContainer),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         val cover = album.coverUri
                                         if (cover != null) {
-                                            val coverRequest = remember(context, cover, album.coverIsVideo) {
+                                            val coverRequest = remember(context, cover, album.coverIsVideo, albumCoverPx) {
                                                 val coverData: Any = if (album.coverIsVideo) {
                                                     LocalVideoThumbnail(cover)
                                                 } else {
@@ -1195,7 +1217,9 @@ fun InAppImagePickerSheet(
                                                 }
                                                 ImageRequest.Builder(context)
                                                     .data(coverData)
-                                                    .size(200)
+                                                    .size(albumCoverPx, albumCoverPx)
+                                                    .scale(Scale.FILL)
+                                                    .precision(Precision.INEXACT)
                                                     .crossfade(false)
                                                     .build()
                                             }
@@ -1483,7 +1507,7 @@ fun InAppImagePickerSheet(
                 if (drag.tileSizePx.width > 0 && drag.tileSizePx.height > 0) {
                     val cardWidthDp = with(density) { drag.tileSizePx.width.toDp() }
                     val cardHeightDp = with(density) { drag.tileSizePx.height.toDp() }
-                    val cardShape = RoundedCornerShape(12.dp)
+                    val cardShape = PickerDragCardShape
                     val dragRequest = remember(context, drag.image.uriString, drag.image.isVideo) {
                         val modelData: Any = if (drag.image.isVideo) {
                             LocalVideoThumbnail(drag.image.uri)
@@ -1492,7 +1516,9 @@ fun InAppImagePickerSheet(
                         }
                         ImageRequest.Builder(context)
                             .data(modelData)
-                            .size(360)
+                            .size(360, 360)
+                            .scale(Scale.FILL)
+                            .precision(Precision.INEXACT)
                             .crossfade(false)
                             .build()
                     }
@@ -1579,29 +1605,43 @@ private fun CameraGridTile(
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Canvas(modifier = Modifier.size(iconSize)) {
-                val stroke = Stroke(width = if (columnCount <= 12) 2.dp.toPx() else 1.dp.toPx())
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(size.width * 0.1f, size.height * 0.25f),
-                    size = Size(size.width * 0.8f, size.height * 0.6f),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-                    style = stroke,
-                )
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(size.width * 0.34f, size.height * 0.13f),
-                    size = Size(size.width * 0.32f, size.height * 0.12f),
-                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
-                    style = stroke,
-                )
-                drawCircle(
-                    color = tint,
-                    radius = size.minDimension * 0.17f,
-                    center = Offset(size.width * 0.5f, size.height * 0.55f),
-                    style = stroke,
-                )
-            }
+            Spacer(
+                modifier = Modifier
+                    .size(iconSize)
+                    .drawWithCache {
+                        val stroke = Stroke(width = if (columnCount <= 12) 2.dp.toPx() else 1.dp.toPx())
+                        val bodyTopLeft = Offset(size.width * 0.1f, size.height * 0.25f)
+                        val bodySize = Size(size.width * 0.8f, size.height * 0.6f)
+                        val bodyCorner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        val topTopLeft = Offset(size.width * 0.34f, size.height * 0.13f)
+                        val topSize = Size(size.width * 0.32f, size.height * 0.12f)
+                        val topCorner = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                        val lensRadius = size.minDimension * 0.17f
+                        val lensCenter = Offset(size.width * 0.5f, size.height * 0.55f)
+                        onDrawBehind {
+                            drawRoundRect(
+                                color = tint,
+                                topLeft = bodyTopLeft,
+                                size = bodySize,
+                                cornerRadius = bodyCorner,
+                                style = stroke,
+                            )
+                            drawRoundRect(
+                                color = tint,
+                                topLeft = topTopLeft,
+                                size = topSize,
+                                cornerRadius = topCorner,
+                                style = stroke,
+                            )
+                            drawCircle(
+                                color = tint,
+                                radius = lensRadius,
+                                center = lensCenter,
+                                style = stroke,
+                            )
+                        }
+                    },
+            )
             if (columnCount <= 6) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -1619,10 +1659,10 @@ private fun GalleryImageTile(
     image: LocalGalleryImage,
     selectionNumber: Int?,
     columnCount: Int = MIN_GALLERY_COLUMNS,
-    cornerShape: RoundedCornerShape = RoundedCornerShape(0.dp),
+    cornerShape: RoundedCornerShape = PickerTileSquareShape,
     modifier: Modifier = Modifier,
     innerGestureModifier: Modifier = Modifier,
-    onClick: () -> Unit,
+    onSelectKey: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val isSelected = selectionNumber != null
@@ -1630,7 +1670,8 @@ private fun GalleryImageTile(
     val decodeSizePx = when {
         columnCount <= 6 -> 300
         columnCount <= 12 -> 160
-        else -> 96
+        columnCount <= 20 -> 96
+        else -> 64
     }
     val imageRequest = remember(context, image.uriString, image.isVideo, decodeSizePx) {
         val modelData: Any = if (image.isVideo) {
@@ -1640,9 +1681,14 @@ private fun GalleryImageTile(
         }
         ImageRequest.Builder(context)
             .data(modelData)
-            .size(decodeSizePx)
+            .size(decodeSizePx, decodeSizePx)
+            .scale(Scale.FILL)
+            .precision(Precision.INEXACT)
             .crossfade(false)
             .build()
+    }
+    val onTileClick = remember(image.uriString, onSelectKey) {
+        { onSelectKey(image.uriString) }
     }
 
     Box(
@@ -1659,7 +1705,7 @@ private fun GalleryImageTile(
                     Modifier
                 },
             )
-            .clickable(onClick = onClick)
+            .clickable(onClick = onTileClick)
             .then(innerGestureModifier),
     ) {
         AsyncImage(
@@ -1685,16 +1731,17 @@ private fun GalleryImageTile(
 
         if (columnCount <= 6) {
             if (image.isVideo && image.durationMs > 0L) {
+                val formattedDuration = remember(image.durationMs) { formatVideoDuration(image.durationMs) }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(4.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(PickerBadgeShape)
                         .background(Color.Black.copy(alpha = 0.58f))
                         .padding(horizontal = 5.dp, vertical = 1.dp),
                 ) {
                     Text(
-                        text = formatVideoDuration(image.durationMs),
+                        text = formattedDuration,
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
@@ -1705,7 +1752,7 @@ private fun GalleryImageTile(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(4.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(PickerBadgeShape)
                         .background(Color.Black.copy(alpha = 0.56f))
                         .padding(horizontal = 5.dp, vertical = 1.dp),
                 ) {

@@ -27,9 +27,10 @@ import androidx.core.content.FileProvider
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.util.UUID
 import kotlin.math.PI
@@ -62,31 +63,237 @@ fun Affine2D.toAndroidMatrix(): Matrix {
     }
 }
 
+fun Affine2D.fillAndroidMatrix(out: Matrix, tmp9: FloatArray) {
+    tmp9[0] = a
+    tmp9[1] = c
+    tmp9[2] = tx
+    tmp9[3] = b
+    tmp9[4] = d
+    tmp9[5] = ty
+    tmp9[6] = 0f
+    tmp9[7] = 0f
+    tmp9[8] = 1f
+    out.setValues(tmp9)
+}
+
+private class PhotoEditorRenderScratch {
+    val androidMatrix = Matrix()
+    val shaderMatrix = Matrix()
+    val matrixTmp9 = FloatArray(9)
+
+    val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    var lastColorMatrixState: PhotoAdjustmentState? = null
+    var cachedColorFilter: ColorMatrixColorFilter? = null
+
+    val vignettePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var lastVignetteW = Float.NaN
+    var lastVignetteH = Float.NaN
+    var lastVignetteAmount = Float.NaN
+    var cachedVignetteShader: RadialGradient? = null
+
+    val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    val blurStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    val mosaicStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        isFilterBitmap = false
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    val eraserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    var blurShaderBitmapRef: WeakReference<Bitmap>? = null
+    var cachedBlurShader: BitmapShader? = null
+    var mosaicShaderBitmapRef: WeakReference<Bitmap>? = null
+    var cachedMosaicShader: BitmapShader? = null
+
+    val strokePath = Path()
+    val headPath = Path()
+    val shapePath = Path()
+    var mappedXs = FloatArray(64)
+    var mappedYs = FloatArray(64)
+
+    val shapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+        pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
+    }
+    val selectionHandlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.FILL
+    }
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    val boundsRect = RectF()
+    val selRect = RectF()
+    val bodyRect = RectF()
+    val boxRect = RectF()
+
+    val textFillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    val textStrokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    val fontMetrics = Paint.FontMetrics()
+    var lineWidths = FloatArray(8)
+
+    fun ensurePointCapacity(count: Int) {
+        if (mappedXs.size < count) {
+            val nextSize = max(count, mappedXs.size * 2)
+            mappedXs = FloatArray(nextSize)
+            mappedYs = FloatArray(nextSize)
+        }
+    }
+
+    fun ensureLineWidthsCapacity(count: Int) {
+        if (lineWidths.size < count) {
+            lineWidths = FloatArray(max(count, lineWidths.size * 2))
+        }
+    }
+
+    fun getColorFilter(adjustments: PhotoAdjustmentState): ColorMatrixColorFilter {
+        val existing = cachedColorFilter
+        if (existing != null && lastColorMatrixState == adjustments) {
+            return existing
+        }
+        val cm = ColorMatrix(PhotoEditorMath.buildColorMatrixValues(adjustments))
+        val created = ColorMatrixColorFilter(cm)
+        lastColorMatrixState = adjustments
+        cachedColorFilter = created
+        return created
+    }
+
+    fun getVignetteShader(dstWidth: Float, dstHeight: Float, vignette: Float): RadialGradient {
+        val existing = cachedVignetteShader
+        if (existing != null &&
+            lastVignetteW == dstWidth &&
+            lastVignetteH == dstHeight &&
+            lastVignetteAmount == vignette
+        ) {
+            return existing
+        }
+        val cx = dstWidth * 0.5f
+        val cy = dstHeight * 0.5f
+        val radius = max(dstWidth, dstHeight) * 0.72f
+        val created = RadialGradient(
+            cx,
+            cy,
+            radius.coerceAtLeast(1f),
+            intArrayOf(
+                Color.TRANSPARENT,
+                Color.TRANSPARENT,
+                Color.argb((vignette * 195f).roundToInt().coerceIn(0, 220), 0, 0, 0),
+            ),
+            floatArrayOf(0f, 0.42f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        lastVignetteW = dstWidth
+        lastVignetteH = dstHeight
+        lastVignetteAmount = vignette
+        cachedVignetteShader = created
+        return created
+    }
+
+    fun getBlurShader(bitmap: Bitmap): BitmapShader {
+        val existing = cachedBlurShader
+        if (existing != null && blurShaderBitmapRef?.get() === bitmap) {
+            return existing
+        }
+        val created = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        blurShaderBitmapRef = WeakReference(bitmap)
+        cachedBlurShader = created
+        return created
+    }
+
+    fun getMosaicShader(bitmap: Bitmap): BitmapShader {
+        val existing = cachedMosaicShader
+        if (existing != null && mosaicShaderBitmapRef?.get() === bitmap) {
+            return existing
+        }
+        val created = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        mosaicShaderBitmapRef = WeakReference(bitmap)
+        cachedMosaicShader = created
+        return created
+    }
+
+    fun releaseBitmapCaches() {
+        blurStrokePaint.shader = null
+        mosaicStrokePaint.shader = null
+        vignettePaint.shader = null
+        imagePaint.colorFilter = null
+        blurShaderBitmapRef = null
+        cachedBlurShader = null
+        mosaicShaderBitmapRef = null
+        cachedMosaicShader = null
+        cachedVignetteShader = null
+        lastVignetteW = Float.NaN
+        lastVignetteH = Float.NaN
+        lastVignetteAmount = Float.NaN
+        cachedColorFilter = null
+        lastColorMatrixState = null
+    }
+}
+
 object PhotoEditorRenderer {
+
+    private val renderScratchLocal = ThreadLocal.withInitial { PhotoEditorRenderScratch() }
+    private val boldSansTypeface: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+    private val italicSansTypeface: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC) }
+
+    fun clearPreviewScratch() {
+        renderScratchLocal.get()?.releaseBitmapCaches()
+    }
 
     fun decodeEditorBitmap(
         context: Context,
         uri: Uri,
         maxEdgePx: Int = 1440,
     ): Result<Bitmap> = runCatching {
-        val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: error("无法读取选中的图片")
-        if (rawBytes.isEmpty()) error("图片文件为空")
-
-        val source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes))
-        val decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val w = info.size.width
-            val h = info.size.height
-            val longest = maxOf(w, h)
-            if (maxEdgePx > 0 && longest > maxEdgePx && w > 0 && h > 0) {
-                val scale = maxEdgePx.toFloat() / longest.toFloat()
-                val targetW = (w * scale).roundToInt().coerceAtLeast(1)
-                val targetH = (h * scale).roundToInt().coerceAtLeast(1)
-                decoder.setTargetSize(targetW, targetH)
+        val decodeWithSource: (ImageDecoder.Source) -> Bitmap = { source ->
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width
+                val h = info.size.height
+                val longest = maxOf(w, h)
+                if (maxEdgePx > 0 && longest > maxEdgePx && w > 0 && h > 0) {
+                    val scale = maxEdgePx.toFloat() / longest.toFloat()
+                    val targetW = (w * scale).roundToInt().coerceAtLeast(1)
+                    val targetH = (h * scale).roundToInt().coerceAtLeast(1)
+                    decoder.setTargetSize(targetW, targetH)
+                }
             }
         }
-        if (decoded.config == Bitmap.Config.ARGB_8888 && decoded.isMutable) {
+
+        // Prefer zero-copy ContentResolver source so large photos are not buffered twice in JVM heap.
+        val decoded = runCatching {
+            decodeWithSource(ImageDecoder.createSource(context.contentResolver, uri))
+        }.getOrElse {
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("无法读取选中的图片")
+            if (rawBytes.isEmpty()) error("图片文件为空")
+            decodeWithSource(ImageDecoder.createSource(ByteBuffer.wrap(rawBytes)))
+        }
+
+        if (decoded.config == Bitmap.Config.ARGB_8888) {
             decoded
         } else {
             decoded.copy(Bitmap.Config.ARGB_8888, false).also {
@@ -130,51 +337,65 @@ object PhotoEditorRenderer {
     }
 
     private fun boxBlurPass(pixels: IntArray, temp: IntArray, w: Int, h: Int, radius: Int) {
+        if (w <= 0 || h <= 0) return
         val window = radius * 2 + 1
-        // Horizontal pass: pixels -> temp
+        val maxX = w - 1
+        val maxY = h - 1
+        // Horizontal O(W*H) sliding-window pass: pixels -> temp
         for (y in 0 until h) {
             val rowOffset = y * w
+            val firstPixel = pixels[rowOffset]
+            var aSum = ((firstPixel ushr 24) and 0xFF) * (radius + 1)
+            var rSum = ((firstPixel ushr 16) and 0xFF) * (radius + 1)
+            var gSum = ((firstPixel ushr 8) and 0xFF) * (radius + 1)
+            var bSum = (firstPixel and 0xFF) * (radius + 1)
+            for (dx in 1..radius) {
+                val c = pixels[rowOffset + min(dx, maxX)]
+                aSum += (c ushr 24) and 0xFF
+                rSum += (c ushr 16) and 0xFF
+                gSum += (c ushr 8) and 0xFF
+                bSum += c and 0xFF
+            }
             for (x in 0 until w) {
-                var rSum = 0
-                var gSum = 0
-                var bSum = 0
-                var aSum = 0
-                for (dx in -radius..radius) {
-                    val sx = (x + dx).coerceIn(0, w - 1)
-                    val c = pixels[rowOffset + sx]
-                    aSum += (c ushr 24) and 0xFF
-                    rSum += (c ushr 16) and 0xFF
-                    gSum += (c ushr 8) and 0xFF
-                    bSum += c and 0xFF
-                }
                 temp[rowOffset + x] =
                     ((aSum / window) shl 24) or
                         ((rSum / window) shl 16) or
                         ((gSum / window) shl 8) or
                         (bSum / window)
+                val leaveC = pixels[rowOffset + max(0, x - radius)]
+                val enterC = pixels[rowOffset + min(maxX, x + radius + 1)]
+                aSum += ((enterC ushr 24) and 0xFF) - ((leaveC ushr 24) and 0xFF)
+                rSum += ((enterC ushr 16) and 0xFF) - ((leaveC ushr 16) and 0xFF)
+                gSum += ((enterC ushr 8) and 0xFF) - ((leaveC ushr 8) and 0xFF)
+                bSum += (enterC and 0xFF) - (leaveC and 0xFF)
             }
         }
-        // Vertical pass: temp -> pixels
-        for (y in 0 until h) {
-            val rowOffset = y * w
-            for (x in 0 until w) {
-                var rSum = 0
-                var gSum = 0
-                var bSum = 0
-                var aSum = 0
-                for (dy in -radius..radius) {
-                    val sy = (y + dy).coerceIn(0, h - 1)
-                    val c = temp[sy * w + x]
-                    aSum += (c ushr 24) and 0xFF
-                    rSum += (c ushr 16) and 0xFF
-                    gSum += (c ushr 8) and 0xFF
-                    bSum += c and 0xFF
-                }
-                pixels[rowOffset + x] =
+        // Vertical O(W*H) sliding-window pass: temp -> pixels
+        for (x in 0 until w) {
+            val firstPixel = temp[x]
+            var aSum = ((firstPixel ushr 24) and 0xFF) * (radius + 1)
+            var rSum = ((firstPixel ushr 16) and 0xFF) * (radius + 1)
+            var gSum = ((firstPixel ushr 8) and 0xFF) * (radius + 1)
+            var bSum = (firstPixel and 0xFF) * (radius + 1)
+            for (dy in 1..radius) {
+                val c = temp[min(dy, maxY) * w + x]
+                aSum += (c ushr 24) and 0xFF
+                rSum += (c ushr 16) and 0xFF
+                gSum += (c ushr 8) and 0xFF
+                bSum += c and 0xFF
+            }
+            for (y in 0 until h) {
+                pixels[y * w + x] =
                     ((aSum / window) shl 24) or
                         ((rSum / window) shl 16) or
                         ((gSum / window) shl 8) or
                         (bSum / window)
+                val leaveC = temp[max(0, y - radius) * w + x]
+                val enterC = temp[min(maxY, y + radius + 1) * w + x]
+                aSum += ((enterC ushr 24) and 0xFF) - ((leaveC ushr 24) and 0xFF)
+                rSum += ((enterC ushr 16) and 0xFF) - ((leaveC ushr 16) and 0xFF)
+                gSum += ((enterC ushr 8) and 0xFF) - ((leaveC ushr 8) and 0xFF)
+                bSum += (enterC and 0xFF) - (leaveC and 0xFF)
             }
         }
     }
@@ -258,6 +479,7 @@ object PhotoEditorRenderer {
         drawSelectionOverlay: Boolean = false,
     ) {
         if (dstWidth <= 0f || dstHeight <= 0f || baseBitmap.isRecycled) return
+        val scratch = renderScratchLocal.get() ?: PhotoEditorRenderScratch().also { renderScratchLocal.set(it) }
         val srcW = baseBitmap.width.toFloat().coerceAtLeast(1f)
         val srcH = baseBitmap.height.toFloat().coerceAtLeast(1f)
         val transform = PhotoEditorMath.buildSourceToOutputTransform(
@@ -268,299 +490,321 @@ object PhotoEditorRenderer {
             dstH = dstHeight,
             applyCrop = applyCrop,
         )
-        val androidMatrix = transform.toAndroidMatrix()
+        transform.fillAndroidMatrix(scratch.androidMatrix, scratch.matrixTmp9)
+        val androidMatrix = scratch.androidMatrix
 
         // 1. Base photo with ColorMatrix adjustments
-        val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        if (applyColorMatrix && editState.adjustments.hasEdits) {
-            val cm = ColorMatrix(PhotoEditorMath.buildColorMatrixValues(editState.adjustments))
-            imagePaint.colorFilter = ColorMatrixColorFilter(cm)
+        val imagePaint = scratch.imagePaint
+        imagePaint.colorFilter = if (applyColorMatrix && editState.adjustments.hasEdits) {
+            scratch.getColorFilter(editState.adjustments)
+        } else {
+            null
         }
         canvas.drawBitmap(baseBitmap, androidMatrix, imagePaint)
 
         // 2. Vignette overlay
         val vignette = editState.adjustments.vignette.coerceIn(0f, 1f)
         if (applyColorMatrix && vignette > 0.005f) {
-            val cx = dstWidth * 0.5f
-            val cy = dstHeight * 0.5f
-            val radius = max(dstWidth, dstHeight) * 0.72f
-            val vignettePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    cx,
-                    cy,
-                    radius.coerceAtLeast(1f),
-                    intArrayOf(
-                        Color.TRANSPARENT,
-                        Color.TRANSPARENT,
-                        Color.argb((vignette * 195f).roundToInt().coerceIn(0, 220), 0, 0, 0),
-                    ),
-                    floatArrayOf(0f, 0.42f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-            }
-            canvas.drawRect(0f, 0f, dstWidth, dstHeight, vignettePaint)
+            scratch.vignettePaint.shader = scratch.getVignetteShader(dstWidth, dstHeight, vignette)
+            canvas.drawRect(0f, 0f, dstWidth, dstHeight, scratch.vignettePaint)
         }
 
         val scaleFactor = transform.averageScale().coerceAtLeast(0.01f)
         val srcMinEdge = min(srcW, srcH)
 
         // 3. Isolated paint strokes layer (supports ERASER without punching black holes)
-        val allStrokes = if (activeStroke != null) editState.strokes + activeStroke else editState.strokes
-        if (allStrokes.isNotEmpty()) {
+        val strokes = editState.strokes
+        if (strokes.isNotEmpty() || activeStroke != null) {
             val layerId = canvas.saveLayer(0f, 0f, dstWidth, dstHeight, null)
+            var blurShaderMatrixReady = false
+            var mosaicShaderMatrixReady = false
             try {
-                allStrokes.forEach { stroke ->
+                for (i in strokes.indices) {
+                    val stroke = strokes[i]
+                    if (stroke.brushType == PhotoBrushType.BLUR && !blurShaderMatrixReady &&
+                        blurredBitmap != null && !blurredBitmap.isRecycled
+                    ) {
+                        prepareOverlayBitmapShader(
+                            shader = scratch.getBlurShader(blurredBitmap),
+                            bitmap = blurredBitmap,
+                            srcW = srcW,
+                            srcH = srcH,
+                            androidMatrix = androidMatrix,
+                            shaderMatrix = scratch.shaderMatrix,
+                        )
+                        blurShaderMatrixReady = true
+                    } else if (stroke.brushType == PhotoBrushType.MOSAIC && !mosaicShaderMatrixReady &&
+                        mosaicBitmap != null && !mosaicBitmap.isRecycled
+                    ) {
+                        prepareOverlayBitmapShader(
+                            shader = scratch.getMosaicShader(mosaicBitmap),
+                            bitmap = mosaicBitmap,
+                            srcW = srcW,
+                            srcH = srcH,
+                            androidMatrix = androidMatrix,
+                            shaderMatrix = scratch.shaderMatrix,
+                        )
+                        mosaicShaderMatrixReady = true
+                    }
                     drawStroke(
                         canvas = canvas,
+                        scratch = scratch,
                         stroke = stroke,
                         srcW = srcW,
                         srcH = srcH,
                         srcMinEdge = srcMinEdge,
                         scaleFactor = scaleFactor,
                         transform = transform,
-                        androidMatrix = androidMatrix,
+                        blurredBitmap = blurredBitmap,
+                        mosaicBitmap = mosaicBitmap,
+                    )
+                }
+                if (activeStroke != null) {
+                    if (activeStroke.brushType == PhotoBrushType.BLUR && !blurShaderMatrixReady &&
+                        blurredBitmap != null && !blurredBitmap.isRecycled
+                    ) {
+                        prepareOverlayBitmapShader(
+                            shader = scratch.getBlurShader(blurredBitmap),
+                            bitmap = blurredBitmap,
+                            srcW = srcW,
+                            srcH = srcH,
+                            androidMatrix = androidMatrix,
+                            shaderMatrix = scratch.shaderMatrix,
+                        )
+                    } else if (activeStroke.brushType == PhotoBrushType.MOSAIC && !mosaicShaderMatrixReady &&
+                        mosaicBitmap != null && !mosaicBitmap.isRecycled
+                    ) {
+                        prepareOverlayBitmapShader(
+                            shader = scratch.getMosaicShader(mosaicBitmap),
+                            bitmap = mosaicBitmap,
+                            srcW = srcW,
+                            srcH = srcH,
+                            androidMatrix = androidMatrix,
+                            shaderMatrix = scratch.shaderMatrix,
+                        )
+                    }
+                    drawStroke(
+                        canvas = canvas,
+                        scratch = scratch,
+                        stroke = activeStroke,
+                        srcW = srcW,
+                        srcH = srcH,
+                        srcMinEdge = srcMinEdge,
+                        scaleFactor = scaleFactor,
+                        transform = transform,
                         blurredBitmap = blurredBitmap,
                         mosaicBitmap = mosaicBitmap,
                     )
                 }
             } finally {
+                scratch.blurStrokePaint.shader = null
+                scratch.mosaicStrokePaint.shader = null
                 canvas.restoreToCount(layerId)
             }
         }
 
         // 4. Shape entities
-        if (editState.shapes.isNotEmpty()) {
-            editState.shapes.forEach { shape ->
-                drawShapeEntity(
-                    canvas = canvas,
-                    shape = shape,
-                    srcW = srcW,
-                    srcH = srcH,
-                    srcMinEdge = srcMinEdge,
-                    scaleFactor = scaleFactor,
-                    transform = transform,
-                    isSelected = drawSelectionOverlay && shape.id == selectedShapeId,
-                )
-            }
+        val shapes = editState.shapes
+        for (i in shapes.indices) {
+            val shape = shapes[i]
+            drawShapeEntity(
+                canvas = canvas,
+                scratch = scratch,
+                shape = shape,
+                srcW = srcW,
+                srcH = srcH,
+                srcMinEdge = srcMinEdge,
+                scaleFactor = scaleFactor,
+                transform = transform,
+                isSelected = drawSelectionOverlay && shape.id == selectedShapeId,
+            )
         }
 
         // 5. Text entities (always upright in output coordinate space)
-        if (editState.texts.isNotEmpty()) {
-            editState.texts.forEach { entity ->
-                drawTextEntity(
-                    canvas = canvas,
-                    entity = entity,
-                    srcW = srcW,
-                    srcH = srcH,
-                    srcMinEdge = srcMinEdge,
-                    scaleFactor = scaleFactor,
-                    transform = transform,
-                    isSelected = drawSelectionOverlay && entity.id == selectedTextId,
-                )
-            }
+        val texts = editState.texts
+        for (i in texts.indices) {
+            val entity = texts[i]
+            drawTextEntity(
+                canvas = canvas,
+                scratch = scratch,
+                entity = entity,
+                srcW = srcW,
+                srcH = srcH,
+                srcMinEdge = srcMinEdge,
+                scaleFactor = scaleFactor,
+                transform = transform,
+                isSelected = drawSelectionOverlay && entity.id == selectedTextId,
+            )
         }
+    }
+
+    private fun prepareOverlayBitmapShader(
+        shader: BitmapShader,
+        bitmap: Bitmap,
+        srcW: Float,
+        srcH: Float,
+        androidMatrix: Matrix,
+        shaderMatrix: Matrix,
+    ) {
+        shaderMatrix.setScale(
+            srcW / bitmap.width.toFloat().coerceAtLeast(1f),
+            srcH / bitmap.height.toFloat().coerceAtLeast(1f),
+        )
+        shaderMatrix.postConcat(androidMatrix)
+        shader.setLocalMatrix(shaderMatrix)
     }
 
     private fun drawStroke(
         canvas: Canvas,
+        scratch: PhotoEditorRenderScratch,
         stroke: PhotoStroke,
         srcW: Float,
         srcH: Float,
         srcMinEdge: Float,
         scaleFactor: Float,
         transform: Affine2D,
-        androidMatrix: Matrix,
         blurredBitmap: Bitmap?,
         mosaicBitmap: Bitmap?,
     ) {
         val pts = stroke.points
-        if (pts.isEmpty()) return
-        val mapped = pts.map { p ->
-            val (mx, my) = transform.mapPoint(p.x * srcW, p.y * srcH)
-            mx to my
+        val count = pts.size
+        if (count == 0) return
+        scratch.ensurePointCapacity(count)
+        val xs = scratch.mappedXs
+        val ys = scratch.mappedYs
+        for (i in 0 until count) {
+            val p = pts[i]
+            val sx = p.x * srcW
+            val sy = p.y * srcH
+            xs[i] = transform.mapX(sx, sy)
+            ys[i] = transform.mapY(sx, sy)
         }
         val baseWidth = (srcMinEdge * stroke.widthFraction * scaleFactor).coerceAtLeast(2f)
 
-        val path = Path().apply {
-            moveTo(mapped[0].first, mapped[0].second)
-            if (mapped.size == 1) {
-                lineTo(mapped[0].first + 0.1f, mapped[0].second + 0.1f)
-            } else if (mapped.size == 2) {
-                lineTo(mapped[1].first, mapped[1].second)
-            } else {
-                for (i in 1 until mapped.lastIndex) {
-                    val midX = (mapped[i].first + mapped[i + 1].first) * 0.5f
-                    val midY = (mapped[i].second + mapped[i + 1].second) * 0.5f
-                    quadTo(mapped[i].first, mapped[i].second, midX, midY)
-                }
-                lineTo(mapped.last().first, mapped.last().second)
+        val path = scratch.strokePath
+        path.rewind()
+        path.moveTo(xs[0], ys[0])
+        if (count == 1) {
+            path.lineTo(xs[0] + 0.1f, ys[0] + 0.1f)
+        } else if (count == 2) {
+            path.lineTo(xs[1], ys[1])
+        } else {
+            val lastIdx = count - 1
+            for (i in 1 until lastIdx) {
+                val midX = (xs[i] + xs[i + 1]) * 0.5f
+                val midY = (ys[i] + ys[i + 1]) * 0.5f
+                path.quadTo(xs[i], ys[i], midX, midY)
             }
+            path.lineTo(xs[lastIdx], ys[lastIdx])
         }
 
         when (stroke.brushType) {
             PhotoBrushType.PEN -> {
-                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = stroke.colorArgb
-                    style = Paint.Style.STROKE
-                    strokeWidth = baseWidth
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                }
+                val p = scratch.strokePaint
+                p.color = stroke.colorArgb
+                p.strokeWidth = baseWidth
+                p.strokeCap = Paint.Cap.ROUND
+                p.strokeJoin = Paint.Join.ROUND
                 canvas.drawPath(path, p)
             }
 
             PhotoBrushType.MARKER -> {
-                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = stroke.colorArgb
-                    alpha = 115
-                    style = Paint.Style.STROKE
-                    strokeWidth = baseWidth * 1.4f
-                    strokeCap = Paint.Cap.SQUARE
-                    strokeJoin = Paint.Join.ROUND
-                }
+                val p = scratch.strokePaint
+                p.color = stroke.colorArgb
+                p.alpha = 115
+                p.strokeWidth = baseWidth * 1.4f
+                p.strokeCap = Paint.Cap.SQUARE
+                p.strokeJoin = Paint.Join.ROUND
                 canvas.drawPath(path, p)
             }
 
             PhotoBrushType.NEON -> {
-                val outer1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = stroke.colorArgb
-                    alpha = 58
-                    style = Paint.Style.STROKE
-                    strokeWidth = baseWidth * 2.7f
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                }
-                val outer2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = stroke.colorArgb
-                    alpha = 128
-                    style = Paint.Style.STROKE
-                    strokeWidth = baseWidth * 1.75f
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                }
-                val mid = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = stroke.colorArgb
-                    alpha = 255
-                    style = Paint.Style.STROKE
-                    strokeWidth = baseWidth * 1.1f
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                }
-                val core = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE
-                    alpha = 240
-                    style = Paint.Style.STROKE
-                    strokeWidth = (baseWidth * 0.48f).coerceAtLeast(1.5f)
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                }
-                canvas.drawPath(path, outer1)
-                canvas.drawPath(path, outer2)
-                canvas.drawPath(path, mid)
-                canvas.drawPath(path, core)
+                val p = scratch.strokePaint
+                p.strokeCap = Paint.Cap.ROUND
+                p.strokeJoin = Paint.Join.ROUND
+
+                p.color = stroke.colorArgb
+                p.alpha = 58
+                p.strokeWidth = baseWidth * 2.7f
+                canvas.drawPath(path, p)
+
+                p.alpha = 128
+                p.strokeWidth = baseWidth * 1.75f
+                canvas.drawPath(path, p)
+
+                p.alpha = 255
+                p.strokeWidth = baseWidth * 1.1f
+                canvas.drawPath(path, p)
+
+                p.color = Color.WHITE
+                p.alpha = 240
+                p.strokeWidth = (baseWidth * 0.48f).coerceAtLeast(1.5f)
+                canvas.drawPath(path, p)
             }
 
             PhotoBrushType.ARROW -> {
-                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = stroke.colorArgb
-                    style = Paint.Style.STROKE
-                    strokeWidth = baseWidth
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                }
+                val p = scratch.strokePaint
+                p.color = stroke.colorArgb
+                p.strokeWidth = baseWidth
+                p.strokeCap = Paint.Cap.ROUND
+                p.strokeJoin = Paint.Join.ROUND
                 canvas.drawPath(path, p)
-                if (mapped.size >= 2) {
-                    val tip = mapped.last()
+                if (count >= 2) {
+                    val lastIdx = count - 1
+                    val tipX = xs[lastIdx]
+                    val tipY = ys[lastIdx]
                     // Pick an earlier point with noticeable distance for stable arrowhead direction
-                    var tail = mapped[mapped.lastIndex - 1]
-                    for (i in mapped.lastIndex - 1 downTo 0) {
-                        val dx = tip.first - mapped[i].first
-                        val dy = tip.second - mapped[i].second
-                        if (sqrt(dx * dx + dy * dy) >= baseWidth * 1.8f || i == 0) {
-                            tail = mapped[i]
+                    var tailX = xs[lastIdx - 1]
+                    var tailY = ys[lastIdx - 1]
+                    val minDist = baseWidth * 1.8f
+                    val minDistSq = minDist * minDist
+                    for (i in lastIdx - 1 downTo 0) {
+                        val dx = tipX - xs[i]
+                        val dy = tipY - ys[i]
+                        if (dx * dx + dy * dy >= minDistSq || i == 0) {
+                            tailX = xs[i]
+                            tailY = ys[i]
                             break
                         }
                     }
                     val headLen = (baseWidth * 3.4f).coerceAtLeast(16f)
                     val (leftWing, rightWing) = PhotoEditorMath.computeArrowHeadPoints(
-                        tailX = tail.first,
-                        tailY = tail.second,
-                        tipX = tip.first,
-                        tipY = tip.second,
+                        tailX = tailX,
+                        tailY = tailY,
+                        tipX = tipX,
+                        tipY = tipY,
                         headLength = headLen,
                     )
-                    val headPath = Path().apply {
-                        moveTo(leftWing.x, leftWing.y)
-                        lineTo(tip.first, tip.second)
-                        lineTo(rightWing.x, rightWing.y)
-                    }
+                    val headPath = scratch.headPath
+                    headPath.rewind()
+                    headPath.moveTo(leftWing.x, leftWing.y)
+                    headPath.lineTo(tipX, tipY)
+                    headPath.lineTo(rightWing.x, rightWing.y)
                     canvas.drawPath(headPath, p)
                 }
             }
 
             PhotoBrushType.BLUR -> {
                 if (blurredBitmap != null && !blurredBitmap.isRecycled) {
-                    val shaderMatrix = Matrix().apply {
-                        setScale(
-                            srcW / blurredBitmap.width.toFloat().coerceAtLeast(1f),
-                            srcH / blurredBitmap.height.toFloat().coerceAtLeast(1f),
-                        )
-                        postConcat(androidMatrix)
-                    }
-                    val shader = BitmapShader(
-                        blurredBitmap,
-                        Shader.TileMode.CLAMP,
-                        Shader.TileMode.CLAMP,
-                    ).apply {
-                        setLocalMatrix(shaderMatrix)
-                    }
-                    val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                        this.shader = shader
-                        style = Paint.Style.STROKE
-                        strokeWidth = baseWidth * 1.85f
-                        strokeCap = Paint.Cap.ROUND
-                        strokeJoin = Paint.Join.ROUND
-                    }
+                    val p = scratch.blurStrokePaint
+                    p.shader = scratch.getBlurShader(blurredBitmap)
+                    p.strokeWidth = baseWidth * 1.85f
                     canvas.drawPath(path, p)
                 }
             }
 
             PhotoBrushType.MOSAIC -> {
                 if (mosaicBitmap != null && !mosaicBitmap.isRecycled) {
-                    val shaderMatrix = Matrix().apply {
-                        setScale(
-                            srcW / mosaicBitmap.width.toFloat().coerceAtLeast(1f),
-                            srcH / mosaicBitmap.height.toFloat().coerceAtLeast(1f),
-                        )
-                        postConcat(androidMatrix)
-                    }
-                    val shader = BitmapShader(
-                        mosaicBitmap,
-                        Shader.TileMode.CLAMP,
-                        Shader.TileMode.CLAMP,
-                    ).apply {
-                        setLocalMatrix(shaderMatrix)
-                    }
-                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        isFilterBitmap = false
-                        this.shader = shader
-                        style = Paint.Style.STROKE
-                        strokeWidth = baseWidth * 1.85f
-                        strokeCap = Paint.Cap.ROUND
-                        strokeJoin = Paint.Join.ROUND
-                    }
+                    val p = scratch.mosaicStrokePaint
+                    p.shader = scratch.getMosaicShader(mosaicBitmap)
+                    p.strokeWidth = baseWidth * 1.85f
                     canvas.drawPath(path, p)
                 }
             }
 
             PhotoBrushType.ERASER -> {
-                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-                    style = Paint.Style.STROKE
-                    strokeWidth = baseWidth * 1.7f
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                }
+                val p = scratch.eraserPaint
+                p.strokeWidth = baseWidth * 1.7f
                 canvas.drawPath(path, p)
             }
         }
@@ -568,6 +812,7 @@ object PhotoEditorRenderer {
 
     private fun drawShapeEntity(
         canvas: Canvas,
+        scratch: PhotoEditorRenderScratch,
         shape: PhotoShapeEntity,
         srcW: Float,
         srcH: Float,
@@ -576,18 +821,18 @@ object PhotoEditorRenderer {
         transform: Affine2D,
         isSelected: Boolean,
     ) {
-        val (cx, cy) = transform.mapPoint(shape.centerX * srcW, shape.centerY * srcH)
+        val sx = shape.centerX * srcW
+        val sy = shape.centerY * srcH
+        val cx = transform.mapX(sx, sy)
+        val cy = transform.mapY(sx, sy)
         val w = (shape.widthFraction * srcMinEdge * scaleFactor).coerceAtLeast(12f)
         val h = (shape.heightFraction * srcMinEdge * scaleFactor).coerceAtLeast(12f)
         val strokeW = (shape.strokeWidthFraction * srcMinEdge * scaleFactor).coerceAtLeast(2f)
 
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = shape.colorArgb
-            style = if (shape.filled && shape.type != PhotoShapeType.ARROW) Paint.Style.FILL else Paint.Style.STROKE
-            strokeWidth = strokeW
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
+        val paint = scratch.shapePaint
+        paint.color = shape.colorArgb
+        paint.style = if (shape.filled && shape.type != PhotoShapeType.ARROW) Paint.Style.FILL else Paint.Style.STROKE
+        paint.strokeWidth = strokeW
 
         canvas.save()
         canvas.translate(cx, cy)
@@ -595,7 +840,8 @@ object PhotoEditorRenderer {
 
         val halfW = w * 0.5f
         val halfH = h * 0.5f
-        val bounds = RectF(-halfW, -halfH, halfW, halfH)
+        val bounds = scratch.boundsRect
+        bounds.set(-halfW, -halfH, halfW, halfH)
 
         when (shape.type) {
             PhotoShapeType.RECTANGLE -> {
@@ -613,39 +859,31 @@ object PhotoEditorRenderer {
                 canvas.drawLine(tailX, 0f, tipX, 0f, paint)
                 val headLen = (min(w, h) * 0.34f).coerceAtLeast(strokeW * 2.5f)
                 val (p1, p2) = PhotoEditorMath.computeArrowHeadPoints(tailX, 0f, tipX, 0f, headLen)
-                val arrowPath = Path().apply {
-                    moveTo(p1.x, p1.y)
-                    lineTo(tipX, 0f)
-                    lineTo(p2.x, p2.y)
-                }
+                val arrowPath = scratch.shapePath
+                arrowPath.rewind()
+                arrowPath.moveTo(p1.x, p1.y)
+                arrowPath.lineTo(tipX, 0f)
+                arrowPath.lineTo(p2.x, p2.y)
                 canvas.drawPath(arrowPath, paint)
             }
 
             PhotoShapeType.STAR -> {
-                val starPath = buildStarPath(halfW, halfH)
-                canvas.drawPath(starPath, paint)
+                fillStarPath(scratch.shapePath, halfW, halfH)
+                canvas.drawPath(scratch.shapePath, paint)
             }
 
             PhotoShapeType.BUBBLE -> {
-                val bubblePath = buildSpeechBubblePath(bounds)
-                canvas.drawPath(bubblePath, paint)
+                fillSpeechBubblePath(scratch.shapePath, bounds, scratch.bodyRect)
+                canvas.drawPath(scratch.shapePath, paint)
             }
         }
 
         if (isSelected) {
             val pad = strokeW + 8f
-            val selBounds = RectF(-halfW - pad, -halfH - pad, halfW + pad, halfH + pad)
-            val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                style = Paint.Style.STROKE
-                strokeWidth = 2.5f
-                pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
-            }
-            canvas.drawRoundRect(selBounds, 10f, 10f, selPaint)
-            val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                style = Paint.Style.FILL
-            }
+            val selBounds = scratch.selRect
+            selBounds.set(-halfW - pad, -halfH - pad, halfW + pad, halfH + pad)
+            canvas.drawRoundRect(selBounds, 10f, 10f, scratch.selectionPaint)
+            val handlePaint = scratch.selectionHandlePaint
             canvas.drawCircle(selBounds.left, selBounds.top, 6f, handlePaint)
             canvas.drawCircle(selBounds.right, selBounds.top, 6f, handlePaint)
             canvas.drawCircle(selBounds.left, selBounds.bottom, 6f, handlePaint)
@@ -655,8 +893,8 @@ object PhotoEditorRenderer {
         canvas.restore()
     }
 
-    private fun buildStarPath(halfW: Float, halfH: Float): Path {
-        val path = Path()
+    private fun fillStarPath(path: Path, halfW: Float, halfH: Float) {
+        path.rewind()
         val points = 5
         val startAngle = -PI / 2.0
         for (i in 0 until points * 2) {
@@ -667,46 +905,45 @@ object PhotoEditorRenderer {
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         path.close()
-        return path
     }
 
-    private fun buildSpeechBubblePath(bounds: RectF): Path {
+    private fun fillSpeechBubblePath(path: Path, bounds: RectF, bodyRect: RectF) {
         val bodyBottom = bounds.bottom - bounds.height() * 0.2f
-        val bodyRect = RectF(bounds.left, bounds.top, bounds.right, bodyBottom)
+        bodyRect.set(bounds.left, bounds.top, bounds.right, bodyBottom)
         val radius = min(bodyRect.width(), bodyRect.height()) * 0.25f
         val tailStartX = bounds.left + bounds.width() * 0.22f
         val tailTipX = bounds.left + bounds.width() * 0.14f
         val tailEndX = bounds.left + bounds.width() * 0.38f
 
-        return Path().apply {
-            moveTo(bodyRect.left + radius, bodyRect.top)
-            lineTo(bodyRect.right - radius, bodyRect.top)
-            quadTo(bodyRect.right, bodyRect.top, bodyRect.right, bodyRect.top + radius)
-            lineTo(bodyRect.right, bodyRect.bottom - radius)
-            quadTo(bodyRect.right, bodyRect.bottom, bodyRect.right - radius, bodyRect.bottom)
-            lineTo(tailEndX, bodyRect.bottom)
-            lineTo(tailTipX, bounds.bottom)
-            lineTo(tailStartX, bodyRect.bottom)
-            lineTo(bodyRect.left + radius, bodyRect.bottom)
-            quadTo(bodyRect.left, bodyRect.bottom, bodyRect.left, bodyRect.bottom - radius)
-            lineTo(bodyRect.left, bodyRect.top + radius)
-            quadTo(bodyRect.left, bodyRect.top, bodyRect.left + radius, bodyRect.top)
-            close()
-        }
+        path.rewind()
+        path.moveTo(bodyRect.left + radius, bodyRect.top)
+        path.lineTo(bodyRect.right - radius, bodyRect.top)
+        path.quadTo(bodyRect.right, bodyRect.top, bodyRect.right, bodyRect.top + radius)
+        path.lineTo(bodyRect.right, bodyRect.bottom - radius)
+        path.quadTo(bodyRect.right, bodyRect.bottom, bodyRect.right - radius, bodyRect.bottom)
+        path.lineTo(tailEndX, bodyRect.bottom)
+        path.lineTo(tailTipX, bounds.bottom)
+        path.lineTo(tailStartX, bodyRect.bottom)
+        path.lineTo(bodyRect.left + radius, bodyRect.bottom)
+        path.quadTo(bodyRect.left, bodyRect.bottom, bodyRect.left, bodyRect.bottom - radius)
+        path.lineTo(bodyRect.left, bodyRect.top + radius)
+        path.quadTo(bodyRect.left, bodyRect.top, bodyRect.left + radius, bodyRect.top)
+        path.close()
     }
 
     fun typefaceFor(font: PhotoTextFont): Typeface {
         return when (font) {
             PhotoTextFont.SANS -> Typeface.SANS_SERIF
-            PhotoTextFont.BOLD -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            PhotoTextFont.BOLD -> boldSansTypeface
             PhotoTextFont.SERIF -> Typeface.SERIF
             PhotoTextFont.MONO -> Typeface.MONOSPACE
-            PhotoTextFont.ITALIC -> Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC)
+            PhotoTextFont.ITALIC -> italicSansTypeface
         }
     }
 
     private fun drawTextEntity(
         canvas: Canvas,
+        scratch: PhotoEditorRenderScratch,
         entity: PhotoTextEntity,
         srcW: Float,
         srcH: Float,
@@ -716,41 +953,54 @@ object PhotoEditorRenderer {
         isSelected: Boolean,
     ) {
         val lines = entity.text.split("\n").let { if (it.isEmpty()) listOf("") else it }
-        val (cx, cy) = transform.mapPoint(entity.centerX * srcW, entity.centerY * srcH)
+        val sx = entity.centerX * srcW
+        val sy = entity.centerY * srcH
+        val cx = transform.mapX(sx, sy)
+        val cy = transform.mapY(sx, sy)
         val textSizePx = (srcMinEdge * 0.064f * scaleFactor * entity.scale).coerceIn(10f, 600f)
         val typeface = typefaceFor(entity.font)
 
-        val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.textSize = textSizePx
-            this.typeface = typeface
-            color = when (entity.style) {
-                PhotoTextStyle.FILLED -> PhotoEditorMath.contrastForegroundFor(entity.colorArgb)
-                PhotoTextStyle.SEMI_TRANSPARENT -> Color.WHITE
-                PhotoTextStyle.REGULAR, PhotoTextStyle.OUTLINE -> entity.colorArgb
-            }
-            if (entity.style == PhotoTextStyle.REGULAR) {
-                setShadowLayer(textSizePx * 0.08f, 0f, textSizePx * 0.04f, Color.argb(145, 0, 0, 0))
-            }
+        val fillPaint = scratch.textFillPaint
+        fillPaint.textSize = textSizePx
+        fillPaint.typeface = typeface
+        fillPaint.color = when (entity.style) {
+            PhotoTextStyle.FILLED -> PhotoEditorMath.contrastForegroundFor(entity.colorArgb)
+            PhotoTextStyle.SEMI_TRANSPARENT -> Color.WHITE
+            PhotoTextStyle.REGULAR, PhotoTextStyle.OUTLINE -> entity.colorArgb
+        }
+        if (entity.style == PhotoTextStyle.REGULAR) {
+            fillPaint.setShadowLayer(textSizePx * 0.08f, 0f, textSizePx * 0.04f, Color.argb(145, 0, 0, 0))
+        } else {
+            fillPaint.clearShadowLayer()
         }
 
-        val strokePaint = TextPaint(fillPaint).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = (textSizePx * 0.14f).coerceAtLeast(2.5f)
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-            color = if (PhotoEditorMath.contrastForegroundFor(entity.colorArgb) == Color.WHITE) {
+        if (entity.style == PhotoTextStyle.OUTLINE) {
+            val strokePaint = scratch.textStrokePaint
+            strokePaint.textSize = textSizePx
+            strokePaint.typeface = typeface
+            strokePaint.strokeWidth = (textSizePx * 0.14f).coerceAtLeast(2.5f)
+            strokePaint.color = if (PhotoEditorMath.contrastForegroundFor(entity.colorArgb) == Color.WHITE) {
                 Color.argb(235, 16, 18, 22)
             } else {
                 Color.argb(235, 255, 255, 255)
             }
-            clearShadowLayer()
         }
 
-        val fm = fillPaint.fontMetrics
+        val fm = scratch.fontMetrics
+        fillPaint.getFontMetrics(fm)
         val lineHeight = (fm.descent - fm.ascent) * 1.15f
-        val lineWidths = lines.map { fillPaint.measureText(it).coerceAtLeast(textSizePx * 0.4f) }
-        val maxLineW = lineWidths.maxOrNull() ?: textSizePx
-        val totalH = lineHeight * lines.size
+        val lineCount = lines.size
+        scratch.ensureLineWidthsCapacity(lineCount)
+        val lineWidths = scratch.lineWidths
+        val minLineW = textSizePx * 0.4f
+        var maxLineW = 0f
+        for (idx in 0 until lineCount) {
+            val w = fillPaint.measureText(lines[idx]).coerceAtLeast(minLineW)
+            lineWidths[idx] = w
+            if (w > maxLineW) maxLineW = w
+        }
+        if (maxLineW <= 0f) maxLineW = textSizePx
+        val totalH = lineHeight * lineCount
         val padH = textSizePx * 0.42f
         val padV = textSizePx * 0.24f
 
@@ -758,7 +1008,8 @@ object PhotoEditorRenderer {
         canvas.translate(cx, cy)
         canvas.rotate(entity.rotationDegrees)
 
-        val boxRect = RectF(
+        val boxRect = scratch.boxRect
+        boxRect.set(
             -maxLineW * 0.5f - padH,
             -totalH * 0.5f - padV,
             maxLineW * 0.5f + padH,
@@ -767,30 +1018,25 @@ object PhotoEditorRenderer {
         val cornerRadius = textSizePx * 0.34f
 
         if (entity.style == PhotoTextStyle.FILLED) {
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = entity.colorArgb
-                style = Paint.Style.FILL
-            }
-            canvas.drawRoundRect(boxRect, cornerRadius, cornerRadius, bgPaint)
+            scratch.bgPaint.color = entity.colorArgb
+            canvas.drawRoundRect(boxRect, cornerRadius, cornerRadius, scratch.bgPaint)
         } else if (entity.style == PhotoTextStyle.SEMI_TRANSPARENT) {
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (entity.colorArgb == Color.WHITE) {
-                    Color.argb(145, 0, 0, 0)
-                } else {
-                    Color.argb(
-                        165,
-                        Color.red(entity.colorArgb) / 3,
-                        Color.green(entity.colorArgb) / 3,
-                        Color.blue(entity.colorArgb) / 3,
-                    )
-                }
-                style = Paint.Style.FILL
+            scratch.bgPaint.color = if (entity.colorArgb == Color.WHITE) {
+                Color.argb(145, 0, 0, 0)
+            } else {
+                Color.argb(
+                    165,
+                    Color.red(entity.colorArgb) / 3,
+                    Color.green(entity.colorArgb) / 3,
+                    Color.blue(entity.colorArgb) / 3,
+                )
             }
-            canvas.drawRoundRect(boxRect, cornerRadius, cornerRadius, bgPaint)
+            canvas.drawRoundRect(boxRect, cornerRadius, cornerRadius, scratch.bgPaint)
         }
 
         val topY = -totalH * 0.5f
-        lines.forEachIndexed { idx, line ->
+        for (idx in 0 until lineCount) {
+            val line = lines[idx]
             val lw = lineWidths[idx]
             val startX = when (entity.align) {
                 PhotoTextAlign.LEFT -> -maxLineW * 0.5f
@@ -799,29 +1045,21 @@ object PhotoEditorRenderer {
             }
             val baselineY = topY + idx * lineHeight - fm.ascent
             if (entity.style == PhotoTextStyle.OUTLINE) {
-                canvas.drawText(line, startX, baselineY, strokePaint)
+                canvas.drawText(line, startX, baselineY, scratch.textStrokePaint)
             }
             canvas.drawText(line, startX, baselineY, fillPaint)
         }
 
         if (isSelected) {
-            val selRect = RectF(
+            val selRect = scratch.selRect
+            selRect.set(
                 boxRect.left - 8f,
                 boxRect.top - 8f,
                 boxRect.right + 8f,
                 boxRect.bottom + 8f,
             )
-            val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                style = Paint.Style.STROKE
-                strokeWidth = 2.5f
-                pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
-            }
-            canvas.drawRoundRect(selRect, cornerRadius + 4f, cornerRadius + 4f, selPaint)
-            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                style = Paint.Style.FILL
-            }
+            canvas.drawRoundRect(selRect, cornerRadius + 4f, cornerRadius + 4f, scratch.selectionPaint)
+            val dotPaint = scratch.selectionHandlePaint
             canvas.drawCircle(selRect.left, selRect.top, 6f, dotPaint)
             canvas.drawCircle(selRect.right, selRect.top, 6f, dotPaint)
             canvas.drawCircle(selRect.left, selRect.bottom, 6f, dotPaint)
@@ -880,21 +1118,19 @@ object PhotoEditorRenderer {
                 )
 
                 val quality = if (sendOriginal) 94 else 92
-                val encodedBytes = ByteArrayOutputStream().use { baos ->
-                    if (!outBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)) {
-                        error("图片编码失败")
-                    }
-                    baos.toByteArray()
-                }
-
                 val outDir = File(context.cacheDir, "edited_images").apply { mkdirs() }
                 val outFile = File(
                     outDir,
                     "edited_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg",
                 )
-                FileOutputStream(outFile).use { fos ->
-                    fos.write(encodedBytes)
-                    fos.flush()
+                val compressed = BufferedOutputStream(FileOutputStream(outFile), 32 * 1024).use { bos ->
+                    outBitmap.compress(Bitmap.CompressFormat.JPEG, quality, bos).also {
+                        bos.flush()
+                    }
+                }
+                if (!compressed) {
+                    outFile.delete()
+                    error("图片编码失败")
                 }
                 val fileUri = FileProvider.getUriForFile(
                     context,
@@ -910,6 +1146,7 @@ object PhotoEditorRenderer {
                     mimeType = "image/jpeg",
                 )
             } finally {
+                clearPreviewScratch()
                 if (outBitmap != null && !outBitmap.isRecycled) outBitmap.recycle()
                 if (blurredBitmap != null && !blurredBitmap.isRecycled) blurredBitmap.recycle()
                 if (mosaicBitmap != null && !mosaicBitmap.isRecycled) mosaicBitmap.recycle()

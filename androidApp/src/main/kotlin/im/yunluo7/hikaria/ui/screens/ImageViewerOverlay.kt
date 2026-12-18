@@ -147,6 +147,14 @@ private const val BASE_MAX_SETTLED_SCALE = 4.0f
 private const val MIN_DRAG_DISMISS_ALPHA = 0.35f
 private const val DISMISS_FLING_VELOCITY_THRESHOLD = 900f
 private const val ANIMATED_VIEWER_MAX_DECODE_PX = 1280
+private const val STATIC_VIEWER_FALLBACK_MAX_DECODE_PX = 2048
+private val ViewerTopScrimBrush = Brush.verticalGradient(
+    colors = listOf(Color.Black.copy(alpha = 0.62f), Color.Transparent),
+)
+private val ViewerBottomScrimBrush = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f)),
+)
+private val ViewerPillShape = RoundedCornerShape(16.dp)
 
 data class GalleryImageItem(
     val message: Message,
@@ -467,8 +475,8 @@ private fun BaseMediaViewer(
 
     fun resolvedMediaMetaFor(item: GalleryImageItem): Pair<String, String?> {
         val key = itemCacheKey(item)
-        val cachedEntry = mediaCache?.getCachedEntry(key)
-            ?: mediaCache?.getCachedEntryByUrl(item.file.url)
+        val cachedEntry = mediaCache?.peekCachedEntry(key)
+            ?: mediaCache?.peekCachedEntryByUrl(item.file.url)
         val cachedMime = cachedEntry?.mimeType?.takeIf {
             it.isNotBlank() && it != "application/octet-stream"
         }
@@ -504,7 +512,21 @@ private fun BaseMediaViewer(
         )
         if (!canUseThumbnail) return true
         if (loadOriginalByDefault || key in loadedOriginalKeys) return true
-        return mediaCache?.hasCachedOriginal(key, item.file.url) == true
+        return mediaCache?.peekHasCachedOriginal(key, item.file.url) == true
+    }
+
+    LaunchedEffect(pagerState.currentPage, items, mediaCache, allowOnDemandOriginal) {
+        val mgr = mediaCache ?: return@LaunchedEffect
+        if (!allowOnDemandOriginal) return@LaunchedEffect
+        val item = items.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
+        val key = itemCacheKey(item)
+        if (key in loadedOriginalKeys || mgr.peekHasCachedOriginal(key, item.file.url)) return@LaunchedEffect
+        val foundOnDisk = withContext(Dispatchers.IO) {
+            mgr.hasCachedOriginal(key, item.file.url)
+        }
+        if (foundOnDisk) {
+            loadedOriginalKeys = loadedOriginalKeys + key
+        }
     }
 
     val enterProgress = remember { Animatable(0f) }
@@ -698,14 +720,7 @@ private fun BaseMediaViewer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Black.copy(alpha = 0.62f),
-                                    Color.Transparent,
-                                ),
-                            ),
-                        )
+                        .background(ViewerTopScrimBrush)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -751,14 +766,7 @@ private fun BaseMediaViewer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.68f),
-                                ),
-                            ),
-                        )
+                        .background(ViewerBottomScrimBrush)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -927,7 +935,8 @@ private fun ZoomableGalleryImage(
     val context = LocalContext.current
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val animatedMediaHint = remember(cacheKey, file.url, file.type, file.name, mediaCache, baseLoadedNonce) {
-        val cachedMime = mediaCache?.getCachedEntry(cacheKey)?.mimeType
+        val cachedMime = mediaCache?.peekCachedEntry(cacheKey)?.mimeType
+            ?: mediaCache?.peekCachedEntryByUrl(file.url)?.mimeType
         val resolvedMime = cachedMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" } ?: file.type
         fun hasAnimatedExtension(nameOrUrl: String?): Boolean {
             val ext = nameOrUrl?.substringBefore('?')?.substringBefore('#')
@@ -1222,8 +1231,16 @@ private fun ZoomableGalleryImage(
 
                     do {
                         val event = awaitPointerEvent()
-                        val pressedChanges = event.changes.filter { it.pressed }
-                        val pointerCount = pressedChanges.size
+                        var pointerCount = 0
+                        var firstPressed: androidx.compose.ui.input.pointer.PointerInputChange? = null
+                        val changes = event.changes
+                        for (i in changes.indices) {
+                            val ch = changes[i]
+                            if (ch.pressed) {
+                                if (firstPressed == null) firstPressed = ch
+                                pointerCount++
+                            }
+                        }
 
                         if (pointerCount > 1) {
                             wasPinching = true
@@ -1266,7 +1283,7 @@ private fun ZoomableGalleryImage(
                                 }
                             }
                         } else if (pointerCount == 1) {
-                            val primaryChange = pressedChanges.first()
+                            val primaryChange = firstPressed!!
                             if (gestureScale > 1.05f) {
                                 if (primaryChange.positionChanged()) {
                                     val pan = event.calculatePan()
@@ -1423,6 +1440,9 @@ private fun ZoomableGalleryImage(
                         } else if (animatedMediaHint) {
                             size(ANIMATED_VIEWER_MAX_DECODE_PX, ANIMATED_VIEWER_MAX_DECODE_PX)
                             scale(Scale.FIT)
+                        } else {
+                            size(STATIC_VIEWER_FALLBACK_MAX_DECODE_PX, STATIC_VIEWER_FALLBACK_MAX_DECODE_PX)
+                            scale(Scale.FIT)
                         }
                         if (manualRetryNonce > 0) {
                             memoryCacheKeyExtra("retry", manualRetryNonce.toString())
@@ -1493,6 +1513,7 @@ private fun ZoomableGalleryImage(
                     request = requestModel,
                     contentDescription = file.name ?: "图片",
                     contentScale = ContentScale.Fit,
+                    isActive = isCurrentPage,
                     onLoading = { isLoading = true },
                     onSuccess = { img, anim ->
                         handleLoadedImage(
@@ -1653,7 +1674,7 @@ internal fun ViewerPillButton(
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(ViewerPillShape)
             .background(Color.White.copy(alpha = if (enabled) 0.2f else 0.1f))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),

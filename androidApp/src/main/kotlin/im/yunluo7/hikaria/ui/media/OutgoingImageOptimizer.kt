@@ -165,7 +165,23 @@ object OutgoingImageOptimizer {
     ): PreparedOutgoingImage {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         runCatching { BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) }
-        val exifBounds = probeBoundsFromBytes(rawBytes)
+        var w = opts.outWidth
+        var h = opts.outHeight
+        var orientation = ExifInterface.ORIENTATION_UNDEFINED
+        runCatching {
+            ByteArrayInputStream(rawBytes).use { exifStream ->
+                val exif = ExifInterface(exifStream)
+                orientation = exif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+                if (w <= 0 || h <= 0) {
+                    w = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
+                    h = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
+                }
+            }
+        }
+        val exifBounds = applyExifOrientation(w, h, orientation)
         val srcW = exifBounds?.first ?: opts.outWidth.takeIf { it > 0 }
         val srcH = exifBounds?.second ?: opts.outHeight.takeIf { it > 0 }
         val inspectedMime = ImageContainerInspector.sniffMimeType(rawBytes).orEmpty()
@@ -237,7 +253,7 @@ object OutgoingImageOptimizer {
             }
             val (compressed, finalW, finalH) = try {
                 fun encodeJpeg(targetBitmap: Bitmap, targetQuality: Int): ByteArray {
-                    val bytesOut = ByteArrayOutputStream().use { baos ->
+                    val bytesOut = ByteArrayOutputStream(64 * 1024).use { baos ->
                         if (!targetBitmap.compress(Bitmap.CompressFormat.JPEG, targetQuality, baos)) {
                             error("JPEG encode failed")
                         }
@@ -317,22 +333,27 @@ object OutgoingImageOptimizer {
         uri: Uri,
         maxEdgePx: Int = 2048,
     ): Result<Bitmap> = runCatching {
-        val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: error("无法读取选中的图片")
-        if (rawBytes.isEmpty()) error("图片文件为空")
-
-        val source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes))
-        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val w = info.size.width
-            val h = info.size.height
-            val longest = maxOf(w, h)
-            if (longest > maxEdgePx && w > 0 && h > 0) {
-                val scale = maxEdgePx.toFloat() / longest.toFloat()
-                val targetW = (w * scale).roundToInt().coerceAtLeast(1)
-                val targetH = (h * scale).roundToInt().coerceAtLeast(1)
-                decoder.setTargetSize(targetW, targetH)
+        fun decodeSource(source: ImageDecoder.Source): Bitmap =
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width
+                val h = info.size.height
+                val longest = maxOf(w, h)
+                if (longest > maxEdgePx && w > 0 && h > 0) {
+                    val scale = maxEdgePx.toFloat() / longest.toFloat()
+                    val targetW = (w * scale).roundToInt().coerceAtLeast(1)
+                    val targetH = (h * scale).roundToInt().coerceAtLeast(1)
+                    decoder.setTargetSize(targetW, targetH)
+                }
             }
+
+        runCatching {
+            decodeSource(ImageDecoder.createSource(context.contentResolver, uri))
+        }.getOrElse {
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("无法读取选中的图片")
+            if (rawBytes.isEmpty()) error("图片文件为空")
+            decodeSource(ImageDecoder.createSource(ByteBuffer.wrap(rawBytes)))
         }
     }
 
@@ -406,22 +427,27 @@ object OutgoingImageOptimizer {
         uri: Uri,
         maxEdgePx: Int = 640,
     ): Result<ByteArray> = runCatching {
-        val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: error("无法读取选中的图片")
-        if (rawBytes.isEmpty()) error("图片文件为空")
-
-        val source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes))
-        val decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val w = info.size.width
-            val h = info.size.height
-            val shortest = minOf(w, h)
-            if (shortest > maxEdgePx && w > 0 && h > 0) {
-                val scale = maxEdgePx.toFloat() / shortest.toFloat()
-                val targetW = (w * scale).roundToInt().coerceAtLeast(1)
-                val targetH = (h * scale).roundToInt().coerceAtLeast(1)
-                decoder.setTargetSize(targetW, targetH)
+        fun decodeSource(source: ImageDecoder.Source): Bitmap =
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width
+                val h = info.size.height
+                val shortest = minOf(w, h)
+                if (shortest > maxEdgePx && w > 0 && h > 0) {
+                    val scale = maxEdgePx.toFloat() / shortest.toFloat()
+                    val targetW = (w * scale).roundToInt().coerceAtLeast(1)
+                    val targetH = (h * scale).roundToInt().coerceAtLeast(1)
+                    decoder.setTargetSize(targetW, targetH)
+                }
             }
+
+        val decoded = runCatching {
+            decodeSource(ImageDecoder.createSource(context.contentResolver, uri))
+        }.getOrElse {
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("无法读取选中的图片")
+            if (rawBytes.isEmpty()) error("图片文件为空")
+            decodeSource(ImageDecoder.createSource(ByteBuffer.wrap(rawBytes)))
         }
 
         val squareSize = minOf(decoded.width, decoded.height).coerceAtLeast(1)
@@ -436,7 +462,7 @@ object OutgoingImageOptimizer {
         }
         val finalBitmap = scaleDownBitmapIfNeeded(cropped, maxEdgePx)
         try {
-            ByteArrayOutputStream().use { baos ->
+            ByteArrayOutputStream(32 * 1024).use { baos ->
                 if (!finalBitmap.compress(Bitmap.CompressFormat.JPEG, 90, baos)) {
                     error("头像图片编码失败")
                 }

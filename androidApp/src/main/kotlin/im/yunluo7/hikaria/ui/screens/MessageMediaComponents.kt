@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -41,8 +42,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -447,6 +452,7 @@ internal data class BubbleSenderHeader(
 
 private val HighlightStickerShape = RoundedCornerShape(14.dp)
 private const val MAX_INLINE_ANIMATED_DECODE_PX = 720
+private const val MAX_INLINE_STATIC_DECODE_PX = 1280
 private val ReplyCardShape = RoundedCornerShape(12.dp)
 private val BubbleReplyShape = RoundedCornerShape(8.dp)
 private val ReplyThumbShape = RoundedCornerShape(6.dp)
@@ -457,6 +463,11 @@ private val CardThumbShape = RoundedCornerShape(10.dp)
 private val CardIconShape = RoundedCornerShape(4.dp)
 private val BotButtonShape = RoundedCornerShape(10.dp)
 private val FailedRetryShape = RoundedCornerShape(6.dp)
+private val FramelessHeaderScrimShape = RoundedCornerShape(8.dp)
+private val VideoPlaceholderBrush = Brush.verticalGradient(
+    colors = listOf(Color(0xFF1B2230), Color(0xFF10141D)),
+)
+private val ReplyAudioBarHeights = floatArrayOf(0.38f, 0.78f, 0.56f, 0.88f)
 
 private fun Modifier.dashedOutlineBorder(
     width: Dp,
@@ -635,20 +646,31 @@ internal fun MessageVisualContent(
         else -> MessageVisualMode.STANDARD_BUBBLE
     }
 
-    val onPassiveClick: () -> Unit = {
-        if (!previewMode) {
-            when {
-                multiSelectMode -> onToggleSelect()
-                isSearchActive -> onLocateInContext()
+    val currentPreviewMode by rememberUpdatedState(previewMode)
+    val currentMultiSelectMode by rememberUpdatedState(multiSelectMode)
+    val currentIsSearchActive by rememberUpdatedState(isSearchActive)
+    val currentOnToggleSelect by rememberUpdatedState(onToggleSelect)
+    val currentOnLocateInContext by rememberUpdatedState(onLocateInContext)
+    val currentOnLongClick by rememberUpdatedState(onLongClick)
+
+    val onPassiveClick: () -> Unit = remember {
+        {
+            if (!currentPreviewMode) {
+                when {
+                    currentMultiSelectMode -> currentOnToggleSelect()
+                    currentIsSearchActive -> currentOnLocateInContext()
+                }
             }
         }
     }
-    val onLongPressAction: () -> Unit = {
-        if (!previewMode && !multiSelectMode) onLongClick()
+    val onLongPressAction: () -> Unit = remember {
+        {
+            if (!currentPreviewMode && !currentMultiSelectMode) currentOnLongClick()
+        }
     }
 
     fun onMediaDecoded(index: Int, file: MessageFile, width: Int, height: Int, animated: Boolean) {
-        val cacheKey = MediaCacheKey.forMessageFile(message.roomId, message.id, file)
+        val cacheKey = rememberedFileKeys.getOrNull(index) ?: MediaCacheKey.forMessageFile(message.roomId, message.id, file)
         val existingMeta = MediaVisualMetaCache.get(cacheKey, file.url)
         if (width > 0 && height > 0) {
             val newRatio = width.toFloat() / height.toFloat()
@@ -800,6 +822,8 @@ internal fun MessageVisualContent(
                                                 ImageRequest.Builder(context)
                                                     .data(it)
                                                     .size(sizePx, sizePx)
+                                                    .scale(Scale.FIT)
+                                                    .precision(Precision.INEXACT)
                                                     .crossfade(false)
                                                     .build()
                                             }
@@ -1483,8 +1507,10 @@ internal fun MessageVisualContent(
         MessageVisualMode.STANDARD_BUBBLE -> {
             NonInlineSection {
                 val showHighlight = isHighlighted && !previewMode
-                val showTextBody = displayBody.isNotBlank() &&
-                    (richCard == null || !MessageFormatter.isRedundantCardContent(displayBody, richCard, message.code))
+                val showTextBody = remember(displayBody, richCard, message.code) {
+                    displayBody.isNotBlank() &&
+                        (richCard == null || !MessageFormatter.isRedundantCardContent(displayBody, richCard, message.code))
+                }
                 val indexedVisibleFiles = remember(message.files, richCard) {
                     val visible = MessageFormatter.filterRedundantCardFiles(message.files, richCard)
                     if (visible.size == message.files.size) {
@@ -2239,10 +2265,12 @@ internal fun ReplyThumbnailBox(
                                 )
                             }
                         }
-                        val imageRequest = remember(context, requestData, sizePx) {
+                        val imageRequest = remember(context, requestData, sizePx, displayInfo.isStickerThumbnail) {
                             ImageRequest.Builder(context)
                                 .data(requestData)
                                 .size(sizePx, sizePx)
+                                .scale(if (displayInfo.isStickerThumbnail) Scale.FIT else Scale.FILL)
+                                .precision(Precision.INEXACT)
                                 .crossfade(false)
                                 .build()
                         }
@@ -2294,6 +2322,8 @@ internal fun ReplyThumbnailBox(
                         ImageRequest.Builder(context)
                             .data(thumbUrl)
                             .size(sizePx, sizePx)
+                            .scale(Scale.FIT)
+                            .precision(Precision.INEXACT)
                             .crossfade(false)
                             .build()
                     }
@@ -2338,6 +2368,8 @@ internal fun ReplyThumbnailBox(
                         ImageRequest.Builder(context)
                             .data(thumbUrl)
                             .size(sizePx, sizePx)
+                            .scale(Scale.FILL)
+                            .precision(Precision.INEXACT)
                             .crossfade(false)
                             .build()
                     }
@@ -2377,7 +2409,7 @@ internal fun ReplyThumbnailBox(
                 var posterFile by remember(roomId, replyMessageId, videoFile?.fid, videoFile?.url, cacheRevision) {
                     mutableStateOf(
                         if (videoFile != null) {
-                            VideoPosterManager.getCachedPosterIfPresent(roomId, replyMessageId, videoFile, mediaCache)?.posterFile
+                            VideoPosterManager.peekCachedPoster(roomId, replyMessageId, videoFile, mediaCache)?.posterFile
                         } else {
                             null
                         },
@@ -2407,15 +2439,21 @@ internal fun ReplyThumbnailBox(
                     }
                 }
                 val activePoster = posterFile
-                if (activePoster != null && activePoster.exists()) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
+                if (activePoster != null) {
+                    val posterRequest = remember(context, activePoster, sizePx) {
+                        ImageRequest.Builder(context)
                             .data(activePoster)
                             .size(sizePx, sizePx)
+                            .scale(Scale.FILL)
+                            .precision(Precision.INEXACT)
                             .crossfade(false)
-                            .build(),
+                            .build()
+                    }
+                    AsyncImage(
+                        model = posterRequest,
                         contentDescription = displayInfo.text,
                         contentScale = ContentScale.Crop,
+                        onError = { posterFile = null },
                         modifier = Modifier.fillMaxSize(),
                     )
                     Box(
@@ -2425,52 +2463,75 @@ internal fun ReplyThumbnailBox(
                             .background(Color.Black.copy(alpha = 0.56f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Canvas(modifier = Modifier.size(10.dp)) {
-                            val path = Path().apply {
-                                moveTo(this@Canvas.size.width * 0.28f, this@Canvas.size.height * 0.16f)
-                                lineTo(this@Canvas.size.width * 0.84f, this@Canvas.size.height * 0.5f)
-                                lineTo(this@Canvas.size.width * 0.28f, this@Canvas.size.height * 0.84f)
-                                close()
-                            }
-                            drawPath(path = path, color = Color.White)
-                        }
+                        Spacer(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .drawWithCache {
+                                    val w = this.size.width
+                                    val h = this.size.height
+                                    val path = Path().apply {
+                                        moveTo(w * 0.28f, h * 0.16f)
+                                        lineTo(w * 0.84f, h * 0.5f)
+                                        lineTo(w * 0.28f, h * 0.84f)
+                                        close()
+                                    }
+                                    onDrawBehind {
+                                        drawPath(path = path, color = Color.White)
+                                    }
+                                },
+                        )
                     }
                 } else {
                     val playTint = tintColor.copy(alpha = 0.88f)
-                    Canvas(modifier = Modifier.size(18.dp)) {
-                        val left = this.size.width * 0.28f
-                        val right = this.size.width * 0.82f
-                        val top = this.size.height * 0.18f
-                        val bottom = this.size.height * 0.82f
-                        val path = Path().apply {
-                            moveTo(left, top)
-                            lineTo(right, this@Canvas.size.height * 0.5f)
-                            lineTo(left, bottom)
-                            close()
-                        }
-                        drawPath(path = path, color = playTint)
-                    }
+                    Spacer(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .drawWithCache {
+                                val w = this.size.width
+                                val h = this.size.height
+                                val left = w * 0.28f
+                                val right = w * 0.82f
+                                val top = h * 0.18f
+                                val bottom = h * 0.82f
+                                val path = Path().apply {
+                                    moveTo(left, top)
+                                    lineTo(right, h * 0.5f)
+                                    lineTo(left, bottom)
+                                    close()
+                                }
+                                onDrawBehind {
+                                    drawPath(path = path, color = playTint)
+                                }
+                            },
+                    )
                 }
             }
 
             ReplyMediaKind.AUDIO -> {
-                Canvas(modifier = Modifier.size(18.dp)) {
-                    val barWidth = this.size.width * 0.14f
-                    val gap = (this.size.width - barWidth * 4f) / 3f
-                    val heights = floatArrayOf(0.38f, 0.78f, 0.56f, 0.88f)
-                    val radius = CornerRadius(barWidth * 0.5f, barWidth * 0.5f)
-                    for (i in heights.indices) {
-                        val h = this.size.height * heights[i]
-                        val x = i * (barWidth + gap)
-                        val y = (this.size.height - h) * 0.5f
-                        drawRoundRect(
-                            color = primaryColor,
-                            topLeft = Offset(x, y),
-                            size = Size(barWidth, h),
-                            cornerRadius = radius,
-                        )
-                    }
-                }
+                Spacer(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .drawWithCache {
+                            val w = this.size.width
+                            val totalH = this.size.height
+                            val barWidth = w * 0.14f
+                            val gap = (w - barWidth * 4f) / 3f
+                            val radius = CornerRadius(barWidth * 0.5f, barWidth * 0.5f)
+                            onDrawBehind {
+                                for (i in ReplyAudioBarHeights.indices) {
+                                    val h = totalH * ReplyAudioBarHeights[i]
+                                    val x = i * (barWidth + gap)
+                                    val y = (totalH - h) * 0.5f
+                                    drawRoundRect(
+                                        color = primaryColor,
+                                        topLeft = Offset(x, y),
+                                        size = Size(barWidth, h),
+                                        cornerRadius = radius,
+                                    )
+                                }
+                            }
+                        },
+                )
             }
 
             ReplyMediaKind.FILE -> {
@@ -2667,6 +2728,8 @@ internal fun RichMessageText(
                             val req = ImageRequest.Builder(context)
                                 .data(uri)
                                 .size(facePx, facePx)
+                                .scale(Scale.FIT)
+                                .precision(Precision.INEXACT)
                                 .crossfade(false)
                                 .build()
                             put(
@@ -2717,13 +2780,16 @@ internal fun RichMessageText(
             }
         }
     }
-    BasicText(
-        text = richText,
-        style = TextStyle(
+    val textStyle = remember(textColor, chatFontSizeSp, lineHeightSp) {
+        TextStyle(
             color = textColor,
             fontSize = chatFontSizeSp.sp,
             lineHeight = lineHeightSp.sp,
-        ),
+        )
+    }
+    BasicText(
+        text = richText,
+        style = textStyle,
         inlineContent = inlineFaces,
         onTextLayout = onTextLayout,
     )
@@ -2732,11 +2798,32 @@ internal fun RichMessageText(
 @Composable
 private fun SyncAnimatedDrawablePlayback(drawable: Animatable?) {
     if (drawable == null) return
+    val lifecycleOwner = LocalLifecycleOwner.current
     val animationsActive = LocalAnimationsActive.current
-    LaunchedEffect(drawable, animationsActive) {
-        if (animationsActive) {
+    var lifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> lifecycleStarted = true
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> lifecycleStarted = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val effectiveActive = animationsActive && lifecycleStarted
+    LaunchedEffect(drawable, effectiveActive) {
+        if (effectiveActive) {
             if (!drawable.isRunning) drawable.start()
         } else {
+            if (drawable.isRunning) drawable.stop()
+        }
+    }
+    DisposableEffect(drawable) {
+        onDispose {
             if (drawable.isRunning) drawable.stop()
         }
     }
@@ -3035,11 +3122,13 @@ private fun ChatPhotoItem(
         it.isNotBlank() && it != "application/octet-stream"
     } ?: file.type
     val effectiveFileName = file.name?.takeIf { it.isNotBlank() } ?: cachedEntry?.fileName
-    val animatedExt = effectiveFileName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
-    val animatedDecodeHint = isAnimated ||
-        ImageContainerInspector.isAnimatedMime(effectiveMime) ||
-        animatedExt == "gif" ||
-        animatedExt == "apng"
+    val animatedDecodeHint = remember(isAnimated, effectiveMime, effectiveFileName) {
+        val animatedExt = effectiveFileName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
+        isAnimated ||
+            ImageContainerInspector.isAnimatedMime(effectiveMime) ||
+            animatedExt == "gif" ||
+            animatedExt == "apng"
+    }
     val useThumbnail = remember(
         file.url,
         effectiveMime,
@@ -3066,8 +3155,8 @@ private fun ChatPhotoItem(
         }
     }
     val downloadProgress by if (isLoading && !loadFailed && mediaCache != null) {
-        remember(mediaCache, cacheKey, useThumbnail, retryGen) {
-            val progressKey = if (useThumbnail && !mediaCache.hasCachedOriginal(cacheKey, file.url)) {
+        remember(mediaCache, cacheKey, useThumbnail, hasCachedOriginal, retryGen) {
+            val progressKey = if (useThumbnail && !hasCachedOriginal) {
                 MediaCacheKey.thumbnailKeyFor(cacheKey)
             } else {
                 cacheKey
@@ -3114,13 +3203,12 @@ private fun ChatPhotoItem(
             }
             var widthPx = with(density) { decodeWidthDp.dp.roundToPx().coerceAtLeast(1) }
             var heightPx = with(density) { decodeHeightDp.dp.roundToPx().coerceAtLeast(1) }
-            if (animatedDecodeHint) {
-                val longest = maxOf(widthPx, heightPx)
-                if (longest > MAX_INLINE_ANIMATED_DECODE_PX) {
-                    val ratio = MAX_INLINE_ANIMATED_DECODE_PX.toFloat() / longest.toFloat()
-                    widthPx = (widthPx * ratio).roundToInt().coerceAtLeast(1)
-                    heightPx = (heightPx * ratio).roundToInt().coerceAtLeast(1)
-                }
+            val maxEdgePx = if (animatedDecodeHint) MAX_INLINE_ANIMATED_DECODE_PX else MAX_INLINE_STATIC_DECODE_PX
+            val longest = maxOf(widthPx, heightPx)
+            if (longest > maxEdgePx) {
+                val ratio = maxEdgePx.toFloat() / longest.toFloat()
+                widthPx = (widthPx * ratio).roundToInt().coerceAtLeast(1)
+                heightPx = (heightPx * ratio).roundToInt().coerceAtLeast(1)
             }
             val isLocalUri = file.url.startsWith("content://") || file.url.startsWith("file://")
             val hasKnownMeta = remember(cacheKey, file.url, file.width, file.height) {
@@ -3296,7 +3384,7 @@ private fun ChatVideoItem(
         MediaCacheKey.forMessageFile(roomId, messageId, file)
     }
     val initialCached = remember(cacheKey, cacheRevision) {
-        VideoPosterManager.getCachedPosterIfPresent(roomId, messageId, file, mediaCache)
+        VideoPosterManager.peekCachedPoster(roomId, messageId, file, mediaCache)
     }
     var posterFile by remember(cacheKey, file.url, cacheRevision) {
         mutableStateOf(initialCached?.posterFile)
@@ -3401,29 +3489,31 @@ private fun ChatVideoItem(
     Box(
         modifier = modifier
             .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF1B2230), Color(0xFF10141D)),
-                ),
-            )
+            .background(VideoPlaceholderBrush)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (activePoster != null && activePoster.exists()) {
+        if (activePoster != null) {
             val density = LocalDensity.current
-            val wPx = with(density) { displaySize.widthDp.dp.roundToPx().coerceAtLeast(1) }
-            val hPx = with(density) { displaySize.heightDp.dp.roundToPx().coerceAtLeast(1) }
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val wPx = with(density) { displaySize.widthDp.dp.roundToPx().coerceIn(1, MAX_INLINE_STATIC_DECODE_PX) }
+            val hPx = with(density) { displaySize.heightDp.dp.roundToPx().coerceIn(1, MAX_INLINE_STATIC_DECODE_PX) }
+            val posterRequest = remember(context, activePoster, wPx, hPx) {
+                ImageRequest.Builder(context)
                     .data(activePoster)
                     .size(wPx, hPx)
+                    .scale(Scale.FILL)
+                    .precision(Precision.INEXACT)
                     .crossfade(true)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = posterRequest,
                 contentDescription = file.name ?: "视频",
                 contentScale = ContentScale.Crop,
+                onError = { posterFile = null },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -3460,19 +3550,25 @@ private fun ChatVideoItem(
                     .background(Color.Black.copy(alpha = 0.48f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.size(20.dp)) {
-                    val left = size.width * 0.28f
-                    val right = size.width * 0.84f
-                    val top = size.height * 0.16f
-                    val bottom = size.height * 0.84f
-                    val path = Path().apply {
-                        moveTo(left, top)
-                        lineTo(right, size.height * 0.50f)
-                        lineTo(left, bottom)
-                        close()
-                    }
-                    drawPath(path = path, color = Color.White)
-                }
+                Spacer(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .drawWithCache {
+                            val left = size.width * 0.28f
+                            val right = size.width * 0.84f
+                            val top = size.height * 0.16f
+                            val bottom = size.height * 0.84f
+                            val path = Path().apply {
+                                moveTo(left, top)
+                                lineTo(right, size.height * 0.50f)
+                                lineTo(left, bottom)
+                                close()
+                            }
+                            onDrawBehind {
+                                drawPath(path = path, color = Color.White)
+                            }
+                        },
+                )
             }
         }
     }
@@ -3681,6 +3777,8 @@ private fun RichCardBlock(
                     ImageRequest.Builder(context)
                         .data(card.iconUrl)
                         .size(iconPx, iconPx)
+                        .scale(Scale.FILL)
+                        .precision(Precision.INEXACT)
                         .crossfade(false)
                         .build()
                 }
@@ -3759,6 +3857,8 @@ private fun RichCardBlock(
                     ImageRequest.Builder(context)
                         .data(card.previewUrl)
                         .size(previewPx, previewPx)
+                        .scale(Scale.FILL)
+                        .precision(Precision.INEXACT)
                         .crossfade(false)
                         .build()
                 }
@@ -3909,7 +4009,7 @@ private fun FramelessSenderHeader(
         modifier = modifier.then(
             if (hasHeaderScrim) {
                 Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(FramelessHeaderScrimShape)
                     .background(headerScrimColor)
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             } else {

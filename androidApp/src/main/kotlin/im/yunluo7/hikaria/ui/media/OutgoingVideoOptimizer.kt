@@ -33,6 +33,7 @@ import im.yunluo7.hikaria.protocol.OutgoingVideoAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,13 +78,21 @@ object OutgoingVideoOptimizer {
         onStageProgress: (stage: String, progress: Float) -> Unit,
     ): Result<PreparedOutgoingVideo> {
         val appContext = context.applicationContext
-        val workDir = File(appContext.cacheDir, "outgoing_video").apply { mkdirs() }
+        val workDir = withContext(Dispatchers.IO) {
+            File(appContext.cacheDir, "outgoing_video").apply { mkdirs() }
+        }
         val normalizedMime = OutgoingMediaPolicy.normalizeVideoMimeType(rawMime, displayName)
         val effectiveName = OutgoingMediaPolicy.ensureVideoFileName(displayName, normalizedMime)
         val ext = effectiveName.substringAfterLast('.', "mp4").ifBlank { "mp4" }
         val id = UUID.randomUUID().toString()
         val stagedSource = File(workDir, "src_$id.$ext")
         val cleanupFiles = mutableListOf(stagedSource)
+
+        suspend fun deleteTempFilesOffMain() {
+            withContext(Dispatchers.IO + NonCancellable) {
+                cleanupFiles.forEach { runCatching { it.delete() } }
+            }
+        }
 
         val copyLimit = if (sendOriginal) {
             OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES
@@ -102,20 +111,20 @@ object OutgoingVideoOptimizer {
                     val inputStream = appContext.contentResolver.openInputStream(uri)
                         ?: error("无法读取视频文件：$effectiveName")
                     inputStream.use { stream ->
-                        copyBoundedStreamToFile(stream, stagedSource, copyLimit, limitHint).second
+                        copyBoundedStreamToFile(stream, stagedSource, copyLimit, limitHint)
                     }
                 }
             }
             if (copyRes.isFailure) {
                 val err = copyRes.exceptionOrNull()
                 if (err is CancellationException) throw err
-                cleanupFiles.forEach { runCatching { it.delete() } }
+                deleteTempFilesOffMain()
                 return Result.failure(
                     if (err is BoundedReadLimitException) err
                     else IllegalStateException(err?.message ?: "读取视频失败：$effectiveName", err),
                 )
             }
-            val sourceSha256Hex = copyRes.getOrThrow()
+            val (stagedSize, sourceSha256Hex) = copyRes.getOrThrow()
 
             val (width, height, durationMs, posterFile) = withContext(Dispatchers.IO) {
                 probeAndExtractTempPoster(stagedSource, File(workDir, "poster_$id.jpg"))
@@ -126,15 +135,15 @@ object OutgoingVideoOptimizer {
 
             val action = OutgoingMediaPolicy.decideVideoAction(
                 mimeType = normalizedMime,
-                byteSize = stagedSource.length(),
+                byteSize = stagedSize,
                 width = width.takeIf { it > 0 },
                 height = height.takeIf { it > 0 },
                 sendOriginal = sendOriginal,
             )
 
             if (action == OutgoingVideoAction.PASSTHROUGH) {
-                if (stagedSource.length() > OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
-                    cleanupFiles.forEach { runCatching { it.delete() } }
+                if (stagedSize > OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
+                    deleteTempFilesOffMain()
                     return Result.failure(IllegalStateException("$effectiveName 超过 100 MB 上传上限"))
                 }
                 return Result.success(
@@ -160,9 +169,11 @@ object OutgoingVideoOptimizer {
                 "video/mp4",
             )
             val cachedCompressed = withContext(Dispatchers.IO) {
-                cacheStore.getCachedFile(cacheKey)
+                cacheStore.getCachedFile(cacheKey)?.takeIf {
+                    it.length() <= OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES
+                }
             }
-            if (cachedCompressed != null && cachedCompressed.length() <= OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
+            if (cachedCompressed != null) {
                 onStageProgress("压缩中", 1f)
                 return Result.success(
                     PreparedOutgoingVideo(
@@ -192,15 +203,20 @@ object OutgoingVideoOptimizer {
                 onProgress = { ratio -> onStageProgress("压缩中", ratio) },
             )
 
-            if (transcodeRes.isSuccess && compressedOut.exists() && compressedOut.length() > 0L) {
-                val outSize = compressedOut.length()
-                val stagedSize = stagedSource.length()
+            val outSize = if (transcodeRes.isSuccess) {
+                withContext(Dispatchers.IO) {
+                    if (compressedOut.exists()) compressedOut.length() else 0L
+                }
+            } else {
+                0L
+            }
+            if (outSize > 0L) {
                 val shouldUseCompressed = outSize < stagedSize ||
                     stagedSize > OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES ||
                     normalizedMime != "video/mp4"
                 if (shouldUseCompressed) {
                     if (outSize > OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
-                        cleanupFiles.forEach { runCatching { it.delete() } }
+                        deleteTempFilesOffMain()
                         return Result.failure(IllegalStateException("$effectiveName 压缩后仍超过 100 MB 上限"))
                     }
                     val persisted = withContext(Dispatchers.IO) {
@@ -223,7 +239,7 @@ object OutgoingVideoOptimizer {
                 }
             }
 
-            if (stagedSource.length() <= OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
+            if (stagedSize <= OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
                 return Result.success(
                     PreparedOutgoingVideo(
                         file = stagedSource,
@@ -239,7 +255,7 @@ object OutgoingVideoOptimizer {
                 )
             }
 
-            cleanupFiles.forEach { runCatching { it.delete() } }
+            deleteTempFilesOffMain()
             val errMsg = transcodeRes.exceptionOrNull()?.message
             return Result.failure(
                 IllegalStateException(
@@ -248,7 +264,7 @@ object OutgoingVideoOptimizer {
                 ),
             )
         } catch (t: Throwable) {
-            cleanupFiles.forEach { runCatching { it.delete() } }
+            deleteTempFilesOffMain()
             throw t
         }
     }

@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.util.LruCache
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
@@ -38,15 +39,44 @@ object VideoPosterManager {
     private const val REMOTE_PROBE_TIMEOUT_MS = 8_000L
     private const val POSTER_MAX_EDGE_PX = 720
     private const val POSTER_JPEG_QUALITY = 82
+    private const val MAX_META_CACHE_ENTRIES = 512
 
+    private val localProbeSemaphore = Semaphore(3)
     private val remoteSemaphore = Semaphore(2)
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<VideoPosterMeta?>>()
-    private val metaCache = ConcurrentHashMap<String, VideoPosterMeta>()
+    private val metaCache = LruCache<String, VideoPosterMeta>(MAX_META_CACHE_ENTRIES)
     private val failedTimestamps = ConcurrentHashMap<String, Long>()
 
     fun clearMemoryCache() {
-        metaCache.clear()
+        metaCache.evictAll()
         failedTimestamps.clear()
+    }
+
+    /**
+     * Pure in-memory lookup safe for Compose composition (zero disk or SQLite I/O).
+     */
+    fun peekCachedPoster(
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+        mediaCache: MediaCacheManager?,
+    ): VideoPosterMeta? {
+        val videoKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+        metaCache.get(videoKey)?.let { return it }
+        val posterKey = MediaCacheKey.videoPosterKeyFor(videoKey)
+        val entry = mediaCache?.peekCachedEntry(posterKey)
+        if (entry != null && entry.sizeBytes > 0L) {
+            val visual = MediaVisualMetaCache.get(videoKey, file.url)
+            val meta = VideoPosterMeta(
+                posterFile = mediaCache.resolveLocalFile(entry.localPath),
+                width = visual?.width ?: file.width ?: 0,
+                height = visual?.height ?: file.height ?: 0,
+                durationMs = visual?.durationMs ?: ((file.durationSec ?: 0) * 1000L),
+            )
+            metaCache.put(videoKey, meta)
+            return meta
+        }
+        return null
     }
 
     fun getCachedPosterIfPresent(
@@ -56,10 +86,11 @@ object VideoPosterManager {
         mediaCache: MediaCacheManager?,
     ): VideoPosterMeta? {
         val videoKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
-        metaCache[videoKey]?.let { cached ->
+        metaCache.get(videoKey)?.let { cached ->
             if (cached.posterFile == null || cached.posterFile.exists()) {
                 return cached
             }
+            metaCache.remove(videoKey)
         }
         val posterKey = MediaCacheKey.videoPosterKeyFor(videoKey)
         val diskPoster = mediaCache?.getCachedFile(posterKey, touchAccess = false)
@@ -71,7 +102,7 @@ object VideoPosterManager {
                 height = visual?.height ?: file.height ?: 0,
                 durationMs = visual?.durationMs ?: ((file.durationSec ?: 0) * 1000L),
             )
-            metaCache[videoKey] = meta
+            metaCache.put(videoKey, meta)
             return meta
         }
         return null
@@ -121,7 +152,7 @@ object VideoPosterManager {
                 ),
             )
         }
-        metaCache[videoCacheKey] = meta
+        metaCache.put(videoCacheKey, meta)
         failedTimestamps.remove(videoCacheKey)
         return meta
     }
@@ -143,10 +174,18 @@ object VideoPosterManager {
             messageId = messageId,
             sourceUrl = "",
         )
-        metaCache[fromVideoKey]?.let { prev ->
-            metaCache[toVideoKey] = prev
+        metaCache.get(fromVideoKey)?.let { prev ->
+            metaCache.put(toVideoKey, prev)
         }
         MediaVisualMetaCache.alias(fromVideoKey, null, toVideoKey, sourceUrl)
+    }
+
+    private fun recordFailure(videoKey: String) {
+        if (failedTimestamps.size >= MAX_META_CACHE_ENTRIES) {
+            val cutoff = System.currentTimeMillis() - NEGATIVE_CACHE_TTL_MS
+            failedTimestamps.entries.removeIf { it.value < cutoff }
+        }
+        failedTimestamps[videoKey] = System.currentTimeMillis()
     }
 
     suspend fun ensurePoster(
@@ -158,13 +197,16 @@ object VideoPosterManager {
         resolveRemoteUrl: (suspend () -> String?)? = null,
     ): VideoPosterMeta? {
         val videoKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
-        getCachedPosterIfPresent(roomId, messageId, file, mediaCache)?.let { existing ->
-            if (existing.posterFile != null) return existing
+        val diskOrMem = withContext(Dispatchers.IO) {
+            getCachedPosterIfPresent(roomId, messageId, file, mediaCache)
+        }
+        if (diskOrMem != null && diskOrMem.posterFile != null) {
+            return diskOrMem
         }
 
         val failedAt = failedTimestamps[videoKey]
         if (failedAt != null && System.currentTimeMillis() - failedAt < NEGATIVE_CACHE_TTL_MS) {
-            return metaCache[videoKey]
+            return metaCache.get(videoKey)
         }
 
         val created = CompletableDeferred<VideoPosterMeta?>()
@@ -178,14 +220,16 @@ object VideoPosterManager {
                 // 1) Check already cached full video file
                 val cachedVideo = mediaCache?.getCachedFile(videoKey, touchAccess = false)
                 if (cachedVideo != null) {
-                    val meta = extractAndCacheFromLocalFile(
-                        file = cachedVideo,
-                        videoCacheKey = videoKey,
-                        roomId = roomId,
-                        messageId = messageId,
-                        mediaCache = mediaCache,
-                        sourceUrl = file.url,
-                    )
+                    val meta = localProbeSemaphore.withPermit {
+                        extractAndCacheFromLocalFile(
+                            file = cachedVideo,
+                            videoCacheKey = videoKey,
+                            roomId = roomId,
+                            messageId = messageId,
+                            mediaCache = mediaCache,
+                            sourceUrl = file.url,
+                        )
+                    }
                     if (meta != null) return@withContext meta
                 }
 
@@ -195,18 +239,22 @@ object VideoPosterManager {
                     val localPath = Uri.parse(rawUrl).path
                     val localFile = localPath?.let(::File)
                     if (localFile != null && localFile.exists()) {
-                        val meta = extractAndCacheFromLocalFile(
-                            file = localFile,
-                            videoCacheKey = videoKey,
-                            roomId = roomId,
-                            messageId = messageId,
-                            mediaCache = mediaCache,
-                            sourceUrl = rawUrl,
-                        )
+                        val meta = localProbeSemaphore.withPermit {
+                            extractAndCacheFromLocalFile(
+                                file = localFile,
+                                videoCacheKey = videoKey,
+                                roomId = roomId,
+                                messageId = messageId,
+                                mediaCache = mediaCache,
+                                sourceUrl = rawUrl,
+                            )
+                        }
                         if (meta != null) return@withContext meta
                     }
                 } else if (rawUrl.startsWith("content://", ignoreCase = true)) {
-                    val extracted = probeFromContentUri(context, Uri.parse(rawUrl))
+                    val extracted = localProbeSemaphore.withPermit {
+                        probeFromContentUri(context, Uri.parse(rawUrl))
+                    }
                     if (extracted != null) {
                         val posterFile = if (extracted.jpegBytes != null && mediaCache != null) {
                             val posterKey = MediaCacheKey.videoPosterKeyFor(videoKey)
@@ -242,7 +290,7 @@ object VideoPosterManager {
                                 ),
                             )
                         }
-                        metaCache[videoKey] = meta
+                        metaCache.put(videoKey, meta)
                         return@withContext meta
                     }
                 }
@@ -255,7 +303,7 @@ object VideoPosterManager {
                 }
 
                 if (targetUrl.isNullOrBlank()) {
-                    failedTimestamps[videoKey] = System.currentTimeMillis()
+                    recordFailure(videoKey)
                     return@withContext null
                 }
 
@@ -265,7 +313,7 @@ object VideoPosterManager {
                     }
                 }
                 if (extracted == null) {
-                    failedTimestamps[videoKey] = System.currentTimeMillis()
+                    recordFailure(videoKey)
                     return@withContext null
                 }
 
@@ -303,7 +351,7 @@ object VideoPosterManager {
                         ),
                     )
                 }
-                metaCache[videoKey] = meta
+                metaCache.put(videoKey, meta)
                 meta
             }
             created.complete(result)
@@ -312,7 +360,7 @@ object VideoPosterManager {
             created.complete(null)
             throw ce
         } catch (t: Throwable) {
-            failedTimestamps[videoKey] = System.currentTimeMillis()
+            recordFailure(videoKey)
             created.complete(null)
             null
         } finally {
@@ -392,7 +440,7 @@ object VideoPosterManager {
 
         val jpegBytes = frameBitmap?.let { bmp ->
             try {
-                ByteArrayOutputStream().use { baos ->
+                ByteArrayOutputStream(24 * 1024).use { baos ->
                     if (bmp.compress(Bitmap.CompressFormat.JPEG, POSTER_JPEG_QUALITY, baos)) {
                         baos.toByteArray()
                     } else {

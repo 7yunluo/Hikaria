@@ -20,14 +20,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.Image
 import coil3.SingletonImageLoader
 import coil3.asDrawable
@@ -48,6 +53,10 @@ private val sharedAnimatedSurfaceDrawHandler: Handler by lazy {
     val thread = HandlerThread("HikariaAnimatedSurface")
     thread.start()
     Handler(thread.looper)
+}
+
+private val sharedAnimatedMainHandler: Handler by lazy {
+    Handler(Looper.getMainLooper())
 }
 
 internal fun buildAnimatedSurfaceImageRequest(request: ImageRequest): ImageRequest =
@@ -82,17 +91,34 @@ internal fun AnimatedMediaImage(
     contentDescription: String?,
     contentScale: ContentScale = ContentScale.Fit,
     modifier: Modifier = Modifier,
+    isActive: Boolean = true,
     onLoading: () -> Unit = {},
     onSuccess: (image: Image, animated: Boolean) -> Unit = { _, _ -> },
     onError: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val imageLoader = remember(context) { SingletonImageLoader.get(context) }
-    val controller = remember { AnimatedSurfaceController() }
     val currentOnLoading by rememberUpdatedState(onLoading)
     val currentOnSuccess by rememberUpdatedState(onSuccess)
     val currentOnError by rememberUpdatedState(onError)
     val animationsActive = LocalAnimationsActive.current
+    var lifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> lifecycleStarted = true
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> lifecycleStarted = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val effectiveActive = animationsActive && isActive && lifecycleStarted
+    val controller = remember { AnimatedSurfaceController(initialActive = effectiveActive) }
     val effectiveRequest = remember(request) {
         buildAnimatedSurfaceImageRequest(request)
     }
@@ -129,8 +155,8 @@ internal fun AnimatedMediaImage(
         controller.setContentScale(contentScale)
     }
 
-    LaunchedEffect(animationsActive) {
-        controller.setActive(animationsActive)
+    LaunchedEffect(effectiveActive) {
+        controller.setActive(effectiveActive)
     }
 
     DisposableEffect(controller) {
@@ -161,8 +187,8 @@ internal fun AnimatedMediaImage(
     }
 }
 
-private class AnimatedSurfaceController {
-    private val mainHandler = Handler(Looper.getMainLooper())
+private class AnimatedSurfaceController(initialActive: Boolean) {
+    private val callbackToken = Any()
     private val renderLock = Any()
     @Volatile
     private var surface: Surface? = null
@@ -173,7 +199,7 @@ private class AnimatedSurfaceController {
     @Volatile
     private var surfaceAvailable: Boolean = false
     @Volatile
-    private var active: Boolean = true
+    private var active: Boolean = initialActive
     private val drawPending = AtomicBoolean(false)
 
     private val drawTask = Runnable {
@@ -183,15 +209,17 @@ private class AnimatedSurfaceController {
 
     private val callback = object : Drawable.Callback {
         override fun invalidateDrawable(who: Drawable) {
+            if (!surfaceAvailable) return
             scheduleDraw()
         }
 
         override fun scheduleDrawable(who: Drawable, what: Runnable, time: Long) {
-            mainHandler.postAtTime(what, time)
+            if (!active || !surfaceAvailable) return
+            sharedAnimatedMainHandler.postAtTime(what, callbackToken, time)
         }
 
         override fun unscheduleDrawable(who: Drawable, what: Runnable) {
-            mainHandler.removeCallbacks(what)
+            sharedAnimatedMainHandler.removeCallbacks(what, callbackToken)
         }
     }
 
@@ -206,6 +234,7 @@ private class AnimatedSurfaceController {
     }
 
     fun onSurfaceSizeChanged(width: Int, height: Int) {
+        if (!surfaceAvailable) return
         scheduleDraw()
     }
 
@@ -217,12 +246,15 @@ private class AnimatedSurfaceController {
             drawable?.setVisible(false, false)
             surface = null
         }
+        drawPending.set(false)
+        sharedAnimatedMainHandler.removeCallbacksAndMessages(callbackToken)
+        sharedAnimatedSurfaceDrawHandler.removeCallbacks(drawTask)
     }
 
     fun setContentScale(scale: ContentScale) {
         if (contentScale != scale) {
             contentScale = scale
-            scheduleDraw()
+            if (surfaceAvailable) scheduleDraw()
         }
     }
 
@@ -239,10 +271,17 @@ private class AnimatedSurfaceController {
                 stopDrawable()
             }
         }
-        if (value) scheduleDraw()
+        if (value) {
+            if (surfaceAvailable) scheduleDraw()
+        } else {
+            // Stop animation ticks immediately while allowing any already-queued initial frame-0
+            // drawTask to finish so offscreen pager pages never render blank when swiped into view.
+            sharedAnimatedMainHandler.removeCallbacksAndMessages(callbackToken)
+        }
     }
 
     fun setDrawable(value: Drawable?) {
+        val shouldDraw: Boolean
         synchronized(renderLock) {
             val previous = drawable
             if (previous === value) return
@@ -251,6 +290,7 @@ private class AnimatedSurfaceController {
                 previous.callback = null
                 previous.setVisible(false, false)
             }
+            sharedAnimatedMainHandler.removeCallbacksAndMessages(callbackToken)
             drawable = value
             if (value != null) {
                 value.callback = callback
@@ -258,8 +298,9 @@ private class AnimatedSurfaceController {
                 value.setVisible(surfaceAvailable, false)
                 if (active && surfaceAvailable) startDrawable()
             }
+            shouldDraw = surfaceAvailable
         }
-        scheduleDraw()
+        if (shouldDraw) scheduleDraw()
     }
 
     fun release() {
@@ -272,7 +313,7 @@ private class AnimatedSurfaceController {
             surfaceAvailable = false
         }
         drawPending.set(false)
-        mainHandler.removeCallbacksAndMessages(null)
+        sharedAnimatedMainHandler.removeCallbacksAndMessages(callbackToken)
         sharedAnimatedSurfaceDrawHandler.removeCallbacks(drawTask)
     }
 
@@ -291,6 +332,7 @@ private class AnimatedSurfaceController {
     }
 
     private fun scheduleDraw() {
+        if (!surfaceAvailable) return
         if (!drawPending.compareAndSet(false, true)) return
         sharedAnimatedSurfaceDrawHandler.post(drawTask)
     }
