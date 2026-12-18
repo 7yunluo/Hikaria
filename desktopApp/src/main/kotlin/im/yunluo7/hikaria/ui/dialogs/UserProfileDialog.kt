@@ -208,8 +208,7 @@ fun UserProfileDialog(
                 val sig = if (profile.isSelf) store.selfProfile?.signature?.ifBlank { profile.signature } ?: profile.signature else profile.signature
                 if (sig.isNotBlank()) ProfileKvRow("个性签名", sig)
                 if (profile.isMutedInGroup()) {
-                    val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
-                        .format(java.util.Date(profile.shutupTime))
+                    val fmt = formatDialogEpochMsYmdHm(profile.shutupTime)
                     ProfileKvRow("禁言状态", "禁言至 $fmt")
                 }
             }

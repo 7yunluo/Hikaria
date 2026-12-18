@@ -4,20 +4,21 @@
 package im.yunluo7.hikaria.ui.media
 
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import im.yunluo7.hikaria.data.ImageContainerInspector
 import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.Canvas as SkiaCanvas
 import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.SamplingMode
-import org.jetbrains.skia.Surface
 import java.io.File
 import kotlin.math.roundToInt
 
 private const val MAX_DESKTOP_TILED_SOURCE_BYTES = 64L * 1024L * 1024L
 private const val MAX_DESKTOP_RASTER_PIXELS = 64_000_000L
+private const val MAX_DESKTOP_TILE_CACHE_BYTES = 24L * 1024L * 1024L
 
 internal class DesktopTiledImageSession private constructor(
     private val sourceImage: SkiaImage,
@@ -27,28 +28,28 @@ internal class DesktopTiledImageSession private constructor(
 ) {
     private val decoderLock = Any()
     private val cacheLock = Any()
+    private val tilePaint = Paint()
 
     @Volatile
     private var closed = false
 
-    private val tileCache = object : LinkedHashMap<TileKey, ImageBitmap>(48, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TileKey, ImageBitmap>?): Boolean {
-            return size > MAX_CACHED_TILES
-        }
-    }
+    private val tileCache = ByteBudgetLruCache<TileKey, ImageBitmap>(
+        maxBytes = MAX_DESKTOP_TILE_CACHE_BYTES,
+        maxEntries = MAX_CACHED_TILES,
+    ) { it.width.toLong() * it.height.toLong() * 4L }
 
     fun getCachedTile(key: TileKey): ImageBitmap? = synchronized(cacheLock) {
-        if (closed) null else tileCache[key]
+        if (closed) null else tileCache.get(key)
     }
 
     fun hasCachedTile(key: TileKey): Boolean = synchronized(cacheLock) {
-        !closed && tileCache.containsKey(key)
+        !closed && tileCache.get(key) != null
     }
 
     fun putCachedTile(key: TileKey, bitmap: ImageBitmap) {
         synchronized(cacheLock) {
             if (!closed) {
-                tileCache[key] = bitmap
+                tileCache.put(key, bitmap)
             }
         }
     }
@@ -72,10 +73,13 @@ internal class DesktopTiledImageSession private constructor(
         val tileBitmap = synchronized(decoderLock) {
             if (closed) return null
             runCatching {
-                Surface.makeRasterN32Premul(dstW, dstH).use { surface ->
-                    surface.canvas.clear(0)
-                    Paint().use { paint ->
-                        surface.canvas.drawImageRect(
+                val outBmp = Bitmap()
+                var transferred = false
+                try {
+                    outBmp.allocPixels(ImageInfo.makeN32Premul(dstW, dstH))
+                    outBmp.erase(0)
+                    SkiaCanvas(outBmp).use { canvas ->
+                        canvas.drawImageRect(
                             image = sourceImage,
                             src = Rect.makeLTRB(
                                 srcLeft.toFloat(),
@@ -89,11 +93,17 @@ internal class DesktopTiledImageSession private constructor(
                             } else {
                                 SamplingMode.MITCHELL
                             },
-                            paint = paint,
+                            paint = tilePaint,
                             strict = false,
                         )
                     }
-                    surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
+                    outBmp.setImmutable()
+                    transferred = true
+                    outBmp.asComposeImageBitmap()
+                } finally {
+                    if (!transferred) {
+                        outBmp.close()
+                    }
                 }
             }.getOrNull()
         } ?: return null
@@ -106,6 +116,7 @@ internal class DesktopTiledImageSession private constructor(
         synchronized(decoderLock) {
             if (closed) return
             closed = true
+            runCatching { tilePaint.close() }
             runCatching { sourceImage.close() }
             runCatching { rasterBitmap?.close() }
         }
@@ -137,6 +148,8 @@ internal class DesktopTiledImageSession private constructor(
                 val materialized = runCatching {
                     bmp.allocPixels(ImageInfo.makeN32Premul(w, h))
                     if (encoded.readPixels(bmp, 0, 0)) {
+                        // Marking immutable before makeFromBitmap shares SkPixelRef with zero copy.
+                        bmp.setImmutable()
                         SkiaImage.makeFromBitmap(bmp)
                     } else {
                         null

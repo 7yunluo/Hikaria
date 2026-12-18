@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,6 +59,7 @@ import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,9 +76,6 @@ import top.yukonga.miuix.kmp.icon.extended.Copy
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Download
 import top.yukonga.miuix.kmp.icon.extended.Image
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import kotlin.math.abs
@@ -322,6 +321,7 @@ fun GroupAlbumDialog(
                 }
                 else -> {
                     val albumGridState = rememberLazyGridState()
+                    val albumCoverMaxDimPx = quantizeDecodeDimensionPx(180f, LocalDensity.current.density, minPx = 192, maxPx = 384)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -335,7 +335,7 @@ fun GroupAlbumDialog(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                        items(albums, key = { it.id }) { album ->
+                        items(albums, key = { it.id }, contentType = { "album_card" }) { album ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -363,6 +363,9 @@ fun GroupAlbumDialog(
                                             category = MediaCacheCategory.PHOTOS,
                                             url = album.coverUrl,
                                             contentScale = ContentScale.Crop,
+                                            animated = false,
+                                            maxDimensionPx = albumCoverMaxDimPx,
+                                            spinnerSize = 24.dp,
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     } else {
@@ -413,7 +416,7 @@ fun GroupAlbumDialog(
                         }
 
                         if (albumHasMore && albumNextStart != null) {
-                            item(span = { GridItemSpan(3) }, key = "load-more-albums") {
+                            item(span = { GridItemSpan(3) }, key = "load-more-albums", contentType = "footer") {
                                 Box(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                     contentAlignment = Alignment.Center,
@@ -466,6 +469,7 @@ fun GroupAlbumDialog(
                         photos.map { it.originalUrl.ifBlank { it.previewUrl } }
                     }
                     val photoGridState = rememberLazyGridState()
+                    val photoThumbMaxDimPx = quantizeDecodeDimensionPx(140f, LocalDensity.current.density, minPx = 160, maxPx = 320)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -479,39 +483,46 @@ fun GroupAlbumDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                        itemsIndexed(photos, key = { _, p -> p.id }) { idx, photo ->
+                        itemsIndexed(
+                            items = photos,
+                            key = { _, p -> p.id },
+                            contentType = { _, _ -> "album_photo" },
+                        ) { idx, photo ->
                             val canDelete = isAdmin || (selfUin > 0L && photo.uploaderUin == selfUin)
-                            val menuItems = buildList {
-                                add(
-                                    LiuliContextMenuItem("查看原图", icon = MiuixIcons.Image) {
-                                        if (photo.isVideo && photo.videoUrl.isNotBlank()) {
-                                            DesktopPlatform.openUrlInBrowser(photo.videoUrl)
-                                        } else {
-                                            onOpenImageViewer(viewerUrls, idx)
+                            ContextMenuArea(
+                                items = {
+                                    buildList {
+                                        add(
+                                            LiuliContextMenuItem("查看原图", icon = MiuixIcons.Image) {
+                                                if (photo.isVideo && photo.videoUrl.isNotBlank()) {
+                                                    DesktopPlatform.openUrlInBrowser(photo.videoUrl)
+                                                } else {
+                                                    onOpenImageViewer(viewerUrls, idx)
+                                                }
+                                            },
+                                        )
+                                        add(
+                                            LiuliContextMenuItem("保存图片", icon = MiuixIcons.Download) {
+                                                savePhotoToDisk(photo)
+                                            },
+                                        )
+                                        add(
+                                            LiuliContextMenuItem("复制图片链接", icon = MiuixIcons.Copy) {
+                                                val link = photo.originalUrl.ifBlank { photo.previewUrl }
+                                                DesktopPlatform.copyTextToClipboard(link)
+                                                store.emitLocalToast("已复制图片链接")
+                                            },
+                                        )
+                                        if (canDelete) {
+                                            add(
+                                                LiuliContextMenuItem("删除照片", icon = MiuixIcons.Delete, isDanger = true) {
+                                                    deletingPhoto = photo
+                                                },
+                                            )
                                         }
-                                    },
-                                )
-                                add(
-                                    LiuliContextMenuItem("保存图片", icon = MiuixIcons.Download) {
-                                        savePhotoToDisk(photo)
-                                    },
-                                )
-                                add(
-                                    LiuliContextMenuItem("复制图片链接", icon = MiuixIcons.Copy) {
-                                        val link = photo.originalUrl.ifBlank { photo.previewUrl }
-                                        DesktopPlatform.copyTextToClipboard(link)
-                                        store.emitLocalToast("已复制图片链接")
-                                    },
-                                )
-                                if (canDelete) {
-                                    add(
-                                        LiuliContextMenuItem("删除照片", icon = MiuixIcons.Delete, isDanger = true) {
-                                            deletingPhoto = photo
-                                        },
-                                    )
-                                }
-                            }
-                            ContextMenuArea(items = { menuItems }) {
+                                    }
+                                },
+                            ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -537,6 +548,9 @@ fun GroupAlbumDialog(
                                             category = MediaCacheCategory.PHOTOS,
                                             url = photoUrl,
                                             contentScale = ContentScale.Crop,
+                                            animated = false,
+                                            maxDimensionPx = photoThumbMaxDimPx,
+                                            spinnerSize = 24.dp,
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     } else {
@@ -584,7 +598,7 @@ fun GroupAlbumDialog(
                         }
 
                         if (photoHasMore && photoNextStart != null) {
-                            item(span = { GridItemSpan(4) }, key = "load-more-photos") {
+                            item(span = { GridItemSpan(4) }, key = "load-more-photos", contentType = "footer") {
                                 Box(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                     contentAlignment = Alignment.Center,
@@ -706,5 +720,5 @@ fun GroupAlbumDialog(
 
 private fun formatAlbumTime(sec: Long): String {
     if (sec <= 0L) return "更新于未知时间"
-    return SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(sec * 1000L))
+    return formatDialogEpochMsYmd(sec * 1000L)
 }

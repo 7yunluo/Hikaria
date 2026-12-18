@@ -48,9 +48,6 @@ import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.abs
 
 private enum class ActiveSortMode(val label: String) {
@@ -235,7 +232,11 @@ fun GroupActiveDataDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                itemsIndexed(sortedMembers, key = { _, m -> m.userId }) { idx, member ->
+                itemsIndexed(
+                    items = sortedMembers,
+                    key = { _, m -> m.userId },
+                    contentType = { _, _ -> "active_member" },
+                ) { idx, member ->
                     val lastMs = normalizeEpochMs(member.lastSentTime)
                     val joinMs = normalizeEpochMs(member.joinTime)
                     Row(
@@ -303,7 +304,7 @@ fun GroupActiveDataDialog(
                             val memberRemark = friendRemarks[member.userId]
                                 ?.takeIf { it.isNotBlank() && it != member.displayName }
                             val baseLabel = if (joinMs > 0L) {
-                                "入群 ${SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(joinMs))}"
+                                "入群 ${formatDialogEpochMsYmd(joinMs)}"
                             } else {
                                 "QQ ${member.userId}"
                             }
@@ -344,6 +345,6 @@ private fun formatRelativeActiveTime(lastMs: Long, nowMs: Long): String {
         diffSec < 3600L -> "${diffSec / 60L} 分钟前"
         diffSec < 86400L -> "${diffSec / 3600L} 小时前"
         diffSec < 30 * 86400L -> "${diffSec / 86400L} 天前"
-        else -> SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(lastMs))
+        else -> formatDialogEpochMsYmd(lastMs)
     }
 }

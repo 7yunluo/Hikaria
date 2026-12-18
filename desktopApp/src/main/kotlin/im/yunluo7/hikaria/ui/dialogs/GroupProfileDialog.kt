@@ -47,9 +47,6 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 internal enum class DesktopGroupProfileAction(val label: String) {
     OPEN_CHAT("发消息"),
@@ -306,15 +303,13 @@ fun GroupProfileDialog(
                     GroupProfileKvRow("群等级", "Lv.${profile.grade}")
                 }
                 if (profile.createTime > 0L) {
-                    val createdStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-                        .format(Date(profile.createTime))
+                    val createdStr = formatDialogEpochMsYmd(profile.createTime)
                     GroupProfileKvRow("创建时间", createdStr)
                 }
                 if (wholeMuted || selfMuted) {
-                    val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
                     val muteText = buildList {
                         if (wholeMuted) add("全员禁言中")
-                        if (selfMuted) add("我被禁言至 ${fmt.format(Date(profile.shutupTimeMe))}")
+                        if (selfMuted) add("我被禁言至 ${formatDialogEpochMsYmdHm(profile.shutupTimeMe)}")
                     }.joinToString(" · ")
                     GroupProfileKvRow("禁言状态", muteText)
                 }

@@ -59,9 +59,6 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun GlobalSearchDialog(
@@ -153,6 +150,9 @@ fun GlobalSearchDialog(
     }
 
     val results = store.globalSearchResults
+    val roomNameById = remember(store.rooms) {
+        store.rooms.associate { it.roomId to it.roomName }
+    }
 
     DesktopModalDialog(
         title = "全局消息搜索",
@@ -350,9 +350,13 @@ fun GlobalSearchDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                items(results, key = { "${it.roomId}_${it.id}" }) { msg ->
+                items(
+                    items = results,
+                    key = { "${it.roomId}_${it.id}" },
+                    contentType = { "search_result" },
+                ) { msg ->
                     val resolvedRoomName = msg.roomName?.takeIf { it.isNotBlank() }
-                        ?: store.rooms.firstOrNull { it.roomId == msg.roomId }?.roomName
+                        ?: roomNameById[msg.roomId]
                         ?: msg.roomId.toString()
                     val textOptions = LocalChatTextDisplayOptions.current
                     val previewText = remember(msg.content, msg.code, msg.isMarkdown, textOptions) {
@@ -361,8 +365,8 @@ fun GlobalSearchDialog(
                             textOptions,
                         ).ifBlank { MessageTextPostProcessor.processPlainPreviewText(msg.content, textOptions) }
                     }
-                    val dateLabel = remember(msg.time) {
-                        if (msg.time > 0L) SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(msg.time))
+                    val dateLabel = remember(msg.time, msg.timestamp) {
+                        if (msg.time > 0L) formatDialogEpochMsMdHm(msg.time)
                         else msg.timestamp
                     }
                     val highlightedPreview = remember(previewText, activeKeyword, liuli.brand, liuli.onGlass) {
@@ -444,7 +448,7 @@ fun GlobalSearchDialog(
                 }
 
                 if (store.globalSearchHasMore) {
-                    item(key = "load_more") {
+                    item(key = "load_more", contentType = "footer") {
                         Box(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                             contentAlignment = Alignment.Center,

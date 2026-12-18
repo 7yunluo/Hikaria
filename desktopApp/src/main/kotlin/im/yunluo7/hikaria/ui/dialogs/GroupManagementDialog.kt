@@ -66,9 +66,6 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.ContactsCircle
 import top.yukonga.miuix.kmp.icon.extended.RemoveContact
 import top.yukonga.miuix.kmp.icon.extended.Tune
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.abs
 
 private enum class MemberFilterMode(val label: String) {
@@ -281,7 +278,7 @@ fun GroupManagementDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                items(filteredMembers, key = { it.userId }) { member ->
+                items(filteredMembers, key = { it.userId }, contentType = { "group_member" }) { member ->
                     val targetRole = GroupRoleRank.from(member.role)
                     val canManageMember = GroupManagementPolicy.canManageAnyMemberAction(
                         selfRole = selfRole,
@@ -296,58 +293,60 @@ fun GroupManagementDialog(
                     )
                     val isMuted = member.isMuted(nowMs)
 
-                    val menuItems = buildList {
-                        add(
-                            LiuliContextMenuItem("查看资料", icon = MiuixIcons.ContactsCircle) {
-                                onOpenUserProfile(
-                                    UserProfileTarget(
-                                        userId = member.userId,
-                                        nameHint = member.displayName,
-                                        sourceGroupId = room.roomId,
-                                        roleHint = member.role,
-                                        titleHint = member.title,
-                                    ),
+                    ContextMenuArea(
+                        items = {
+                            buildList {
+                                add(
+                                    LiuliContextMenuItem("查看资料", icon = MiuixIcons.ContactsCircle) {
+                                        onOpenUserProfile(
+                                            UserProfileTarget(
+                                                userId = member.userId,
+                                                nameHint = member.displayName,
+                                                sourceGroupId = room.roomId,
+                                                roleHint = member.role,
+                                                titleHint = member.title,
+                                            ),
+                                        )
+                                    },
                                 )
-                            },
-                        )
-                        if (canManageMember) {
-                            add(
-                                LiuliContextMenuItem("管理成员…", icon = MiuixIcons.Tune) {
-                                    managingMember = member
-                                },
-                            )
-                        }
-                        if (GroupManagementPolicy.canMuteMember(selfRole, selfUin, member.userId, targetRole)) {
-                            addAll(
-                                buildGroupMuteMenuItems(
-                                    isMuted = isMuted,
-                                    dividerBefore = true,
-                                    onMuteDuration = { sec ->
-                                        scope.launch {
-                                            store.muteGroupMember(room.roomId, member.userId, sec)
-                                                .onFailure { store.emitLocalToast(it.message ?: "禁言失败") }
-                                        }
-                                    },
-                                    onCustomMute = { customMuteMember = member },
-                                    onUnmute = {
-                                        scope.launch {
-                                            store.muteGroupMember(room.roomId, member.userId, 0)
-                                                .onFailure { store.emitLocalToast(it.message ?: "解除禁言失败") }
-                                        }
-                                    },
-                                ),
-                            )
-                        }
-                        if (GroupManagementPolicy.canKickMember(selfRole, selfUin, member.userId, targetRole)) {
-                            add(
-                                LiuliContextMenuItem("移出群聊…", icon = MiuixIcons.RemoveContact, isDanger = true) {
-                                    managingMember = member
-                                },
-                            )
-                        }
-                    }
-
-                    ContextMenuArea(items = { menuItems }) {
+                                if (canManageMember) {
+                                    add(
+                                        LiuliContextMenuItem("管理成员…", icon = MiuixIcons.Tune) {
+                                            managingMember = member
+                                        },
+                                    )
+                                }
+                                if (GroupManagementPolicy.canMuteMember(selfRole, selfUin, member.userId, targetRole)) {
+                                    addAll(
+                                        buildGroupMuteMenuItems(
+                                            isMuted = isMuted,
+                                            dividerBefore = true,
+                                            onMuteDuration = { sec ->
+                                                scope.launch {
+                                                    store.muteGroupMember(room.roomId, member.userId, sec)
+                                                        .onFailure { store.emitLocalToast(it.message ?: "禁言失败") }
+                                                }
+                                            },
+                                            onCustomMute = { customMuteMember = member },
+                                            onUnmute = {
+                                                scope.launch {
+                                                    store.muteGroupMember(room.roomId, member.userId, 0)
+                                                        .onFailure { store.emitLocalToast(it.message ?: "解除禁言失败") }
+                                                }
+                                            },
+                                        ),
+                                    )
+                                }
+                                if (GroupManagementPolicy.canKickMember(selfRole, selfUin, member.userId, targetRole)) {
+                                    add(
+                                        LiuliContextMenuItem("移出群聊…", icon = MiuixIcons.RemoveContact, isDanger = true) {
+                                            managingMember = member
+                                        },
+                                    )
+                                }
+                            }
+                        },
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1144,7 +1143,4 @@ private fun ManagementChip(
     }
 }
 
-private fun formatMuteUntil(epochMs: Long): String {
-    if (epochMs <= 0L) return ""
-    return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(epochMs))
-}
+private fun formatMuteUntil(epochMs: Long): String = formatDialogEpochMsMdHm(epochMs)

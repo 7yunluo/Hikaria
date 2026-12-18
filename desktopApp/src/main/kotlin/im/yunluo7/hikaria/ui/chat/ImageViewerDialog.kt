@@ -102,6 +102,8 @@ import im.yunluo7.hikaria.ui.media.computeDownsampledSize
 import im.yunluo7.hikaria.ui.media.computeViewerZoomPolicy
 import im.yunluo7.hikaria.ui.media.computeVisibleTiles
 import im.yunluo7.hikaria.ui.media.detectImageExtension
+import im.yunluo7.hikaria.ui.media.mediaDecodeDispatcher
+import im.yunluo7.hikaria.ui.media.mediaFileIoDispatcher
 import im.yunluo7.hikaria.ui.media.resolveLocalMediaFile
 import im.yunluo7.hikaria.ui.media.shouldUseTiledDetail
 import kotlinx.coroutines.CoroutineStart
@@ -299,8 +301,30 @@ fun ImageViewerDialog(
     var pendingZoomDelta by remember { mutableFloatStateOf(0f) }
     var pendingResetToken by remember { mutableIntStateOf(0) }
     var loadedOriginalUrls by remember(urls) { mutableStateOf<Set<String>>(emptySet()) }
+    var cachedOriginalUrls by remember(urls) { mutableStateOf<Set<String>>(emptySet()) }
     var loadingOriginalUrl by remember { mutableStateOf<String?>(null) }
     var loadingOriginalProgress by remember { mutableStateOf<Float?>(null) }
+
+    LaunchedEffect(urls, pagerState.currentPage, mediaCache, loadOriginalByDefault) {
+        if (loadOriginalByDefault || mediaCache == null) return@LaunchedEffect
+        val startIdx = (pagerState.currentPage - 1).coerceAtLeast(0)
+        val endIdx = (pagerState.currentPage + 1).coerceAtMost(urls.lastIndex)
+        val newlyCached = withContext(mediaFileIoDispatcher) {
+            buildList {
+                for (i in startIdx..endIdx) {
+                    val u = urls[i]
+                    if (u !in cachedOriginalUrls && u !in loadedOriginalUrls &&
+                        mediaCache.hasCachedOriginal(MediaCacheKey.forUrl(u), u)
+                    ) {
+                        add(u)
+                    }
+                }
+            }
+        }
+        if (newlyCached.isNotEmpty()) {
+            cachedOriginalUrls = cachedOriginalUrls + newlyCached
+        }
+    }
 
     fun isOriginalReadyFor(url: String): Boolean {
         val (mime, fileName) = resolveViewerUrlMediaMeta(url, mediaCache)
@@ -314,8 +338,8 @@ fun ImageViewerDialog(
             height = null,
         )
         if (!canUseThumbnail) return true
-        if (loadOriginalByDefault || url in loadedOriginalUrls) return true
-        return mediaCache?.hasCachedOriginal(MediaCacheKey.forUrl(url), url) == true
+        if (loadOriginalByDefault || url in loadedOriginalUrls || url in cachedOriginalUrls) return true
+        return mediaCache?.isCached(MediaCacheKey.forUrl(url)) == true
     }
 
     val enterProgress = remember { Animatable(0f) }
@@ -821,15 +845,25 @@ fun ImageViewerDialog(
                             label = "存到表情库",
                             icon = MiuixIcons.Favorites,
                             onClick = {
-                                val localFile = resolveLocalMediaFile(currentUrl)
-                                val viewerKey = MediaCacheKey.forUrl(currentUrl)
-                                val cached = mediaCache?.getCachedOriginalFile(viewerKey, currentUrl, touchAccess = false)
-                                    ?: mediaCache?.getCachedThumbnailFile(viewerKey, currentUrl, touchAccess = false)
-                                store.saveRemoteImageToLocalStickers(
-                                    url = currentUrl,
-                                    fileNameHint = localFile?.name,
-                                    cachedFile = localFile ?: cached,
-                                )
+                                val targetUrl = currentUrl
+                                scope.launch {
+                                    val (localFile, cached) = withContext(mediaFileIoDispatcher) {
+                                        val local = resolveLocalMediaFile(targetUrl)
+                                        val viewerKey = MediaCacheKey.forUrl(targetUrl)
+                                        val hit = if (local == null) {
+                                            mediaCache?.getCachedOriginalFile(viewerKey, targetUrl, touchAccess = false)
+                                                ?: mediaCache?.getCachedThumbnailFile(viewerKey, targetUrl, touchAccess = false)
+                                        } else {
+                                            null
+                                        }
+                                        local to hit
+                                    }
+                                    store.saveRemoteImageToLocalStickers(
+                                        url = targetUrl,
+                                        fileNameHint = localFile?.name,
+                                        cachedFile = localFile ?: cached,
+                                    )
+                                }
                             },
                         )
                         if (onOpenPhotoWall != null) {
@@ -880,6 +914,7 @@ private fun ZoomableDesktopImagePage(
     val currentRotationDeg by rememberUpdatedState(rotationDeg)
     val currentOnTapDismiss by rememberUpdatedState(onTapDismiss)
     val currentOnToggleChrome by rememberUpdatedState(onToggleChrome)
+    val currentOnScaleChanged by rememberUpdatedState(onScaleChanged)
     val currentOnVerticalDragStart by rememberUpdatedState(onVerticalDragStart)
     val currentOnVerticalDragUpdate by rememberUpdatedState(onVerticalDragUpdate)
     val currentOnVerticalDragEnd by rememberUpdatedState(onVerticalDragEnd)
@@ -937,28 +972,77 @@ private fun ZoomableDesktopImagePage(
         }
     }
 
-    LaunchedEffect(url, isOriginalReady, isAnimatedPage, decodedNonce) {
-        if (!isOriginalReady || isAnimatedPage) {
-            originalFile = null
+    val baseMaxDimensionPx = if (isOriginalReady) 2560 else 1280
+    val baseBitmapSize = remember(imageSize, baseMaxDimensionPx) {
+        if (imageSize.width > 0 && imageSize.height > 0) {
+            val (bw, bh) = computeDownsampledSize(imageSize.width, imageSize.height, baseMaxDimensionPx)
+            IntSize(bw, bh)
+        } else {
+            IntSize.Zero
+        }
+    }
+    val hasExtraNativeDetail = imageSize.width > baseBitmapSize.width || imageSize.height > baseBitmapSize.height
+    var tiledDetailNeeded by remember(url) { mutableStateOf(false) }
+
+    LaunchedEffect(isCurrentPage, isOriginalReady, isAnimatedPage, hasExtraNativeDetail, containerSize, imageSize, baseBitmapSize) {
+        if (!isCurrentPage || !isOriginalReady || isAnimatedPage || !hasExtraNativeDetail) {
+            tiledDetailNeeded = false
             return@LaunchedEffect
         }
-        val resolved = withContext(Dispatchers.IO) {
+        val cw = containerSize.width.toFloat()
+        val ch = containerSize.height.toFloat()
+        val stageW = (cw - 2f * stagePadHPx).coerceAtLeast(0f)
+        val stageH = (ch - 2f * stagePadVPx).coerceAtLeast(0f)
+        if (stageW <= 0f || stageH <= 0f || imageSize.width <= 0 || imageSize.height <= 0) {
+            tiledDetailNeeded = false
+            return@LaunchedEffect
+        }
+        val (fittedW, fittedH) = computeFittedImageSize(
+            containerWidth = stageW,
+            containerHeight = stageH,
+            imageWidth = imageSize.width.toFloat(),
+            imageHeight = imageSize.height.toFloat(),
+        )
+        snapshotFlow { scaleAnim.value }.collect { currentScale ->
+            val needed = shouldUseTiledDetail(
+                renderedWidth = fittedW * currentScale,
+                renderedHeight = fittedH * currentScale,
+                baseBitmapWidth = baseBitmapSize.width,
+                baseBitmapHeight = baseBitmapSize.height,
+                nativeWidth = imageSize.width,
+                nativeHeight = imageSize.height,
+            )
+            if (tiledDetailNeeded != needed) {
+                tiledDetailNeeded = needed
+            }
+        }
+    }
+
+    LaunchedEffect(url, isOriginalReady, isAnimatedPage, decodedNonce, tiledDetailNeeded) {
+        if (!isOriginalReady || isAnimatedPage || !tiledDetailNeeded) {
+            if (!isOriginalReady || isAnimatedPage) {
+                originalFile = null
+            }
+            return@LaunchedEffect
+        }
+        if (originalFile != null) return@LaunchedEffect
+        val resolved = withContext(mediaFileIoDispatcher) {
             resolveLocalMediaFile(url)
                 ?: mediaCache?.getCachedOriginalFile(MediaCacheKey.forUrl(url), url, touchAccess = false)
         }
         originalFile = resolved
     }
 
-    LaunchedEffect(isCurrentPage, isOriginalReady, isAnimatedPage, originalFile) {
+    LaunchedEffect(isCurrentPage, isOriginalReady, isAnimatedPage, tiledDetailNeeded, originalFile) {
         val file = originalFile
-        if (!isCurrentPage || !isOriginalReady || isAnimatedPage || file == null) {
+        if (!isCurrentPage || !isOriginalReady || isAnimatedPage || !tiledDetailNeeded || file == null) {
             tiledSession?.close()
             tiledSession = null
             return@LaunchedEffect
         }
         val sessionRef = AtomicReference<DesktopTiledImageSession?>(null)
         try {
-            val session = withContext(Dispatchers.IO) {
+            val session = withContext(mediaDecodeDispatcher) {
                 DesktopTiledImageSession.open(file)?.also { sessionRef.set(it) }
             }
             tiledSession = session
@@ -972,16 +1056,6 @@ private fun ZoomableDesktopImagePage(
                 tiledSession = null
             }
             active?.close()
-        }
-    }
-
-    val baseMaxDimensionPx = if (isOriginalReady) 2560 else 1280
-    val baseBitmapSize = remember(imageSize, baseMaxDimensionPx) {
-        if (imageSize.width > 0 && imageSize.height > 0) {
-            val (bw, bh) = computeDownsampledSize(imageSize.width, imageSize.height, baseMaxDimensionPx)
-            IntSize(bw, bh)
-        } else {
-            IntSize.Zero
         }
     }
 
@@ -1029,7 +1103,7 @@ private fun ZoomableDesktopImagePage(
             )
             for (spec in visibleTiles) {
                 if (!session.hasCachedTile(spec.key)) {
-                    val decoded = withContext(Dispatchers.Default) {
+                    val decoded = withContext(mediaDecodeDispatcher) {
                         session.decodeTile(spec)
                     }
                     if (decoded != null) {
@@ -1040,8 +1114,10 @@ private fun ZoomableDesktopImagePage(
         }
     }
 
-    LaunchedEffect(scaleAnim.value) {
-        onScaleChanged(scaleAnim.value)
+    LaunchedEffect(scaleAnim) {
+        snapshotFlow { scaleAnim.value }.collect { s ->
+            currentOnScaleChanged(s)
+        }
     }
 
     LaunchedEffect(isCurrentPage) {
@@ -1290,7 +1366,7 @@ private fun ZoomableDesktopImagePage(
             mimeType = pageMime,
             preferThumbnail = !isOriginalReady,
             contentScale = ContentScale.Fit,
-            animated = true,
+            animated = isCurrentPage,
             maxDimensionPx = baseMaxDimensionPx,
             spinnerSize = 48.dp,
             onDecoded = { w, h, anim ->

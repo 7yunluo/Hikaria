@@ -232,7 +232,7 @@ fun ForwardTargetDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(selectedTargets, key = { it.roomId }) { picked ->
+                items(selectedTargets, key = { it.roomId }, contentType = { "selected_chip" }) { picked ->
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -266,7 +266,7 @@ fun ForwardTargetDialog(
                     }
                 }
                 if (selectedTargets.size > 1) {
-                    item(key = "clear_all_targets") {
+                    item(key = "clear_all_targets", contentType = "clear_chip") {
                         Text(
                             text = "清空",
                             fontSize = 12.sp,
@@ -303,7 +303,7 @@ fun ForwardTargetDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(filtered, key = { it.roomId }) { target ->
+                    items(filtered, key = { it.roomId }, contentType = { "target_row" }) { target ->
                         val checked = target.roomId in selectedIds
                         Row(
                             modifier = Modifier

@@ -51,6 +51,29 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Close
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val DIALOG_FMT_YMD_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault())
+private val DIALOG_FMT_YMD: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.getDefault())
+private val DIALOG_FMT_MD_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault())
+
+internal fun formatDialogEpochMsYmdHm(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    return Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(DIALOG_FMT_YMD_HM)
+}
+
+internal fun formatDialogEpochMsYmd(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    return Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(DIALOG_FMT_YMD)
+}
+
+internal fun formatDialogEpochMsMdHm(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    return Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(DIALOG_FMT_MD_HM)
+}
 
 @Composable
 fun DesktopModalDialog(

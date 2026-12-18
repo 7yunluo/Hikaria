@@ -604,7 +604,7 @@ fun InviteFriendsToGroupDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    items(invitableFriends, key = { it.id }) { friend ->
+                    items(invitableFriends, key = { it.id }, contentType = { "invitable_friend" }) { friend ->
                         val selected = friend.id in selectedFriendIds
                         Row(
                             modifier = Modifier
@@ -745,7 +745,7 @@ fun InviteFriendToGroupPickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    items(candidateGroups, key = { it.first.id }) { (group, alreadyInGroup) ->
+                    items(candidateGroups, key = { it.first.id }, contentType = { "candidate_group" }) { (group, alreadyInGroup) ->
                         val busyThis = submittingRoomId == group.id
                         Row(
                             modifier = Modifier

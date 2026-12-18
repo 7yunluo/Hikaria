@@ -183,7 +183,7 @@ fun GroupHonorDialog(
                     ) {
                     val talkative = currentBoard.currentTalkative
                     if (talkative != null) {
-                        item(key = "current-talkative") {
+                        item(key = "current-talkative", contentType = "honor_talkative") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -236,7 +236,11 @@ fun GroupHonorDialog(
                         }
                     }
 
-                    itemsIndexed(currentBoard.members, key = { idx, m -> "${m.userId}_$idx" }) { idx, member ->
+                    itemsIndexed(
+                        items = currentBoard.members,
+                        key = { idx, m -> "${m.userId}_$idx" },
+                        contentType = { _, _ -> "honor_member" },
+                    ) { idx, member ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

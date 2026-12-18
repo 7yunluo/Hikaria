@@ -3,7 +3,7 @@
 
 package im.yunluo7.hikaria.ui.chat
 
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -54,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -156,13 +157,16 @@ import im.yunluo7.hikaria.ui.components.chatSenderNameColor
 import im.yunluo7.hikaria.ui.liquid.liuliBackdropBlur
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.DEFAULT_STATIC_MAX_DIMENSION_PX
 import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
 import im.yunluo7.hikaria.ui.media.DesktopInteractiveAnimatedEmoji
 import im.yunluo7.hikaria.ui.media.DesktopSuperEmojiView
 import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
-import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
+import im.yunluo7.hikaria.ui.media.desktopVideoPosterUiCache
+import im.yunluo7.hikaria.ui.media.mediaFileIoDispatcher
+import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
@@ -233,6 +237,22 @@ private val CardThumbShape = RoundedCornerShape(10.dp)
 private val CardIconShape = RoundedCornerShape(4.dp)
 private val BotButtonShape = RoundedCornerShape(10.dp)
 private val FailedRetryShape = RoundedCornerShape(6.dp)
+
+private fun computeChatPhotoDecodeMaxDimPx(
+    widthDp: Float,
+    heightDp: Float,
+    isLongImage: Boolean,
+    density: Float,
+): Int {
+    val baseDp = maxOf(widthDp, heightDp)
+    val effectiveDp = if (isLongImage) baseDp * 1.6f else baseDp
+    return quantizeDecodeDimensionPx(
+        targetDp = effectiveDp,
+        density = density,
+        minPx = 192,
+        maxPx = DEFAULT_STATIC_MAX_DIMENSION_PX,
+    )
+}
 
 internal fun shouldRenderAsRecalledBubble(message: Message, antiRecallEnabled: Boolean): Boolean =
     message.deleted && !message.system && antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message)
@@ -893,9 +913,14 @@ fun DesktopMessageRow(
         )
     }
 
-    val highlightAlphaBg by animateColorAsState(
-        targetValue = if (highlighted) liuli.brand.copy(alpha = 0.22f) else Color.Transparent,
-    )
+    val highlightAlpha = remember { Animatable(if (highlighted) 1f else 0f) }
+    LaunchedEffect(highlighted) {
+        val target = if (highlighted) 1f else 0f
+        if (highlightAlpha.value != target) {
+            highlightAlpha.animateTo(target)
+        }
+    }
+    val highlightBaseColor = liuli.brand.copy(alpha = 0.22f)
 
     val resolvedSenderName = remember(isGroup, senderMember, message.username, message.senderId) {
         if (isGroup) {
@@ -1078,7 +1103,16 @@ fun DesktopMessageRow(
         modifier = Modifier
             .fillMaxWidth()
             .onGloballyPositioned { rowCoords = it }
-            .background(highlightAlphaBg, RoundedCornerShape(10.dp))
+            .drawBehind {
+                val a = highlightAlpha.value
+                if (a > 0.001f) {
+                    val r = 10.dp.toPx()
+                    drawRoundRect(
+                        color = highlightBaseColor.copy(alpha = highlightBaseColor.alpha * a),
+                        cornerRadius = CornerRadius(r, r),
+                    )
+                }
+            }
             .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
                 if (event.buttons.isSecondaryPressed) {
                     val change = event.changes.firstOrNull() ?: return@onPointerEvent
@@ -1723,7 +1757,7 @@ private fun DesktopMessageVisualContent(
                                             displayLabel = face.label,
                                         )
                                     }
-                                    if (face.id in QqFaceCatalog.availableAssetIds && loadBundledQqFaceBitmap(face.id) != null) {
+                                    if (face.id in QqFaceCatalog.availableAssetIds) {
                                         BundledQqFace(
                                             faceId = face.id,
                                             contentDescription = face.label,
@@ -1922,6 +1956,12 @@ private fun DesktopMessageVisualContent(
                         val file = message.files[0]
                         val ratio = effectiveRatio(0, file)
                         val displaySize = remember(ratio) { MessageVisualClassifier.computePhotoDisplaySize(ratio) }
+                        val photoMaxDimPx = computeChatPhotoDecodeMaxDimPx(
+                            widthDp = displaySize.widthDp,
+                            heightDp = displaySize.heightDp,
+                            isLongImage = displaySize.isLongImage,
+                            density = LocalDensity.current.density,
+                        )
                         DesktopChatPhotoTile(
                             roomId = message.roomId,
                             messageId = message.id,
@@ -1929,6 +1969,7 @@ private fun DesktopMessageVisualContent(
                             file = file,
                             isLongImage = displaySize.isLongImage,
                             isAnimated = effectiveAnimated(0, file),
+                            maxDimensionPx = photoMaxDimPx,
                             isSending = isSending,
                             dragEnabled = canDragMedia,
                             onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
@@ -2124,6 +2165,12 @@ private fun DesktopMessageVisualContent(
                                                     maxHeightDp = 260f,
                                                 )
                                             }
+                                            val photoMaxDimPx = computeChatPhotoDecodeMaxDimPx(
+                                                widthDp = displaySize.widthDp,
+                                                heightDp = displaySize.heightDp,
+                                                isLongImage = displaySize.isLongImage,
+                                                density = LocalDensity.current.density,
+                                            )
                                             DesktopChatPhotoTile(
                                                 roomId = message.roomId,
                                                 messageId = message.id,
@@ -2131,6 +2178,7 @@ private fun DesktopMessageVisualContent(
                                                 file = file,
                                                 isLongImage = displaySize.isLongImage,
                                                 isAnimated = effectiveAnimated(idx, file),
+                                                maxDimensionPx = photoMaxDimPx,
                                                 isSending = isSending,
                                                 dragEnabled = canDragMedia,
                                                 onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
@@ -2147,6 +2195,12 @@ private fun DesktopMessageVisualContent(
                                 val file = message.files[0]
                                 val ratio = effectiveRatio(0, file)
                                 val displaySize = remember(ratio) { MessageVisualClassifier.computePhotoDisplaySize(ratio) }
+                                val photoMaxDimPx = computeChatPhotoDecodeMaxDimPx(
+                                    widthDp = displaySize.widthDp,
+                                    heightDp = displaySize.heightDp,
+                                    isLongImage = displaySize.isLongImage,
+                                    density = LocalDensity.current.density,
+                                )
                                 DesktopChatPhotoTile(
                                     roomId = message.roomId,
                                     messageId = message.id,
@@ -2154,6 +2208,7 @@ private fun DesktopMessageVisualContent(
                                     file = file,
                                     isLongImage = displaySize.isLongImage,
                                     isAnimated = effectiveAnimated(0, file),
+                                    maxDimensionPx = photoMaxDimPx,
                                     isSending = isSending,
                                     dragEnabled = canDragMedia,
                                     onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
@@ -2355,6 +2410,12 @@ private fun DesktopMessageVisualContent(
                                         maxHeightDp = 280f,
                                     )
                                 }
+                                val photoMaxDimPx = computeChatPhotoDecodeMaxDimPx(
+                                    widthDp = displaySize.widthDp,
+                                    heightDp = displaySize.heightDp,
+                                    isLongImage = displaySize.isLongImage,
+                                    density = LocalDensity.current.density,
+                                )
                                 DesktopChatPhotoTile(
                                     roomId = message.roomId,
                                     messageId = message.id,
@@ -2362,6 +2423,7 @@ private fun DesktopMessageVisualContent(
                                     file = file,
                                     isLongImage = displaySize.isLongImage,
                                     isAnimated = effectiveAnimated(idx, file),
+                                    maxDimensionPx = photoMaxDimPx,
                                     isSending = isSending,
                                     dragEnabled = canDragMedia,
                                     onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
@@ -2620,6 +2682,12 @@ private fun DesktopChatStickerItem(
     val displaySize = remember(ratio, maxDimDp) {
         MessageVisualClassifier.computeStickerDisplaySize(ratio, maxDimDp = maxDimDp)
     }
+    val stickerMaxDimPx = quantizeDecodeDimensionPx(
+        targetDp = maxOf(displaySize.widthDp, displaySize.heightDp),
+        density = LocalDensity.current.density,
+        minPx = 128,
+        maxPx = 480,
+    )
     Box(
         modifier = modifier
             .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
@@ -2651,7 +2719,7 @@ private fun DesktopChatStickerItem(
                 contentScale = ContentScale.Fit,
                 animated = true,
                 refreshToken = cacheRevision.toLong(),
-                maxDimensionPx = 360,
+                maxDimensionPx = stickerMaxDimPx,
                 showLoadingSpinner = !isSending,
                 spinnerSize = 30.dp,
                 onDecoded = onDecoded,
@@ -2700,6 +2768,7 @@ private fun DesktopChatPhotoTile(
     isLongImage: Boolean,
     isAnimated: Boolean,
     contentScale: ContentScale = ContentScale.Fit,
+    maxDimensionPx: Int = DEFAULT_STATIC_MAX_DIMENSION_PX,
     spinnerSize: Dp = 42.dp,
     isSending: Boolean = false,
     dragEnabled: Boolean = true,
@@ -2743,7 +2812,7 @@ private fun DesktopChatPhotoTile(
                 contentScale = contentScale,
                 animated = true,
                 refreshToken = cacheRevision.toLong(),
-                maxDimensionPx = 960,
+                maxDimensionPx = maxDimensionPx,
                 showLoadingSpinner = !isSending,
                 spinnerSize = spinnerSize,
                 onDecoded = onDecoded,
@@ -2810,6 +2879,10 @@ private fun PhotoAlbumGrid(
     onClickFile: (index: Int, file: MessageFile) -> Unit,
     onErrorRetry: () -> Unit,
 ) {
+    val density = LocalDensity.current.density
+    val twoPhotoTileMaxDimPx = quantizeDecodeDimensionPx(160f, density, minPx = 192, maxPx = 512)
+    val fullTopTileMaxDimPx = quantizeDecodeDimensionPx(260f, density, minPx = 256, maxPx = 640)
+    val gridCellMaxDimPx = quantizeDecodeDimensionPx(130f, density, minPx = 192, maxPx = 384)
     Column(
         modifier = Modifier.width(260.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -2830,6 +2903,7 @@ private fun PhotoAlbumGrid(
                         isLongImage = false,
                         isAnimated = animatedFlags[idx] == true,
                         contentScale = ContentScale.Crop,
+                        maxDimensionPx = twoPhotoTileMaxDimPx,
                         spinnerSize = 32.dp,
                         isSending = isSending,
                         dragEnabled = dragEnabled,
@@ -2855,6 +2929,7 @@ private fun PhotoAlbumGrid(
                     isLongImage = false,
                     isAnimated = animatedFlags[0] == true,
                     contentScale = ContentScale.Crop,
+                    maxDimensionPx = fullTopTileMaxDimPx,
                     spinnerSize = 36.dp,
                     isSending = isSending,
                     dragEnabled = dragEnabled,
@@ -2886,6 +2961,7 @@ private fun PhotoAlbumGrid(
                         isLongImage = false,
                         isAnimated = animatedFlags[leftIdx] == true,
                         contentScale = ContentScale.Crop,
+                        maxDimensionPx = gridCellMaxDimPx,
                         spinnerSize = 32.dp,
                         isSending = isSending,
                         dragEnabled = dragEnabled,
@@ -2906,6 +2982,7 @@ private fun PhotoAlbumGrid(
                             isLongImage = false,
                             isAnimated = animatedFlags[rightIdx] == true,
                             contentScale = ContentScale.Crop,
+                            maxDimensionPx = gridCellMaxDimPx,
                             spinnerSize = 32.dp,
                             isSending = isSending,
                             dragEnabled = dragEnabled,
@@ -3015,12 +3092,14 @@ internal fun DesktopRichMessageText(
             },
         )
     }
-    val textStyle = TextStyle(
-        color = textColor,
-        fontSize = chatFontSizeSp.sp,
-        lineHeight = (chatFontSizeSp * 1.4f).sp,
-        fontFamily = fontFamily,
-    )
+    val textStyle = remember(textColor, chatFontSizeSp, fontFamily) {
+        TextStyle(
+            color = textColor,
+            fontSize = chatFontSizeSp.sp,
+            lineHeight = (chatFontSizeSp * 1.4f).sp,
+            fontFamily = fontFamily,
+        )
+    }
     if (selectionMode) {
         BasicText(
             text = annotated,
@@ -3157,7 +3236,7 @@ private fun buildBubbleRichText(
                 }
 
                 is FormattedSegment.Face -> {
-                    if (seg.id in QqFaceCatalog.availableAssetIds && loadBundledQqFaceBitmap(seg.id) != null) {
+                    if (seg.id in QqFaceCatalog.availableAssetIds) {
                         val key = "face_${seg.id}"
                         if (!inlineMap.containsKey(key)) {
                             inlineMap[key] = InlineTextContent(
@@ -3514,6 +3593,7 @@ private fun DesktopReplyThumbnailBox(
 ) {
     val liuli = LocalLiuliPalette.current
     val primaryColor = liuli.brand
+    val thumbMaxDimPx = quantizeDecodeDimensionPx(size.value, LocalDensity.current.density, minPx = 64, maxPx = 192)
     Box(
         modifier = Modifier
             .size(size)
@@ -3544,7 +3624,7 @@ private fun DesktopReplyThumbnailBox(
                         contentScale = if (displayInfo.isStickerThumbnail) ContentScale.Fit else ContentScale.Crop,
                         animated = false,
                         refreshToken = cacheRevision.toLong(),
-                        maxDimensionPx = 144,
+                        maxDimensionPx = thumbMaxDimPx,
                         showLoadingSpinner = false,
                         onError = onAutoRenewReplyImage,
                         errorContent = { _ ->
@@ -3574,7 +3654,7 @@ private fun DesktopReplyThumbnailBox(
                         ?.substringBefore('.')
                         ?.toIntOrNull()
                 }
-                if (faceId != null && faceId in QqFaceCatalog.availableAssetIds && loadBundledQqFaceBitmap(faceId) != null) {
+                if (faceId != null && faceId in QqFaceCatalog.availableAssetIds) {
                     BundledQqFace(
                         faceId = faceId,
                         contentDescription = displayInfo.text,
@@ -3604,7 +3684,7 @@ private fun DesktopReplyThumbnailBox(
                         contentScale = ContentScale.Crop,
                         animated = false,
                         refreshToken = cacheRevision.toLong(),
-                        maxDimensionPx = 144,
+                        maxDimensionPx = thumbMaxDimPx,
                         showLoadingSpinner = false,
                         errorContent = { _ ->
                             Icon(
@@ -3629,21 +3709,26 @@ private fun DesktopReplyThumbnailBox(
             ReplyMediaKind.VIDEO -> {
                 val mediaCache = LocalMediaCache.current
                 val videoFile = displayInfo.thumbnailFile
-                var poster by remember(roomId, replyMessageId, videoFile?.fid, videoFile?.url, cacheRevision) {
-                    mutableStateOf(
-                        videoFile?.let { vf ->
-                            DesktopVideoPosterManager.peekCachedPoster(mediaCache, roomId, replyMessageId, vf)
-                        },
-                    )
+                val posterUiKey = remember(roomId, replyMessageId, videoFile?.fid, videoFile?.url) {
+                    videoFile?.let { MediaCacheKey.videoPosterKeyFor(MediaCacheKey.forMessageFile(roomId, replyMessageId, it)) }
                 }
-                LaunchedEffect(roomId, replyMessageId, videoFile?.fid, videoFile?.url, cacheRevision) {
-                    if (videoFile == null || poster != null) return@LaunchedEffect
-                    poster = DesktopVideoPosterManager.loadOrExtractPoster(
+                var poster by remember(posterUiKey, cacheRevision) {
+                    mutableStateOf(posterUiKey?.let { desktopVideoPosterUiCache.get(it) })
+                }
+                LaunchedEffect(posterUiKey, cacheRevision) {
+                    if (videoFile == null || poster != null || posterUiKey == null) return@LaunchedEffect
+                    val loaded = withContext(mediaFileIoDispatcher) {
+                        DesktopVideoPosterManager.peekCachedPoster(mediaCache, roomId, replyMessageId, videoFile)
+                    } ?: DesktopVideoPosterManager.loadOrExtractPoster(
                         mediaCache = mediaCache,
                         roomId = roomId,
                         messageId = replyMessageId,
                         file = videoFile,
                     )
+                    if (loaded != null) {
+                        desktopVideoPosterUiCache.put(posterUiKey, loaded)
+                        poster = loaded
+                    }
                 }
                 val posterBmp = poster?.bitmap
                 if (posterBmp != null) {
@@ -3937,19 +4022,26 @@ private fun DesktopChatVideoTile(
         MediaCacheKey.forMessageFile(message.roomId, message.id, file)
     }
 
-    var poster by remember(cacheKey, cacheRevision) {
-        mutableStateOf(DesktopVideoPosterManager.peekCachedPoster(mediaCache, message.roomId, message.id, file))
+    val posterUiKey = remember(cacheKey) { MediaCacheKey.videoPosterKeyFor(cacheKey) }
+    var poster by remember(posterUiKey, cacheRevision) {
+        mutableStateOf(desktopVideoPosterUiCache.get(posterUiKey))
     }
 
-    LaunchedEffect(cacheKey, cacheRevision) {
+    LaunchedEffect(posterUiKey, cacheRevision) {
         if (poster == null) {
-            poster = DesktopVideoPosterManager.loadOrExtractPoster(
+            val loaded = withContext(mediaFileIoDispatcher) {
+                DesktopVideoPosterManager.peekCachedPoster(mediaCache, message.roomId, message.id, file)
+            } ?: DesktopVideoPosterManager.loadOrExtractPoster(
                 mediaCache = mediaCache,
                 roomId = message.roomId,
                 messageId = message.id,
                 file = file,
                 resolveUrl = { store.resolveVideoPlaybackUrl(message.roomId, message.id, file) },
             )
+            if (loaded != null) {
+                desktopVideoPosterUiCache.put(posterUiKey, loaded)
+                poster = loaded
+            }
         }
     }
 
@@ -4125,8 +4217,16 @@ private fun FileAttachmentCard(
     val isFailed = message.isSelf && message.sendStatus == SendStatus.FAILED
     val uploadProgress = if (isSending) store.pendingFileProgress[message.id] else null
     val dlProgress = store.fileDownloadProgress[cacheKey]
-    val cached = remember(cacheKey, file.url, store.cacheRevision, dlProgress == null) {
-        resolveCachedMessageFile(store.mediaCache, message.roomId, message.id, file) != null
+    var cached by remember(cacheKey, file.url, store.cacheRevision) {
+        mutableStateOf(store.mediaCache?.isCached(cacheKey) == true)
+    }
+    LaunchedEffect(cacheKey, file.url, store.cacheRevision, dlProgress == null) {
+        val resolved = withContext(mediaFileIoDispatcher) {
+            resolveCachedMessageFile(store.mediaCache, message.roomId, message.id, file) != null
+        }
+        if (cached != resolved) {
+            cached = resolved
+        }
     }
     val fileSizeText = file.size?.takeIf { it > 0L }?.let(::formatMediaBytes)
     val subText = when {
@@ -4319,6 +4419,7 @@ private fun RichAppCard(
                         .size(16.dp)
                         .clip(CardIconShape),
                 ) {
+                    val cardIconMaxDimPx = quantizeDecodeDimensionPx(18f, LocalDensity.current.density, minPx = 48, maxPx = 96)
                     CachedMediaImage(
                         cacheKey = MediaCacheKey.forUrl(iconUrl),
                         roomId = 0L,
@@ -4328,7 +4429,7 @@ private fun RichAppCard(
                         contentScale = ContentScale.Crop,
                         animated = false,
                         refreshToken = cacheRevision.toLong(),
-                        maxDimensionPx = 64,
+                        maxDimensionPx = cardIconMaxDimPx,
                         showLoadingSpinner = false,
                         onError = { iconFailed = true },
                         modifier = Modifier.fillMaxSize(),
@@ -4411,6 +4512,7 @@ private fun RichAppCard(
                         .background(fgColor.copy(alpha = 0.08f)),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val cardPreviewMaxDimPx = quantizeDecodeDimensionPx(72f, LocalDensity.current.density, minPx = 128, maxPx = 256)
                     CachedMediaImage(
                         cacheKey = MediaCacheKey.forUrl(previewUrl),
                         roomId = 0L,
@@ -4421,7 +4523,7 @@ private fun RichAppCard(
                         contentScale = ContentScale.Crop,
                         animated = false,
                         refreshToken = cacheRevision.toLong(),
-                        maxDimensionPx = 240,
+                        maxDimensionPx = cardPreviewMaxDimPx,
                         spinnerSize = 24.dp,
                         onError = { thumbFailed = true },
                         modifier = Modifier.fillMaxSize(),
@@ -4536,7 +4638,7 @@ private fun ReactionBar(
                     null
                 }
                 when {
-                    faceId != null && faceId in QqFaceCatalog.availableAssetIds && loadBundledQqFaceBitmap(faceId) != null -> {
+                    faceId != null && faceId in QqFaceCatalog.availableAssetIds -> {
                         BundledQqFace(
                             faceId = faceId,
                             contentDescription = QqFaceCatalog.reactionContentDescription(

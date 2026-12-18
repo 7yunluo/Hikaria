@@ -245,28 +245,28 @@ fun ForwardMessagesDialog(
                         val isSticker = msg.files.isNotEmpty() &&
                             msg.files.all { it.isImage && MessageVisualClassifier.isDeclaredSticker(it) }
                         scope.launch {
-                            val bytes = if (firstImg.url.startsWith("file://")) {
-                                withContext(Dispatchers.IO) {
+                            val bytes = withContext(Dispatchers.IO) {
+                                if (firstImg.url.startsWith("file://")) {
                                     val path = DesktopPlatform.fileUriToPath(firstImg.url)
                                         ?: firstImg.url.removePrefix("file://")
                                     File(path).takeIf { it.exists() && it.isFile }?.readBytes()
-                                }
-                            } else {
-                                val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
-                                val cached = mediaCache?.getCachedFile(key, touchAccess = true)
-                                val resolved = cached ?: mediaCache?.downloadAndCache(
-                                    cacheKey = key,
-                                    roomId = msg.roomId,
-                                    messageId = msg.id,
-                                    category = if (isSticker) MediaCacheCategory.STICKERS else MediaCacheCategory.PHOTOS,
-                                    url = firstImg.url,
-                                    suggestedName = firstImg.name,
-                                    mimeType = firstImg.type,
-                                )?.getOrNull()
-                                if (resolved != null && resolved.exists()) {
-                                    withContext(Dispatchers.IO) { resolved.readBytes() }
                                 } else {
-                                    null
+                                    val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
+                                    val cached = mediaCache?.getCachedFile(key, touchAccess = true)
+                                    val resolved = cached ?: mediaCache?.downloadAndCache(
+                                        cacheKey = key,
+                                        roomId = msg.roomId,
+                                        messageId = msg.id,
+                                        category = if (isSticker) MediaCacheCategory.STICKERS else MediaCacheCategory.PHOTOS,
+                                        url = firstImg.url,
+                                        suggestedName = firstImg.name,
+                                        mimeType = firstImg.type,
+                                    )?.getOrNull()
+                                    if (resolved != null && resolved.exists()) {
+                                        resolved.readBytes()
+                                    } else {
+                                        null
+                                    }
                                 }
                             }
                             val copied = bytes != null && withContext(Dispatchers.IO) {
@@ -303,17 +303,19 @@ fun ForwardMessagesDialog(
                     val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopMessageContextMenu
                     scope.launch {
                         val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
-                        val file = mediaCache?.downloadAndCache(
-                            cacheKey = key,
-                            roomId = msg.roomId,
-                            messageId = msg.id,
-                            category = MediaCacheCategory.PHOTOS,
-                            url = firstImg.url,
-                            suggestedName = firstImg.name,
-                            mimeType = firstImg.type,
-                        )?.getOrNull()
-                        if (file != null && file.exists()) {
-                            val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                        val bytes = withContext(Dispatchers.IO) {
+                            val file = mediaCache?.downloadAndCache(
+                                cacheKey = key,
+                                roomId = msg.roomId,
+                                messageId = msg.id,
+                                category = MediaCacheCategory.PHOTOS,
+                                url = firstImg.url,
+                                suggestedName = firstImg.name,
+                                mimeType = firstImg.type,
+                            )?.getOrNull()
+                            if (file != null && file.exists()) file.readBytes() else null
+                        }
+                        if (bytes != null) {
                             val rawName = firstImg.name?.takeIf { it.isNotBlank() }
                             val defaultName = if (rawName != null && rawName.contains('.')) {
                                 rawName
@@ -321,7 +323,7 @@ fun ForwardMessagesDialog(
                                 val ext = detectImageExtension(bytes)
                                 "${rawName ?: "hikaria_${System.currentTimeMillis()}"}.$ext"
                             }
-                            DesktopPlatform.saveBytesToFile(defaultName, bytes)
+                            withContext(Dispatchers.IO) { DesktopPlatform.saveBytesToFile(defaultName, bytes) }
                                 .onSuccess { saved -> store.emitLocalToast("已保存至 ${saved.name}") }
                         } else {
                             store.emitLocalToast("下载图片失败")
@@ -332,8 +334,10 @@ fun ForwardMessagesDialog(
                     menuAnchor = null
                     val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopMessageContextMenu
                     val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
-                    val cached = mediaCache?.getCachedFile(key, touchAccess = false)
-                    pendingSaveStickerTarget = Triple(firstImg.url, firstImg.name, cached)
+                    scope.launch {
+                        val cached = withContext(Dispatchers.IO) { mediaCache?.getCachedFile(key, touchAccess = false) }
+                        pendingSaveStickerTarget = Triple(firstImg.url, firstImg.name, cached)
+                    }
                 },
                 onOpenFile = { msg, file ->
                     menuAnchor = null
@@ -363,11 +367,15 @@ fun ForwardMessagesDialog(
                 },
                 onRevealFileInFolder = { msg, file ->
                     menuAnchor = null
-                    val cached = resolveCachedMessageFile(mediaCache, msg.roomId, msg.id, file)
-                    if (cached != null && cached.exists()) {
-                        DesktopPlatform.openDirectoryInFileManager(cached)
-                    } else {
-                        store.emitLocalToast("文件尚未缓存到本地")
+                    scope.launch {
+                        val cached = withContext(Dispatchers.IO) {
+                            resolveCachedMessageFile(mediaCache, msg.roomId, msg.id, file)?.takeIf { it.exists() }
+                        }
+                        if (cached != null) {
+                            withContext(Dispatchers.IO) { DesktopPlatform.openDirectoryInFileManager(cached) }
+                        } else {
+                            store.emitLocalToast("文件尚未缓存到本地")
+                        }
                     }
                 },
                 onCopyFileName = { file ->
@@ -513,6 +521,17 @@ fun ForwardMessagesDialog(
                         items(
                             count = messages.size,
                             key = { idx -> messages[idx].id },
+                            contentType = { idx ->
+                                val m = messages[idx]
+                                when {
+                                    m.system -> "fwd_system"
+                                    m.files.any { it.isImage } -> "fwd_image"
+                                    m.files.any { it.isVideo } -> "fwd_video"
+                                    m.files.any { it.isAudio } -> "fwd_audio"
+                                    m.files.isNotEmpty() -> "fwd_file"
+                                    else -> "fwd_text"
+                                }
+                            },
                         ) { idx ->
                             val msg = messages[idx]
                             val prev = messages.getOrNull(idx - 1)

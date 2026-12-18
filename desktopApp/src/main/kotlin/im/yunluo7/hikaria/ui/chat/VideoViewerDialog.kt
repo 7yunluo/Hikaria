@@ -83,6 +83,7 @@ import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.mediaFileIoDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -146,7 +147,7 @@ fun VideoViewerDialog(
     var reloadNonce by remember { mutableIntStateOf(0) }
 
     var localVideoFile by remember(target, reloadNonce) {
-        mutableStateOf(target.localFileOverride?.takeIf { it.exists() && it.isFile })
+        mutableStateOf<File?>(null)
     }
     var videoInfo by remember(target, reloadNonce) { mutableStateOf<DesktopVideoInfo?>(null) }
     var downloadProgress by remember(target, reloadNonce) { mutableStateOf<Float?>(null) }
@@ -156,6 +157,16 @@ fun VideoViewerDialog(
 
     val ffmpegAvailable = remember { DesktopVideoEngine.isFfmpegAvailable() }
     var session by remember { mutableStateOf<DesktopVideoPlaybackSession?>(null) }
+
+    LaunchedEffect(target, reloadNonce) {
+        val override = target.localFileOverride ?: return@LaunchedEffect
+        val valid = withContext(mediaFileIoDispatcher) {
+            override.takeIf { it.exists() && it.isFile }
+        }
+        if (valid != null && localVideoFile == null) {
+            localVideoFile = valid
+        }
+    }
 
     val enterProgress = remember { Animatable(0f) }
 
@@ -210,7 +221,9 @@ fun VideoViewerDialog(
         result.fold(
             onSuccess = { resolvedFile ->
                 localVideoFile = resolvedFile
-                val probed = DesktopVideoEngine.probeVideo(resolvedFile.absolutePath)
+                val (probed, resolvedLen) = withContext(mediaFileIoDispatcher) {
+                    DesktopVideoEngine.probeVideo(resolvedFile.absolutePath) to resolvedFile.length()
+                }
                 val cachedMeta = MediaVisualMetaCache.get(null, target.file.url)
                 val fallbackInfo = DesktopVideoInfo(
                     width = probed?.width ?: target.file.width ?: cachedMeta?.width ?: 1280,
@@ -220,7 +233,7 @@ fun VideoViewerDialog(
                         ?: (cachedMeta?.durationMs ?: 0L),
                     fps = probed?.fps ?: 30.0,
                     hasAudio = probed?.hasAudio ?: true,
-                    fileSizeBytes = probed?.fileSizeBytes?.takeIf { it > 0L } ?: resolvedFile.length(),
+                    fileSizeBytes = probed?.fileSizeBytes?.takeIf { it > 0L } ?: resolvedLen,
                 )
                 videoInfo = fallbackInfo
                 isResolving = false
@@ -252,17 +265,21 @@ fun VideoViewerDialog(
     val durationMs = activeSession?.durationMs?.takeIf { it > 0L }
         ?: videoInfo?.durationMs?.takeIf { it > 0L }
         ?: ((target.file.durationSec ?: 0) * 1000L)
-    val sizeBytes = activeFile?.length()?.takeIf { it > 0L }
+    val sizeBytes = videoInfo?.fileSizeBytes?.takeIf { it > 0L }
         ?: target.file.size?.takeIf { it > 0L }
         ?: 0L
 
     fun openExternal() {
         val file = activeFile
-        if (file != null && file.exists()) {
-            val ok = DesktopPlatform.openFileWithSystem(file)
-            if (!ok) store.emitLocalToast("未能启动外部系统播放器")
-        } else {
+        if (file == null) {
             store.emitLocalToast("视频仍在加载中，请稍候")
+            return
+        }
+        scope.launch {
+            val ok = withContext(mediaFileIoDispatcher) {
+                file.exists() && DesktopPlatform.openFileWithSystem(file)
+            }
+            if (!ok) store.emitLocalToast("未能启动外部系统播放器")
         }
     }
 
@@ -366,16 +383,12 @@ fun VideoViewerDialog(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                val frame = activeSession?.currentFrame
-                val backdrop = frame ?: posterBitmap
-                if (backdrop != null) {
-                    Image(
-                        bitmap = backdrop,
-                        contentDescription = displayTitle,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                // Isolated composable scope so 30-60fps video frame ticks never recompose the entire dialog.
+                VideoFrameStage(
+                    session = activeSession,
+                    posterBitmap = posterBitmap,
+                    contentDescription = displayTitle,
+                )
 
                 when {
                     isResolving -> {
@@ -599,33 +612,10 @@ fun VideoViewerDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (activeSession != null) {
-                        val posMs = activeSession.positionMs
-                        val totalMs = activeSession.durationMs.coerceAtLeast(1L)
-                        val fraction = (posMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = OutgoingMediaPolicy.formatDurationClock(posMs),
-                                fontSize = 11.sp,
-                                color = Color.White.copy(alpha = 0.84f),
-                            )
-                            DesktopSeekBar(
-                                fraction = fraction,
-                                enabled = durationMs > 0L,
-                                onSeekFraction = { f ->
-                                    activeSession.seekTo((f * totalMs).roundToLong())
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = OutgoingMediaPolicy.formatDurationClock(durationMs),
-                                fontSize = 11.sp,
-                                color = Color.White.copy(alpha = 0.72f),
-                            )
-                        }
+                        VideoProgressTimeline(
+                            session = activeSession,
+                            fallbackDurationMs = durationMs,
+                        )
                     }
 
                     Row(
@@ -795,19 +785,71 @@ private fun DesktopSeekBar(
 }
 
 @Composable
+private fun VideoFrameStage(
+    session: DesktopVideoPlaybackSession?,
+    posterBitmap: ImageBitmap?,
+    contentDescription: String,
+) {
+    val backdrop = session?.currentFrame ?: posterBitmap
+    if (backdrop != null) {
+        Image(
+            bitmap = backdrop,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
+private fun VideoProgressTimeline(
+    session: DesktopVideoPlaybackSession,
+    fallbackDurationMs: Long,
+) {
+    val posMs = session.positionMs
+    val totalMs = session.durationMs.coerceAtLeast(1L)
+    val displayDurationMs = session.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    val fraction = (posMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = OutgoingMediaPolicy.formatDurationClock(posMs),
+            fontSize = 11.sp,
+            color = Color.White.copy(alpha = 0.84f),
+        )
+        DesktopSeekBar(
+            fraction = fraction,
+            enabled = displayDurationMs > 0L,
+            onSeekFraction = { f ->
+                session.seekTo((f * totalMs).roundToLong())
+            },
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = OutgoingMediaPolicy.formatDurationClock(displayDurationMs),
+            fontSize = 11.sp,
+            color = Color.White.copy(alpha = 0.72f),
+        )
+    }
+}
+
+@Composable
 internal fun VideoVectorPlayIcon(
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
+    val path = remember { Path() }
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val path = Path().apply {
-            moveTo(w * 0.24f, h * 0.14f)
-            lineTo(w * 0.88f, h * 0.50f)
-            lineTo(w * 0.24f, h * 0.86f)
-            close()
-        }
+        path.reset()
+        path.moveTo(w * 0.24f, h * 0.14f)
+        path.lineTo(w * 0.88f, h * 0.50f)
+        path.lineTo(w * 0.24f, h * 0.86f)
+        path.close()
         drawPath(path = path, color = tint)
     }
 }

@@ -110,9 +110,18 @@ fun ContactsDialog(
         )
     }
 
+    val (friendCount, groupCount) = remember(store.contacts) {
+        var friends = 0
+        var groups = 0
+        for (c in store.contacts) {
+            if (c.isGroup) groups += 1 else friends += 1
+        }
+        friends to groups
+    }
+
     DesktopModalDialog(
         title = "通讯录",
-        subtitle = "好友 ${store.contacts.count { !it.isGroup }} · 群聊 ${store.contacts.count { it.isGroup }} · 待处理申请 ${requests.size}",
+        subtitle = "好友 $friendCount · 群聊 $groupCount · 待处理申请 ${requests.size}",
         onDismiss = onDismiss,
         width = 600.dp,
         maxHeight = 680.dp,
@@ -215,33 +224,36 @@ fun ContactsDialog(
                                     contentType = { "contact_row" },
                                 ) { contact ->
                                     val rawId = abs(contact.id)
-                                    val menuItems = buildList {
-                                        add(LiuliContextMenuItem("打开会话", icon = MiuixIcons.Messages) {
-                                            onOpenContact(contact)
-                                            onDismiss()
-                                        })
-                                        if (!contact.isGroup) {
-                                            add(LiuliContextMenuItem("查看资料", icon = MiuixIcons.ContactsCircle) {
-                                                onOpenUserProfile(
-                                                    UserProfileTarget(userId = contact.id, nameHint = contact.name),
-                                                )
-                                            })
-                                            add(LiuliContextMenuItem("邀请进群…", icon = MiuixIcons.Messages) {
-                                                inviteFriendTarget = contact
-                                            })
-                                            add(
-                                                LiuliContextMenuItem(
-                                                    label = "删除好友…",
-                                                    icon = MiuixIcons.RemoveContact,
-                                                    isDanger = true,
-                                                    dividerBefore = true,
-                                                ) {
-                                                    deleteFriendTarget = contact
-                                                },
-                                            )
-                                        }
-                                    }
-                                    ContextMenuArea(items = { menuItems }) {
+                                    ContextMenuArea(
+                                        items = {
+                                            buildList {
+                                                add(LiuliContextMenuItem("打开会话", icon = MiuixIcons.Messages) {
+                                                    onOpenContact(contact)
+                                                    onDismiss()
+                                                })
+                                                if (!contact.isGroup) {
+                                                    add(LiuliContextMenuItem("查看资料", icon = MiuixIcons.ContactsCircle) {
+                                                        onOpenUserProfile(
+                                                            UserProfileTarget(userId = contact.id, nameHint = contact.name),
+                                                        )
+                                                    })
+                                                    add(LiuliContextMenuItem("邀请进群…", icon = MiuixIcons.Messages) {
+                                                        inviteFriendTarget = contact
+                                                    })
+                                                    add(
+                                                        LiuliContextMenuItem(
+                                                            label = "删除好友…",
+                                                            icon = MiuixIcons.RemoveContact,
+                                                            isDanger = true,
+                                                            dividerBefore = true,
+                                                        ) {
+                                                            deleteFriendTarget = contact
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        },
+                                    ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -339,7 +351,7 @@ fun ContactsDialog(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                    items(requests, key = { it.flag }) { req ->
+                    items(requests, key = { it.flag }, contentType = { "system_request" }) { req ->
                         val handling = req.flag in store.handlingSystemRequestFlags
                         val title = when (req.requestType) {
                             "group" -> "${req.nickname.ifBlank { req.userId.toString() }} 申请加入「${req.groupName.ifBlank { req.groupId.toString() }}」"

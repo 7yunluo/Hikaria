@@ -163,7 +163,7 @@ fun ChatGroupManagerDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                items(filteredRooms, key = { it.roomId }) { room ->
+                items(filteredRooms, key = { it.roomId }, contentType = { "group_room_row" }) { room ->
                     val checked = room.roomId in selectedRoomIds
                     Row(
                         modifier = Modifier
@@ -236,7 +236,7 @@ fun ChatGroupManagerDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                items(store.chatGroups, key = { it.name }) { group ->
+                items(store.chatGroups, key = { it.name }, contentType = { "chat_group_row" }) { group ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

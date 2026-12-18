@@ -28,13 +28,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.skiaCanvas
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.jetbrains.skia.skottie.Animation
 import top.yukonga.miuix.kmp.basic.Text
 import java.util.zip.GZIPInputStream
@@ -69,56 +70,77 @@ fun DesktopAnimatedEmojiView(
     fallbackFontSizeSp: Float = 20f,
     replayToken: Int = 0,
 ) {
-    var anim by remember(codepoint) { mutableStateOf<Animation?>(null) }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    var isVisibleOnScreen by remember { mutableStateOf(true) }
+    val poolKey = remember(codepoint) { "aemoji:$codepoint" }
+    var animEntry by remember(poolKey) { mutableStateOf<Pair<String, Animation>?>(null) }
+    val ownedHolder = remember(poolKey) { arrayOfNulls<Animation>(1) }
     val currentTimeSec = remember(codepoint, replayToken) { mutableFloatStateOf(0f) }
 
-    DisposableEffect(anim) {
-        val owned = anim
-        onDispose { owned?.close() }
+    DisposableEffect(poolKey) {
+        onDispose {
+            ownedHolder[0]?.let {
+                ownedHolder[0] = null
+                SkottieAnimationPool.release(poolKey, it)
+            }
+        }
     }
 
-    LaunchedEffect(codepoint) {
-        anim = null
-        val bytes = withContext(Dispatchers.IO) {
+    LaunchedEffect(poolKey) {
+        animEntry = null
+        val built = SkottieAnimationPool.acquire(poolKey) {
             loadBundledAnimatedEmojiJsonBytes(codepoint)
-        } ?: return@LaunchedEffect
-        val built = withContext(Dispatchers.Default) {
-            parseSkottieAnimation(bytes)
         }
         if (!isActive) {
-            built?.close()
+            if (built != null) SkottieAnimationPool.release(poolKey, built)
             return@LaunchedEffect
         }
-        anim = built
+        ownedHolder[0] = built
+        animEntry = built?.let { poolKey to it }
     }
 
-    LaunchedEffect(anim, replayToken) {
-        val active = anim ?: return@LaunchedEffect
-        currentTimeSec.floatValue = 0f
-        val dur = active.duration.coerceAtLeast(0.016f)
+    val active = animEntry?.second
+    val shouldPlay = active != null && windowFocused && isVisibleOnScreen
+
+    LaunchedEffect(active, replayToken, shouldPlay) {
+        val animation = active ?: return@LaunchedEffect
+        if (!shouldPlay) return@LaunchedEffect
+        val dur = animation.duration.coerceAtLeast(0.016f)
+        val fps = animation.fPS
+        val resumeOffsetSec = currentTimeSec.floatValue
         val startNs = withFrameNanos { it }
         while (isActive) {
             val frameNs = withFrameNanos { it }
-            val elapsedSec = ((frameNs - startNs).coerceAtLeast(0L)) / 1_000_000_000f
-            currentTimeSec.floatValue = elapsedSec % dur
+            val elapsedSec = resumeOffsetSec + ((frameNs - startNs).coerceAtLeast(0L)) / 1_000_000_000f
+            val quantized = quantizeSkottieTimeSec(elapsedSec, dur, fps)
+            if (quantized != currentTimeSec.floatValue) {
+                currentTimeSec.floatValue = quantized
+            }
         }
     }
 
-    val active = anim
     if (active != null) {
-        Canvas(modifier = modifier) {
+        Canvas(
+            modifier = modifier.onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    val b = coords.boundsInWindow()
+                    val visible = b.width > 0.5f && b.height > 0.5f
+                    if (isVisibleOnScreen != visible) {
+                        isVisibleOnScreen = visible
+                    }
+                }
+            },
+        ) {
             // Read currentTimeSec inside draw scope so animation frames skip recomposition.
             val t = currentTimeSec.floatValue
             drawIntoCanvas { composeCanvas ->
-                val skiaCanvas = composeCanvas.skiaCanvas
-                val dst = computeAspectFitRect(active.width, active.height, size.width, size.height)
-                skiaCanvas.save()
-                try {
-                    active.seekFrameTime(t)
-                    active.render(skiaCanvas, dst)
-                } finally {
-                    skiaCanvas.restore()
-                }
+                renderSkottieAspectFit(
+                    animation = active,
+                    skiaCanvas = composeCanvas.skiaCanvas,
+                    dstWidth = size.width,
+                    dstHeight = size.height,
+                    timeSec = t,
+                )
             }
         }
     } else {

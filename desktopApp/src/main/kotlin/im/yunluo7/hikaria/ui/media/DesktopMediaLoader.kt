@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -24,11 +25,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
@@ -50,9 +60,16 @@ import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.data.readBoundedBytesOrThrow
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.platform.DesktopVideoPosterResult
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -68,7 +85,6 @@ import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.SamplingMode
-import org.jetbrains.skia.Surface
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -77,6 +93,8 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -85,9 +103,52 @@ const val DEFAULT_ANIMATED_MAX_DIMENSION_PX = 480
 const val DEFAULT_ANIMATED_MAX_FRAMES = 90
 const val DEFAULT_ANIMATED_MAX_TOTAL_BYTES = 12L * 1024L * 1024L
 
+private const val ANIM_FRAME_GRID_MS = 16L
+private val DECODE_DIMENSION_BUCKETS = intArrayOf(
+    48, 64, 96, 128, 192, 256, 320, 384, 512, 640, 768, 960, 1280, 1600, 1920, 2560,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal val mediaDecodeDispatcher = Dispatchers.IO.limitedParallelism(
+    Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal val mediaFileIoDispatcher = Dispatchers.IO.limitedParallelism(8)
+
+internal val mediaDecodeScope = CoroutineScope(SupervisorJob() + mediaDecodeDispatcher)
+private val mediaFileIoScope = CoroutineScope(SupervisorJob() + mediaFileIoDispatcher)
+
 val LocalMediaCache = staticCompositionLocalOf<MediaCacheManager?> { null }
 val LocalDesktopImageLoader = staticCompositionLocalOf<ImageLoader?> { null }
 val LocalLoadOriginalImagesByDefault = compositionLocalOf { true }
+
+internal fun quantizeDecodeDimensionPx(
+    targetDp: Float,
+    density: Float,
+    minPx: Int = 64,
+    maxPx: Int = DEFAULT_STATIC_MAX_DIMENSION_PX,
+): Int {
+    val safeMin = minPx.coerceAtLeast(16)
+    val safeMax = maxPx.coerceAtLeast(safeMin)
+    if (!targetDp.isFinite() || targetDp <= 0f || !density.isFinite() || density <= 0f) {
+        return safeMax
+    }
+    val required = ceil((targetDp * density).toDouble()).toInt().coerceIn(safeMin, safeMax)
+    for (bucket in DECODE_DIMENSION_BUCKETS) {
+        if (bucket >= required) {
+            return bucket.coerceAtMost(safeMax)
+        }
+    }
+    return safeMax
+}
+
+internal fun computeAlignedFrameDelayMs(durationMs: Long, nowMs: Long): Long {
+    val safeDur = durationMs.coerceAtLeast(20L)
+    val targetMs = nowMs + safeDur
+    val snappedMs = ((targetMs + ANIM_FRAME_GRID_MS / 2L) / ANIM_FRAME_GRID_MS) * ANIM_FRAME_GRID_MS
+    return (snappedMs - nowMs).coerceAtLeast(ANIM_FRAME_GRID_MS)
+}
 
 internal class ByteBudgetLruCache<K, V>(
     private val maxBytes: Long,
@@ -116,6 +177,16 @@ internal class ByteBudgetLruCache<K, V>(
     }
 
     @Synchronized
+    fun remove(key: K): V? {
+        val removed = map.remove(key)
+        if (removed != null) {
+            totalBytes -= sizeOf(removed).coerceAtLeast(0L)
+            if (totalBytes < 0L) totalBytes = 0L
+        }
+        return removed
+    }
+
+    @Synchronized
     fun trimToBytes(targetBytes: Long) {
         evictIfNeeded(targetBytes.coerceAtLeast(0L), maxEntries)
     }
@@ -140,6 +211,119 @@ internal class ByteBudgetLruCache<K, V>(
             it.remove()
         }
         if (totalBytes < 0L) totalBytes = 0L
+    }
+}
+
+internal class SingleFlightGroup<K : Any, V>(
+    private val scope: CoroutineScope,
+) {
+    private class Flight<V>(
+        val deferred: Deferred<V>,
+        var waiters: Int = 0,
+    )
+
+    private val lock = Any()
+    private val inFlight = HashMap<K, Flight<V>>()
+
+    suspend fun execute(key: K, block: suspend () -> V): V {
+        val flight = synchronized(lock) {
+            val existing = inFlight[key]
+            if (existing != null && !existing.deferred.isCancelled) {
+                existing.waiters += 1
+                existing
+            } else {
+                lateinit var created: Flight<V>
+                val deferred = scope.async(start = CoroutineStart.LAZY) {
+                    try {
+                        block()
+                    } finally {
+                        synchronized(lock) {
+                            if (inFlight[key] === created) {
+                                inFlight.remove(key)
+                            }
+                        }
+                    }
+                }
+                created = Flight(deferred = deferred, waiters = 1)
+                inFlight[key] = created
+                created
+            }
+        }
+        flight.deferred.start()
+        try {
+            return flight.deferred.await()
+        } finally {
+            val toCancel: Deferred<V>? = synchronized(lock) {
+                flight.waiters -= 1
+                if (flight.waiters <= 0 && !flight.deferred.isCompleted) {
+                    if (inFlight[key] === flight) {
+                        inFlight.remove(key)
+                    }
+                    flight.deferred
+                } else {
+                    null
+                }
+            }
+            toCancel?.cancel()
+        }
+    }
+}
+
+private data class ResolvedLocalFileInfo(
+    val file: File,
+    val filePath: String,
+    val fileLength: Long,
+    val lastModifiedMs: Long,
+)
+
+private val resolvedFileIndex = ByteBudgetLruCache<String, ResolvedLocalFileInfo>(
+    maxBytes = 2048L,
+    maxEntries = 2048,
+) { 1L }
+
+private val staticOnlyFileCache = ByteBudgetLruCache<String, Boolean>(
+    maxBytes = 2048L,
+    maxEntries = 2048,
+) { 1L }
+
+private val staticDecodeFlights = SingleFlightGroup<String, DecodedStaticImage?>(mediaDecodeScope)
+private val animDecodeFlights = SingleFlightGroup<String, Pair<DecodedAnimationFrames?, DecodedStaticImage?>?>(mediaDecodeScope)
+private val bundledFaceFlights = SingleFlightGroup<Int, ImageBitmap?>(mediaDecodeScope)
+private val bundledFaceAnimFlights = SingleFlightGroup<Int, DecodedAnimationFrames?>(mediaDecodeScope)
+private val localFileResolveFlights = SingleFlightGroup<String, ResolvedLocalFileInfo?>(mediaFileIoScope)
+
+private class AnimatedFramesPainter(
+    private val frames: List<ImageBitmap>,
+    private val frameIndexState: State<Int>,
+) : Painter() {
+    private val firstFrame = frames.first()
+    private var painterAlpha: Float = 1f
+    private var painterColorFilter: ColorFilter? = null
+
+    override val intrinsicSize: Size = Size(firstFrame.width.toFloat(), firstFrame.height.toFloat())
+
+    override fun applyAlpha(alpha: Float): Boolean {
+        painterAlpha = alpha
+        return true
+    }
+
+    override fun applyColorFilter(colorFilter: ColorFilter?): Boolean {
+        painterColorFilter = colorFilter
+        return true
+    }
+
+    override fun DrawScope.onDraw() {
+        val idx = frameIndexState.value.coerceIn(0, frames.lastIndex)
+        val bmp = frames[idx]
+        val dstW = size.width.roundToInt().coerceAtLeast(1)
+        val dstH = size.height.roundToInt().coerceAtLeast(1)
+        drawImage(
+            image = bmp,
+            dstSize = IntSize(dstW, dstH),
+            alpha = painterAlpha,
+            colorFilter = painterColorFilter,
+            filterQuality = FilterQuality.Medium,
+        )
     }
 }
 
@@ -200,8 +384,14 @@ object DesktopImageLoaderHolder {
         clearDesktopLottieCache()
         if (aggressive) {
             staticBitmapCache.clear()
+            bundledFaceCache.clear()
+            desktopVideoPosterUiCache.clear()
+            resolvedFileIndex.clear()
+            staticOnlyFileCache.clear()
         } else {
             staticBitmapCache.trimToBytes(12L * 1024L * 1024L)
+            bundledFaceCache.trimToBytes(8L * 1024L * 1024L)
+            desktopVideoPosterUiCache.trimToBytes(8L * 1024L * 1024L)
         }
         cachedLoader?.let { loader ->
             runCatching { loader.memoryCache?.clear() }
@@ -211,7 +401,11 @@ object DesktopImageLoaderHolder {
     fun clearAll() {
         staticBitmapCache.clear()
         animatedFramesCache.clear()
+        bundledFaceCache.clear()
         bundledFaceAnimCache.clear()
+        desktopVideoPosterUiCache.clear()
+        resolvedFileIndex.clear()
+        staticOnlyFileCache.clear()
         clearDesktopLottieCache()
         cachedLoader?.let { loader ->
             runCatching { loader.memoryCache?.clear() }
@@ -250,11 +444,16 @@ object DesktopImageLoaderHolder {
     }.getOrNull()
 }
 
-private val bundledFaceCache = ConcurrentHashMap<Int, ImageBitmap>()
+private val bundledFaceCache = ByteBudgetLruCache<Int, ImageBitmap>(
+    maxBytes = 24L * 1024L * 1024L,
+    maxEntries = 320,
+) { it.width.toLong() * it.height.toLong() * 4L }
+
 private val bundledFaceAnimCache = ByteBudgetLruCache<Int, DecodedAnimationFrames>(
     maxBytes = 24L * 1024L * 1024L,
     maxEntries = 48,
 ) { it.byteSize }
+
 private val bundledStaticOnlyFaceIds = ConcurrentHashMap.newKeySet<Int>()
 
 fun loadBundledQqFaceBytes(faceId: Int): ByteArray? {
@@ -262,23 +461,30 @@ fun loadBundledQqFaceBytes(faceId: Int): ByteArray? {
     return DesktopImageLoaderHolder::class.java.getResourceAsStream(resourceName)?.use { it.readBytes() }
 }
 
-fun peekBundledQqFaceBitmap(faceId: Int): ImageBitmap? = bundledFaceCache[faceId]
+fun peekBundledQqFaceBitmap(faceId: Int): ImageBitmap? = bundledFaceCache.get(faceId)
 
 fun loadBundledQqFaceBitmap(faceId: Int): ImageBitmap? {
-    bundledFaceCache[faceId]?.let { return it }
+    bundledFaceCache.get(faceId)?.let { return it }
     val bytes = loadBundledQqFaceBytes(faceId) ?: return null
     val bmp = runCatching {
         SkiaImage.makeFromEncoded(bytes).use { it.toComposeImageBitmap() }
     }.getOrNull() ?: return null
-    bundledFaceCache.putIfAbsent(faceId, bmp)
+    bundledFaceCache.put(faceId, bmp)
     return bmp
+}
+
+internal suspend fun loadBundledQqFaceBitmapAsync(faceId: Int): ImageBitmap? {
+    bundledFaceCache.get(faceId)?.let { return it }
+    return bundledFaceFlights.execute(faceId) {
+        bundledFaceCache.get(faceId) ?: loadBundledQqFaceBitmap(faceId)
+    }
 }
 
 suspend fun prewarmBundledQqFaceBitmaps(faceIds: Collection<Int>) {
     if (faceIds.isEmpty()) return
-    withContext(Dispatchers.IO) {
+    withContext(mediaDecodeDispatcher) {
         for (faceId in faceIds) {
-            if (!bundledFaceCache.containsKey(faceId)) {
+            if (bundledFaceCache.get(faceId) == null) {
                 loadBundledQqFaceBitmap(faceId)
             }
         }
@@ -297,10 +503,21 @@ internal fun loadBundledQqFaceAnimation(faceId: Int): DecodedAnimationFrames? {
     )
     if (anim != null && anim.frames.size > 1) {
         bundledFaceAnimCache.put(faceId, anim)
+        if (bundledFaceCache.get(faceId) == null && anim.frames.isNotEmpty()) {
+            bundledFaceCache.put(faceId, anim.frames.first())
+        }
         return anim
     }
     bundledStaticOnlyFaceIds.add(faceId)
     return null
+}
+
+private suspend fun loadBundledQqFaceAnimationAsync(faceId: Int): DecodedAnimationFrames? {
+    bundledFaceAnimCache.get(faceId)?.let { return it }
+    if (faceId in bundledStaticOnlyFaceIds) return null
+    return bundledFaceAnimFlights.execute(faceId) {
+        loadBundledQqFaceAnimation(faceId)
+    }
 }
 
 @Composable
@@ -310,46 +527,68 @@ fun BundledQqFace(
     animated: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val staticBmp = remember(faceId) { loadBundledQqFaceBitmap(faceId) }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    var isVisibleOnScreen by remember { mutableStateOf(true) }
+    var staticBmp by remember(faceId) { mutableStateOf(peekBundledQqFaceBitmap(faceId)) }
     var animFrames by remember(faceId, animated) {
         mutableStateOf(if (animated) bundledFaceAnimCache.get(faceId) else null)
     }
 
+    LaunchedEffect(faceId) {
+        if (staticBmp == null) {
+            staticBmp = loadBundledQqFaceBitmapAsync(faceId)
+        }
+    }
+
     LaunchedEffect(faceId, animated) {
         if (!animated || animFrames != null || faceId in bundledStaticOnlyFaceIds) return@LaunchedEffect
-        val decoded = withContext(Dispatchers.Default) {
-            loadBundledQqFaceAnimation(faceId)
-        }
+        val decoded = loadBundledQqFaceAnimationAsync(faceId)
         if (decoded != null) {
             animFrames = decoded
+            if (staticBmp == null && decoded.frames.isNotEmpty()) {
+                staticBmp = decoded.frames.first()
+            }
         }
     }
 
     val activeAnim = animFrames
     if (animated && activeAnim != null && activeAnim.frames.size > 1) {
-        var frameIdx by remember(activeAnim) { mutableIntStateOf(0) }
-        LaunchedEffect(activeAnim) {
+        val frameIdxState = remember(activeAnim) { mutableIntStateOf(0) }
+        val painter = remember(activeAnim) { AnimatedFramesPainter(activeAnim.frames, frameIdxState) }
+        val shouldPlay = windowFocused && isVisibleOnScreen
+        LaunchedEffect(activeAnim, shouldPlay) {
+            if (!shouldPlay) return@LaunchedEffect
             while (isActive) {
-                val dur = activeAnim.durationsMs.getOrElse(frameIdx) { 60L }
-                delay(dur)
-                frameIdx = (frameIdx + 1) % activeAnim.frames.size
+                val dur = activeAnim.durationsMs.getOrElse(frameIdxState.intValue) { 60L }
+                val nowMs = System.nanoTime() / 1_000_000L
+                delay(computeAlignedFrameDelayMs(dur, nowMs))
+                frameIdxState.intValue = (frameIdxState.intValue + 1) % activeAnim.frames.size
             }
         }
         Image(
-            bitmap = activeAnim.frames[frameIdx],
+            painter = painter,
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
-            filterQuality = FilterQuality.Medium,
-            modifier = modifier,
+            modifier = modifier.onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    val b = coords.boundsInWindow()
+                    val visible = b.width > 0.5f && b.height > 0.5f
+                    if (isVisibleOnScreen != visible) {
+                        isVisibleOnScreen = visible
+                    }
+                }
+            },
         )
     } else if (staticBmp != null) {
         Image(
-            bitmap = staticBmp,
+            bitmap = staticBmp!!,
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
             filterQuality = FilterQuality.Medium,
             modifier = modifier,
         )
+    } else {
+        Box(modifier = modifier)
     }
 }
 
@@ -407,13 +646,40 @@ internal fun buildDecodedMediaCacheKey(
 
 private val staticBitmapCache = ByteBudgetLruCache<String, DecodedStaticImage>(
     maxBytes = 48L * 1024L * 1024L,
-    maxEntries = 200,
+    maxEntries = 240,
 ) { it.byteSize }
 
 private val animatedFramesCache = ByteBudgetLruCache<String, DecodedAnimationFrames>(
-    maxBytes = 48L * 1024L * 1024L,
+    maxBytes = 40L * 1024L * 1024L,
     maxEntries = 36,
 ) { it.byteSize }
+
+internal val desktopVideoPosterUiCache = ByteBudgetLruCache<String, DesktopVideoPosterResult>(
+    maxBytes = 24L * 1024L * 1024L,
+    maxEntries = 48,
+) { it.bitmap.width.toLong() * it.bitmap.height.toLong() * 4L }
+
+internal suspend fun loadCachedLocalStaticBitmap(
+    filePath: String,
+    maxDimensionPx: Int,
+): ImageBitmap? {
+    if (filePath.isBlank()) return null
+    val info = withContext(mediaFileIoDispatcher) {
+        val file = File(filePath)
+        if (!file.exists() || !file.isFile) return@withContext null
+        val len = file.length()
+        if (len <= 0L) return@withContext null
+        ResolvedLocalFileInfo(file, file.absolutePath, len, file.lastModified())
+    } ?: return null
+    val cacheKey = buildDecodedMediaCacheKey(info.filePath, info.fileLength, info.lastModifiedMs, maxDimensionPx)
+    staticBitmapCache.get(cacheKey)?.let { return it.bitmap }
+    val decoded = staticDecodeFlights.execute(cacheKey) {
+        staticBitmapCache.get(cacheKey)?.let { return@execute it }
+        val bytes = runCatching { info.file.readBytes() }.getOrNull() ?: return@execute null
+        decodeStaticOrFirstFrame(bytes, maxDimensionPx)?.also { staticBitmapCache.put(cacheKey, it) }
+    }
+    return decoded?.bitmap
+}
 
 internal fun detectImageExtension(bytes: ByteArray): String =
     ImageContainerInspector.inspectBytes(bytes).canonicalExtension.ifEmpty { "png" }
@@ -468,19 +734,37 @@ private fun decodeSkiaStaticImage(
         val bitmap = if (targetW == origW && targetH == origH) {
             img.toComposeImageBitmap()
         } else {
-            Surface.makeRasterN32Premul(targetW, targetH).use { surface ->
-                surface.canvas.clear(0)
-                Paint().use { paint ->
-                    surface.canvas.drawImageRect(
-                        image = img,
-                        src = Rect.makeWH(origW.toFloat(), origH.toFloat()),
-                        dst = Rect.makeWH(targetW.toFloat(), targetH.toFloat()),
-                        samplingMode = SamplingMode.MITCHELL,
-                        paint = paint,
-                        strict = false,
-                    )
+            val dstBmp = Bitmap()
+            var transferred = false
+            try {
+                dstBmp.allocPixels(ImageInfo.makeN32Premul(targetW, targetH))
+                dstBmp.erase(0)
+                val scaledDirectly = dstBmp.peekPixels()?.use { dstPixmap ->
+                    img.scalePixels(dstPixmap, SamplingMode.MITCHELL, false)
+                } == true
+                if (scaledDirectly) {
+                    dstBmp.notifyPixelsChanged()
+                } else {
+                    SkiaCanvas(dstBmp).use { canvas ->
+                        Paint().use { paint ->
+                            canvas.drawImageRect(
+                                image = img,
+                                src = Rect.makeWH(origW.toFloat(), origH.toFloat()),
+                                dst = Rect.makeWH(targetW.toFloat(), targetH.toFloat()),
+                                samplingMode = SamplingMode.MITCHELL,
+                                paint = paint,
+                                strict = false,
+                            )
+                        }
+                    }
                 }
-                surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
+                dstBmp.setImmutable()
+                transferred = true
+                dstBmp.asComposeImageBitmap()
+            } finally {
+                if (!transferred) {
+                    dstBmp.close()
+                }
             }
         }
         DecodedStaticImage(
@@ -503,17 +787,24 @@ private fun decodeFirstFrameViaSkiaCodec(
             val decodeInfo = ImageInfo.makeN32Premul(srcInfo.width, srcInfo.height)
             val (targetW, targetH) = computeDownsampledSize(srcInfo.width, srcInfo.height, maxDimensionPx)
             val bmp = Bitmap()
+            var transferred = false
             try {
                 bmp.allocPixels(decodeInfo)
                 bmp.erase(0)
                 codec.readPixels(bmp, 0)
-                val frameBitmap = bitmapToFrameImageBitmap(
-                    src = bmp,
-                    srcWidth = srcInfo.width,
-                    srcHeight = srcInfo.height,
-                    targetW = targetW,
-                    targetH = targetH,
-                )
+                val frameBitmap = if (targetW == srcInfo.width && targetH == srcInfo.height) {
+                    bmp.setImmutable()
+                    transferred = true
+                    bmp.asComposeImageBitmap()
+                } else {
+                    bitmapToFrameImageBitmap(
+                        src = bmp,
+                        srcWidth = srcInfo.width,
+                        srcHeight = srcInfo.height,
+                        targetW = targetW,
+                        targetH = targetH,
+                    )
+                }
                 DecodedStaticImage(
                     bitmap = frameBitmap,
                     originalWidth = srcInfo.width,
@@ -521,7 +812,9 @@ private fun decodeFirstFrameViaSkiaCodec(
                     isAnimated = true,
                 )
             } finally {
-                bmp.close()
+                if (!transferred) {
+                    bmp.close()
+                }
             }
         }
     }
@@ -588,31 +881,88 @@ private fun computeAnimatedTargetDimensions(
     return targetW to targetH
 }
 
+private fun copyBitmapPixels(
+    src: Bitmap,
+    dst: Bitmap,
+    reusablePaint: Paint? = null,
+) {
+    val copiedDirectly = src.peekPixels()?.use { srcPx ->
+        dst.peekPixels()?.use { dstPx ->
+            srcPx.readPixels(dstPx)
+        }
+    } == true
+    if (copiedDirectly) {
+        dst.notifyPixelsChanged()
+        return
+    }
+    SkiaImage.makeFromBitmap(src).use { srcImg ->
+        SkiaCanvas(dst).use { canvas ->
+            val paint = reusablePaint ?: Paint()
+            val prevBlend = paint.blendMode
+            paint.blendMode = BlendMode.SRC
+            try {
+                canvas.drawImage(srcImg, 0f, 0f, paint)
+            } finally {
+                if (reusablePaint == null) {
+                    paint.close()
+                } else {
+                    paint.blendMode = prevBlend
+                }
+            }
+        }
+    }
+}
+
 private fun bitmapToFrameImageBitmap(
     src: Bitmap,
     srcWidth: Int,
     srcHeight: Int,
     targetW: Int,
     targetH: Int,
+    reusablePaint: Paint? = null,
 ): ImageBitmap {
-    return if (targetW == srcWidth && targetH == srcHeight) {
-        SkiaImage.makeFromBitmap(src).use { it.toComposeImageBitmap() }
-    } else {
-        Surface.makeRasterN32Premul(targetW, targetH).use { surface ->
-            surface.canvas.clear(0)
-            SkiaImage.makeFromBitmap(src).use { frameSrc ->
-                Paint().use { paint ->
-                    surface.canvas.drawImageRect(
-                        image = frameSrc,
-                        src = Rect.makeWH(srcWidth.toFloat(), srcHeight.toFloat()),
-                        dst = Rect.makeWH(targetW.toFloat(), targetH.toFloat()),
-                        samplingMode = SamplingMode.LINEAR,
-                        paint = paint,
-                        strict = false,
-                    )
+    val outBmp = Bitmap()
+    var transferred = false
+    try {
+        if (targetW == srcWidth && targetH == srcHeight) {
+            outBmp.allocPixels(src.imageInfo)
+            copyBitmapPixels(src, outBmp, reusablePaint)
+        } else {
+            outBmp.allocPixels(ImageInfo.makeN32Premul(targetW, targetH))
+            outBmp.erase(0)
+            val scaledDirectly = src.peekPixels()?.use { srcPx ->
+                outBmp.peekPixels()?.use { dstPx ->
+                    srcPx.scalePixels(dstPx, SamplingMode.LINEAR)
+                }
+            } == true
+            if (scaledDirectly) {
+                outBmp.notifyPixelsChanged()
+            } else {
+                SkiaImage.makeFromBitmap(src).use { frameSrc ->
+                    SkiaCanvas(outBmp).use { canvas ->
+                        val paint = reusablePaint ?: Paint()
+                        try {
+                            canvas.drawImageRect(
+                                image = frameSrc,
+                                src = Rect.makeWH(srcWidth.toFloat(), srcHeight.toFloat()),
+                                dst = Rect.makeWH(targetW.toFloat(), targetH.toFloat()),
+                                samplingMode = SamplingMode.LINEAR,
+                                paint = paint,
+                                strict = false,
+                            )
+                        } finally {
+                            if (reusablePaint == null) paint.close()
+                        }
+                    }
                 }
             }
-            surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
+        }
+        outBmp.setImmutable()
+        transferred = true
+        return outBmp.asComposeImageBitmap()
+    } finally {
+        if (!transferred) {
+            outBmp.close()
         }
     }
 }
@@ -640,6 +990,7 @@ private fun decodeSkiaAnimationFrames(
                 maxDimensionPx = maxDimensionPx,
                 maxTotalBytes = maxTotalBytes,
             )
+            val unscaled = targetW == srcInfo.width && targetH == srcInfo.height
 
             val frameInfos = Array(limit) { codec.getFrameInfo(it) }
             val lastNeededBy = IntArray(limit) { it }
@@ -653,27 +1004,34 @@ private fun decodeSkiaAnimationFrames(
             val frames = ArrayList<ImageBitmap>(limit)
             val durations = ArrayList<Long>(limit)
             val rawBitmaps = arrayOfNulls<Bitmap>(limit)
+            val recycledBitmaps = ArrayDeque<Bitmap>(2)
+            val reusablePaint = Paint()
             try {
                 for (i in 0 until limit) {
                     val frameInfo = frameInfos[i]
                     val req = frameInfo.requiredFrame
-                    val bmp = Bitmap()
-                    bmp.allocPixels(decodeInfo)
+                    val canReusePriorInPlace = req in 0 until i && lastNeededBy[req] == i && rawBitmaps[req] != null
+                    val prior = if (!canReusePriorInPlace && req in 0 until i) rawBitmaps[req] else null
+                    val bmp = when {
+                        canReusePriorInPlace -> {
+                            val reused = rawBitmaps[req]!!
+                            rawBitmaps[req] = null
+                            reused
+                        }
+                        prior != null -> {
+                            val dst = recycledBitmaps.removeLastOrNull() ?: Bitmap().apply { allocPixels(decodeInfo) }
+                            copyBitmapPixels(prior, dst, reusablePaint)
+                            dst
+                        }
+                        else -> recycledBitmaps.removeLastOrNull() ?: Bitmap().apply { allocPixels(decodeInfo) }
+                    }
                     rawBitmaps[i] = bmp
-                    val prior = if (req in 0 until i) rawBitmaps[req] else null
+
                     val decodedOk = runCatching {
-                        bmp.erase(0)
-                        if (prior != null) {
-                            SkiaCanvas(bmp).use { canvas ->
-                                Paint().use { copyPaint ->
-                                    copyPaint.blendMode = BlendMode.SRC
-                                    SkiaImage.makeFromBitmap(prior).use { priorImg ->
-                                        canvas.drawImage(priorImg, 0f, 0f, copyPaint)
-                                    }
-                                }
-                            }
+                        if (canReusePriorInPlace || prior != null) {
                             codec.readPixels(bmp, i, req)
                         } else {
+                            bmp.erase(0)
                             codec.readPixels(bmp, i)
                         }
                     }.isSuccess
@@ -682,20 +1040,43 @@ private fun decodeSkiaAnimationFrames(
                         rawBitmaps[i] = null
                         break
                     }
-                    frames.add(bitmapToFrameImageBitmap(bmp, srcInfo.width, srcInfo.height, targetW, targetH))
+
+                    if (unscaled && lastNeededBy[i] == i) {
+                        bmp.setImmutable()
+                        rawBitmaps[i] = null
+                        frames.add(bmp.asComposeImageBitmap())
+                    } else {
+                        frames.add(
+                            bitmapToFrameImageBitmap(
+                                src = bmp,
+                                srcWidth = srcInfo.width,
+                                srcHeight = srcInfo.height,
+                                targetW = targetW,
+                                targetH = targetH,
+                                reusablePaint = reusablePaint,
+                            ),
+                        )
+                    }
                     val dur = frameInfo.duration.toLong().let { d ->
                         if (d < 20L) 100L else d
                     }
                     durations.add(dur)
                     for (j in 0..i) {
-                        if (lastNeededBy[j] <= i) {
-                            rawBitmaps[j]?.close()
+                        val doneBmp = rawBitmaps[j]
+                        if (doneBmp != null && lastNeededBy[j] <= i) {
                             rawBitmaps[j] = null
+                            if (recycledBitmaps.size < 2) {
+                                recycledBitmaps.addLast(doneBmp)
+                            } else {
+                                doneBmp.close()
+                            }
                         }
                     }
                 }
             } finally {
+                reusablePaint.close()
                 rawBitmaps.forEach { it?.close() }
+                recycledBitmaps.forEach { it.close() }
             }
             if (frames.size <= 1) null else DecodedAnimationFrames(srcInfo.width, srcInfo.height, frames, durations)
         }
@@ -726,90 +1107,80 @@ private fun decodeApngAnimationFrames(
     var previousBackup: Bitmap? = null
     val frames = ArrayList<ImageBitmap>(seq.frames.size)
     val durations = ArrayList<Long>(seq.frames.size)
+    val srcPaint = Paint().apply { blendMode = BlendMode.SRC }
+    val overPaint = Paint().apply { blendMode = BlendMode.SRC_OVER }
+    val scalePaint = Paint()
+    val canvas = SkiaCanvas(canvasBmp)
     try {
         for (frame in seq.frames) {
             if (frame.disposeOp == ApngDisposeOp.PREVIOUS) {
-                previousBackup?.close()
-                previousBackup = canvasBmp.makeClone()
+                val backup = previousBackup ?: Bitmap().apply { allocPixels(canvasInfo) }.also { previousBackup = it }
+                copyBitmapPixels(canvasBmp, backup, srcPaint)
             }
             val frameImg = runCatching { SkiaImage.makeFromEncoded(frame.pngBytes) }.getOrNull()
                 ?: continue
             frameImg.use { subImg ->
-                SkiaCanvas(canvasBmp).use { canvas ->
-                    val fx = frame.xOffset.toFloat()
-                    val fy = frame.yOffset.toFloat()
-                    val fw = frame.width.toFloat()
-                    val fh = frame.height.toFloat()
-                    if (frame.blendOp == ApngBlendOp.SOURCE) {
-                        Paint().use { srcPaint ->
-                            srcPaint.blendMode = BlendMode.SRC
-                            canvas.save()
-                            canvas.clipRect(Rect.makeXYWH(fx, fy, fw, fh))
-                            canvas.clear(0)
-                            canvas.drawImageRect(
-                                image = subImg,
-                                src = Rect.makeWH(subImg.width.toFloat(), subImg.height.toFloat()),
-                                dst = Rect.makeXYWH(fx, fy, fw, fh),
-                                samplingMode = SamplingMode.LINEAR,
-                                paint = srcPaint,
-                                strict = false,
-                            )
-                            canvas.restore()
-                        }
-                    } else {
-                        Paint().use { overPaint ->
-                            overPaint.blendMode = BlendMode.SRC_OVER
-                            canvas.drawImageRect(
-                                image = subImg,
-                                src = Rect.makeWH(subImg.width.toFloat(), subImg.height.toFloat()),
-                                dst = Rect.makeXYWH(fx, fy, fw, fh),
-                                samplingMode = SamplingMode.LINEAR,
-                                paint = overPaint,
-                                strict = false,
-                            )
-                        }
-                    }
+                val fx = frame.xOffset.toFloat()
+                val fy = frame.yOffset.toFloat()
+                val fw = frame.width.toFloat()
+                val fh = frame.height.toFloat()
+                val dstRect = Rect.makeXYWH(fx, fy, fw, fh)
+                val srcRect = Rect.makeWH(subImg.width.toFloat(), subImg.height.toFloat())
+                if (frame.blendOp == ApngBlendOp.SOURCE) {
+                    canvas.save()
+                    canvas.clipRect(dstRect)
+                    canvas.clear(0)
+                    canvas.drawImageRect(
+                        image = subImg,
+                        src = srcRect,
+                        dst = dstRect,
+                        samplingMode = SamplingMode.LINEAR,
+                        paint = srcPaint,
+                        strict = false,
+                    )
+                    canvas.restore()
+                } else {
+                    canvas.drawImageRect(
+                        image = subImg,
+                        src = srcRect,
+                        dst = dstRect,
+                        samplingMode = SamplingMode.LINEAR,
+                        paint = overPaint,
+                        strict = false,
+                    )
                 }
             }
-            frames.add(bitmapToFrameImageBitmap(canvasBmp, canvasW, canvasH, targetW, targetH))
+            frames.add(bitmapToFrameImageBitmap(canvasBmp, canvasW, canvasH, targetW, targetH, scalePaint))
             durations.add(frame.delayMs)
 
             when (frame.disposeOp) {
                 ApngDisposeOp.NONE -> Unit
                 ApngDisposeOp.BACKGROUND -> {
-                    SkiaCanvas(canvasBmp).use { canvas ->
-                        canvas.save()
-                        canvas.clipRect(
-                            Rect.makeXYWH(
-                                frame.xOffset.toFloat(),
-                                frame.yOffset.toFloat(),
-                                frame.width.toFloat(),
-                                frame.height.toFloat(),
-                            ),
-                        )
-                        canvas.clear(0)
-                        canvas.restore()
-                    }
+                    canvas.save()
+                    canvas.clipRect(
+                        Rect.makeXYWH(
+                            frame.xOffset.toFloat(),
+                            frame.yOffset.toFloat(),
+                            frame.width.toFloat(),
+                            frame.height.toFloat(),
+                        ),
+                    )
+                    canvas.clear(0)
+                    canvas.restore()
                 }
                 ApngDisposeOp.PREVIOUS -> {
                     val saved = previousBackup
                     if (saved != null) {
-                        SkiaCanvas(canvasBmp).use { canvas ->
-                            canvas.clear(0)
-                            Paint().use { copyPaint ->
-                                copyPaint.blendMode = BlendMode.SRC
-                                SkiaImage.makeFromBitmap(saved).use { savedImg ->
-                                    canvas.drawImage(savedImg, 0f, 0f, copyPaint)
-                                }
-                            }
-                        }
-                        saved.close()
-                        previousBackup = null
+                        copyBitmapPixels(saved, canvasBmp, srcPaint)
                     }
                 }
             }
         }
     } finally {
+        canvas.close()
+        srcPaint.close()
+        overPaint.close()
+        scalePaint.close()
         previousBackup?.close()
         canvasBmp.close()
     }
@@ -860,6 +1231,18 @@ internal fun resolveLocalMediaFile(url: String): File? {
         ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
 }
 
+private fun toResolvedFileInfo(file: File?): ResolvedLocalFileInfo? {
+    if (file == null) return null
+    val len = file.length()
+    if (len <= 0L) return null
+    return ResolvedLocalFileInfo(
+        file = file,
+        filePath = file.absolutePath,
+        fileLength = len,
+        lastModifiedMs = file.lastModified(),
+    )
+}
+
 @Composable
 fun CachedMediaImage(
     cacheKey: String,
@@ -887,6 +1270,8 @@ fun CachedMediaImage(
 ) {
     val mediaCache = LocalMediaCache.current
     val imageLoader = LocalDesktopImageLoader.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val currentOnError by rememberUpdatedState(onError)
     val effectiveUseThumb = remember(preferThumbnail, url, category, mimeType, suggestedName) {
         preferThumbnail && QqImageUrlPolicy.shouldUseThumbnail(
             url = url,
@@ -896,47 +1281,59 @@ fun CachedMediaImage(
             loadOriginalByDefault = false,
         )
     }
+    val logicalKey = remember(cacheKey, url, effectiveUseThumb, refreshToken) {
+        "$cacheKey|$url|$effectiveUseThumb|$refreshToken"
+    }
     var localRetryNonce by remember(cacheKey, url, refreshToken) { mutableIntStateOf(0) }
-    var downloadProgress by remember(cacheKey, url, effectiveUseThumb, refreshToken, localRetryNonce) {
+    var downloadProgress by remember(logicalKey, localRetryNonce) {
         mutableStateOf<Float?>(null)
     }
-    var loadFailed by remember(cacheKey, url, effectiveUseThumb, refreshToken, localRetryNonce) {
+    var loadFailed by remember(logicalKey, localRetryNonce) {
         mutableStateOf(false)
     }
-    var corruptRetryUsed by remember(cacheKey, url, effectiveUseThumb, refreshToken) { mutableStateOf(false) }
+    var corruptRetryUsed by remember(logicalKey) { mutableStateOf(false) }
 
-    var localFile by remember(cacheKey, url, effectiveUseThumb, refreshToken, localRetryNonce) {
+    // Pure in-memory O(1) lookup on UI thread: zero disk syscalls during composition.
+    var localFileInfo by remember(logicalKey, localRetryNonce) {
         mutableStateOf(
-            when {
-                url.startsWith("file:/", ignoreCase = true) -> resolveLocalMediaFile(url)
-                mediaCache != null -> mediaCache.getCachedOriginalFile(cacheKey, url, touchAccess = false)
-                    ?: if (effectiveUseThumb) mediaCache.getCachedThumbnailFile(cacheKey, url, touchAccess = false) else null
-                else -> null
-            },
+            if (localRetryNonce == 0) resolvedFileIndex.get(logicalKey) else null,
         )
     }
 
-    LaunchedEffect(cacheKey, url, effectiveUseThumb, refreshToken, localRetryNonce) {
-        if (localFile != null || mediaCache == null) return@LaunchedEffect
+    LaunchedEffect(logicalKey, localRetryNonce, mediaCache) {
+        if (localFileInfo != null) return@LaunchedEffect
         if (url.isBlank()) {
             loadFailed = true
             return@LaunchedEffect
         }
-        if (url.startsWith("file:/", ignoreCase = true)) {
-            val resolved = withContext(Dispatchers.IO) {
+        val isFileUri = url.startsWith("file:/", ignoreCase = true)
+        if (!isFileUri && mediaCache == null) return@LaunchedEffect
+
+        val resolved = localFileResolveFlights.execute("$logicalKey@$localRetryNonce") {
+            if (localRetryNonce == 0) {
+                resolvedFileIndex.get(logicalKey)?.let { return@execute it }
+            }
+            val diskFile = if (isFileUri) {
                 resolveLocalMediaFile(url)
-            }
-            if (resolved != null) {
-                localFile = resolved
             } else {
-                loadFailed = true
-                onError?.invoke()
+                mediaCache?.getCachedOriginalFile(cacheKey, url, touchAccess = false)
+                    ?: if (effectiveUseThumb) mediaCache?.getCachedThumbnailFile(cacheKey, url, touchAccess = false) else null
             }
+            toResolvedFileInfo(diskFile)?.also { resolvedFileIndex.put(logicalKey, it) }
+        }
+        if (resolved != null) {
+            localFileInfo = resolved
+            return@LaunchedEffect
+        }
+        if (isFileUri || mediaCache == null) {
+            loadFailed = true
+            currentOnError?.invoke()
             return@LaunchedEffect
         }
         downloadProgress = 0f
-        val downloaded = withContext(Dispatchers.IO) {
-            mediaCache.downloadAndCache(
+        var lastReportedProg = -1f
+        val downloadedInfo = withContext(mediaFileIoDispatcher) {
+            val downloadedFile = mediaCache.downloadAndCache(
                 cacheKey = cacheKey,
                 roomId = roomId,
                 messageId = messageId,
@@ -945,30 +1342,32 @@ fun CachedMediaImage(
                 suggestedName = suggestedName,
                 mimeType = mimeType,
                 preferThumbnail = effectiveUseThumb,
-                onProgress = { ratio -> downloadProgress = ratio },
+                onProgress = { ratio ->
+                    if (ratio >= 0.999f || lastReportedProg < 0f || abs(ratio - lastReportedProg) >= 0.02f) {
+                        lastReportedProg = ratio
+                        downloadProgress = ratio
+                    }
+                },
             ).getOrNull()
+            toResolvedFileInfo(downloadedFile)?.also { resolvedFileIndex.put(logicalKey, it) }
         }
-        if (downloaded != null) {
-            localFile = downloaded
+        if (downloadedInfo != null) {
+            localFileInfo = downloadedInfo
         } else {
             downloadProgress = null
             loadFailed = true
-            onError?.invoke()
+            currentOnError?.invoke()
         }
     }
 
-    val filePath = localFile?.absolutePath
-    val fileStamp = remember(localFile, refreshToken, localRetryNonce) {
-        localFile?.let { it.length() to it.lastModified() }
-    }
-    val staticCacheKey = if (filePath != null && fileStamp != null) {
-        buildDecodedMediaCacheKey(filePath, fileStamp.first, fileStamp.second, maxDimensionPx)
-    } else {
-        null
+    val filePath = localFileInfo?.filePath
+    val fileStampKey = localFileInfo?.let { "${it.filePath}@${it.fileLength}@${it.lastModifiedMs}" }
+    val staticCacheKey = localFileInfo?.let {
+        buildDecodedMediaCacheKey(it.filePath, it.fileLength, it.lastModifiedMs, maxDimensionPx)
     }
     val animMaxDim = maxDimensionPx.coerceAtMost(DEFAULT_ANIMATED_MAX_DIMENSION_PX)
-    val animCacheKey = if (filePath != null && fileStamp != null) {
-        val baseKey = buildDecodedMediaCacheKey(filePath, fileStamp.first, fileStamp.second, animMaxDim)
+    val animCacheKey = localFileInfo?.let {
+        val baseKey = buildDecodedMediaCacheKey(it.filePath, it.fileLength, it.lastModifiedMs, animMaxDim)
         if (maxAnimatedFrames == DEFAULT_ANIMATED_MAX_FRAMES &&
             maxAnimatedTotalBytes == DEFAULT_ANIMATED_MAX_TOTAL_BYTES
         ) {
@@ -976,8 +1375,6 @@ fun CachedMediaImage(
         } else {
             "$baseKey@f$maxAnimatedFrames@b$maxAnimatedTotalBytes"
         }
-    } else {
-        null
     }
 
     var decodedAnimKey by remember(cacheKey, url, animated, maxAnimatedFrames, maxAnimatedTotalBytes) {
@@ -999,17 +1396,18 @@ fun CachedMediaImage(
     }
 
     LaunchedEffect(
-        filePath,
-        fileStamp,
+        fileStampKey,
         animated,
         maxDimensionPx,
         maxAnimatedFrames,
         maxAnimatedTotalBytes,
         localRetryNonce,
     ) {
-        val file = localFile ?: return@LaunchedEffect
+        val info = localFileInfo ?: return@LaunchedEffect
+        val file = info.file
         val sKey = staticCacheKey ?: return@LaunchedEffect
         val aKey = animCacheKey ?: return@LaunchedEffect
+        val stampKey = fileStampKey ?: return@LaunchedEffect
 
         fun seedStaticFromAnimIfEligible(anim: DecodedAnimationFrames) {
             if (animMaxDim == maxDimensionPx && anim.frames.isNotEmpty()) {
@@ -1038,14 +1436,21 @@ fun CachedMediaImage(
                 decodedAnimKey = aKey
                 return@LaunchedEffect
             }
-            if (staticImage != null && decodedStaticKey == sKey) {
-                val mayBeAnimated = withContext(Dispatchers.IO) { peekMayBeAnimated(file) }
-                if (!mayBeAnimated) {
-                    return@LaunchedEffect
+            if (staticOnlyFileCache.get(stampKey) != true) {
+                if (staticImage != null && decodedStaticKey == sKey) {
+                    val mayBeAnimated = withContext(mediaFileIoDispatcher) { peekMayBeAnimated(file) }
+                    if (!mayBeAnimated) {
+                        staticOnlyFileCache.put(stampKey, true)
+                        return@LaunchedEffect
+                    }
                 }
-            }
-            val decoded = withContext(Dispatchers.Default) {
-                runCatching { file.readBytes() }.getOrNull()?.let { bytes ->
+                val decoded = animDecodeFlights.execute("$aKey|$sKey") {
+                    animatedFramesCache.get(aKey)?.let { return@execute it to null }
+                    if (staticOnlyFileCache.get(stampKey) == true) {
+                        val st = staticBitmapCache.get(sKey)
+                        if (st != null) return@execute null to st
+                    }
+                    val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@execute null
                     val anim = decodeAnimatedFramesIfNeeded(
                         bytes = bytes,
                         maxFrames = maxAnimatedFrames,
@@ -1053,25 +1458,27 @@ fun CachedMediaImage(
                         maxTotalBytes = maxAnimatedTotalBytes,
                     )
                     if (anim != null) {
+                        animatedFramesCache.put(aKey, anim)
                         anim to null
                     } else {
-                        null to (staticBitmapCache.get(sKey) ?: decodeStaticOrFirstFrame(bytes, maxDimensionPx))
+                        staticOnlyFileCache.put(stampKey, true)
+                        val st = staticBitmapCache.get(sKey)
+                            ?: decodeStaticOrFirstFrame(bytes, maxDimensionPx)?.also { staticBitmapCache.put(sKey, it) }
+                        null to st
                     }
                 }
-            }
-            if (decoded != null) {
-                decoded.first?.let { anim ->
-                    animatedFramesCache.put(aKey, anim)
-                    seedStaticFromAnimIfEligible(anim)
-                    animFrames = anim
-                    decodedAnimKey = aKey
-                    return@LaunchedEffect
-                }
-                decoded.second?.let { img ->
-                    staticBitmapCache.put(sKey, img)
-                    staticImage = img
-                    decodedStaticKey = sKey
-                    return@LaunchedEffect
+                if (decoded != null) {
+                    decoded.first?.let { anim ->
+                        seedStaticFromAnimIfEligible(anim)
+                        animFrames = anim
+                        decodedAnimKey = aKey
+                        return@LaunchedEffect
+                    }
+                    decoded.second?.let { img ->
+                        staticImage = img
+                        decodedStaticKey = sKey
+                        return@LaunchedEffect
+                    }
                 }
             }
         }
@@ -1082,22 +1489,27 @@ fun CachedMediaImage(
                 decodedStaticKey = sKey
                 return@LaunchedEffect
             }
-            val img = withContext(Dispatchers.Default) {
-                runCatching { file.readBytes() }.getOrNull()?.let { bytes ->
-                    decodeStaticOrFirstFrame(bytes, maxDimensionPx)
+            val img = staticDecodeFlights.execute(sKey) {
+                staticBitmapCache.get(sKey)?.let { return@execute it }
+                val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@execute null
+                decodeStaticOrFirstFrame(bytes, maxDimensionPx)?.also { decodedStatic ->
+                    staticBitmapCache.put(sKey, decodedStatic)
+                    if (!decodedStatic.isAnimated) {
+                        staticOnlyFileCache.put(stampKey, true)
+                    }
                 }
             }
             if (img != null) {
-                staticBitmapCache.put(sKey, img)
                 staticImage = img
                 decodedStaticKey = sKey
                 return@LaunchedEffect
             }
         }
         if (decodedAnimKey != aKey && decodedStaticKey != sKey) {
+            resolvedFileIndex.remove(logicalKey)
             if (!corruptRetryUsed && !url.startsWith("file://") && url.isNotBlank() && mediaCache != null) {
                 corruptRetryUsed = true
-                withContext(Dispatchers.IO) {
+                withContext(mediaFileIoDispatcher) {
                     val keyToInvalidate = if (effectiveUseThumb && !mediaCache.hasCachedOriginal(cacheKey, url)) {
                         MediaCacheKey.thumbnailKeyFor(cacheKey)
                     } else {
@@ -1105,12 +1517,12 @@ fun CachedMediaImage(
                     }
                     mediaCache.invalidateCacheEntry(keyToInvalidate)
                 }
-                localFile = null
+                localFileInfo = null
                 downloadProgress = 0f
                 localRetryNonce += 1
             } else {
                 loadFailed = true
-                onError?.invoke()
+                currentOnError?.invoke()
             }
         }
     }
@@ -1125,19 +1537,32 @@ fun CachedMediaImage(
     }
 
     if (activeAnim != null && activeAnim.frames.isNotEmpty()) {
-        var frameIdx by remember(activeAnim) { mutableIntStateOf(0) }
-        LaunchedEffect(activeAnim) {
+        val frameIdxState = remember(activeAnim) { mutableIntStateOf(0) }
+        val painter = remember(activeAnim) { AnimatedFramesPainter(activeAnim.frames, frameIdxState) }
+        var isVisibleOnScreen by remember { mutableStateOf(true) }
+        val shouldPlay = animated && windowFocused && isVisibleOnScreen && activeAnim.frames.size > 1
+        LaunchedEffect(activeAnim, shouldPlay) {
+            if (!shouldPlay) return@LaunchedEffect
             while (isActive) {
-                val dur = activeAnim.durationsMs.getOrElse(frameIdx) { 100L }
-                delay(dur)
-                frameIdx = (frameIdx + 1) % activeAnim.frames.size
+                val dur = activeAnim.durationsMs.getOrElse(frameIdxState.intValue) { 100L }
+                val nowMs = System.nanoTime() / 1_000_000L
+                delay(computeAlignedFrameDelayMs(dur, nowMs))
+                frameIdxState.intValue = (frameIdxState.intValue + 1) % activeAnim.frames.size
             }
         }
         Image(
-            bitmap = activeAnim.frames[frameIdx],
+            painter = painter,
             contentDescription = contentDescription,
             contentScale = contentScale,
-            modifier = modifier,
+            modifier = modifier.onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    val b = coords.boundsInWindow()
+                    val visible = b.width > 0.5f && b.height > 0.5f
+                    if (isVisibleOnScreen != visible) {
+                        isVisibleOnScreen = visible
+                    }
+                }
+            },
         )
     } else if (activeStatic != null) {
         Image(
@@ -1150,13 +1575,17 @@ fun CachedMediaImage(
     } else if (mediaCache == null && url.isNotBlank() && imageLoader != null && !url.startsWith("data:", ignoreCase = true)) {
         var coilLoading by remember(url, refreshToken, localRetryNonce) { mutableStateOf(true) }
         var coilFailed by remember(url, refreshToken, localRetryNonce) { mutableStateOf(false) }
+        val coilRequest = remember(url, cacheKey, refreshToken, localRetryNonce, maxDimensionPx) {
+            ImageRequest.Builder(PlatformContext.INSTANCE)
+                .data(url)
+                .size(maxDimensionPx)
+                .memoryCacheKey("${cacheKey}_${refreshToken}_${localRetryNonce}_$maxDimensionPx")
+                .build()
+        }
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
             if (!coilFailed) {
                 AsyncImage(
-                    model = ImageRequest.Builder(PlatformContext.INSTANCE)
-                        .data(url)
-                        .memoryCacheKey("${cacheKey}_${refreshToken}_${localRetryNonce}_$maxDimensionPx")
-                        .build(),
+                    model = coilRequest,
                     imageLoader = imageLoader,
                     contentDescription = contentDescription,
                     contentScale = contentScale,
@@ -1165,7 +1594,7 @@ fun CachedMediaImage(
                     onError = {
                         coilLoading = false
                         coilFailed = true
-                        onError?.invoke()
+                        currentOnError?.invoke()
                     },
                     modifier = Modifier.fillMaxSize(),
                 )

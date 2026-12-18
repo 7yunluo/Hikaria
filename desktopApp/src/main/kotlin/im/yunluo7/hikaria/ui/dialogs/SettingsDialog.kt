@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -109,7 +110,8 @@ import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.liquid.LocalBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalLiquidBackdrop
 import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
-import im.yunluo7.hikaria.ui.media.decodeStaticOrFirstFrame
+import im.yunluo7.hikaria.ui.media.loadCachedLocalStaticBitmap
+import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.theme.AccentSlotChoice
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
@@ -1258,20 +1260,17 @@ private fun DesktopChatPreviewCard(
     val previewSenderColor = remember(chatColors.isDark) {
         chatSenderNameColor(10001L, chatColors.isDark)
     }
+    val wallpaperPreviewMaxDimPx = quantizeDecodeDimensionPx(480f, LocalDensity.current.density, minPx = 384, maxPx = 960)
     val imageBitmap = produceState<ImageBitmap?>(
         initialValue = null,
         key1 = wallpaper.type,
         key2 = wallpaper.imagePath,
+        key3 = wallpaperPreviewMaxDimPx,
     ) {
         value = if (wallpaper.type == ChatWallpaperType.IMAGE) {
             val path = wallpaper.imagePath?.takeIf { it.isNotBlank() }
             if (path != null) {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        val bytes = File(path).readBytes()
-                        decodeStaticOrFirstFrame(bytes, maxDimensionPx = 960)?.bitmap
-                    }.getOrNull()
-                }
+                loadCachedLocalStaticBitmap(path, maxDimensionPx = wallpaperPreviewMaxDimPx)
             } else {
                 null
             }
@@ -1485,20 +1484,17 @@ private fun GlassMaterialPreviewCard(
     val previewLiquidBackdrop = if (isLiquid && realtimeEnabled) rememberKyantLayerBackdrop() else null
     val cardShape = RoundedCornerShape(14.dp)
 
+    val wallpaperPreviewMaxDimPx = quantizeDecodeDimensionPx(480f, LocalDensity.current.density, minPx = 384, maxPx = 960)
     val imageBitmap = produceState<ImageBitmap?>(
         initialValue = null,
         key1 = wallpaper.type,
         key2 = wallpaper.imagePath,
+        key3 = wallpaperPreviewMaxDimPx,
     ) {
         value = if (wallpaper.type == ChatWallpaperType.IMAGE) {
             val path = wallpaper.imagePath?.takeIf { it.isNotBlank() }
             if (path != null) {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        val bytes = File(path).readBytes()
-                        decodeStaticOrFirstFrame(bytes, maxDimensionPx = 960)?.bitmap
-                    }.getOrNull()
-                }
+                loadCachedLocalStaticBitmap(path, maxDimensionPx = wallpaperPreviewMaxDimPx)
             } else {
                 null
             }

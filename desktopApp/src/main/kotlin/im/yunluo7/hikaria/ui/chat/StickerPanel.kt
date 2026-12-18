@@ -112,9 +112,11 @@ import im.yunluo7.hikaria.ui.dialogs.DesktopSaveToStickerPackDialog
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
-import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
+import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmapAsync
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBytes
+import im.yunluo7.hikaria.ui.media.mediaFileIoDispatcher
 import im.yunluo7.hikaria.ui.media.peekBundledQqFaceBitmap
+import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -149,7 +151,6 @@ private const val PAGE_ROAMING_STAMPS = 1
 private const val PAGE_RECENT_STICKERS = 2
 private const val PAGE_STICKER_SEARCH = 3
 private const val PAGE_LOCAL_START = 4
-private const val STICKER_PANEL_THUMB_MAX_DIM_PX = 180
 private const val STICKER_PANEL_THUMB_MAX_FRAMES = 60
 private const val STICKER_PANEL_THUMB_MAX_BYTES = 3L * 1024L * 1024L
 
@@ -256,18 +257,18 @@ internal fun ComposerBackspaceIcon(
     tint: Color,
     modifier: Modifier = Modifier.size(20.dp),
 ) {
+    val outline = remember { Path() }
     Canvas(modifier = modifier) {
         val strokeWidth = size.minDimension * 0.085f
         val w = size.width
         val h = size.height
-        val outline = Path().apply {
-            moveTo(w * 0.34f, h * 0.24f)
-            lineTo(w * 0.90f, h * 0.24f)
-            lineTo(w * 0.90f, h * 0.76f)
-            lineTo(w * 0.34f, h * 0.76f)
-            lineTo(w * 0.10f, h * 0.50f)
-            close()
-        }
+        outline.reset()
+        outline.moveTo(w * 0.34f, h * 0.24f)
+        outline.lineTo(w * 0.90f, h * 0.24f)
+        outline.lineTo(w * 0.90f, h * 0.76f)
+        outline.lineTo(w * 0.34f, h * 0.76f)
+        outline.lineTo(w * 0.10f, h * 0.50f)
+        outline.close()
         drawPath(
             path = outline,
             color = tint,
@@ -417,27 +418,27 @@ fun StickerPanel(
 
     fun copyRemoteSticker(url: String) {
         scope.launch {
-            val bytes = if (url.startsWith("file://")) {
-                withContext(Dispatchers.IO) {
+            val bytes = withContext(mediaFileIoDispatcher) {
+                if (url.startsWith("file://")) {
                     val path = DesktopPlatform.fileUriToPath(url) ?: url.removePrefix("file://")
                     File(path).takeIf { it.exists() && it.isFile }?.readBytes()
-                }
-            } else {
-                val cached = mediaCache?.getCachedFileByUrl(url, touchAccess = true)
-                val resolved = cached ?: mediaCache?.downloadAndCache(
-                    cacheKey = "sticker_copy_${url.hashCode()}",
-                    roomId = roomId,
-                    messageId = "sticker",
-                    category = MediaCacheCategory.STICKERS,
-                    url = url,
-                )?.getOrNull()
-                if (resolved != null && resolved.exists()) {
-                    withContext(Dispatchers.IO) { resolved.readBytes() }
                 } else {
-                    null
+                    val cached = mediaCache?.getCachedFileByUrl(url, touchAccess = true)
+                    val resolved = cached ?: mediaCache?.downloadAndCache(
+                        cacheKey = "sticker_copy_${url.hashCode()}",
+                        roomId = roomId,
+                        messageId = "sticker",
+                        category = MediaCacheCategory.STICKERS,
+                        url = url,
+                    )?.getOrNull()
+                    if (resolved != null && resolved.exists()) {
+                        resolved.readBytes()
+                    } else {
+                        null
+                    }
                 }
             }
-            val copied = bytes != null && withContext(Dispatchers.IO) {
+            val copied = bytes != null && withContext(mediaFileIoDispatcher) {
                 DesktopPlatform.copyImageToClipboard(bytes)
             }
             store.emitLocalToast(if (copied) "已复制表情到剪贴板" else "复制表情失败")
@@ -918,6 +919,7 @@ fun StickerPanel(
                             }
                         },
                 ) {
+                    val tabCoverMaxDimPx = quantizeDecodeDimensionPx(24f, LocalDensity.current.density, minPx = 48, maxPx = 96)
                     LazyRow(
                         state = tabRowState,
                         modifier = Modifier
@@ -926,7 +928,7 @@ fun StickerPanel(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                    item(key = "tab_qq_face") {
+                    item(key = "tab_qq_face", contentType = "tab_builtin") {
                         PanelTabButton(
                             selected = pagerState.currentPage == PAGE_QQ_FACE,
                             tooltip = "QQ 表情",
@@ -935,7 +937,7 @@ fun StickerPanel(
                             ComposerSmileyIcon(tint = tint, modifier = Modifier.size(20.dp))
                         }
                     }
-                    item(key = "tab_roaming") {
+                    item(key = "tab_roaming", contentType = "tab_builtin") {
                         PanelTabButton(
                             selected = pagerState.currentPage == PAGE_ROAMING_STAMPS,
                             tooltip = "收藏表情",
@@ -949,7 +951,7 @@ fun StickerPanel(
                             )
                         }
                     }
-                    item(key = "tab_recent") {
+                    item(key = "tab_recent", contentType = "tab_builtin") {
                         PanelTabButton(
                             selected = pagerState.currentPage == PAGE_RECENT_STICKERS,
                             tooltip = "最近使用",
@@ -963,7 +965,7 @@ fun StickerPanel(
                             )
                         }
                     }
-                    item(key = "tab_search") {
+                    item(key = "tab_search", contentType = "tab_builtin") {
                         PanelTabButton(
                             selected = pagerState.currentPage == PAGE_STICKER_SEARCH,
                             tooltip = "搜图",
@@ -977,7 +979,7 @@ fun StickerPanel(
                             )
                         }
                     }
-                    item(key = "tab_divider") {
+                    item(key = "tab_divider", contentType = "tab_divider") {
                         Box(
                             modifier = Modifier
                                 .padding(horizontal = 3.dp)
@@ -987,7 +989,7 @@ fun StickerPanel(
                         )
                     }
                     if (localPacks.isEmpty()) {
-                        item(key = "tab_local_empty") {
+                        item(key = "tab_local_empty", contentType = "tab_builtin") {
                             PanelTabButton(
                                 selected = pagerState.currentPage == PAGE_LOCAL_START,
                                 tooltip = "本地表情库",
@@ -1002,7 +1004,11 @@ fun StickerPanel(
                             }
                         }
                     } else {
-                        itemsIndexed(localPacks, key = { _, pack -> "tab_pack_${pack.id}" }) { idx, pack ->
+                        itemsIndexed(
+                            items = localPacks,
+                            key = { _, pack -> "tab_pack_${pack.id}" },
+                            contentType = { _, _ -> "tab_pack" },
+                        ) { idx, pack ->
                             val targetPage = PAGE_LOCAL_START + idx
                             val selected = pagerState.currentPage == targetPage
                             val firstEntry = pack.stickers.firstOrNull()
@@ -1026,7 +1032,7 @@ fun StickerPanel(
                                         contentDescription = pack.name,
                                         contentScale = ContentScale.Crop,
                                         animated = false,
-                                        maxDimensionPx = 96,
+                                        maxDimensionPx = tabCoverMaxDimPx,
                                         showLoadingSpinner = false,
                                         onError = { coverFailed = true },
                                         modifier = Modifier
@@ -1044,7 +1050,7 @@ fun StickerPanel(
                             }
                         }
                     }
-                    item(key = "tab_import_add") {
+                    item(key = "tab_import_add", contentType = "tab_builtin") {
                         PanelTabButton(
                             selected = false,
                             tooltip = "导入本地表情包",
@@ -1365,6 +1371,7 @@ fun StickerPanel(
                     .height(150.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                val previewMaxDimPx = quantizeDecodeDimensionPx(132f, LocalDensity.current.density, minPx = 192, maxPx = 384)
                 CachedMediaImage(
                     cacheKey = "preview_remote_${previewUrl.hashCode()}",
                     roomId = roomId,
@@ -1374,7 +1381,7 @@ fun StickerPanel(
                     contentDescription = "表情预览",
                     contentScale = ContentScale.Fit,
                     animated = true,
-                    maxDimensionPx = 360,
+                    maxDimensionPx = previewMaxDimPx,
                     spinnerSize = 28.dp,
                     modifier = Modifier.size(132.dp),
                 )
@@ -1436,7 +1443,8 @@ fun StickerPanel(
                     .height(150.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                var previewFailed by remember(file) { mutableStateOf(file == null || !file.exists()) }
+                val previewMaxDimPx = quantizeDecodeDimensionPx(132f, LocalDensity.current.density, minPx = 192, maxPx = 384)
+                var previewFailed by remember(file) { mutableStateOf(file == null) }
                 if (file != null && !previewFailed) {
                     CachedMediaImage(
                         cacheKey = "preview_local_${pack.id}_${entry.id}",
@@ -1448,7 +1456,7 @@ fun StickerPanel(
                         contentDescription = entry.fileName,
                         contentScale = ContentScale.Fit,
                         animated = true,
-                        maxDimensionPx = 360,
+                        maxDimensionPx = previewMaxDimPx,
                         showLoadingSpinner = false,
                         onError = { previewFailed = true },
                         modifier = Modifier.size(132.dp),
@@ -1524,6 +1532,7 @@ private fun RecentStickersPage(
         }
     } else {
         val recentGridState = rememberLazyGridState()
+        val recentThumbMaxDimPx = quantizeDecodeDimensionPx(68f, LocalDensity.current.density, minPx = 96, maxPx = 256)
         Box(modifier = Modifier.fillMaxSize()) {
             LazyVerticalGrid(
                 state = recentGridState,
@@ -1533,7 +1542,16 @@ private fun RecentStickersPage(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-            items(items, key = { it.key }) { entry ->
+            items(
+                items = items,
+                key = { it.key },
+                contentType = { entry ->
+                    when (entry) {
+                        is RecentStickerEntry.Remote -> "recent_remote"
+                        is RecentStickerEntry.Local -> "recent_local"
+                    }
+                },
+            ) { entry ->
                 when (entry) {
                     is RecentStickerEntry.Remote -> {
                         val displayUrl = entry.thumbnailUrl.ifBlank { entry.url }
@@ -1592,7 +1610,7 @@ private fun RecentStickersPage(
                                     contentDescription = "最近表情",
                                     contentScale = ContentScale.Fit,
                                     animated = isPageActive,
-                                    maxDimensionPx = STICKER_PANEL_THUMB_MAX_DIM_PX,
+                                    maxDimensionPx = recentThumbMaxDimPx,
                                     maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
                                     maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
                                     spinnerSize = 24.dp,
@@ -1661,7 +1679,7 @@ private fun RecentStickersPage(
                                         contentDescription = entry.fileName,
                                         contentScale = ContentScale.Fit,
                                         animated = isPageActive,
-                                        maxDimensionPx = STICKER_PANEL_THUMB_MAX_DIM_PX,
+                                        maxDimensionPx = recentThumbMaxDimPx,
                                         maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
                                         maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
                                         showLoadingSpinner = false,
@@ -1751,7 +1769,7 @@ private fun QqFacePage(
             ) {
             if (query.isNotBlank()) {
                 if (filteredIds.isEmpty()) {
-                    item(key = "face_search_empty", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "face_search_empty", span = { GridItemSpan(maxLineSpan) }, contentType = "face_empty") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1766,7 +1784,7 @@ private fun QqFacePage(
                         }
                     }
                 } else {
-                    items(filteredIds, key = { "search_$it" }) { faceId ->
+                    items(filteredIds, key = { "search_$it" }, contentType = { "face_cell" }) { faceId ->
                         val isSuper = QqFaceCatalog.isSuperEmoji(faceId)
                         QqFaceCellWithMenu(
                             faceId = faceId,
@@ -1782,10 +1800,10 @@ private fun QqFacePage(
                 }
             } else {
                 if (validRecent.isNotEmpty()) {
-                    item(key = "hdr_recent", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "hdr_recent", span = { GridItemSpan(maxLineSpan) }, contentType = "face_header") {
                         FaceSectionTitle("最近使用")
                     }
-                    items(validRecent, key = { "recent_$it" }) { faceId ->
+                    items(validRecent, key = { "recent_$it" }, contentType = { "face_cell" }) { faceId ->
                         val isSuper = QqFaceCatalog.isSuperEmoji(faceId)
                         QqFaceCellWithMenu(
                             faceId = faceId,
@@ -1800,13 +1818,13 @@ private fun QqFacePage(
                     }
                 }
                 if (superIds.isNotEmpty()) {
-                    item(key = "hdr_super", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "hdr_super", span = { GridItemSpan(maxLineSpan) }, contentType = "face_header") {
                         FaceSectionTitle(
                             title = "超级表情",
                             subtitle = "点击发送大表情 · 右键插入文本",
                         )
                     }
-                    items(superIds, key = { "super_$it" }) { faceId ->
+                    items(superIds, key = { "super_$it" }, contentType = { "face_super" }) { faceId ->
                         QqFaceCellWithMenu(
                             faceId = faceId,
                             iconSize = 30.dp,
@@ -1819,10 +1837,10 @@ private fun QqFacePage(
                         )
                     }
                 }
-                item(key = "hdr_common", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "hdr_common", span = { GridItemSpan(maxLineSpan) }, contentType = "face_header") {
                     FaceSectionTitle("经典表情")
                 }
-                items(QqFaceCatalog.commonPickerIds, key = { "common_$it" }) { faceId ->
+                items(QqFaceCatalog.commonPickerIds, key = { "common_$it" }, contentType = { "face_cell" }) { faceId ->
                     val isSuper = QqFaceCatalog.isSuperEmoji(faceId)
                     QqFaceCellWithMenu(
                         faceId = faceId,
@@ -1836,10 +1854,10 @@ private fun QqFacePage(
                     )
                 }
                 if (remainingIds.isNotEmpty()) {
-                    item(key = "hdr_more", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "hdr_more", span = { GridItemSpan(maxLineSpan) }, contentType = "face_header") {
                         FaceSectionTitle("全部表情")
                     }
-                    items(remainingIds, key = { "more_$it" }) { faceId ->
+                    items(remainingIds, key = { "more_$it" }, contentType = { "face_cell" }) { faceId ->
                         val isSuper = QqFaceCatalog.isSuperEmoji(faceId)
                         QqFaceCellWithMenu(
                             faceId = faceId,
@@ -1950,7 +1968,7 @@ private fun QqFaceCell(
     var loadAttempted by remember(faceId) { mutableStateOf(bmp != null) }
     LaunchedEffect(faceId) {
         if (bmp == null) {
-            bmp = withContext(Dispatchers.IO) { loadBundledQqFaceBitmap(faceId) }
+            bmp = loadBundledQqFaceBitmapAsync(faceId)
             loadAttempted = true
         }
     }
@@ -2034,6 +2052,7 @@ private fun RemoteStickerGridPage(
         }
     } else {
         val remoteGridState = rememberLazyGridState()
+        val remoteThumbMaxDimPx = quantizeDecodeDimensionPx(minCellSize.value, LocalDensity.current.density, minPx = 96, maxPx = 256)
         Box(modifier = Modifier.fillMaxSize()) {
             LazyVerticalGrid(
                 state = remoteGridState,
@@ -2043,7 +2062,11 @@ private fun RemoteStickerGridPage(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-            itemsIndexed(items, key = { idx, it -> "${idx}_${it.url.ifBlank { it.thumbnailUrl }}" }) { _, sticker ->
+            itemsIndexed(
+                items = items,
+                key = { idx, it -> "${idx}_${it.url.ifBlank { it.thumbnailUrl }}" },
+                contentType = { _, _ -> "remote_sticker" },
+            ) { _, sticker ->
                 val displayUrl = sticker.thumbnailUrl.ifBlank { sticker.url }
                 ContextMenuArea(
                     items = {
@@ -2092,7 +2115,7 @@ private fun RemoteStickerGridPage(
                             contentDescription = "表情",
                             contentScale = ContentScale.Fit,
                             animated = isPageActive,
-                            maxDimensionPx = STICKER_PANEL_THUMB_MAX_DIM_PX,
+                            maxDimensionPx = remoteThumbMaxDimPx,
                             maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
                             maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
                             spinnerSize = 24.dp,
@@ -2283,6 +2306,7 @@ private fun LocalStickerPackPage(
             }
         } else {
             val localPackGridState = rememberLazyGridState()
+            val localThumbMaxDimPx = quantizeDecodeDimensionPx(68f, LocalDensity.current.density, minPx = 96, maxPx = 256)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2296,7 +2320,11 @@ private fun LocalStickerPackPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                items(pack.stickers, key = { "${pack.id}_${it.id}" }) { entry ->
+                items(
+                    items = pack.stickers,
+                    key = { "${pack.id}_${it.id}" },
+                    contentType = { "local_sticker" },
+                ) { entry ->
                     val file = resolveLocalStickerFile(pack.id, entry.fileName)
                     ContextMenuArea(
                         items = {
@@ -2355,7 +2383,7 @@ private fun LocalStickerPackPage(
                                     contentDescription = entry.fileName,
                                     contentScale = ContentScale.Fit,
                                     animated = isPageActive,
-                                    maxDimensionPx = STICKER_PANEL_THUMB_MAX_DIM_PX,
+                                    maxDimensionPx = localThumbMaxDimPx,
                                     maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
                                     maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
                                     showLoadingSpinner = false,

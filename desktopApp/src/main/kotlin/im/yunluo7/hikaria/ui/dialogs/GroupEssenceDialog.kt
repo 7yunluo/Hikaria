@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,7 +58,7 @@ import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
-import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
+import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -66,9 +67,6 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Copy
 import top.yukonga.miuix.kmp.icon.extended.Delete
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.abs
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -228,6 +226,9 @@ fun GroupEssenceDialog(
             }
             else -> {
                 val essenceListState = rememberLazyListState()
+                val density = LocalDensity.current.density
+                val essencePhotoMaxDimPx = quantizeDecodeDimensionPx(136f, density, minPx = 160, maxPx = 320)
+                val essenceCardThumbMaxDimPx = quantizeDecodeDimensionPx(44f, density, minPx = 64, maxPx = 144)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -238,32 +239,48 @@ fun GroupEssenceDialog(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                    items(filteredItems, key = { it.id }) { item ->
+                    items(filteredItems, key = { it.id }, contentType = { "essence_item" }) { item ->
                         val plainText = remember(item) { buildEssencePlainText(item) }
                         val imageUrls = remember(item) {
                             item.segments.filter { it.kind == GroupEssenceSegmentKind.IMAGE && it.imageUrl.isNotBlank() }
                                 .map { it.imageUrl }
                         }
-                        val allowRemove = canManage || item.canRemove
-                        val menuItems = buildList {
-                            if (plainText.isNotBlank()) {
-                                add(
-                                    LiuliContextMenuItem("复制文本", icon = MiuixIcons.Copy) {
-                                        DesktopPlatform.copyTextToClipboard(plainText)
-                                        store.emitLocalToast("已复制精华消息文本")
-                                    },
-                                )
-                            }
-                            if (allowRemove) {
-                                add(
-                                    LiuliContextMenuItem("移出精华", icon = MiuixIcons.Delete, isDanger = true) {
-                                        removingTarget = item
-                                    },
-                                )
+                        val inlineSegs = remember(item) {
+                            item.segments.filter {
+                                it.kind == GroupEssenceSegmentKind.TEXT ||
+                                    it.kind == GroupEssenceSegmentKind.FACE ||
+                                    it.kind == GroupEssenceSegmentKind.FILE ||
+                                    it.kind == GroupEssenceSegmentKind.UNKNOWN
                             }
                         }
+                        val cardSegs = remember(item) {
+                            item.segments.filter {
+                                it.kind == GroupEssenceSegmentKind.SHARE || it.kind == GroupEssenceSegmentKind.VIDEO
+                            }
+                        }
+                        val allowRemove = canManage || item.canRemove
 
-                        ContextMenuArea(items = { menuItems }) {
+                        ContextMenuArea(
+                            items = {
+                                buildList {
+                                    if (plainText.isNotBlank()) {
+                                        add(
+                                            LiuliContextMenuItem("复制文本", icon = MiuixIcons.Copy) {
+                                                DesktopPlatform.copyTextToClipboard(plainText)
+                                                store.emitLocalToast("已复制精华消息文本")
+                                            },
+                                        )
+                                    }
+                                    if (allowRemove) {
+                                        add(
+                                            LiuliContextMenuItem("移出精华", icon = MiuixIcons.Delete, isDanger = true) {
+                                                removingTarget = item
+                                            },
+                                        )
+                                    }
+                                }
+                            },
+                        ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -326,12 +343,6 @@ fun GroupEssenceDialog(
 
                                 Spacer(modifier = Modifier.height(10.dp))
 
-                                val inlineSegs = item.segments.filter {
-                                    it.kind == GroupEssenceSegmentKind.TEXT ||
-                                        it.kind == GroupEssenceSegmentKind.FACE ||
-                                        it.kind == GroupEssenceSegmentKind.FILE ||
-                                        it.kind == GroupEssenceSegmentKind.UNKNOWN
-                                }
                                 if (inlineSegs.isNotEmpty()) {
                                     SelectionContainer {
                                         FlowRow(
@@ -342,10 +353,7 @@ fun GroupEssenceDialog(
                                                 when (seg.kind) {
                                                     GroupEssenceSegmentKind.FACE -> {
                                                         val fid = seg.faceId
-                                                        if (fid != null &&
-                                                            fid in QqFaceCatalog.availableAssetIds &&
-                                                            loadBundledQqFaceBitmap(fid) != null
-                                                        ) {
+                                                        if (fid != null && fid in QqFaceCatalog.availableAssetIds) {
                                                             BundledQqFace(
                                                                 faceId = fid,
                                                                 contentDescription = seg.text.ifBlank { null },
@@ -395,6 +403,9 @@ fun GroupEssenceDialog(
                                                 category = MediaCacheCategory.PHOTOS,
                                                 url = imgUrl,
                                                 contentScale = ContentScale.Crop,
+                                                animated = false,
+                                                maxDimensionPx = essencePhotoMaxDimPx,
+                                                spinnerSize = 24.dp,
                                                 modifier = Modifier
                                                     .size(width = 136.dp, height = 96.dp)
                                                     .clip(RoundedCornerShape(8.dp))
@@ -405,9 +416,6 @@ fun GroupEssenceDialog(
                                     }
                                 }
 
-                                val cardSegs = item.segments.filter {
-                                    it.kind == GroupEssenceSegmentKind.SHARE || it.kind == GroupEssenceSegmentKind.VIDEO
-                                }
                                 cardSegs.forEach { seg ->
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Row(
@@ -431,6 +439,9 @@ fun GroupEssenceDialog(
                                                 category = MediaCacheCategory.PHOTOS,
                                                 url = seg.imageUrl,
                                                 contentScale = ContentScale.Crop,
+                                                animated = false,
+                                                maxDimensionPx = essenceCardThumbMaxDimPx,
+                                                showLoadingSpinner = false,
                                                 modifier = Modifier
                                                     .size(44.dp)
                                                     .clip(RoundedCornerShape(6.dp)),
@@ -630,5 +641,5 @@ private fun buildEssencePlainText(item: GroupEssenceMessage): String = buildStri
 
 private fun formatEssenceTime(sec: Long): String {
     if (sec <= 0L) return "时间未知"
-    return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(sec * 1000L))
+    return formatDialogEpochMsYmdHm(sec * 1000L)
 }

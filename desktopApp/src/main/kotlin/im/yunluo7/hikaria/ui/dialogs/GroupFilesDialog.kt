@@ -50,6 +50,7 @@ import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
+import im.yunluo7.hikaria.ui.media.mediaFileIoDispatcher
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -66,9 +67,6 @@ import top.yukonga.miuix.kmp.icon.extended.File
 import top.yukonga.miuix.kmp.icon.extended.Folder
 import top.yukonga.miuix.kmp.icon.extended.MoveFile
 import top.yukonga.miuix.kmp.icon.extended.Rename
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.abs
 
 @Composable
@@ -149,19 +147,21 @@ fun GroupFilesDialog(
             return
         }
         val cacheKey = "gfs_${roomId}_${entry.fid}"
-        val cached = cacheMgr.getCachedFile(cacheKey, touchAccess = true)
-        if (cached != null && cached.exists()) {
-            DesktopPlatform.openFileWithSystem(cached)
-            return
-        }
-        val client = gfsClient ?: return
-        if (!client.isConnected) {
-            store.emitLocalToast("群文件连接未就绪")
-            return
-        }
-        if (downloadProgress.containsKey(entry.fid)) return
-        downloadProgress = downloadProgress + (entry.fid to 0f)
         scope.launch {
+            val cached = withContext(mediaFileIoDispatcher) {
+                cacheMgr.getCachedFile(cacheKey, touchAccess = true)?.takeIf { it.exists() }
+            }
+            if (cached != null) {
+                withContext(mediaFileIoDispatcher) { DesktopPlatform.openFileWithSystem(cached) }
+                return@launch
+            }
+            val client = gfsClient ?: return@launch
+            if (!client.isConnected) {
+                store.emitLocalToast("群文件连接未就绪")
+                return@launch
+            }
+            if (downloadProgress.containsKey(entry.fid)) return@launch
+            downloadProgress = downloadProgress + (entry.fid to 0f)
             client.download(entry.fid).onSuccess { (_, url) ->
                 store.downloadGfsFile(
                     roomId = roomId,
@@ -219,14 +219,18 @@ fun GroupFilesDialog(
                 enabled = gfsClient != null && uploadProgress == null,
                 colors = ButtonDefaults.textButtonColorsPrimary(),
                 onClick = {
-                    val picked = DesktopPlatform.pickOpenFiles("选择要上传的群文件", multiSelection = false)
-                        .firstOrNull() ?: return@TextButton
-                    if (picked.length() > OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
-                        store.emitLocalToast("暂限上传 100 MB 以内文件")
-                        return@TextButton
-                    }
                     scope.launch {
-                        val bytes = withContext(Dispatchers.IO) { runCatching { picked.readBytes() }.getOrNull() }
+                        val picked = withContext(mediaFileIoDispatcher) {
+                            DesktopPlatform.pickOpenFiles("选择要上传的群文件", multiSelection = false).firstOrNull()
+                        } ?: return@launch
+                        val fileTooLarge = withContext(mediaFileIoDispatcher) {
+                            picked.length() > OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES
+                        }
+                        if (fileTooLarge) {
+                            store.emitLocalToast("暂限上传 100 MB 以内文件")
+                            return@launch
+                        }
+                        val bytes = withContext(mediaFileIoDispatcher) { runCatching { picked.readBytes() }.getOrNull() }
                         if (bytes == null) {
                             store.emitLocalToast("读取文件失败")
                             return@launch
@@ -312,11 +316,15 @@ fun GroupFilesDialog(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                    items(entries, key = { it.fid }) { entry ->
+                    items(
+                        items = entries,
+                        key = { it.fid },
+                        contentType = { if (it.isDir) "gfs_dir" else "gfs_file" },
+                    ) { entry ->
                         val dlProg = downloadProgress[entry.fid]
                         val dateText = remember(entry.modifyTime, entry.createTime) {
                             val ts = (entry.modifyTime.takeIf { it > 0L } ?: entry.createTime) * 1000L
-                            if (ts > 0L) SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ts)) else ""
+                            if (ts > 0L) formatDialogEpochMsYmdHm(ts) else ""
                         }
                         val sub = buildList {
                             if (entry.isDir) {
@@ -329,63 +337,65 @@ fun GroupFilesDialog(
                             if (dlProg != null) add("下载 ${(dlProg * 100).toInt()}%")
                         }.joinToString(" · ")
 
-                        val menuItems = buildList {
-                            if (!entry.isDir) {
-                                add(
-                                    LiuliContextMenuItem("下载并用默认程序打开", icon = MiuixIcons.Download) {
-                                        downloadAndOpen(entry)
-                                    },
-                                )
-                                val cached = store.mediaCache?.getCachedFile("gfs_${roomId}_${entry.fid}", touchAccess = false)
-                                if (cached != null && cached.exists()) {
+                        ContextMenuArea(
+                            items = {
+                                buildList {
+                                    if (!entry.isDir) {
+                                        add(
+                                            LiuliContextMenuItem("下载并用默认程序打开", icon = MiuixIcons.Download) {
+                                                downloadAndOpen(entry)
+                                            },
+                                        )
+                                        val cached = store.mediaCache?.getCachedFile("gfs_${roomId}_${entry.fid}", touchAccess = false)
+                                        if (cached != null && cached.exists()) {
+                                            add(
+                                                LiuliContextMenuItem("在文件管理器中显示", icon = MiuixIcons.Folder) {
+                                                    DesktopPlatform.openDirectoryInFileManager(cached)
+                                                },
+                                            )
+                                        }
+                                    } else {
+                                        add(
+                                            LiuliContextMenuItem("进入文件夹", icon = MiuixIcons.Folder) {
+                                                dirStack = dirStack + (entry.fid to entry.name)
+                                                gfsClient?.let { c -> scope.launch { loadDir(c, entry.fid) } }
+                                            },
+                                        )
+                                    }
                                     add(
-                                        LiuliContextMenuItem("在文件管理器中显示", icon = MiuixIcons.Folder) {
-                                            DesktopPlatform.openDirectoryInFileManager(cached)
+                                        LiuliContextMenuItem("重命名", icon = MiuixIcons.Rename) {
+                                            renamingEntry = entry
+                                            renameInput = entry.name
+                                        },
+                                    )
+                                    if (!entry.isDir) {
+                                        add(
+                                            LiuliContextMenuItem("移动到目录…", icon = MiuixIcons.MoveFile) {
+                                                movingEntry = entry
+                                            },
+                                        )
+                                    }
+                                    add(
+                                        LiuliContextMenuItem(
+                                            label = "删除",
+                                            icon = MiuixIcons.Delete,
+                                            isDanger = true,
+                                            dividerBefore = true,
+                                        ) {
+                                            val c = gfsClient ?: return@LiuliContextMenuItem
+                                            scope.launch {
+                                                c.remove(entry.fid)
+                                                    .onSuccess {
+                                                        store.emitLocalToast("已删除 ${entry.name}")
+                                                        loadDir(c, currentFid)
+                                                    }
+                                                    .onFailure { store.emitLocalToast(it.message ?: "删除失败") }
+                                            }
                                         },
                                     )
                                 }
-                            } else {
-                                add(
-                                    LiuliContextMenuItem("进入文件夹", icon = MiuixIcons.Folder) {
-                                        dirStack = dirStack + (entry.fid to entry.name)
-                                        gfsClient?.let { c -> scope.launch { loadDir(c, entry.fid) } }
-                                    },
-                                )
-                            }
-                            add(
-                                LiuliContextMenuItem("重命名", icon = MiuixIcons.Rename) {
-                                    renamingEntry = entry
-                                    renameInput = entry.name
-                                },
-                            )
-                            if (!entry.isDir) {
-                                add(
-                                    LiuliContextMenuItem("移动到目录…", icon = MiuixIcons.MoveFile) {
-                                        movingEntry = entry
-                                    },
-                                )
-                            }
-                            add(
-                                LiuliContextMenuItem(
-                                    label = "删除",
-                                    icon = MiuixIcons.Delete,
-                                    isDanger = true,
-                                    dividerBefore = true,
-                                ) {
-                                    val c = gfsClient ?: return@LiuliContextMenuItem
-                                    scope.launch {
-                                        c.remove(entry.fid)
-                                            .onSuccess {
-                                                store.emitLocalToast("已删除 ${entry.name}")
-                                                loadDir(c, currentFid)
-                                            }
-                                            .onFailure { store.emitLocalToast(it.message ?: "删除失败") }
-                                    }
-                                },
-                            )
-                        }
-
-                        ContextMenuArea(items = { menuItems }) {
+                            },
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

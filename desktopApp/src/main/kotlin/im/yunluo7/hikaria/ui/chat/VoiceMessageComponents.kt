@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -70,6 +72,21 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Close
 import kotlin.math.roundToInt
 
+private class ResampledWaveformCache(
+    private val source: List<Int>,
+) {
+    private var cachedCount: Int = -1
+    private var cachedBars: FloatArray = FloatArray(0)
+
+    fun get(barCount: Int): FloatArray {
+        if (cachedCount != barCount) {
+            cachedCount = barCount
+            cachedBars = VoiceWaveformCodec.resampleWaveform(source, barCount)
+        }
+        return cachedBars
+    }
+}
+
 @Composable
 fun VoiceWaveformSeekBar(
     waveform: List<Int>,
@@ -82,12 +99,14 @@ fun VoiceWaveformSeekBar(
     onSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     var draggingFraction by remember { mutableStateOf<Float?>(null) }
     var currentFraction by remember { mutableFloatStateOf(0f) }
+    val waveformCache = remember(waveform) { ResampledWaveformCache(waveform) }
 
-    val shimmerOffset = if (isLoading) {
+    val shimmerOffsetState: State<Float>? = if (isLoading && windowFocused) {
         val transition = rememberInfiniteTransition(label = "voice_shimmer")
-        val value by transition.animateFloat(
+        transition.animateFloat(
             initialValue = -0.35f,
             targetValue = 1.35f,
             animationSpec = infiniteRepeatable(
@@ -96,9 +115,8 @@ fun VoiceWaveformSeekBar(
             ),
             label = "voice_shimmer_x",
         )
-        value
     } else {
-        -1f
+        null
     }
 
     val effectiveProgress = (draggingFraction ?: progress).coerceIn(0f, 1f)
@@ -152,25 +170,25 @@ fun VoiceWaveformSeekBar(
         val barWidthPx = 2.dp.toPx()
         val pitchPx = 3.dp.toPx()
         val barCount = (size.width / pitchPx).toInt().coerceAtLeast(1)
-        val normalizedBars = VoiceWaveformCodec.resampleWaveform(waveform, barCount)
+        val normalizedBars = waveformCache.get(barCount)
         val centerY = size.height / 2f
         val maxHalfSpan = (size.height * 0.42f).coerceAtLeast(barWidthPx)
 
         fun drawAllBars(color: Color, brush: Brush? = null) {
+            val radius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
+            val halfBarW = barWidthPx / 2f
             for (i in 0 until barCount) {
                 val amp = normalizedBars[i]
                 val x = i * pitchPx
                 if (amp <= 0.001f) {
-                    val r = barWidthPx / 2f
                     if (brush != null) {
-                        drawCircle(brush = brush, radius = r, center = Offset(x + r, centerY))
+                        drawCircle(brush = brush, radius = halfBarW, center = Offset(x + halfBarW, centerY))
                     } else {
-                        drawCircle(color = color, radius = r, center = Offset(x + r, centerY))
+                        drawCircle(color = color, radius = halfBarW, center = Offset(x + halfBarW, centerY))
                     }
                 } else {
                     val barHeight = (barWidthPx + amp * (maxHalfSpan * 2f - barWidthPx)).coerceAtMost(size.height)
                     val top = centerY - barHeight / 2f
-                    val radius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
                     if (brush != null) {
                         drawRoundRect(
                             brush = brush,
@@ -192,6 +210,7 @@ fun VoiceWaveformSeekBar(
 
         drawAllBars(unplayedColor)
 
+        val shimmerOffset = shimmerOffsetState?.value ?: -1f
         if (isLoading && shimmerOffset >= -0.35f) {
             val bandW = (size.width * 0.42f).coerceAtLeast(24f)
             val startX = shimmerOffset * size.width - bandW / 2f
@@ -506,17 +525,20 @@ fun VoiceRecordingLiveWaveform(
         val maxBars = (size.width / pitchPx).toInt().coerceAtLeast(1)
         val centerY = size.height / 2f
         val maxHalfSpan = (size.height * 0.44f).coerceAtLeast(barWidthPx)
-        val slice = if (amplitudes.size > maxBars) amplitudes.takeLast(maxBars) else amplitudes
-        val offsetBars = maxBars - slice.size
+        val startIdx = (amplitudes.size - maxBars).coerceAtLeast(0)
+        val sliceSize = amplitudes.size - startIdx
+        val offsetBars = maxBars - sliceSize
+        val halfBarW = barWidthPx / 2f
+        val radius = CornerRadius(halfBarW, halfBarW)
+        val idleColor = barColor.copy(alpha = 0.45f)
         for (i in 0 until maxBars) {
             val x = i * pitchPx
-            val amp = if (i < offsetBars) 0f else slice[i - offsetBars].coerceIn(0f, 1f)
+            val amp = if (i < offsetBars) 0f else amplitudes[startIdx + (i - offsetBars)].coerceIn(0f, 1f)
             if (amp <= 0.02f) {
-                val r = barWidthPx / 2f
                 drawCircle(
-                    color = barColor.copy(alpha = 0.45f),
-                    radius = r,
-                    center = Offset(x + r, centerY),
+                    color = idleColor,
+                    radius = halfBarW,
+                    center = Offset(x + halfBarW, centerY),
                 )
             } else {
                 val h = (barWidthPx + amp * (maxHalfSpan * 2f - barWidthPx)).coerceAtMost(size.height)
@@ -524,7 +546,7 @@ fun VoiceRecordingLiveWaveform(
                     color = barColor,
                     topLeft = Offset(x, centerY - h / 2f),
                     size = Size(barWidthPx, h),
-                    cornerRadius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f),
+                    cornerRadius = radius,
                 )
             }
         }
@@ -603,17 +625,24 @@ fun VoiceLoadingRing(
     tint: Color,
     modifier: Modifier = Modifier.size(20.dp),
 ) {
-    val transition = rememberInfiniteTransition(label = "voice_ring")
-    val startAngle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "voice_ring_angle",
-    )
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val startAngleState: State<Float>? = if (windowFocused) {
+        val transition = rememberInfiniteTransition(label = "voice_ring")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "voice_ring_angle",
+        )
+    } else {
+        null
+    }
     Canvas(modifier = modifier) {
+        // Read animated angle inside draw scope so rotation ticks skip recomposition.
+        val startAngle = startAngleState?.value ?: 0f
         drawArc(
             color = tint,
             startAngle = startAngle,
@@ -629,15 +658,15 @@ fun VoicePlayTriangleIcon(
     tint: Color,
     modifier: Modifier = Modifier.size(16.dp),
 ) {
+    val path = remember { Path() }
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val path = Path().apply {
-            moveTo(w * 0.16f, h * 0.10f)
-            lineTo(w * 0.90f, h * 0.50f)
-            lineTo(w * 0.16f, h * 0.90f)
-            close()
-        }
+        path.reset()
+        path.moveTo(w * 0.16f, h * 0.10f)
+        path.lineTo(w * 0.90f, h * 0.50f)
+        path.lineTo(w * 0.16f, h * 0.90f)
+        path.close()
         drawPath(path = path, color = tint)
     }
 }
@@ -754,6 +783,7 @@ fun VoiceTrashIcon(
     tint: Color,
     modifier: Modifier = Modifier.size(18.dp),
 ) {
+    val bodyPath = remember { Path() }
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -772,12 +802,11 @@ fun VoiceTrashIcon(
             strokeWidth = stroke,
             cap = StrokeCap.Round,
         )
-        val bodyPath = Path().apply {
-            moveTo(w * 0.26f, h * 0.30f)
-            lineTo(w * 0.32f, h * 0.84f)
-            lineTo(w * 0.68f, h * 0.84f)
-            lineTo(w * 0.74f, h * 0.30f)
-        }
+        bodyPath.reset()
+        bodyPath.moveTo(w * 0.26f, h * 0.30f)
+        bodyPath.lineTo(w * 0.32f, h * 0.84f)
+        bodyPath.lineTo(w * 0.68f, h * 0.84f)
+        bodyPath.lineTo(w * 0.74f, h * 0.30f)
         drawPath(
             path = bodyPath,
             color = tint,

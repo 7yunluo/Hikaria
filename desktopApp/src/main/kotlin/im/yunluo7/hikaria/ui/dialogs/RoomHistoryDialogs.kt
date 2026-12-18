@@ -100,6 +100,7 @@ import im.yunluo7.hikaria.ui.media.computeRoomMediaWallLayout
 import im.yunluo7.hikaria.ui.media.formatRoomMediaTileDate
 import im.yunluo7.hikaria.ui.media.isAnimatedMediaFile
 import im.yunluo7.hikaria.ui.media.mergeRoomMediaMessages
+import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.media.reduceRoomMediaWallPageSuccess
 import im.yunluo7.hikaria.ui.media.shouldAutoLoadNextRoomMediaPage
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -569,6 +570,15 @@ fun DesktopRoomMediaGalleryDialog(
                                     val spacing = layoutMetrics.spacingDp.dp
                                     val tileCorner = RoundedCornerShape(layoutMetrics.cornerRadiusDp.dp)
                                     val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+                                    val tileWidthDp = ((maxWidth.value - layoutMetrics.horizontalPaddingDp * 2f - 6f -
+                                        layoutMetrics.spacingDp * (layoutMetrics.columns - 1)) /
+                                        layoutMetrics.columns.coerceAtLeast(1)).coerceAtLeast(64f)
+                                    val tileMaxDimPx = quantizeDecodeDimensionPx(
+                                        targetDp = tileWidthDp,
+                                        density = LocalDensity.current.density,
+                                        minPx = 128,
+                                        maxPx = 512,
+                                    )
 
                                     Box(modifier = Modifier.fillMaxSize()) {
                                         LazyVerticalGrid(
@@ -696,7 +706,7 @@ fun DesktopRoomMediaGalleryDialog(
                                                                 contentDescription = file.name ?: if (isSticker) "表情" else "图片",
                                                                 contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
                                                                 animated = false,
-                                                                maxDimensionPx = 384,
+                                                                maxDimensionPx = tileMaxDimPx,
                                                                 spinnerSize = 24.dp,
                                                                 onDecoded = { decodedW, decodedH, isAnim ->
                                                                     if (decodedW > 0 && decodedH > 0) {
@@ -1011,23 +1021,29 @@ fun DesktopSenderMessagesDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                items(messages, key = { it.id }) { msg ->
+                items(
+                    items = messages,
+                    key = { it.id },
+                    contentType = { "sender_message" },
+                ) { msg ->
                     val textOptions = LocalChatTextDisplayOptions.current
-                    val preview = MessageTextPostProcessor.processPlainPreviewText(
-                        MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown),
-                        textOptions,
-                    )
-                        .trim()
-                        .ifBlank {
-                            when {
-                                msg.files.any { it.isImage } -> MessageFormatter.formatImageFilesPreview(
-                                    msg.files.filter { it.isImage },
-                                )
-                                msg.files.any { it.isAudio } -> "[语音]"
-                                msg.files.isNotEmpty() -> "[文件]"
-                                else -> "[消息]"
+                    val preview = remember(msg.id, msg.content, msg.code, msg.isMarkdown, msg.files, textOptions) {
+                        MessageTextPostProcessor.processPlainPreviewText(
+                            MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown),
+                            textOptions,
+                        )
+                            .trim()
+                            .ifBlank {
+                                when {
+                                    msg.files.any { it.isImage } -> MessageFormatter.formatImageFilesPreview(
+                                        msg.files.filter { it.isImage },
+                                    )
+                                    msg.files.any { it.isAudio } -> "[语音]"
+                                    msg.files.isNotEmpty() -> "[文件]"
+                                    else -> "[消息]"
+                                }
                             }
-                        }
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1041,7 +1057,9 @@ fun DesktopSenderMessagesDialog(
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {
                         val showSeconds = LocalShowMessageSeconds.current
-                        val formattedTime = MessageFormatter.formatMessageTimestamp(msg, showSeconds)
+                        val formattedTime = remember(msg.id, msg.timestamp, msg.time, showSeconds) {
+                            MessageFormatter.formatMessageTimestamp(msg, showSeconds)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1070,7 +1088,7 @@ fun DesktopSenderMessagesDialog(
                     }
                 }
                 if (hasMore) {
-                    item {
+                    item(key = "sender_load_more", contentType = "footer") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.Center,
@@ -1236,6 +1254,7 @@ fun DesktopSaveToStickerPackDialog(
             )
         } else {
             val packListState = rememberLazyListState()
+            val packCoverMaxDimPx = quantizeDecodeDimensionPx(34f, LocalDensity.current.density, minPx = 64, maxPx = 128)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1246,10 +1265,15 @@ fun DesktopSaveToStickerPackDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                items(packs, key = { it.id }) { pack ->
+                items(
+                    items = packs,
+                    key = { it.id },
+                    contentType = { "sticker_pack" },
+                ) { pack ->
                     val coverFile = pack.stickers.firstOrNull()?.let { first ->
                         resolveStickerFile(pack.id, first.fileName)
                     }
+                    var coverFailed by remember(pack.id, coverFile?.absolutePath) { mutableStateOf(coverFile == null) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1268,7 +1292,7 @@ fun DesktopSaveToStickerPackDialog(
                                 .background(liuli.hoverOverlay),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (coverFile != null && coverFile.exists()) {
+                            if (coverFile != null && !coverFailed) {
                                 CachedMediaImage(
                                     cacheKey = "pack_cover_${pack.id}_${coverFile.name}",
                                     roomId = 0L,
@@ -1277,8 +1301,9 @@ fun DesktopSaveToStickerPackDialog(
                                     url = "file://${coverFile.absolutePath}",
                                     contentScale = ContentScale.Fit,
                                     animated = false,
-                                    maxDimensionPx = 96,
+                                    maxDimensionPx = packCoverMaxDimPx,
                                     showLoadingSpinner = false,
+                                    onError = { coverFailed = true },
                                     modifier = Modifier.fillMaxSize().padding(3.dp),
                                 )
                             } else {

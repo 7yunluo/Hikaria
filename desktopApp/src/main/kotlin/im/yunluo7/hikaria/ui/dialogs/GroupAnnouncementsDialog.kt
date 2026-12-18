@@ -48,12 +48,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +75,10 @@ import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.decodeStaticOrFirstFrame
+import im.yunluo7.hikaria.ui.media.mediaDecodeDispatcher
+import im.yunluo7.hikaria.ui.media.mediaFileIoDispatcher
+import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
@@ -91,9 +96,6 @@ import top.yukonga.miuix.kmp.icon.extended.Edit
 import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Pin
 import top.yukonga.miuix.kmp.icon.extended.Unpin
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -272,6 +274,7 @@ fun GroupAnnouncementsDialog(
             }
             else -> {
                 val announcementsListState = rememberLazyListState()
+                val cardThumbMaxDimPx = quantizeDecodeDimensionPx(148f, LocalDensity.current.density, minPx = 192, maxPx = 384)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -282,33 +285,35 @@ fun GroupAnnouncementsDialog(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                    items(announcements, key = { it.fid }) { item ->
-                        val menuItems = buildList {
-                            add(LiuliContextMenuItem("查看详情", icon = MiuixIcons.Info) { detailAnnouncement = item })
-                            add(LiuliContextMenuItem("复制内容", icon = MiuixIcons.Copy) { copyAnnouncement(item) })
-                            if (canEdit) {
-                                add(
-                                    LiuliContextMenuItem("编辑公告", icon = MiuixIcons.Edit) {
-                                        editorState = AnnouncementEditorTarget(original = item)
-                                    },
-                                )
-                                add(
-                                    LiuliContextMenuItem(
-                                        label = if (item.pinned) "取消置顶" else "置顶公告",
-                                        icon = if (item.pinned) MiuixIcons.Unpin else MiuixIcons.Pin,
-                                    ) {
-                                        togglePinned(item)
-                                    },
-                                )
-                                add(
-                                    LiuliContextMenuItem("删除公告", icon = MiuixIcons.Delete, isDanger = true) {
-                                        deletingTarget = item
-                                    },
-                                )
-                            }
-                        }
-
-                        ContextMenuArea(items = { menuItems }) {
+                    items(announcements, key = { it.fid }, contentType = { "announcement" }) { item ->
+                        ContextMenuArea(
+                            items = {
+                                buildList {
+                                    add(LiuliContextMenuItem("查看详情", icon = MiuixIcons.Info) { detailAnnouncement = item })
+                                    add(LiuliContextMenuItem("复制内容", icon = MiuixIcons.Copy) { copyAnnouncement(item) })
+                                    if (canEdit) {
+                                        add(
+                                            LiuliContextMenuItem("编辑公告", icon = MiuixIcons.Edit) {
+                                                editorState = AnnouncementEditorTarget(original = item)
+                                            },
+                                        )
+                                        add(
+                                            LiuliContextMenuItem(
+                                                label = if (item.pinned) "取消置顶" else "置顶公告",
+                                                icon = if (item.pinned) MiuixIcons.Unpin else MiuixIcons.Pin,
+                                            ) {
+                                                togglePinned(item)
+                                            },
+                                        )
+                                        add(
+                                            LiuliContextMenuItem("删除公告", icon = MiuixIcons.Delete, isDanger = true) {
+                                                deletingTarget = item
+                                            },
+                                        )
+                                    }
+                                }
+                            },
+                        ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -382,6 +387,9 @@ fun GroupAnnouncementsDialog(
                                                 category = MediaCacheCategory.PHOTOS,
                                                 url = img.previewUrl,
                                                 contentScale = ContentScale.Crop,
+                                                animated = false,
+                                                maxDimensionPx = cardThumbMaxDimPx,
+                                                spinnerSize = 24.dp,
                                                 modifier = Modifier
                                                     .size(width = 148.dp, height = 100.dp)
                                                     .clip(RoundedCornerShape(8.dp))
@@ -556,6 +564,7 @@ fun GroupAnnouncementsDialog(
                     Spacer(modifier = Modifier.height(14.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         activeDetail.images.forEachIndexed { idx, img ->
+                            val detailImgMaxDimPx = quantizeDecodeDimensionPx(480f, LocalDensity.current.density, minPx = 384, maxPx = 960)
                             CachedMediaImage(
                                 cacheKey = "announce_${roomId}_${activeDetail.fid}_${img.id}",
                                 roomId = roomId,
@@ -563,6 +572,7 @@ fun GroupAnnouncementsDialog(
                                 category = MediaCacheCategory.PHOTOS,
                                 url = img.previewUrl,
                                 contentScale = ContentScale.Fit,
+                                maxDimensionPx = detailImgMaxDimPx,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 120.dp, max = 320.dp)
@@ -676,16 +686,17 @@ private fun DesktopAnnouncementEditorDialog(
     var newImageName by remember(original?.fid) { mutableStateOf<String?>(null) }
     var newImageWidth by remember(original?.fid) { mutableIntStateOf(0) }
     var newImageHeight by remember(original?.fid) { mutableIntStateOf(0) }
-    val newImageBitmap = remember(newImageBytes) {
-        val bytes = newImageBytes ?: return@remember null
-        runCatching {
-            val skia = SkiaImage.makeFromEncoded(bytes)
-            try {
-                skia.toComposeImageBitmap()
-            } finally {
-                skia.close()
+    val editorPreviewMaxDimPx = quantizeDecodeDimensionPx(360f, LocalDensity.current.density, minPx = 256, maxPx = 640)
+    var newImageBitmap by remember(original?.fid) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(newImageBytes, editorPreviewMaxDimPx) {
+        val bytes = newImageBytes
+        if (bytes == null) {
+            newImageBitmap = null
+        } else {
+            newImageBitmap = withContext(mediaDecodeDispatcher) {
+                decodeStaticOrFirstFrame(bytes, maxDimensionPx = editorPreviewMaxDimPx)?.bitmap
             }
-        }.getOrNull()
+        }
     }
 
     var isSubmitting by remember { mutableStateOf(false) }
@@ -833,29 +844,28 @@ private fun DesktopAnnouncementEditorDialog(
                         text = if (hasImage) "更换配图" else "添加配图",
                         enabled = !isSubmitting,
                         onClick = {
-                            val picked = DesktopPlatform.pickOpenFiles("选择公告配图", multiSelection = false)
-                                .firstOrNull() ?: return@TextButton
-                            if (picked.length() > GroupAnnouncementClient.MAX_IMAGE_BYTES) {
-                                store.emitLocalToast("公告配图不能超过 5 MB")
-                                return@TextButton
-                            }
                             scope.launch {
-                                val loaded = withContext(Dispatchers.IO) {
+                                val loaded = withContext(mediaFileIoDispatcher) {
+                                    val picked = DesktopPlatform.pickOpenFiles("选择公告配图", multiSelection = false)
+                                        .firstOrNull() ?: return@withContext null
                                     runCatching {
+                                        if (picked.length() > GroupAnnouncementClient.MAX_IMAGE_BYTES) {
+                                            error("公告配图不能超过 5 MB")
+                                        }
                                         val bytes = picked.readBytes()
                                         if (bytes.size > GroupAnnouncementClient.MAX_IMAGE_BYTES) {
                                             error("公告配图不能超过 5 MB")
                                         }
-                                        val skia = SkiaImage.makeFromEncoded(bytes)
-                                        val w = skia.width
-                                        val h = skia.height
-                                        skia.close()
-                                        Triple(bytes, w, h)
+                                        val (w, h) = SkiaImage.makeFromEncoded(bytes).use { skia ->
+                                            skia.width to skia.height
+                                        }
+                                        Pair(picked.name, Triple(bytes, w, h))
                                     }
-                                }
-                                loaded.onSuccess { (bytes, w, h) ->
+                                } ?: return@launch
+                                loaded.onSuccess { (name, data) ->
+                                    val (bytes, w, h) = data
                                     newImageBytes = bytes
-                                    newImageName = picked.name
+                                    newImageName = name
                                     newImageWidth = w
                                     newImageHeight = h
                                     removedExistingImage = false
@@ -881,9 +891,10 @@ private fun DesktopAnnouncementEditorDialog(
                 }
             }
 
-            if (newImageBitmap != null) {
+            val previewNewBitmap = newImageBitmap
+            if (previewNewBitmap != null) {
                 Image(
-                    bitmap = newImageBitmap,
+                    bitmap = previewNewBitmap,
                     contentDescription = "公告配图预览",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -900,6 +911,8 @@ private fun DesktopAnnouncementEditorDialog(
                     category = MediaCacheCategory.PHOTOS,
                     url = existingImage.previewUrl,
                     contentScale = ContentScale.Fit,
+                    animated = false,
+                    maxDimensionPx = editorPreviewMaxDimPx,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 180.dp)
@@ -1014,5 +1027,5 @@ private fun InlineActionChip(
 
 private fun formatAnnouncementTime(publishTimeSec: Long): String {
     if (publishTimeSec <= 0L) return "时间未知"
-    return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(publishTimeSec * 1000L))
+    return formatDialogEpochMsYmdHm(publishTimeSec * 1000L)
 }
