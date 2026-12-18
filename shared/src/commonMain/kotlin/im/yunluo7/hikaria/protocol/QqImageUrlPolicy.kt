@@ -17,10 +17,9 @@ object QqImageUrlPolicy {
     fun supportsThumbnailVariant(url: String): Boolean {
         val clean = url.trim()
         if (clean.isEmpty()) return false
-        val lower = clean.lowercase(Locale.US)
-        if (lower.startsWith("file://") ||
-            lower.startsWith("content://") ||
-            lower.startsWith("data:")
+        if (clean.startsWith("file://", ignoreCase = true) ||
+            clean.startsWith("content://", ignoreCase = true) ||
+            clean.startsWith("data:", ignoreCase = true)
         ) {
             return false
         }
@@ -53,13 +52,24 @@ object QqImageUrlPolicy {
         mimeType: String = "",
         fileName: String? = null,
     ): Boolean {
-        val cleanMime = mimeType.substringBefore(';').trim().lowercase(Locale.US)
-        if (cleanMime == "image/gif" || cleanMime == "image/webp" || cleanMime == "image/apng") {
-            return true
+        if (mimeType.isNotEmpty()) {
+            val semi = mimeType.indexOf(';')
+            val cleanMime = (if (semi >= 0) mimeType.substring(0, semi) else mimeType).trim()
+            if (cleanMime.equals("image/gif", ignoreCase = true) ||
+                cleanMime.equals("image/webp", ignoreCase = true) ||
+                cleanMime.equals("image/apng", ignoreCase = true)
+            ) {
+                return true
+            }
         }
-        val ext = fileName?.trim()?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
-        if (ext == "gif" || ext == "webp" || ext == "apng") {
-            return true
+        if (!fileName.isNullOrEmpty()) {
+            val trimmedName = fileName.trim()
+            if (trimmedName.endsWith(".gif", ignoreCase = true) ||
+                trimmedName.endsWith(".webp", ignoreCase = true) ||
+                trimmedName.endsWith(".apng", ignoreCase = true)
+            ) {
+                return true
+            }
         }
         return inferAnimatedFormatFromUrl(url) != null
     }
@@ -72,47 +82,73 @@ object QqImageUrlPolicy {
             else -> {
                 val clean = url.trim()
                 if (clean.isEmpty()) return fallback
-                val path = clean.substringBefore('?').substringBefore('#').lowercase(Locale.US)
-                val lastSegment = path.substringAfterLast('/', "")
-                when (lastSegment.substringAfterLast('.', "")) {
-                    "png" -> "image/png"
-                    "jpg", "jpeg" -> "image/jpeg"
-                    "bmp" -> "image/bmp"
+                val pathEnd = minPositive(clean.indexOf('?'), clean.indexOf('#'), clean.length)
+                val slashIdx = clean.lastIndexOf('/', pathEnd - 1)
+                val dotIdx = clean.lastIndexOf('.', pathEnd - 1)
+                if (dotIdx <= slashIdx || dotIdx < 0) return fallback
+                val extLen = pathEnd - dotIdx - 1
+                when {
+                    extLen == 3 && clean.regionMatches(dotIdx + 1, "png", 0, 3, ignoreCase = true) -> "image/png"
+                    extLen == 3 && clean.regionMatches(dotIdx + 1, "jpg", 0, 3, ignoreCase = true) -> "image/jpeg"
+                    extLen == 4 && clean.regionMatches(dotIdx + 1, "jpeg", 0, 4, ignoreCase = true) -> "image/jpeg"
+                    extLen == 3 && clean.regionMatches(dotIdx + 1, "bmp", 0, 3, ignoreCase = true) -> "image/bmp"
                     else -> fallback
                 }
             }
         }
     }
 
+    private fun minPositive(a: Int, b: Int, fallback: Int): Int {
+        var res = fallback
+        if (a in 0 until res) res = a
+        if (b in 0 until res) res = b
+        return res
+    }
+
     private fun inferAnimatedFormatFromUrl(url: String): String? {
         val clean = url.trim()
         if (clean.isEmpty()) return null
-        val lower = clean.lowercase(Locale.US)
-        if (lower.startsWith("data:image/gif")) return "gif"
-        if (lower.startsWith("data:image/webp")) return "webp"
-        if (lower.startsWith("data:image/apng")) return "apng"
-
-        val withoutFragment = clean.substringBefore('#')
-        val qIdx = withoutFragment.indexOf('?')
-        val pathPart = (if (qIdx >= 0) withoutFragment.substring(0, qIdx) else withoutFragment).lowercase(Locale.US)
-        val pathExt = pathPart.substringAfterLast('/', "").substringAfterLast('.', "")
-        if (pathExt == "gif" || pathExt == "webp" || pathExt == "apng") {
-            return pathExt
+        if (clean.startsWith("data:", ignoreCase = true)) {
+            if (clean.startsWith("data:image/gif", ignoreCase = true)) return "gif"
+            if (clean.startsWith("data:image/webp", ignoreCase = true)) return "webp"
+            if (clean.startsWith("data:image/apng", ignoreCase = true)) return "apng"
         }
-        if (qIdx >= 0) {
-            val query = withoutFragment.substring(qIdx + 1)
-            for (pair in query.split('&')) {
-                val eq = pair.indexOf('=')
-                if (eq <= 0) continue
-                val key = pair.substring(0, eq).trim().lowercase(Locale.US)
-                val value = pair.substring(eq + 1).trim().lowercase(Locale.US)
-                if (key == "fmt" || key == "format" || key == "type" || key == "ext" || key == "mime") {
-                    when (value) {
-                        "gif", "image/gif", "image%2fgif" -> return "gif"
-                        "webp", "image/webp", "image%2fwebp" -> return "webp"
-                        "apng", "image/apng", "image%2fapng" -> return "apng"
+
+        val hashIdx = clean.indexOf('#')
+        val endBeforeFrag = if (hashIdx >= 0) hashIdx else clean.length
+        val qIdx = clean.indexOf('?')
+        val pathEnd = if (qIdx in 0 until endBeforeFrag) qIdx else endBeforeFrag
+        val slashIdx = clean.lastIndexOf('/', pathEnd - 1)
+        val dotIdx = clean.lastIndexOf('.', pathEnd - 1)
+        if (dotIdx > slashIdx && dotIdx >= 0) {
+            val extLen = pathEnd - dotIdx - 1
+            if (extLen == 3 && clean.regionMatches(dotIdx + 1, "gif", 0, 3, ignoreCase = true)) return "gif"
+            if (extLen == 4 && clean.regionMatches(dotIdx + 1, "webp", 0, 4, ignoreCase = true)) return "webp"
+            if (extLen == 4 && clean.regionMatches(dotIdx + 1, "apng", 0, 4, ignoreCase = true)) return "apng"
+        }
+        if (qIdx in 0 until endBeforeFrag) {
+            var cursor = qIdx + 1
+            while (cursor < endBeforeFrag) {
+                val amp = clean.indexOf('&', cursor)
+                val pairEnd = if (amp in 0 until endBeforeFrag) amp else endBeforeFrag
+                val eq = clean.indexOf('=', cursor)
+                if (eq in (cursor + 1) until pairEnd) {
+                    val key = clean.substring(cursor, eq).trim()
+                    if (key.equals("fmt", ignoreCase = true) ||
+                        key.equals("format", ignoreCase = true) ||
+                        key.equals("type", ignoreCase = true) ||
+                        key.equals("ext", ignoreCase = true) ||
+                        key.equals("mime", ignoreCase = true)
+                    ) {
+                        val value = clean.substring(eq + 1, pairEnd).trim().lowercase(Locale.US)
+                        when (value) {
+                            "gif", "image/gif", "image%2fgif" -> return "gif"
+                            "webp", "image/webp", "image%2fwebp" -> return "webp"
+                            "apng", "image/apng", "image%2fapng" -> return "apng"
+                        }
                     }
                 }
+                cursor = pairEnd + 1
             }
         }
         return null
@@ -125,6 +161,9 @@ object QqImageUrlPolicy {
     fun resolveImageReferer(url: String): String? {
         val clean = url.trim()
         if (clean.isEmpty()) return null
+        if (!clean.contains("qq.com", ignoreCase = true) && !clean.contains("qpic.cn", ignoreCase = true)) {
+            return null
+        }
         val uri = runCatching { URI(clean) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
         if (scheme != "http" && scheme != "https") return null
@@ -143,6 +182,12 @@ object QqImageUrlPolicy {
     fun toHttpFallbackOnSslError(url: String): String? {
         val clean = url.trim()
         if (!clean.startsWith("https://", ignoreCase = true)) return null
+        if (!clean.contains("qq.com", ignoreCase = true) &&
+            !clean.contains("qpic.cn", ignoreCase = true) &&
+            !clean.contains("gtimg.cn", ignoreCase = true)
+        ) {
+            return null
+        }
         val uri = runCatching { URI(clean) }.getOrNull() ?: return null
         val host = uri.host?.lowercase(Locale.US) ?: return null
         val isQqPhotoHost = host == "photo.store.qq.com" ||
@@ -170,6 +215,7 @@ object QqImageUrlPolicy {
     }
 
     private fun isLegacyQpicChatImageUrl(url: String): Boolean {
+        if (!url.contains("qpic.cn", ignoreCase = true)) return false
         val uri = runCatching { URI(url) }.getOrNull() ?: return false
         val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
         if (scheme != "http" && scheme != "https") return false

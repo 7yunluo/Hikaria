@@ -34,7 +34,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
-import java.security.MessageDigest
+import java.util.Locale
 
 object BridgeJsonMapper {
 
@@ -57,7 +57,7 @@ object BridgeJsonMapper {
                 username = MessageFormatter.localizeLastMessageUsername(
                     lastObj.optNullableString("username").orEmpty(),
                 ),
-                userId = if (lastObj.has("userId") && !lastObj.isNull("userId")) lastObj.optLong("userId") else null,
+                userId = lastObj.optNullableLong("userId"),
             )
         } else {
             LastMessage()
@@ -66,10 +66,11 @@ object BridgeJsonMapper {
         val isGroup = roomId < 0L
         val mention = if (isGroup) parseMentionValue(obj.opt("at")) else MentionType.NONE
         val priority = obj.optInt("priority", 3).coerceIn(1, 5)
-        val rawNotifyMode = if (obj.has("notifyMode") && !obj.isNull("notifyMode")) obj.optInt("notifyMode") else null
+        val rawNotifyMode = obj.optNullableIntSingle("notifyMode")
+        val rawRoomName = obj.optCleanString("roomName")
         return Room(
             roomId = roomId,
-            roomName = obj.optCleanString("roomName", roomId.toString()).ifBlank { roomId.toString() },
+            roomName = rawRoomName.ifBlank { roomId.toString() },
             index = obj.optInt("index", 0),
             unreadCount = obj.optInt("unreadCount", 0),
             priority = priority,
@@ -78,7 +79,7 @@ object BridgeJsonMapper {
             mention = mention,
             atMessageId = if (isGroup) obj.optNullableString("atMessageId") else null,
             lastMessage = lastMsg,
-            online = if (obj.has("online") && !obj.isNull("online")) obj.optTruthyBoolean("online", false) else null,
+            online = obj.optNullableTruthyBoolean("online"),
         )
     }
 
@@ -124,8 +125,8 @@ object BridgeJsonMapper {
         serverBaseUrl: String,
     ): Message {
         val id = obj.optCleanAnyString("_id")
-        val roomId = if (obj.has("roomId") && !obj.isNull("roomId")) obj.optLong("roomId") else fallbackRoomId
-        val senderId = if (obj.has("senderId") && !obj.isNull("senderId")) obj.optLong("senderId") else 0L
+        val roomId = obj.optNullableLong("roomId") ?: fallbackRoomId
+        val senderId = obj.optNullableLong("senderId") ?: 0L
         val username = obj.optCleanString("username")
         val isSelf = (selfUin != 0L && senderId == selfUin) || username == "You"
 
@@ -137,29 +138,40 @@ object BridgeJsonMapper {
         val deleted = obj.optTruthyBoolean("deleted", false)
         val recallInfo = obj.optNullableString("recallInfo")
         val rawContent = obj.optCleanString("content")
-        val msgLevelStickerFlag = obj.optTruthyBoolean("sticker", false) ||
-            obj.optTruthyBoolean("isFace", false) ||
-            obj.optTruthyBoolean("is_face", false) ||
-            obj.optTruthyBoolean("asface", false) ||
-            obj.optTruthyBoolean("asFace", false) ||
-            obj.optTruthyBoolean("as_face", false) ||
-            obj.optTruthyBoolean("isSticker", false) ||
-            obj.optTruthyBoolean("is_sticker", false) ||
-            MessageVisualClassifier.isQqStickerSummary(obj.optNullableString("summary")) ||
-            MessageVisualClassifier.isQqStickerSummary(obj.optNullableString("imageSummary"))
-        val singleImageContentSticker = rawFiles.count { it.isImage } == 1 &&
-            MessageVisualClassifier.isQqStickerSummary(rawContent)
-        val files = if ((msgLevelStickerFlag || singleImageContentSticker) && rawFiles.any { it.isImage }) {
-            rawFiles.map { file ->
-                if (file.isImage && !file.isFace && (msgLevelStickerFlag || !MessageVisualClassifier.isExplicitQqPhoto(file))) {
-                    file.copy(
-                        isFace = true,
-                        picSubType = file.picSubType?.takeIf { MessageVisualClassifier.isStickerPicSubType(it) }
-                            ?: MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER,
-                    )
-                } else {
-                    file
+
+        // Fast path: skip all 10 message-level sticker checks when the message has no image files.
+        var imageFileCount = 0
+        for (f in rawFiles) {
+            if (f.isImage) imageFileCount++
+        }
+        val files = if (imageFileCount > 0) {
+            val msgLevelStickerFlag = obj.optTruthyBoolean("sticker", false) ||
+                obj.optTruthyBoolean("isFace", false) ||
+                obj.optTruthyBoolean("is_face", false) ||
+                obj.optTruthyBoolean("asface", false) ||
+                obj.optTruthyBoolean("asFace", false) ||
+                obj.optTruthyBoolean("as_face", false) ||
+                obj.optTruthyBoolean("isSticker", false) ||
+                obj.optTruthyBoolean("is_sticker", false) ||
+                MessageVisualClassifier.isQqStickerSummary(obj.optNullableString("summary")) ||
+                MessageVisualClassifier.isQqStickerSummary(obj.optNullableString("imageSummary"))
+            val singleImageContentSticker = !msgLevelStickerFlag &&
+                imageFileCount == 1 &&
+                MessageVisualClassifier.isQqStickerSummary(rawContent)
+            if (msgLevelStickerFlag || singleImageContentSticker) {
+                rawFiles.map { file ->
+                    if (file.isImage && !file.isFace && (msgLevelStickerFlag || !MessageVisualClassifier.isExplicitQqPhoto(file))) {
+                        file.copy(
+                            isFace = true,
+                            picSubType = file.picSubType?.takeIf { MessageVisualClassifier.isStickerPicSubType(it) }
+                                ?: MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER,
+                        )
+                    } else {
+                        file
+                    }
                 }
+            } else {
+                rawFiles
             }
         } else {
             rawFiles
@@ -205,7 +217,7 @@ object BridgeJsonMapper {
             ?.let { resolveBridgeAssetUrl(it, serverBaseUrl) }
             ?.takeIf { it.isNotBlank() }
         val priority = obj.optInt("priority", 3).coerceIn(1, 5)
-        val rawNotifyMode = if (obj.has("notifyMode") && !obj.isNull("notifyMode")) obj.optInt("notifyMode") else null
+        val rawNotifyMode = obj.optNullableIntSingle("notifyMode")
         return BridgeNotifyEvent(
             priority = priority,
             notifyMode = rawNotifyMode?.let {
@@ -264,9 +276,11 @@ object BridgeJsonMapper {
     }
 
     fun parseFriend(obj: JSONObject): ContactItem {
-        val uin = obj.optLong("uin", obj.optLong("user_id", 0L))
+        val uin = obj.optNullableLong("uin") ?: obj.optLong("user_id", 0L)
         val remark = obj.optCleanString("remark")
-        val nick = obj.optCleanString("nick", obj.optCleanString("nickname", uin.toString()))
+        val nick = obj.optCleanString("nick").ifEmpty {
+            obj.optCleanString("nickname").ifEmpty { uin.toString() }
+        }
         return ContactItem(
             id = uin,
             name = remark.ifBlank { nick },
@@ -274,14 +288,14 @@ object BridgeJsonMapper {
             category = "好友",
             isGroup = false,
             signature = if (remark.isNotBlank() && nick.isNotBlank() && remark != nick) "昵称: $nick" else "",
-            online = if (obj.has("online") && !obj.isNull("online")) obj.optTruthyBoolean("online", false) else null,
+            online = obj.optNullableTruthyBoolean("online"),
         )
     }
 
     fun parseGroup(obj: JSONObject): ContactItem {
         val gid = obj.optLong("group_id", 0L)
         val remark = obj.optCleanString("group_remark")
-        val groupName = obj.optCleanString("group_name", gid.toString())
+        val groupName = obj.optCleanString("group_name").ifEmpty { gid.toString() }
         return ContactItem(
             id = if (gid > 0L) -gid else gid,
             name = remark.ifBlank { groupName },
@@ -315,15 +329,19 @@ object BridgeJsonMapper {
 
     private fun cleanProfileField(raw: String): String {
         val trimmed = raw.trim()
-        val lower = trimmed.lowercase()
-        return if (trimmed.isEmpty() || lower == "unknown" || lower == "null") "" else trimmed
+        if (trimmed.isEmpty()) return ""
+        return if (trimmed.equals("unknown", ignoreCase = true) || trimmed.equals("null", ignoreCase = true)) {
+            ""
+        } else {
+            trimmed
+        }
     }
 
     fun parseGroupMemberCount(obj: JSONObject?): Int = obj?.optInt("member_count", 0) ?: 0
 
     fun parseGroupMember(obj: JSONObject): GroupMember = GroupMember(
-        userId = obj.optLong("user_id", obj.optLong("uin", 0L)),
-        nickname = obj.optCleanString("nickname", obj.optCleanString("nick")),
+        userId = obj.optNullableLong("user_id") ?: obj.optLong("uin", 0L),
+        nickname = obj.optCleanString("nickname").ifEmpty { obj.optCleanString("nick") },
         card = obj.optCleanString("card"),
         role = obj.optCleanString("role", "member").ifBlank { "member" },
         title = obj.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() },
@@ -538,15 +556,22 @@ object BridgeJsonMapper {
         )
     }
 
-    private val MD5_HEX_REGEX = Regex("^[0-9a-fA-F]{32}$")
+    private fun isMd5Hex32(s: String): Boolean {
+        if (s.length != 32) return false
+        for (i in 0 until 32) {
+            val c = s[i]
+            if (c !in '0'..'9' && c !in 'a'..'f' && c !in 'A'..'F') return false
+        }
+        return true
+    }
 
     fun md5LowerHex(input: String): String {
-        val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+        val digest = ThreadLocalDigests.md5().digest(input.toByteArray(Charsets.UTF_8))
         return Ed25519Auth.bytesToHex(digest)
     }
 
     fun sha256LowerHex(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val digest = ThreadLocalDigests.sha256().digest(bytes)
         return Ed25519Auth.bytesToHex(digest)
     }
 
@@ -1059,7 +1084,7 @@ object BridgeJsonMapper {
         val rawPassword = form.password
         val hashedPassword = when {
             rawPassword.isEmpty() -> ""
-            MD5_HEX_REGEX.matches(rawPassword) -> rawPassword.lowercase()
+            isMd5Hex32(rawPassword) -> rawPassword.lowercase(Locale.ROOT)
             else -> md5LowerHex(rawPassword)
         }
         put("username", numericUin ?: form.username.trim())
@@ -1512,19 +1537,20 @@ object BridgeJsonMapper {
     }
 
     fun parseMessageFiles(obj: JSONObject, serverBaseUrl: String): List<MessageFile> {
-        val result = mutableListOf<MessageFile>()
         val filesArr = obj.optJSONArray("files")
         if (filesArr != null && filesArr.length() > 0) {
-            for (i in 0 until filesArr.length()) {
+            val len = filesArr.length()
+            val result = ArrayList<MessageFile>(len)
+            for (i in 0 until len) {
                 filesArr.optJSONObject(i)?.let { result.add(parseMessageFile(it, serverBaseUrl)) }
             }
-        } else {
-            obj.optJSONObject("file")?.let { result.add(parseMessageFile(it, serverBaseUrl)) }
+            return result
         }
-        return result
+        val singleFile = obj.optJSONObject("file") ?: return emptyList()
+        return listOf(parseMessageFile(singleFile, serverBaseUrl))
     }
 
-    private val STICKER_SUB_TYPE_NAMES = setOf(
+    private val STICKER_SUB_TYPE_NAMES = hashSetOf(
         "sticker",
         "face",
         "bface",
@@ -1537,22 +1563,40 @@ object BridgeJsonMapper {
         "custom_face",
     )
 
-    private fun JSONObject.optNullableInt(vararg keys: String): Int? {
-        for (key in keys) {
-            if (!has(key) || isNull(key)) continue
-            val value = opt(key)
-            when (value) {
-                is Number -> return value.toInt()
-                is String -> value.trim().toIntOrNull()?.let { return it }
-            }
-        }
-        return null
-    }
+    private val PIC_SUB_TYPE_KEYS = arrayOf(
+        "picSubType",
+        "pic_sub_type",
+        "pic_subtype",
+        "subType",
+        "sub_type",
+    )
 
-    private fun JSONObject.hasNonZeroIdField(vararg keys: String): Boolean {
+    private val STICKER_FLAG_KEYS = arrayOf(
+        "isFace",
+        "is_face",
+        "asface",
+        "asFace",
+        "as_face",
+        "isSticker",
+        "is_sticker",
+        "sticker",
+        "isEmoji",
+        "is_emoji",
+        "isEmoticon",
+        "is_emoticon",
+    )
+
+    private val EMOJI_ID_KEYS = arrayOf(
+        "emoji_id",
+        "emojiId",
+        "emoji_package_id",
+        "emojiPackageId",
+    )
+
+    private fun JSONObject.hasNonZeroIdField(keys: Array<String>): Boolean {
         for (key in keys) {
-            if (!has(key) || isNull(key)) continue
             val value = opt(key)
+            if (value == null || value === JSONObject.NULL) continue
             val nonZero = when (value) {
                 is Number -> value.toLong() != 0L
                 is String -> value.trim().let { it.isNotEmpty() && it != "0" && !it.equals("null", ignoreCase = true) }
@@ -1568,35 +1612,48 @@ object BridgeJsonMapper {
             .ifBlank { "application/octet-stream" }
         val rawUrl = fileObj.optCleanString("url")
         val resolvedUrl = resolveBridgeAssetUrl(rawUrl, serverBaseUrl, mimeType)
-        val parsedPicSubType = fileObj.optNullableInt(
-            "picSubType",
-            "pic_sub_type",
-            "pic_subtype",
-            "subType",
-            "sub_type",
-        )
-        val subTypeLabel = listOf("sub_type", "subType", "picSubType", "pic_sub_type", "pic_subtype")
-            .firstNotNullOfOrNull { key -> fileObj.optNullableString(key)?.trim()?.lowercase() }
+
+        // Single pass over PIC_SUB_TYPE_KEYS to resolve both numeric picSubType and string sticker label.
+        var parsedPicSubType: Int? = null
+        var isStickerLabel = false
+        for (key in PIC_SUB_TYPE_KEYS) {
+            val value = fileObj.opt(key) ?: continue
+            if (value === JSONObject.NULL) continue
+            if (parsedPicSubType == null) {
+                when (value) {
+                    is Number -> parsedPicSubType = value.toInt()
+                    is String -> value.trim().toIntOrNull()?.let { parsedPicSubType = it }
+                    else -> Unit
+                }
+            }
+            if (!isStickerLabel && value is String) {
+                val lower = value.trim().lowercase(Locale.ROOT)
+                if (lower.isNotEmpty() && lower in STICKER_SUB_TYPE_NAMES) {
+                    isStickerLabel = true
+                }
+            }
+        }
+
         val summary = (fileObj.optNullableString("summary") ?: fileObj.optNullableString("prompt"))
             ?.let(::sanitizeCustomMessageSummary)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-        val isFace = fileObj.optTruthyBoolean("isFace", false) ||
-            fileObj.optTruthyBoolean("is_face", false) ||
-            fileObj.optTruthyBoolean("asface", false) ||
-            fileObj.optTruthyBoolean("asFace", false) ||
-            fileObj.optTruthyBoolean("as_face", false) ||
-            fileObj.optTruthyBoolean("isSticker", false) ||
-            fileObj.optTruthyBoolean("is_sticker", false) ||
-            fileObj.optTruthyBoolean("sticker", false) ||
-            fileObj.optTruthyBoolean("isEmoji", false) ||
-            fileObj.optTruthyBoolean("is_emoji", false) ||
-            fileObj.optTruthyBoolean("isEmoticon", false) ||
-            fileObj.optTruthyBoolean("is_emoticon", false) ||
-            (subTypeLabel != null && subTypeLabel in STICKER_SUB_TYPE_NAMES) ||
+
+        var isFace = isStickerLabel ||
             MessageVisualClassifier.isStickerPicSubType(parsedPicSubType) ||
-            fileObj.hasNonZeroIdField("emoji_id", "emojiId", "emoji_package_id", "emojiPackageId") ||
             MessageVisualClassifier.isQqStickerSummary(summary)
+        if (!isFace) {
+            for (flagKey in STICKER_FLAG_KEYS) {
+                if (fileObj.optTruthyBoolean(flagKey, false)) {
+                    isFace = true
+                    break
+                }
+            }
+        }
+        if (!isFace && fileObj.hasNonZeroIdField(EMOJI_ID_KEYS)) {
+            isFace = true
+        }
+
         val effectivePicSubType = when {
             isFace && parsedPicSubType == MessageVisualClassifier.QQ_PIC_SUB_TYPE_NORMAL ->
                 MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER
@@ -1605,24 +1662,21 @@ object BridgeJsonMapper {
         return MessageFile(
             type = mimeType,
             url = resolvedUrl,
-            order = if (fileObj.has("order") && !fileObj.isNull("order")) fileObj.optInt("order") else null,
-            size = if (fileObj.has("size") && !fileObj.isNull("size")) fileObj.optLong("size") else null,
+            order = fileObj.optNullableIntSingle("order"),
+            size = fileObj.optNullableLong("size"),
             name = fileObj.optNullableString("name"),
             fid = fileObj.optNullableString("fid"),
-            durationSec = when {
-                fileObj.has("durationSec") && !fileObj.isNull("durationSec") -> fileObj.optInt("durationSec")
-                fileObj.has("duration") && !fileObj.isNull("duration") -> fileObj.optInt("duration")
-                else -> null
-            }?.takeIf { it > 0 },
-            width = if (fileObj.has("width") && !fileObj.isNull("width")) fileObj.optInt("width") else null,
-            height = if (fileObj.has("height") && !fileObj.isNull("height")) fileObj.optInt("height") else null,
+            durationSec = (fileObj.optNullableIntSingle("durationSec") ?: fileObj.optNullableIntSingle("duration"))
+                ?.takeIf { it > 0 },
+            width = fileObj.optNullableIntSingle("width"),
+            height = fileObj.optNullableIntSingle("height"),
             isFace = isFace,
             picSubType = effectivePicSubType,
             summary = summary,
         )
     }
 
-    private val AUDIO_RECORD_EXTS = setOf("ogg", "opus", "mp3", "wav", "m4a", "amr", "aac", "silk", "slk")
+    private val AUDIO_RECORD_EXTS = hashSetOf("ogg", "opus", "mp3", "wav", "m4a", "amr", "aac", "silk", "slk")
 
     fun resolveBridgeAssetUrl(rawUrl: String, serverBaseUrl: String, mimeType: String = ""): String {
         val trimmed = rawUrl.trim()
@@ -1639,17 +1693,23 @@ object BridgeJsonMapper {
         }
         val base = serverBaseUrl.trim().trimEnd('/')
         if (base.isEmpty()) return trimmed
-        if (trimmed.startsWith("/")) {
+        if (trimmed[0] == '/') {
             return "$base$trimmed"
         }
         if (trimmed.startsWith("records/", ignoreCase = true)) {
             return "$base/$trimmed"
         }
         val isBareFilename = !trimmed.contains("://") && !trimmed.contains('/')
-        val ext = trimmed.substringAfterLast('.', "").lowercase()
-        val isAudio = mimeType.startsWith("audio/", ignoreCase = true) || ext in AUDIO_RECORD_EXTS
-        if (isBareFilename && isAudio) {
-            return "$base/records/$trimmed"
+        if (isBareFilename) {
+            val isAudio = mimeType.startsWith("audio/", ignoreCase = true) ||
+                run {
+                    val dot = trimmed.lastIndexOf('.')
+                    dot >= 0 && dot < trimmed.lastIndex &&
+                        trimmed.substring(dot + 1).lowercase(Locale.ROOT) in AUDIO_RECORD_EXTS
+                }
+            if (isAudio) {
+                return "$base/records/$trimmed"
+            }
         }
         return trimmed
     }
@@ -1659,34 +1719,46 @@ object BridgeJsonMapper {
         val appid: String,
     )
 
+    private fun decodeQueryParamValue(rawValue: String): String {
+        val decoded = if ('%' in rawValue || '+' in rawValue) {
+            runCatching { URLDecoder.decode(rawValue, "UTF-8") }.getOrDefault(rawValue)
+        } else {
+            rawValue
+        }
+        return decoded.trim()
+    }
+
     fun extractNtPicParams(url: String, defaultAppId: String = "1407"): NtPicUrlParams? {
         val clean = url.trim()
-        if (clean.isEmpty()) return null
-        val lower = clean.lowercase()
-        val isNtDownload = lower.startsWith("https://multimedia.nt.qq.com.cn/download") ||
-            lower.startsWith("http://multimedia.nt.qq.com.cn/download") ||
-            lower.startsWith("https://gchat.qpic.cn/download") ||
-            lower.startsWith("http://gchat.qpic.cn/download")
+        if (clean.length < 30) return null
+        val isNtDownload = clean.startsWith("https://multimedia.nt.qq.com.cn/download", ignoreCase = true) ||
+            clean.startsWith("http://multimedia.nt.qq.com.cn/download", ignoreCase = true) ||
+            clean.startsWith("https://gchat.qpic.cn/download", ignoreCase = true) ||
+            clean.startsWith("http://gchat.qpic.cn/download", ignoreCase = true)
         if (!isNtDownload) return null
-        val queryPart = runCatching { URI(clean).rawQuery }.getOrNull()
-            ?: clean.substringAfter('?', "").substringBefore('#').takeIf { it.isNotEmpty() }
-            ?: return null
+        val qIdx = clean.indexOf('?')
+        if (qIdx < 0 || qIdx + 1 >= clean.length) return null
+        val hashIdx = clean.indexOf('#', qIdx + 1)
+        val queryEnd = if (hashIdx >= 0) hashIdx else clean.length
         var fileId: String? = null
         var appId: String? = null
-        for (pair in queryPart.split('&')) {
-            val eq = pair.indexOf('=')
-            if (eq <= 0) continue
-            val key = pair.substring(0, eq)
-            val rawValue = pair.substring(eq + 1)
-            val decoded = runCatching { URLDecoder.decode(rawValue, "UTF-8") }
-                .getOrDefault(rawValue)
-                .trim()
-            if (decoded.isEmpty()) continue
-            if (key.equals("fileid", ignoreCase = true) && fileId == null) {
-                fileId = decoded
-            } else if (key.equals("appid", ignoreCase = true) && appId == null) {
-                appId = decoded
+        var cursor = qIdx + 1
+        while (cursor < queryEnd) {
+            val amp = clean.indexOf('&', cursor)
+            val pairEnd = if (amp in 0 until queryEnd) amp else queryEnd
+            val eq = clean.indexOf('=', cursor)
+            if (eq in (cursor + 1) until pairEnd) {
+                val keyLen = eq - cursor
+                if (fileId == null && keyLen == 6 && clean.regionMatches(cursor, "fileid", 0, 6, ignoreCase = true)) {
+                    val decoded = decodeQueryParamValue(clean.substring(eq + 1, pairEnd))
+                    if (decoded.isNotEmpty()) fileId = decoded
+                } else if (appId == null && keyLen == 5 && clean.regionMatches(cursor, "appid", 0, 5, ignoreCase = true)) {
+                    val decoded = decodeQueryParamValue(clean.substring(eq + 1, pairEnd))
+                    if (decoded.isNotEmpty()) appId = decoded
+                }
+                if (fileId != null && appId != null) break
             }
+            cursor = pairEnd + 1
         }
         val resolvedFileId = fileId?.takeIf { it.isNotBlank() } ?: return null
         val resolvedAppId = appId?.takeIf { it.isNotBlank() } ?: defaultAppId.ifBlank { "1407" }
@@ -1696,19 +1768,23 @@ object BridgeJsonMapper {
     fun extractNtFileId(url: String): String? {
         val clean = url.trim()
         if (clean.isEmpty()) return null
-        val queryPart = runCatching { URI(clean).rawQuery }.getOrNull()
-            ?: clean.substringAfter('?', "").substringBefore('#').takeIf { it.isNotEmpty() }
-            ?: return null
-        for (pair in queryPart.split('&')) {
-            val eq = pair.indexOf('=')
-            if (eq <= 0) continue
-            val key = pair.substring(0, eq)
-            if (!key.equals("fileid", ignoreCase = true)) continue
-            val rawValue = pair.substring(eq + 1)
-            val decoded = runCatching { URLDecoder.decode(rawValue, "UTF-8") }
-                .getOrDefault(rawValue)
-                .trim()
-            if (decoded.isNotEmpty()) return decoded
+        val qIdx = clean.indexOf('?')
+        if (qIdx < 0 || qIdx + 1 >= clean.length) return null
+        val hashIdx = clean.indexOf('#', qIdx + 1)
+        val queryEnd = if (hashIdx >= 0) hashIdx else clean.length
+        var cursor = qIdx + 1
+        while (cursor < queryEnd) {
+            val amp = clean.indexOf('&', cursor)
+            val pairEnd = if (amp in 0 until queryEnd) amp else queryEnd
+            val eq = clean.indexOf('=', cursor)
+            if (eq in (cursor + 1) until pairEnd &&
+                eq - cursor == 6 &&
+                clean.regionMatches(cursor, "fileid", 0, 6, ignoreCase = true)
+            ) {
+                val decoded = decodeQueryParamValue(clean.substring(eq + 1, pairEnd))
+                if (decoded.isNotEmpty()) return decoded
+            }
+            cursor = pairEnd + 1
         }
         return null
     }
@@ -1782,37 +1858,80 @@ object BridgeJsonMapper {
         error = obj.optNullableString("error"),
     )
 
+    private fun JSONObject.optNullableLong(key: String): Long? {
+        val value = opt(key) ?: return null
+        if (value === JSONObject.NULL) return null
+        return when (value) {
+            is Number -> value.toLong()
+            is String -> value.trim().toLongOrNull() ?: optLong(key)
+            else -> optLong(key)
+        }
+    }
+
+    private fun JSONObject.optNullableIntSingle(key: String): Int? {
+        val value = opt(key) ?: return null
+        if (value === JSONObject.NULL) return null
+        return when (value) {
+            is Number -> value.toInt()
+            is String -> value.trim().toIntOrNull() ?: optInt(key)
+            else -> optInt(key)
+        }
+    }
+
+    private fun JSONObject.optNullableTruthyBoolean(key: String): Boolean? {
+        val value = opt(key) ?: return null
+        if (value === JSONObject.NULL) return null
+        return when (value) {
+            is Boolean -> value
+            is Number -> value.toInt() != 0
+            is String -> value.equals("true", ignoreCase = true) || value == "1"
+            else -> false
+        }
+    }
+
     private fun JSONObject.optTruthyBoolean(key: String, default: Boolean = false): Boolean {
-        if (!has(key) || isNull(key)) return default
-        val value = opt(key)
-        return when {
-            value is Boolean -> value
-            value is Number -> value.toInt() != 0
-            value is String -> value.equals("true", ignoreCase = true) || value == "1"
+        val value = opt(key) ?: return default
+        if (value === JSONObject.NULL) return default
+        return when (value) {
+            is Boolean -> value
+            is Number -> value.toInt() != 0
+            is String -> value.equals("true", ignoreCase = true) || value == "1"
             else -> default
         }
     }
 
     private fun JSONObject.optCleanString(key: String, fallback: String = ""): String {
-        if (!has(key) || isNull(key)) return fallback
-        return optString(key, fallback)
+        val value = opt(key) ?: return fallback
+        if (value === JSONObject.NULL) return fallback
+        return if (value is String) value else value.toString()
     }
 
     private fun JSONObject.optCleanAnyString(key: String, fallback: String = ""): String {
-        if (!has(key) || isNull(key)) return fallback
-        val value = opt(key)
-        return if (value == null || value == JSONObject.NULL) fallback else value.toString()
+        val value = opt(key) ?: return fallback
+        if (value === JSONObject.NULL) return fallback
+        return if (value is String) value else value.toString()
     }
 
     private fun JSONObject.optNullableString(key: String): String? {
-        if (!has(key) || isNull(key)) return null
-        val s = optString(key, "")
+        val value = opt(key) ?: return null
+        if (value === JSONObject.NULL) return null
+        val s = if (value is String) value else value.toString()
         return s.takeIf { it.isNotEmpty() && it != "null" }
     }
 
-    private fun JSONObject.optPresentString(key: String): String? =
-        if (has(key) && !isNull(key)) optCleanString(key) else null
+    private fun JSONObject.optPresentString(key: String): String? {
+        val value = opt(key) ?: return null
+        if (value === JSONObject.NULL) return null
+        return if (value is String) value else value.toString()
+    }
 
-    private fun JSONObject.optPresentBoolean(key: String): Boolean? =
-        if (has(key) && !isNull(key)) optBoolean(key) else null
+    private fun JSONObject.optPresentBoolean(key: String): Boolean? {
+        val value = opt(key) ?: return null
+        if (value === JSONObject.NULL) return null
+        return when (value) {
+            is Boolean -> value
+            is String -> value.equals("true", ignoreCase = true)
+            else -> optBoolean(key)
+        }
+    }
 }

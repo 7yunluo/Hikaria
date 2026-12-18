@@ -64,6 +64,7 @@ object ChatScreenshotFormatter {
     private val URL_REGEX = Regex("""https?://[^\s<>"'\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+""")
     private val PLAIN_AT_FALLBACK_REGEX = Regex("""@([^\s@<>,，.。!！?？:：;；(（)）\[\]【"'/\\]+)""")
     private val FORWARD_LINE_SENDER_REGEX = Regex("""^([^:：\r\n]{1,40})([:：]\s*)(.*)$""")
+    private val INVALID_FILENAME_CHARS_REGEX = Regex("""[\\/:*?"<>|\r\n\t]+""")
 
     /**
      * 将 0-based 序号转为 A..Z、AA..AZ 等匿名代号。
@@ -174,11 +175,14 @@ object ChatScreenshotFormatter {
         val aliasToEntry = LinkedHashMap<String, Pair<Long, String>>()
         val realNameToAlias = LinkedHashMap<String, String>()
         val allocatedAliases = HashSet<String>()
+        var candidateKnownNamesCache: List<String>? = null
 
         fun registerRealName(rawName: String?, alias: String) {
             val clean = rawName?.trim().orEmpty()
             if (clean.isEmpty() || clean == "全体成员" || clean == "所有人") return
-            realNameToAlias.putIfAbsent(clean, alias)
+            if (realNameToAlias.putIfAbsent(clean, alias) == null) {
+                candidateKnownNamesCache = null
+            }
         }
 
         fun ensureAlias(senderId: Long, username: String): Pair<Long, String> {
@@ -268,6 +272,7 @@ object ChatScreenshotFormatter {
         }
 
         fun collectCandidateKnownNames(): List<String> {
+            candidateKnownNamesCache?.let { return it }
             val set = LinkedHashSet<String>()
             set.addAll(realNameToAlias.keys)
             set.addAll(selfNames)
@@ -277,6 +282,7 @@ object ChatScreenshotFormatter {
             }
             return set.filter { it.isNotEmpty() && it != "全体成员" && it != "所有人" }
                 .sortedByDescending { it.length }
+                .also { candidateKnownNamesCache = it }
         }
 
         fun sanitizePlainFallbackSegment(segment: String): String {
@@ -629,7 +635,7 @@ object ChatScreenshotFormatter {
             return "hikaria_chat_${timestampMs}.png"
         }
         val safeName = roomName
-            .replace(Regex("""[\\/:*?"<>|\r\n\t]+"""), "_")
+            .replace(INVALID_FILENAME_CHARS_REGEX, "_")
             .trim()
             .trim('_')
             .take(24)
@@ -643,9 +649,11 @@ object ChatScreenshotFormatter {
     private fun resolveOriginalMessage(
         replyId: String,
         allMessagesById: Map<String, Message>,
-    ): Message? =
-        allMessagesById[replyId]
-            ?: allMessagesById.values.firstOrNull { MessageIdMatcher.isEquivalent(it.id, replyId) }
+    ): Message? {
+        allMessagesById[replyId]?.let { return it }
+        if (!MessageIdMatcher.isBase64MessageId(replyId)) return null
+        return allMessagesById.values.firstOrNull { MessageIdMatcher.isEquivalent(it.id, replyId) }
+    }
 
     private fun isAsciiEmailLocalChar(ch: Char): Boolean =
         ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '.' || ch == '_' || ch == '+' || ch == '-'

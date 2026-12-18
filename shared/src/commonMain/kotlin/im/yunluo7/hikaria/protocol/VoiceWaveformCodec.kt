@@ -238,15 +238,15 @@ object VoiceWaveformCodec {
         var dataSize = 0
 
         while (pos + 8 <= wavBytes.size) {
-            val chunkId = String(wavBytes, pos, 4, Charsets.US_ASCII)
+            val chunkTag = readIntLE(wavBytes, pos)
             val chunkSize = readIntLE(wavBytes, pos + 4).toLong() and 0xFFFFFFFFL
             val chunkStart = pos + 8
             if (chunkStart > wavBytes.size) break
             val available = wavBytes.size - chunkStart
             val clampedSize = minOf(chunkSize, available.toLong()).toInt()
 
-            when (chunkId) {
-                "fmt " -> {
+            when (chunkTag) {
+                WAV_TAG_FMT -> {
                     if (clampedSize >= 16) {
                         audioFormat = readUShortLE(wavBytes, chunkStart)
                         channels = readUShortLE(wavBytes, chunkStart + 2)
@@ -255,7 +255,7 @@ object VoiceWaveformCodec {
                     }
                     if (dataOffset >= 0) break
                 }
-                "data" -> {
+                WAV_TAG_DATA -> {
                     dataOffset = chunkStart
                     dataSize = clampedSize
                     if (audioFormat != 0) break
@@ -284,27 +284,37 @@ object VoiceWaveformCodec {
 
         val mono = ShortArray(frameCount)
         var offset = dataOffset
-        for (i in 0 until frameCount) {
-            if (bitsPerSample == 16) {
-                if (channels == 1) {
+        // Hoist bit-depth and channel branches outside the inner PCM decode loop.
+        if (bitsPerSample == 16) {
+            if (channels == 1) {
+                for (i in 0 until frameCount) {
                     mono[i] = readShortLE(wavBytes, offset)
-                } else {
+                    offset += 2
+                }
+            } else {
+                for (i in 0 until frameCount) {
                     val left = readShortLE(wavBytes, offset).toInt()
                     val right = readShortLE(wavBytes, offset + 2).toInt()
                     mono[i] = ((left + right) / 2).toShort()
+                    offset += 4
                 }
-            } else {
-                // 8-bit unsigned PCM
-                if (channels == 1) {
+            }
+        } else {
+            // 8-bit unsigned PCM
+            if (channels == 1) {
+                for (i in 0 until frameCount) {
                     val u = wavBytes[offset].toInt() and 0xFF
                     mono[i] = ((u - 128) shl 8).toShort()
-                } else {
+                    offset += 1
+                }
+            } else {
+                for (i in 0 until frameCount) {
                     val l = ((wavBytes[offset].toInt() and 0xFF) - 128) shl 8
                     val r = ((wavBytes[offset + 1].toInt() and 0xFF) - 128) shl 8
                     mono[i] = ((l + r) / 2).toShort()
+                    offset += 2
                 }
             }
-            offset += frameStride
         }
 
         val durationMs = (frameCount.toLong() * 1000L) / sampleRate.toLong()
@@ -489,25 +499,34 @@ object VoiceWaveformCodec {
         sampleRate: Int,
         channels: Int,
     ): ByteArray {
-        if (bytesRead <= 1) return ByteArray(0)
-        val trimmed = if (bytesRead == rawBytes.size) rawBytes else rawBytes.copyOf(bytesRead)
-        val frameSize = 2 * channels.coerceIn(1, 2)
-        val frames = trimmed.size / frameSize
+        val validBytes = min(bytesRead, rawBytes.size)
+        if (validBytes <= 1) return ByteArray(0)
+        val clampedChannels = channels.coerceIn(1, 2)
+        val frameSize = 2 * clampedChannels
+        val frames = validBytes / frameSize
         if (frames <= 0) return ByteArray(0)
         val mono = ShortArray(frames)
-        for (i in 0 until frames) {
-            val off = i * frameSize
-            if (channels <= 1) {
-                mono[i] = readShortLE(trimmed, off)
-            } else {
-                val l = readShortLE(trimmed, off).toInt()
-                val r = readShortLE(trimmed, off + 2).toInt()
+        if (clampedChannels == 1) {
+            var off = 0
+            for (i in 0 until frames) {
+                mono[i] = readShortLE(rawBytes, off)
+                off += 2
+            }
+        } else {
+            var off = 0
+            for (i in 0 until frames) {
+                val l = readShortLE(rawBytes, off).toInt()
+                val r = readShortLE(rawBytes, off + 2).toInt()
                 mono[i] = ((l + r) / 2).toShort()
+                off += 4
             }
         }
         val resampled = resamplePcm16Mono(mono, fromRate = sampleRate, toRate = VOICE_SAMPLE_RATE)
         return pcm16ShortsToBytes(resampled)
     }
+
+    private const val WAV_TAG_FMT = 0x20746D66 // "fmt " little-endian
+    private const val WAV_TAG_DATA = 0x61746164 // "data" little-endian
 
     private fun readShortLE(buf: ByteArray, offset: Int): Short {
         val lo = buf[offset].toInt() and 0xFF
@@ -543,43 +562,48 @@ object VoiceWaveformCodec {
 }
 
 object VoiceMetadataCache {
-    private const val MAX_ENTRIES = 1000
-    private val map = ConcurrentHashMap<String, VoiceAnalysisResult>()
+    private const val MAX_ENTRIES = 500
+    private val byKey = ConcurrentHashMap<String, VoiceAnalysisResult>(64)
+    private val byUrl = ConcurrentHashMap<String, VoiceAnalysisResult>(64)
     private val revisionLock = Any()
 
     var revision by mutableIntStateOf(0)
         private set
 
+    private fun trimIfNeeded(target: ConcurrentHashMap<String, VoiceAnalysisResult>) {
+        if (target.size <= MAX_ENTRIES) return
+        var removed = 0
+        val it = target.keys.iterator()
+        while (it.hasNext() && removed < 100) {
+            it.next()
+            it.remove()
+            removed++
+        }
+    }
+
     fun get(cacheKey: String?, url: String?): VoiceAnalysisResult? {
-        cacheKey?.takeIf { it.isNotBlank() }?.let { k ->
-            map["k:$k"]?.let { return it }
+        if (!cacheKey.isNullOrBlank()) {
+            byKey[cacheKey]?.let { return it }
         }
         val normUrl = url?.trim()?.takeIf { it.isNotBlank() && !it.equals("decoding", ignoreCase = true) }
         if (normUrl != null) {
-            map["u:$normUrl"]?.let { return it }
+            byUrl[normUrl]?.let { return it }
         }
         return null
     }
 
     fun put(cacheKey: String?, url: String?, result: VoiceAnalysisResult) {
         if (result.durationMs <= 0L && result.waveform.isEmpty()) return
-        if (map.size > MAX_ENTRIES) {
-            var removed = 0
-            val it = map.keys.iterator()
-            while (it.hasNext() && removed < 200) {
-                it.next()
-                it.remove()
-                removed++
-            }
-        }
         var changed = false
-        cacheKey?.takeIf { it.isNotBlank() }?.let {
-            val prev = map.put("k:$it", result)
+        if (!cacheKey.isNullOrBlank()) {
+            trimIfNeeded(byKey)
+            val prev = byKey.put(cacheKey, result)
             if (prev != result) changed = true
         }
         val normUrl = url?.trim()?.takeIf { it.isNotBlank() && !it.equals("decoding", ignoreCase = true) }
         if (normUrl != null) {
-            val prev = map.put("u:$normUrl", result)
+            trimIfNeeded(byUrl)
+            val prev = byUrl.put(normUrl, result)
             if (prev != result) changed = true
         }
         if (changed) {
@@ -593,7 +617,8 @@ object VoiceMetadataCache {
     }
 
     fun clear() {
-        map.clear()
+        byKey.clear()
+        byUrl.clear()
         bumpRevision()
     }
 

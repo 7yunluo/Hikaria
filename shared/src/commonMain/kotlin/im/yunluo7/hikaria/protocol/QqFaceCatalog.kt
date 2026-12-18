@@ -561,6 +561,48 @@ object QqFaceCatalog {
         sortedAvailableAssetIds.filterNot { it in excluded }
     }
 
+    // Flat O(1) dense lookup tables eliminating Int boxing and per-call asset URI String allocations.
+    private const val DENSE_TABLE_SIZE = 512
+
+    private val denseAssetUris: Array<String?> = Array<String?>(DENSE_TABLE_SIZE) { null }.apply {
+        for (id in availableAssetIds) {
+            if (id in 0 until DENSE_TABLE_SIZE) {
+                this[id] = "file:///android_asset/faces/${id.toString().padStart(3, '0')}.webp"
+            }
+        }
+    }
+
+    private val denseNames: Array<String?> = Array<String?>(DENSE_TABLE_SIZE) { null }.apply {
+        for ((id, name) in nameById) {
+            if (id in 0 until DENSE_TABLE_SIZE) {
+                this[id] = name
+            }
+        }
+    }
+
+    private val denseBracketNames: Array<String?> = Array<String?>(DENSE_TABLE_SIZE) { null }.apply {
+        for ((id, name) in nameById) {
+            if (id in 0 until DENSE_TABLE_SIZE) {
+                this[id] = "[$name]"
+            }
+        }
+    }
+
+    private val denseSuperSpecs: Array<QqSuperEmojiSpec?> = Array<QqSuperEmojiSpec?>(DENSE_TABLE_SIZE) { null }.apply {
+        for (spec in superEmojiSpecs) {
+            if (spec.faceId in 0 until DENSE_TABLE_SIZE) {
+                this[spec.faceId] = spec
+            }
+        }
+    }
+
+    internal fun formatBracketName(id: Int): String {
+        if (id in 0 until DENSE_TABLE_SIZE) {
+            denseBracketNames[id]?.let { return it }
+        }
+        return "[${displayName(id)}]"
+    }
+
     fun prewarmPickerFaceIds(
         recentFaceIds: List<Int> = emptyList(),
         limit: Int = 56,
@@ -572,7 +614,7 @@ object QqFaceCatalog {
         fun addSequence(ids: Iterable<Int>) {
             for (id in ids) {
                 if (result.size >= maxCount) break
-                if (id in availableAssetIds && seen.add(id)) {
+                if (hasAsset(id) && seen.add(id)) {
                     result.add(id)
                 }
             }
@@ -583,10 +625,15 @@ object QqFaceCatalog {
         return result
     }
 
-    fun isSuperEmoji(faceId: Int): Boolean = faceId in superEmojiByFaceId
+    internal fun hasAsset(id: Int): Boolean =
+        if (id in 0 until DENSE_TABLE_SIZE) denseAssetUris[id] != null else id in availableAssetIds
+
+    fun isSuperEmoji(faceId: Int): Boolean =
+        if (faceId in 0 until DENSE_TABLE_SIZE) denseSuperSpecs[faceId] != null else faceId in superEmojiByFaceId
 
     fun resolveSuperEmojiLottiePaths(faceId: Int, resultId: Int?): QqSuperEmojiLottiePaths? {
-        val spec = superEmojiByFaceId[faceId] ?: return null
+        val spec = (if (faceId in 0 until DENSE_TABLE_SIZE) denseSuperSpecs[faceId] else superEmojiByFaceId[faceId])
+            ?: return null
         val baseDir = "qlottie/${spec.packId}/${spec.lottieId}"
         val basePath = "$baseDir/${spec.lottieId}.json.gz"
         val variantPath = resultId?.let { "$baseDir/${spec.lottieId}_$it.json.gz" }
@@ -598,7 +645,8 @@ object QqFaceCatalog {
     }
 
     fun buildSuperEmojiMessage(faceId: Int, randomResult: Int? = null): String? {
-        val spec = superEmojiByFaceId[faceId] ?: return null
+        val spec = (if (faceId in 0 until DENSE_TABLE_SIZE) denseSuperSpecs[faceId] else superEmojiByFaceId[faceId])
+            ?: return null
         val max = spec.randomMax
         return if (max != null) {
             val result = (randomResult ?: (1..max).random()).coerceIn(1, max)
@@ -622,10 +670,20 @@ object QqFaceCatalog {
         }
     }
 
-    fun assetUri(id: Int): String? =
-        if (id in availableAssetIds) "file:///android_asset/faces/${id.toString().padStart(3, '0')}.webp" else null
+    fun assetUri(id: Int): String? {
+        if (id in 0 until DENSE_TABLE_SIZE) {
+            return denseAssetUris[id]
+        }
+        return if (id in availableAssetIds) "file:///android_asset/faces/${id.toString().padStart(3, '0')}.webp" else null
+    }
 
-    fun displayName(id: Int): String = nameById[id] ?: "表情#$id"
+    fun displayName(id: Int): String {
+        if (id in 0 until DENSE_TABLE_SIZE) {
+            denseNames[id]?.let { return it }
+            return "表情#$id"
+        }
+        return nameById[id] ?: "表情#$id"
+    }
 
     fun reactionAssetUri(id: String, type: Int): String? {
         if (type != 1) return null

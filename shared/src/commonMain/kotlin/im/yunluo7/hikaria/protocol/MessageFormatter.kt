@@ -15,8 +15,8 @@ import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 sealed interface FormattedSegment {
@@ -42,12 +42,59 @@ sealed interface StandaloneFaceContent {
 
 object MessageFormatter {
 
+    private const val MAX_CACHEABLE_CONTENT_LEN = 2048
+    private const val MAX_CACHEABLE_CODE_LEN = 4096
+
+    private data class CardCacheKey(
+        val content: String,
+        val code: String?,
+    )
+
+    private data class PreviewCacheKey(
+        val content: String,
+        val code: String?,
+        val isMarkdown: Boolean,
+    )
+
+    private data class RoomMinuteDateInfo(
+        val zoneId: ZoneId,
+        val epochMinute: Long,
+        val year: Int,
+        val month: Int,
+        val day: Int,
+        val hour: Int,
+        val minute: Int,
+        val offsetSeconds: Int,
+    )
+
+    private data class ZoneMinuteKey(
+        val zoneId: ZoneId,
+        val epochMinute: Long,
+    )
+
+    private data class CachedTodayKey(
+        val zoneId: ZoneId,
+        val epochMinute: Long,
+        val date: LocalDate,
+    )
+
+    private val forwardCardCache = NullableBoundedLruCache<CardCacheKey, ForwardCardInfo>(512)
+    private val richCardCache = NullableBoundedLruCache<CardCacheKey, RichCardInfo>(512)
+    private val plainPreviewCache = BoundedLruCache<PreviewCacheKey, String>(1024)
+    private val richTextNoEmojiCache = BoundedLruCache<String, List<FormattedSegment>>(1024)
+    private val richTextWithEmojiCache = BoundedLruCache<String, List<FormattedSegment>>(1024)
+    private val standaloneFaceNoEmojiCache = NullableBoundedLruCache<String, StandaloneFaceContent>(512)
+    private val standaloneFaceWithEmojiCache = NullableBoundedLruCache<String, StandaloneFaceContent>(512)
+    private val roomMinuteDateCache = BoundedLruCache<ZoneMinuteKey, RoomMinuteDateInfo>(1024)
+
+    @Volatile
+    private var cachedToday: CachedTodayKey? = null
+
     private val ICA_AT_REGEX = Regex("""<IcaAt\s+qq=["']?(\d+|all)["']?>([^<]*)</IcaAt>""", RegexOption.IGNORE_CASE)
     private val LEGACY_AT_REGEX = Regex("""<IcalinguaAt\s+qq=["']?(\d+|all)["']?>([\s\S]*?)</IcalinguaAt>""", RegexOption.IGNORE_CASE)
     private val QLOTTIE_REGEX = Regex("""\[QLottie:\s*\d+\s*,\s*(\d+)(?:\s*,\s*\d+)?]""")
     private val FULL_QLOTTIE_REGEX = Regex("""^\[QLottie:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+))?]$""")
     private val FACE_REGEX = Regex("""\[Face:\s*(\d+)]""")
-    private val PURE_FACES_TOKEN_REGEX = Regex("""\[Face:\s*(\d+)]""")
     private val FORWARD_MARKER_REGEX = Regex("""\[Forward:\s*([^\r\n\]]+)]""")
     private val NESTED_FORWARD_MARKER_REGEX = Regex("""\[NestedForward:\s*([^\r\n\]]+)]""")
     private val XML_RESID_REGEX = Regex("""\bm_resid\s*=\s*(['"])([\s\S]*?)\1""", RegexOption.IGNORE_CASE)
@@ -59,7 +106,7 @@ object MessageFormatter {
     private val XML_SOURCE_NAME_REGEX = Regex("""<source\b[^>]*\bname\s*=\s*(['"])([\s\S]*?)\1""", RegexOption.IGNORE_CASE)
     private val XML_SOURCE_ICON_REGEX = Regex("""<source\b[^>]*\bicon\s*=\s*(['"])([\s\S]*?)\1""", RegexOption.IGNORE_CASE)
     private val XML_PICTURE_COVER_REGEX = Regex("""<picture\b[^>]*\bcover\s*=\s*(['"])([\s\S]*?)\1""", RegexOption.IGNORE_CASE)
-    private val CARD_PLACEHOLDER_TEXTS = setOf(
+    private val CARD_PLACEHOLDER_TEXTS = hashSetOf(
         "[卡片消息]",
         "[JSON消息]",
         "[XML消息]",
@@ -79,51 +126,89 @@ object MessageFormatter {
     private val INLINE_TOKEN_REGEX = Regex("""<IcaAt\s+qq=["']?(\d+|all)["']?>([^<]*)</IcaAt>|\[Face:\s*(\d+)]""", RegexOption.IGNORE_CASE)
     private val WHITESPACE_REGEX = Regex("""\s+""")
     private val SENTINEL_SPACE_REGEX = Regex("""\s*\u0000\s*""")
-    private val XML_ENTITY_REGEX = Regex("""&(?:amp|lt|gt|quot|apos);""")
-    private val HMS_TIMESTAMP_REGEX = Regex("""^(\d{1,2}:\d{2}):\d{2}$""")
-    private val HM_TIMESTAMP_REGEX = Regex("""^\d{1,2}:\d{2}$""")
-    private val MESSAGE_TIME_HMS_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.getDefault())
-    private val MESSAGE_TIME_HM_FORMATTER = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
-    private val ROOM_DATE_SAME_YEAR_FORMATTER = DateTimeFormatter.ofPattern("MM-dd", Locale.US)
-    private val ROOM_DATE_OTHER_YEAR_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
+    private val PREFERRED_CARD_META_KEYS = arrayOf("detail_1", "news", "music", "miniapp", "contact", "location", "detail")
 
-    fun encodeXmlEntities(value: String): String = buildString(value.length) {
-        for (ch in value) {
-            when (ch) {
-                '&' -> append("&amp;")
-                '<' -> append("&lt;")
-                '>' -> append("&gt;")
-                '"' -> append("&quot;")
-                '\'' -> append("&apos;")
-                else -> append(ch)
+    fun encodeXmlEntities(value: String): String {
+        var needsEncode = false
+        for (i in 0 until value.length) {
+            when (value[i]) {
+                '&', '<', '>', '"', '\'' -> {
+                    needsEncode = true
+                    break
+                }
+            }
+        }
+        if (!needsEncode) return value
+        return buildString(value.length + 8) {
+            for (ch in value) {
+                when (ch) {
+                    '&' -> append("&amp;")
+                    '<' -> append("&lt;")
+                    '>' -> append("&gt;")
+                    '"' -> append("&quot;")
+                    '\'' -> append("&apos;")
+                    else -> append(ch)
+                }
             }
         }
     }
 
     fun decodeXmlEntities(value: String): String {
-        if ('&' !in value) return value
-        return value.replace(XML_ENTITY_REGEX) { match ->
-            when (match.value) {
-                "&amp;" -> "&"
-                "&lt;" -> "<"
-                "&gt;" -> ">"
-                "&quot;" -> "\""
-                "&apos;" -> "'"
-                else -> match.value
+        val firstAmp = value.indexOf('&')
+        if (firstAmp < 0) return value
+        val len = value.length
+        var sb: StringBuilder? = null
+        var lastCopy = 0
+        var idx = firstAmp
+        while (idx >= 0 && idx < len) {
+            val replacement: Char
+            val entityLen: Int
+            when {
+                value.regionMatches(idx, "&amp;", 0, 5) -> {
+                    replacement = '&'
+                    entityLen = 5
+                }
+                value.regionMatches(idx, "&lt;", 0, 4) -> {
+                    replacement = '<'
+                    entityLen = 4
+                }
+                value.regionMatches(idx, "&gt;", 0, 4) -> {
+                    replacement = '>'
+                    entityLen = 4
+                }
+                value.regionMatches(idx, "&quot;", 0, 6) -> {
+                    replacement = '"'
+                    entityLen = 6
+                }
+                value.regionMatches(idx, "&apos;", 0, 6) -> {
+                    replacement = '\''
+                    entityLen = 6
+                }
+                else -> {
+                    idx = value.indexOf('&', idx + 1)
+                    continue
+                }
             }
+            val out = sb ?: StringBuilder(len).also { sb = it }
+            out.append(value, lastCopy, idx).append(replacement)
+            lastCopy = idx + entityLen
+            idx = value.indexOf('&', lastCopy)
         }
+        val out = sb ?: return value
+        out.append(value, lastCopy, len)
+        return out.toString()
     }
 
     fun normalizeAtDisplay(decodedName: String): String {
         val trimmed = decodedName.trim()
         return when {
             trimmed.isEmpty() -> "@"
-            trimmed.startsWith("@") -> trimmed
+            trimmed[0] == '@' -> trimmed
             else -> "@$trimmed"
         }
     }
 
-    fun formatFaceId(id: Int): String = "[${QqFaceCatalog.displayName(id)}]"
+    fun formatFaceId(id: Int): String = QqFaceCatalog.formatBracketName(id)
 
     fun localizeLastMessageUsername(username: String): String {
         val trimmed = username.trim()
@@ -131,22 +216,53 @@ object MessageFormatter {
     }
 
     fun localizePreviewPlaceholders(text: String): String {
-        if (text.isEmpty() || '[' !in text) return text
+        if (text.isEmpty()) return text
+        var idx = text.indexOf('[')
+        if (idx < 0) return text
+        var hasSimple = false
+        var hasSFace = false
+        var hasCardTag = false
+        val len = text.length
+        while (idx >= 0 && idx + 4 < len) {
+            when (text[idx + 1]) {
+                'I' -> if (text.regionMatches(idx, "[Image]", 0, 7)) hasSimple = true
+                'S' -> if (text.regionMatches(idx, "[Sticker]", 0, 9)) hasSimple = true
+                'V' -> if (text.regionMatches(idx, "[Video]", 0, 7)) hasSimple = true
+                'A' -> if (text.regionMatches(idx, "[Audio]", 0, 7)) hasSimple = true
+                'F' -> if (text.regionMatches(idx, "[File]", 0, 6) ||
+                    text.regionMatches(idx, "[Forward multiple messages]", 0, 27)
+                ) {
+                    hasSimple = true
+                }
+                'L' -> if (text.regionMatches(idx, "[Link]", 0, 6)) hasSimple = true
+                's' -> if (text.regionMatches(idx, "[sFace:", 0, 7)) hasSFace = true
+                'J' -> if (text.regionMatches(idx, "[JSON]", 0, 6)) hasCardTag = true
+                'X' -> if (text.regionMatches(idx, "[XML]", 0, 5)) hasCardTag = true
+            }
+            if (hasSimple && hasSFace && hasCardTag) break
+            idx = text.indexOf('[', idx + 1)
+        }
+        if (!hasSimple && !hasSFace && !hasCardTag) return text
+
         var current = text
-            .replace("[Image]", "[图片]")
-            .replace("[Sticker]", "[表情]")
-            .replace("[Video]", "[视频]")
-            .replace("[Audio]", "[语音]")
-            .replace("[File]", "[文件]")
-            .replace("[Link]", "[链接]")
-            .replace("[Forward multiple messages]", "[合并转发]")
-        if ("[sFace:" in current) {
+        if (hasSimple) {
+            if ("[Image]" in current) current = current.replace("[Image]", "[图片]")
+            if ("[Sticker]" in current) current = current.replace("[Sticker]", "[表情]")
+            if ("[Video]" in current) current = current.replace("[Video]", "[视频]")
+            if ("[Audio]" in current) current = current.replace("[Audio]", "[语音]")
+            if ("[File]" in current) current = current.replace("[File]", "[文件]")
+            if ("[Link]" in current) current = current.replace("[Link]", "[链接]")
+            if ("[Forward multiple messages]" in current) {
+                current = current.replace("[Forward multiple messages]", "[合并转发]")
+            }
+        }
+        if (hasSFace) {
             current = PREVIEW_SFACE_REGEX.replace(current) { match ->
                 val name = match.groupValues[1].trim()
                 if (name.isNotEmpty()) "[$name]" else "[表情]"
             }
         }
-        if ("[JSON]" in current || "[XML]" in current) {
+        if (hasCardTag) {
             current = PREVIEW_CARD_BEFORE_TAG_REGEX.replace(current, "")
             current = PREVIEW_CARD_WITH_TEXT_REGEX.replace(current, "[卡片] ")
             current = PREVIEW_CARD_BARE_REGEX.replace(current, "[卡片消息]")
@@ -156,27 +272,45 @@ object MessageFormatter {
 
     fun replaceFacesAndMentionsPlain(raw: String): String {
         if (raw.isEmpty()) return ""
+        var hasLt = false
+        var hasBracket = false
+        for (i in 0 until raw.length) {
+            val ch = raw[i]
+            if (ch == '<') {
+                hasLt = true
+                if (hasBracket) break
+            } else if (ch == '[') {
+                hasBracket = true
+                if (hasLt) break
+            }
+        }
+        if (!hasLt && !hasBracket) return raw
+
         var current = raw
-        if (current.contains("IcalinguaAt", ignoreCase = true)) {
-            current = LEGACY_AT_REGEX.replace(current) { match ->
-                val decoded = runCatching { URLDecoder.decode(match.groupValues[2], "UTF-8") }
-                    .getOrDefault(match.groupValues[2])
-                normalizeAtDisplay(decoded)
+        if (hasLt) {
+            if (current.contains("IcalinguaAt", ignoreCase = true)) {
+                current = LEGACY_AT_REGEX.replace(current) { match ->
+                    val decoded = runCatching { URLDecoder.decode(match.groupValues[2], "UTF-8") }
+                        .getOrDefault(match.groupValues[2])
+                    normalizeAtDisplay(decoded)
+                }
+            }
+            if (current.contains("IcaAt", ignoreCase = true)) {
+                current = ICA_AT_REGEX.replace(current) { match ->
+                    normalizeAtDisplay(decodeXmlEntities(match.groupValues[2]))
+                }
             }
         }
-        if (current.contains("IcaAt", ignoreCase = true)) {
-            current = ICA_AT_REGEX.replace(current) { match ->
-                normalizeAtDisplay(decodeXmlEntities(match.groupValues[2]))
+        if (hasBracket) {
+            if (current.contains("[QLottie:")) {
+                current = QLOTTIE_REGEX.replace(current) { match ->
+                    formatFaceId(match.groupValues[1].toIntOrNull() ?: 0)
+                }
             }
-        }
-        if (current.contains("[QLottie:")) {
-            current = QLOTTIE_REGEX.replace(current) { match ->
-                formatFaceId(match.groupValues[1].toIntOrNull() ?: 0)
-            }
-        }
-        if (current.contains("[Face:")) {
-            current = FACE_REGEX.replace(current) { match ->
-                formatFaceId(match.groupValues[1].toIntOrNull() ?: 0)
+            if (current.contains("[Face:")) {
+                current = FACE_REGEX.replace(current) { match ->
+                    formatFaceId(match.groupValues[1].toIntOrNull() ?: 0)
+                }
             }
         }
         return current
@@ -295,8 +429,17 @@ object MessageFormatter {
         ) {
             return null
         }
-        val forwardMatch = FORWARD_MARKER_REGEX.find(content)
-        val nestedMatch = NESTED_FORWARD_MARKER_REGEX.find(content)
+        if (content.length <= MAX_CACHEABLE_CONTENT_LEN && (code == null || code.length <= MAX_CACHEABLE_CODE_LEN)) {
+            return forwardCardCache.getOrPut(CardCacheKey(content, code)) {
+                parseForwardCardUncached(content, code)
+            }
+        }
+        return parseForwardCardUncached(content, code)
+    }
+
+    private fun parseForwardCardUncached(content: String, code: String?): ForwardCardInfo? {
+        val forwardMatch = if ("[Forward:" in content) FORWARD_MARKER_REGEX.find(content) else null
+        val nestedMatch = if ("[NestedForward:" in content) NESTED_FORWARD_MARKER_REGEX.find(content) else null
         val markerResId = forwardMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
         val markerNested = nestedMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
 
@@ -399,8 +542,15 @@ object MessageFormatter {
         return stripped.trim()
     }
 
-    fun parseRichCard(content: String, code: String?): RichCardInfo? =
-        parseRichCardInternal(content, code, checkForward = true)
+    fun parseRichCard(content: String, code: String?): RichCardInfo? {
+        if (code.isNullOrBlank()) return null
+        if (content.length <= MAX_CACHEABLE_CONTENT_LEN && code.length <= MAX_CACHEABLE_CODE_LEN) {
+            return richCardCache.getOrPut(CardCacheKey(content, code)) {
+                parseRichCardInternal(content, code, checkForward = true)
+            }
+        }
+        return parseRichCardInternal(content, code, checkForward = true)
+    }
 
     private fun parseRichCardInternal(
         content: String,
@@ -411,18 +561,17 @@ object MessageFormatter {
         if (cleanCode.isEmpty()) return null
         if (checkForward && parseForwardCard(content, cleanCode) != null) return null
 
-        if (cleanCode.startsWith("{")) {
+        if (cleanCode[0] == '{') {
             val root = runCatching { JSONObject(cleanCode) }.getOrNull() ?: return null
             val prompt = cleanCardPrompt(root.optNullableText("prompt").orEmpty())
             val rootDesc = root.optNullableText("desc").orEmpty()
             val appName = root.optNullableText("app").orEmpty()
             val meta = root.optJSONObject("meta")
 
-            val preferredKeys = listOf("detail_1", "news", "music", "miniapp", "contact", "location", "detail")
             var subKey: String? = null
             var subObj: JSONObject? = null
             if (meta != null) {
-                for (candidate in preferredKeys) {
+                for (candidate in PREFERRED_CARD_META_KEYS) {
                     val found = meta.optJSONObject(candidate)
                     if (found != null) {
                         subKey = candidate
@@ -450,58 +599,69 @@ object MessageFormatter {
             val rawSubAddress = subObj?.optNullableText("address")?.let(::decodeXmlEntities).orEmpty()
             val rawSubTag = subObj?.optNullableText("tag")?.let(::decodeXmlEntities).orEmpty()
             val nestedAppTitle = subObj?.optJSONObject("app")?.optNullableText("title")?.let(::decodeXmlEntities).orEmpty()
+            val decodedRootDesc = decodeXmlEntities(rootDesc)
+            val decodedPrompt = decodeXmlEntities(prompt)
 
             val isMiniAppDetail = subKey == "detail_1" && rawSubTag.isEmpty() && rawSubTitle.isNotEmpty() && rawSubDesc.isNotEmpty()
             val title = if (isMiniAppDetail) {
                 rawSubDesc
             } else {
-                listOf(rawSubTitle, rawSubName, rawSubDesc, decodeXmlEntities(rootDesc), decodeXmlEntities(prompt))
-                    .firstOrNull { it.isNotEmpty() }
-                    .orEmpty()
+                rawSubTitle.ifEmpty {
+                    rawSubName.ifEmpty {
+                        rawSubDesc.ifEmpty {
+                            decodedRootDesc.ifEmpty { decodedPrompt }
+                        }
+                    }
+                }
             }
             val rawPreviewField = subObj?.optNullableText("preview").orEmpty()
-            val summaryCandidate = listOfNotNull(
-                if (isMiniAppDetail) decodeXmlEntities(rootDesc).takeIf { it.isNotEmpty() } else rawSubDesc.takeIf { it.isNotEmpty() },
-                subObj?.optNullableText("summary")?.let(::decodeXmlEntities),
-                rawSubAddress.takeIf { it.isNotEmpty() },
-                rawPreviewField.takeIf { it.isNotEmpty() && !isCardAssetUrl(it) }?.let(::decodeXmlEntities),
-                decodeXmlEntities(rootDesc).takeIf { it.isNotEmpty() },
-            ).firstOrNull { it != title }.orEmpty()
+            val summaryCandidate = run {
+                val c1 = if (isMiniAppDetail) decodedRootDesc else rawSubDesc
+                if (c1.isNotEmpty() && c1 != title) return@run c1
+                val c2 = subObj?.optNullableText("summary")?.let(::decodeXmlEntities).orEmpty()
+                if (c2.isNotEmpty() && c2 != title) return@run c2
+                if (rawSubAddress.isNotEmpty() && rawSubAddress != title) return@run rawSubAddress
+                if (rawPreviewField.isNotEmpty() && !isCardAssetUrl(rawPreviewField)) {
+                    val c4 = decodeXmlEntities(rawPreviewField)
+                    if (c4 != title) return@run c4
+                }
+                if (decodedRootDesc.isNotEmpty() && decodedRootDesc != title) return@run decodedRootDesc
+                ""
+            }
 
-            val sourceTag = listOfNotNull(
-                rawSubTag.takeIf { it.isNotEmpty() },
-                if (isMiniAppDetail) rawSubTitle else null,
-                nestedAppTitle.takeIf { it.isNotEmpty() },
-                decodeXmlEntities(prompt).takeIf { it.isNotEmpty() && it != title && it != summaryCandidate },
-            ).firstOrNull()
+            val sourceTag = when {
+                rawSubTag.isNotEmpty() -> rawSubTag
+                isMiniAppDetail -> rawSubTitle
+                nestedAppTitle.isNotEmpty() -> nestedAppTitle
+                decodedPrompt.isNotEmpty() && decodedPrompt != title && decodedPrompt != summaryCandidate -> decodedPrompt
+                else -> null
+            }
 
-            val iconUrl = listOfNotNull(
-                subObj?.optNullableText("icon"),
-                subObj?.optNullableText("appicon"),
-                subObj?.optNullableText("tagIcon"),
-                subObj?.optNullableText("tag_icon"),
-                root.optNullableText("icon"),
-            ).firstNotNullOfOrNull(::normalizeCardAssetUrl)
+            val iconUrl =
+                subObj?.optNullableText("icon")?.let(::normalizeCardAssetUrl)
+                    ?: subObj?.optNullableText("appicon")?.let(::normalizeCardAssetUrl)
+                    ?: subObj?.optNullableText("tagIcon")?.let(::normalizeCardAssetUrl)
+                    ?: subObj?.optNullableText("tag_icon")?.let(::normalizeCardAssetUrl)
+                    ?: root.optNullableText("icon")?.let(::normalizeCardAssetUrl)
 
-            val previewCandidate = listOfNotNull(
-                subObj?.optNullableText("preview"),
-                subObj?.optNullableText("pic"),
-                subObj?.optNullableText("cover"),
-                subObj?.optNullableText("qqdocurl")?.takeIf(::looksLikeImageUrl),
-            ).firstNotNullOfOrNull(::normalizeCardAssetUrl) ?: iconUrl
+            val previewCandidate =
+                rawPreviewField.takeIf { it.isNotEmpty() }?.let(::normalizeCardAssetUrl)
+                    ?: subObj?.optNullableText("pic")?.let(::normalizeCardAssetUrl)
+                    ?: subObj?.optNullableText("cover")?.let(::normalizeCardAssetUrl)
+                    ?: subObj?.optNullableText("qqdocurl")?.takeIf(::looksLikeImageUrl)?.let(::normalizeCardAssetUrl)
+                    ?: iconUrl
 
-            val jumpUrl = listOfNotNull(
-                subObj?.optNullableText("jumpUrl"),
-                subObj?.optNullableText("pcJumpUrl"),
-                subObj?.optNullableText("contentJumpUrl"),
-                subObj?.optNullableText("qqdocurl"),
-                subObj?.optNullableText("musicUrl"),
-                subObj?.optNullableText("docurl"),
-                subObj?.optNullableText("appurl"),
-                subObj?.optNullableText("url"),
-                root.optNullableText("pcJumpUrl"),
-                root.optNullableText("url"),
-            ).firstNotNullOfOrNull(::normalizeCardHttpUrl)
+            val jumpUrl =
+                subObj?.optNullableText("jumpUrl")?.let(::normalizeCardHttpUrl)
+                    ?: subObj?.optNullableText("pcJumpUrl")?.let(::normalizeCardHttpUrl)
+                    ?: subObj?.optNullableText("contentJumpUrl")?.let(::normalizeCardHttpUrl)
+                    ?: subObj?.optNullableText("qqdocurl")?.let(::normalizeCardHttpUrl)
+                    ?: subObj?.optNullableText("musicUrl")?.let(::normalizeCardHttpUrl)
+                    ?: subObj?.optNullableText("docurl")?.let(::normalizeCardHttpUrl)
+                    ?: subObj?.optNullableText("appurl")?.let(::normalizeCardHttpUrl)
+                    ?: subObj?.optNullableText("url")?.let(::normalizeCardHttpUrl)
+                    ?: root.optNullableText("pcJumpUrl")?.let(::normalizeCardHttpUrl)
+                    ?: root.optNullableText("url")?.let(::normalizeCardHttpUrl)
 
             if (title.isEmpty() && summaryCandidate.isEmpty() && sourceTag.isNullOrEmpty()) {
                 return null
@@ -566,7 +726,41 @@ object MessageFormatter {
         val lines = trimmed.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.isEmpty()) return true
         val normalizedCode = code?.takeIf { it.isNotBlank() }?.let(::normalizeCodeForUrlSearch)
-        return lines.all { line -> isRedundantCardLine(line, richCard, normalizedCode) }
+        val titleBlank = richCard.title.isBlank()
+        val descBlank = richCard.desc.isBlank()
+        val titleAndDesc = when {
+            !titleBlank && !descBlank -> "${richCard.title} ${richCard.desc}".trim()
+            !titleBlank -> richCard.title.trim()
+            !descBlank -> richCard.desc.trim()
+            else -> ""
+        }
+        val textMatches = HashSet<String>(6).apply {
+            if (!titleBlank) add(richCard.title)
+            if (!descBlank) add(richCard.desc)
+            richCard.sourceTag?.takeIf { it.isNotBlank() }?.let(::add)
+            if (richCard.appLabel.isNotBlank()) add(richCard.appLabel)
+            if (titleAndDesc.isNotBlank()) add(titleAndDesc)
+        }
+        val normJump = richCard.jumpUrl?.let(::normalizeComparableUrl)
+        var jumpHost: String? = null
+        var jumpHostResolved = false
+        for (line in lines) {
+            val redundant = isRedundantCardLine(
+                line = line,
+                textMatches = textMatches,
+                normJump = normJump,
+                normalizedCode = normalizedCode,
+                jumpHostProvider = {
+                    if (!jumpHostResolved) {
+                        jumpHostResolved = true
+                        jumpHost = normJump?.let { runCatching { URI(it).host?.lowercase() }.getOrNull() }
+                    }
+                    jumpHost
+                },
+            )
+            if (!redundant) return false
+        }
+        return true
     }
 
     fun filterRedundantCardFiles(
@@ -574,48 +768,43 @@ object MessageFormatter {
         richCard: RichCardInfo?,
     ): List<im.yunluo7.hikaria.model.MessageFile> {
         if (richCard == null || files.isEmpty()) return files
-        val cardAssetUrls = buildSet {
-            richCard.previewUrl?.let(::normalizeComparableUrl)?.let(::add)
-            richCard.iconUrl?.let(::normalizeComparableUrl)?.let(::add)
-        }
-        if (cardAssetUrls.isEmpty()) return files
+        val normPreview = richCard.previewUrl?.let(::normalizeComparableUrl)
+        val normIcon = richCard.iconUrl?.let(::normalizeComparableUrl)
+        if (normPreview == null && normIcon == null) return files
         return files.filterNot { file ->
-            file.isImage && file.url.isNotBlank() && normalizeComparableUrl(file.url) in cardAssetUrls
+            if (!file.isImage || file.url.isBlank()) {
+                false
+            } else {
+                val u = normalizeComparableUrl(file.url)
+                u == normPreview || u == normIcon
+            }
         }
     }
 
-    private fun isRedundantCardLine(
+    private inline fun isRedundantCardLine(
         line: String,
-        richCard: RichCardInfo,
+        textMatches: Set<String>,
+        normJump: String?,
         normalizedCode: String?,
+        jumpHostProvider: () -> String?,
     ): Boolean {
         if (line in CARD_PLACEHOLDER_TEXTS) return true
         if (line.startsWith("[JSON]", ignoreCase = true) || line.startsWith("[XML]", ignoreCase = true)) {
             return true
         }
+        if (line in textMatches) return true
         val unbracketed = cleanCardPrompt(line)
-        val withoutLeadingTag = CARD_LEADING_TAG_REGEX.replaceFirst(line, "").trim()
-        val titleAndDesc = listOf(richCard.title, richCard.desc)
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-            .trim()
-        val textMatches = setOfNotNull(
-            richCard.title.takeIf { it.isNotBlank() },
-            richCard.desc.takeIf { it.isNotBlank() },
-            richCard.sourceTag?.takeIf { it.isNotBlank() },
-            richCard.appLabel.takeIf { it.isNotBlank() },
-            titleAndDesc.takeIf { it.isNotBlank() },
-        )
-        if (line in textMatches || unbracketed in textMatches ||
-            (withoutLeadingTag.isNotEmpty() && withoutLeadingTag in textMatches)
-        ) {
-            return true
+        if (unbracketed !== line && unbracketed in textMatches) return true
+        if (line.isNotEmpty() && line[0] == '[') {
+            val withoutLeadingTag = CARD_LEADING_TAG_REGEX.replaceFirst(line, "").trim()
+            if (withoutLeadingTag.isNotEmpty() && withoutLeadingTag in textMatches) {
+                return true
+            }
         }
         if ((line.startsWith("http://", ignoreCase = true) || line.startsWith("https://", ignoreCase = true)) &&
             !line.any { it.isWhitespace() }
         ) {
             val normLine = normalizeComparableUrl(line)
-            val normJump = richCard.jumpUrl?.let(::normalizeComparableUrl)
             if (normJump != null && normLine == normJump) return true
             if (normalizedCode != null &&
                 (normLine in normalizedCode || decodeXmlEntities(line).trim() in normalizedCode)
@@ -624,7 +813,7 @@ object MessageFormatter {
             }
             if (normJump != null) {
                 val lineHost = runCatching { URI(normLine).host?.lowercase() }.getOrNull()
-                val jumpHost = runCatching { URI(normJump).host?.lowercase() }.getOrNull()
+                val jumpHost = jumpHostProvider()
                 if (!lineHost.isNullOrBlank() && lineHost == jumpHost) return true
             }
         }
@@ -682,8 +871,9 @@ object MessageFormatter {
     }
 
     private fun JSONObject.optNullableText(key: String): String? {
-        if (!has(key) || isNull(key)) return null
-        val s = optString(key, "").trim()
+        val value = opt(key)
+        if (value == null || value === JSONObject.NULL) return null
+        val s = (if (value is String) value else value.toString()).trim()
         return s.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
     }
 
@@ -750,22 +940,39 @@ object MessageFormatter {
     }
 
     fun toPlainPreviewText(content: String, code: String? = null, isMarkdown: Boolean = false): String {
+        if (content.isEmpty() && code.isNullOrBlank()) return ""
+        if (content.length <= MAX_CACHEABLE_CONTENT_LEN && (code == null || code.length <= MAX_CACHEABLE_CODE_LEN)) {
+            return plainPreviewCache.getOrPut(PreviewCacheKey(content, code, isMarkdown)) {
+                toPlainPreviewTextUncached(content, code, isMarkdown)
+            }
+        }
+        return toPlainPreviewTextUncached(content, code, isMarkdown)
+    }
+
+    private fun toPlainPreviewTextUncached(content: String, code: String?, isMarkdown: Boolean): String {
         val cleanedContent = MessageMarkdownParser.stripMetadataLines(content)
-        val card = parseForwardCard(cleanedContent, code)
+        val hasCode = !code.isNullOrBlank()
+        val card = if (hasCode || "[Forward:" in cleanedContent || "[NestedForward:" in cleanedContent) {
+            parseForwardCard(cleanedContent, code)
+        } else {
+            null
+        }
         val base = stripForwardMarkers(cleanedContent)
         val decoded = replaceFacesAndMentionsPlain(base).trim()
         if (card != null) {
             val preview = if (decoded.isBlank()) "[${card.title}]" else "[${card.title}] $decoded"
             return localizePreviewPlaceholders(preview)
         }
-        val rich = parseRichCardInternal(cleanedContent, code, checkForward = false)
+        val rich = if (hasCode) parseRichCard(cleanedContent, code) else null
         if (rich != null && (decoded.isBlank() || isRedundantCardContent(decoded, rich, code))) {
             val tag = rich.sourceTag ?: rich.appLabel
             val summary = rich.title.ifBlank { rich.desc }
-            val preview = listOfNotNull(
-                tag.takeIf { it.isNotBlank() && it != summary }?.let { "[$it]" },
-                summary.takeIf { it.isNotBlank() },
-            ).joinToString(" ").ifBlank { decoded }
+            val preview = when {
+                tag.isNotBlank() && tag != summary && summary.isNotBlank() -> "[$tag] $summary"
+                tag.isNotBlank() && tag != summary -> "[$tag]"
+                summary.isNotBlank() -> summary
+                else -> decoded
+            }
             return localizePreviewPlaceholders(preview)
         }
         val plain = if (isMarkdown) {
@@ -780,31 +987,41 @@ object MessageFormatter {
         content: String,
         allowUnicodeEmoji: Boolean = false,
     ): StandaloneFaceContent? {
+        if (content.isEmpty()) return null
+        if (content.length <= 256) {
+            val cache = if (allowUnicodeEmoji) standaloneFaceWithEmojiCache else standaloneFaceNoEmojiCache
+            return cache.getOrPut(content) {
+                parseStandaloneFaceContentUncached(content, allowUnicodeEmoji)
+            }
+        }
+        return parseStandaloneFaceContentUncached(content, allowUnicodeEmoji)
+    }
+
+    private fun parseStandaloneFaceContentUncached(
+        content: String,
+        allowUnicodeEmoji: Boolean,
+    ): StandaloneFaceContent? {
         val trimmed = content.trim()
         if (trimmed.isEmpty()) return null
-        if (trimmed[0] == '[' && trimmed.last() == ']') {
-            val lottieMatch = FULL_QLOTTIE_REGEX.matchEntire(trimmed)
-            if (lottieMatch != null) {
-                val packId = lottieMatch.groupValues[1].toIntOrNull() ?: return null
-                val faceId = lottieMatch.groupValues[2].toIntOrNull() ?: return null
-                if (QqFaceCatalog.assetUri(faceId) == null) return null
-                val resultId = lottieMatch.groupValues.getOrNull(3)?.toIntOrNull()
-                return StandaloneFaceContent.SuperEmoji(
-                    faceId = faceId,
-                    label = QqFaceCatalog.displayName(faceId),
-                    packId = packId,
-                    resultId = resultId,
-                )
+        if (trimmed[0] == '[' && trimmed[trimmed.lastIndex] == ']') {
+            if (trimmed.startsWith("[QLottie:")) {
+                val lottieMatch = FULL_QLOTTIE_REGEX.matchEntire(trimmed)
+                if (lottieMatch != null) {
+                    val packId = lottieMatch.groupValues[1].toIntOrNull() ?: return null
+                    val faceId = lottieMatch.groupValues[2].toIntOrNull() ?: return null
+                    if (QqFaceCatalog.assetUri(faceId) == null) return null
+                    val resultId = lottieMatch.groupValues.getOrNull(3)?.toIntOrNull()
+                    return StandaloneFaceContent.SuperEmoji(
+                        faceId = faceId,
+                        label = QqFaceCatalog.displayName(faceId),
+                        packId = packId,
+                        resultId = resultId,
+                    )
+                }
             }
-            val stripped = PURE_FACES_TOKEN_REGEX.replace(trimmed, "")
-            if (stripped.isBlank()) {
-                val faces = PURE_FACES_TOKEN_REGEX.findAll(trimmed)
-                    .mapNotNull { match ->
-                        val id = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
-                        FormattedSegment.Face(id = id, label = QqFaceCatalog.displayName(id))
-                    }
-                    .toList()
-                if (faces.size in 1..3 && faces.all { QqFaceCatalog.assetUri(it.id) != null }) {
+            if (trimmed.startsWith("[Face:")) {
+                val faces = parsePureFaceTokens(trimmed)
+                if (faces != null) {
                     return StandaloneFaceContent.Faces(faces)
                 }
             }
@@ -818,13 +1035,80 @@ object MessageFormatter {
         return null
     }
 
+    // Zero-regex single-pass parser for 1..3 `[Face: N]` tokens separated only by whitespace.
+    private fun parsePureFaceTokens(trimmed: String): List<FormattedSegment.Face>? {
+        val len = trimmed.length
+        var i = 0
+        var faces: ArrayList<FormattedSegment.Face>? = null
+        while (i < len) {
+            while (i < len && trimmed[i].isWhitespace()) i++
+            if (i >= len) break
+            if (!trimmed.regionMatches(i, "[Face:", 0, 6)) return null
+            i += 6
+            while (i < len && trimmed[i].isWhitespace()) i++
+            val digitStart = i
+            var id = 0
+            while (i < len) {
+                val c = trimmed[i]
+                if (c in '0'..'9') {
+                    val next = id * 10 + (c - '0')
+                    if (next < id) return null
+                    id = next
+                    i++
+                } else {
+                    break
+                }
+            }
+            if (i == digitStart || i >= len || trimmed[i] != ']') return null
+            i++
+            if (!QqFaceCatalog.hasAsset(id)) return null
+            val list = faces ?: ArrayList<FormattedSegment.Face>(3).also { faces = it }
+            if (list.size >= 3) return null
+            list.add(FormattedSegment.Face(id = id, label = QqFaceCatalog.displayName(id)))
+        }
+        return faces?.takeIf { it.isNotEmpty() }
+    }
+
     fun tokenizeRichText(
         content: String,
         tokenizeUnicodeEmoji: Boolean = false,
     ): List<FormattedSegment> {
         if (content.isEmpty()) return emptyList()
+        if (content.length <= MAX_CACHEABLE_CONTENT_LEN) {
+            val cache = if (tokenizeUnicodeEmoji) richTextWithEmojiCache else richTextNoEmojiCache
+            return cache.getOrPut(content) {
+                tokenizeRichTextUncached(content, tokenizeUnicodeEmoji)
+            }
+        }
+        return tokenizeRichTextUncached(content, tokenizeUnicodeEmoji)
+    }
+
+    private fun tokenizeRichTextUncached(
+        content: String,
+        tokenizeUnicodeEmoji: Boolean,
+    ): List<FormattedSegment> {
+        var hasLt = false
+        var hasBracket = false
+        var hasColon = false
+        for (i in 0 until content.length) {
+            when (content[i]) {
+                '<' -> hasLt = true
+                '[' -> hasBracket = true
+                ':' -> hasColon = true
+            }
+        }
+
+        if (!hasLt && !hasBracket) {
+            val baseSegments = if (hasColon) {
+                tokenizeUrls(content)
+            } else {
+                listOf(FormattedSegment.Plain(content))
+            }
+            return if (tokenizeUnicodeEmoji) expandAnimatedEmojis(baseSegments) else baseSegments
+        }
+
         var normalized = content
-        if (normalized.contains("IcalinguaAt", ignoreCase = true)) {
+        if (hasLt && normalized.contains("IcalinguaAt", ignoreCase = true)) {
             normalized = LEGACY_AT_REGEX.replace(normalized) { match ->
                 val qq = match.groupValues[1]
                 val decoded = runCatching { URLDecoder.decode(match.groupValues[2], "UTF-8") }
@@ -832,71 +1116,111 @@ object MessageFormatter {
                 "<IcaAt qq=$qq>${encodeXmlEntities(decoded)}</IcaAt>"
             }
         }
-        if (normalized.contains("[QLottie:")) {
+        if (hasBracket && normalized.contains("[QLottie:")) {
             normalized = QLOTTIE_REGEX.replace(normalized) { m -> "[Face: ${m.groupValues[1]}]" }
         }
-        val baseSegments = if ('<' !in normalized && '[' !in normalized) {
-            tokenizeUrls(normalized)
-        } else {
-            val segments = mutableListOf<FormattedSegment>()
-            var cursor = 0
-            for (match in INLINE_TOKEN_REGEX.findAll(normalized)) {
-                if (match.range.first > cursor) {
-                    segments.addAll(tokenizeUrls(normalized.substring(cursor, match.range.first)))
-                }
-                if (match.groupValues[1].isNotEmpty()) {
-                    val rawQq = match.groupValues[1]
-                    val qq = if (isAllMentionToken(rawQq)) 0L else (rawQq.toLongOrNull() ?: 0L)
-                    val name = normalizeAtDisplay(decodeXmlEntities(match.groupValues[2]))
-                    segments.add(FormattedSegment.Mention(qq = qq, display = name))
-                } else {
-                    val faceId = match.groupValues[3].toIntOrNull() ?: 0
-                    segments.add(FormattedSegment.Face(id = faceId, label = QqFaceCatalog.displayName(faceId)))
-                }
-                cursor = match.range.last + 1
-            }
-            if (cursor < normalized.length) {
-                segments.addAll(tokenizeUrls(normalized.substring(cursor)))
-            }
-            segments
-        }
-        if (!tokenizeUnicodeEmoji || baseSegments.isEmpty()) return baseSegments
-        var remainingBudget = AnimatedEmojiLayoutPolicy.MAX_INLINE_ANIMATED_EMOJIS_PER_MESSAGE
-        val expanded = ArrayList<FormattedSegment>(baseSegments.size)
-        for (segment in baseSegments) {
-            if (segment is FormattedSegment.Plain && remainingBudget > 0) {
-                val pieces = AnimatedEmojiCatalog.tokenizeAnimatedEmojis(segment.text, remainingBudget)
-                for (piece in pieces) {
-                    if (piece is FormattedSegment.UnicodeEmoji) remainingBudget--
-                    expanded.add(piece)
-                }
+        val baseSegments = run {
+            val firstMatch = INLINE_TOKEN_REGEX.find(normalized)
+            if (firstMatch == null) {
+                if (hasColon) tokenizeUrls(normalized) else listOf(FormattedSegment.Plain(normalized))
             } else {
-                expanded.add(segment)
+                val segments = ArrayList<FormattedSegment>(6)
+                var cursor = 0
+                var match: MatchResult? = firstMatch
+                while (match != null) {
+                    if (match.range.first > cursor) {
+                        appendUrlSegments(normalized, cursor, match.range.first, segments)
+                    }
+                    val rawQq = match.groupValues[1]
+                    if (rawQq.isNotEmpty()) {
+                        val qq = if (isAllMentionToken(rawQq)) 0L else (rawQq.toLongOrNull() ?: 0L)
+                        val name = normalizeAtDisplay(decodeXmlEntities(match.groupValues[2]))
+                        segments.add(FormattedSegment.Mention(qq = qq, display = name))
+                    } else {
+                        val faceId = match.groupValues[3].toIntOrNull() ?: 0
+                        segments.add(FormattedSegment.Face(id = faceId, label = QqFaceCatalog.displayName(faceId)))
+                    }
+                    cursor = match.range.last + 1
+                    match = match.next()
+                }
+                if (cursor < normalized.length) {
+                    appendUrlSegments(normalized, cursor, normalized.length, segments)
+                }
+                segments
             }
         }
-        return expanded
+        return if (tokenizeUnicodeEmoji) expandAnimatedEmojis(baseSegments) else baseSegments
     }
 
-    private fun tokenizeUrls(text: String): List<FormattedSegment> {
-        if (text.isEmpty()) return emptyList()
-        if (!text.contains("http://") && !text.contains("https://")) {
-            return listOf(FormattedSegment.Plain(text))
+    private fun expandAnimatedEmojis(baseSegments: List<FormattedSegment>): List<FormattedSegment> {
+        if (baseSegments.isEmpty()) return baseSegments
+        var anyPlainHasEmoji = false
+        for (segment in baseSegments) {
+            if (segment is FormattedSegment.Plain && AnimatedEmojiCatalog.mayContainEmoji(segment.text)) {
+                anyPlainHasEmoji = true
+                break
+            }
         }
-        val result = mutableListOf<FormattedSegment>()
+        if (!anyPlainHasEmoji) return baseSegments
+        var remainingBudget = AnimatedEmojiLayoutPolicy.MAX_INLINE_ANIMATED_EMOJIS_PER_MESSAGE
+        var expanded: ArrayList<FormattedSegment>? = null
+        for (i in baseSegments.indices) {
+            val segment = baseSegments[i]
+            if (segment is FormattedSegment.Plain && remainingBudget > 0 && AnimatedEmojiCatalog.mayContainEmoji(segment.text)) {
+                val pieces = AnimatedEmojiCatalog.tokenizeAnimatedEmojis(segment.text, remainingBudget)
+                val changed = pieces.size != 1 || pieces[0] !is FormattedSegment.Plain
+                if (changed) {
+                    val out = expanded ?: ArrayList<FormattedSegment>(baseSegments.size + pieces.size).also { list ->
+                        for (j in 0 until i) list.add(baseSegments[j])
+                        expanded = list
+                    }
+                    for (piece in pieces) {
+                        if (piece is FormattedSegment.UnicodeEmoji) remainingBudget--
+                        out.add(piece)
+                    }
+                    continue
+                }
+            }
+            expanded?.add(segment)
+        }
+        return expanded ?: baseSegments
+    }
+
+    private fun appendUrlSegments(
+        source: String,
+        start: Int,
+        end: Int,
+        out: MutableList<FormattedSegment>,
+    ) {
+        if (start >= end) return
+        val slice = if (start == 0 && end == source.length) source else source.substring(start, end)
+        if (slice.indexOf("http") < 0 || (!slice.contains("http://") && !slice.contains("https://"))) {
+            out.add(FormattedSegment.Plain(slice))
+            return
+        }
         var cursor = 0
-        for (match in URL_REGEX.findAll(text)) {
+        for (match in URL_REGEX.findAll(slice)) {
             val raw = match.value
             val clean = raw.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}')
             if (clean.length <= 8) continue
             if (match.range.first > cursor) {
-                result.add(FormattedSegment.Plain(text.substring(cursor, match.range.first)))
+                out.add(FormattedSegment.Plain(slice.substring(cursor, match.range.first)))
             }
-            result.add(FormattedSegment.Link(clean))
+            out.add(FormattedSegment.Link(clean))
             cursor = match.range.first + clean.length
         }
-        if (cursor < text.length) {
-            result.add(FormattedSegment.Plain(text.substring(cursor)))
+        if (cursor < slice.length) {
+            out.add(FormattedSegment.Plain(slice.substring(cursor)))
         }
+    }
+
+    private fun tokenizeUrls(text: String): List<FormattedSegment> {
+        if (text.isEmpty()) return emptyList()
+        if (text.indexOf("http") < 0 || (!text.contains("http://") && !text.contains("https://"))) {
+            return listOf(FormattedSegment.Plain(text))
+        }
+        val result = ArrayList<FormattedSegment>(4)
+        appendUrlSegments(text, 0, text.length, result)
         return result
     }
 
@@ -946,7 +1270,7 @@ object MessageFormatter {
         rawQq.equals("all", ignoreCase = true) || rawQq == "0" || rawQq == "1"
 
     fun detectMentionType(content: String, selfUin: Long): MentionType {
-        if (content.isEmpty()) return MentionType.NONE
+        if (content.isEmpty() || '<' !in content) return MentionType.NONE
         val hasIcaAt = content.contains("IcaAt", ignoreCase = true)
         val hasLegacyAt = content.contains("IcalinguaAt", ignoreCase = true)
         if (!hasIcaAt && !hasLegacyAt) return MentionType.NONE
@@ -1025,6 +1349,97 @@ object MessageFormatter {
         return SENTINEL_SPACE_REGEX.replace(collapsed, "\u0000")
     }
 
+    // Zero-regex timestamp validation helpers matching `^(\d{1,2}:\d{2}):\d{2}$` and `^\d{1,2}:\d{2}$`.
+    private fun hmsPrefixEnd(s: String): Int {
+        val len = s.length
+        if (len != 7 && len != 8) return -1
+        val colon1 = if (len == 7) 1 else 2
+        if (s[colon1] != ':' || s[colon1 + 3] != ':') return -1
+        if (s[0] !in '0'..'9') return -1
+        if (colon1 == 2 && s[1] !in '0'..'9') return -1
+        if (s[colon1 + 1] !in '0'..'9' || s[colon1 + 2] !in '0'..'9') return -1
+        if (s[colon1 + 4] !in '0'..'9' || s[colon1 + 5] !in '0'..'9') return -1
+        return colon1 + 3
+    }
+
+    private fun isHmTimestamp(s: String): Boolean {
+        val len = s.length
+        if (len != 4 && len != 5) return false
+        val colon = if (len == 4) 1 else 2
+        if (s[colon] != ':') return false
+        if (s[0] !in '0'..'9') return false
+        if (colon == 2 && s[1] !in '0'..'9') return false
+        return s[colon + 1] in '0'..'9' && s[colon + 2] in '0'..'9'
+    }
+
+    internal fun formatHmFast(hour: Int, minute: Int): String {
+        val chars = CharArray(5)
+        chars[0] = ('0'.code + hour / 10).toChar()
+        chars[1] = ('0'.code + hour % 10).toChar()
+        chars[2] = ':'
+        chars[3] = ('0'.code + minute / 10).toChar()
+        chars[4] = ('0'.code + minute % 10).toChar()
+        return String(chars)
+    }
+
+    private fun formatHmsFast(hour: Int, minute: Int, second: Int): String {
+        val chars = CharArray(8)
+        chars[0] = ('0'.code + hour / 10).toChar()
+        chars[1] = ('0'.code + hour % 10).toChar()
+        chars[2] = ':'
+        chars[3] = ('0'.code + minute / 10).toChar()
+        chars[4] = ('0'.code + minute % 10).toChar()
+        chars[5] = ':'
+        chars[6] = ('0'.code + second / 10).toChar()
+        chars[7] = ('0'.code + second % 10).toChar()
+        return String(chars)
+    }
+
+    private fun resolveMinuteDateInfo(epochMs: Long, zoneId: ZoneId): RoomMinuteDateInfo {
+        if (epochMs >= 0L) {
+            val epochMinute = epochMs / 60_000L
+            val key = ZoneMinuteKey(zoneId, epochMinute)
+            return roomMinuteDateCache.getOrPut(key) {
+                val zdt = Instant.ofEpochMilli(epochMs).atZone(zoneId)
+                RoomMinuteDateInfo(
+                    zoneId = zoneId,
+                    epochMinute = epochMinute,
+                    year = zdt.year,
+                    month = zdt.monthValue,
+                    day = zdt.dayOfMonth,
+                    hour = zdt.hour,
+                    minute = zdt.minute,
+                    offsetSeconds = zdt.offset.totalSeconds,
+                )
+            }
+        }
+        val zdt = Instant.ofEpochMilli(epochMs).atZone(zoneId)
+        return RoomMinuteDateInfo(
+            zoneId = zoneId,
+            epochMinute = Math.floorDiv(epochMs, 60_000L),
+            year = zdt.year,
+            month = zdt.monthValue,
+            day = zdt.dayOfMonth,
+            hour = zdt.hour,
+            minute = zdt.minute,
+            offsetSeconds = zdt.offset.totalSeconds,
+        )
+    }
+
+    private fun resolveTodayDate(nowEpochMs: Long, zoneId: ZoneId): LocalDate {
+        if (nowEpochMs >= 0L) {
+            val epochMinute = nowEpochMs / 60_000L
+            val cur = cachedToday
+            if (cur != null && cur.epochMinute == epochMinute && cur.zoneId == zoneId) {
+                return cur.date
+            }
+            val date = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId).toLocalDate()
+            cachedToday = CachedTodayKey(zoneId, epochMinute, date)
+            return date
+        }
+        return Instant.ofEpochMilli(nowEpochMs).atZone(zoneId).toLocalDate()
+    }
+
     fun formatMessageTimestamp(
         rawTimestamp: String,
         timeMs: Long,
@@ -1037,18 +1452,25 @@ object MessageFormatter {
             timeMs < 10_000_000_000L -> timeMs * 1000L
             else -> timeMs
         }
+        val hmsEnd = hmsPrefixEnd(trimmed)
         return if (showSeconds) {
             when {
-                HMS_TIMESTAMP_REGEX.matches(trimmed) -> trimmed
-                epochMs > 0L -> Instant.ofEpochMilli(epochMs).atZone(zoneId).format(MESSAGE_TIME_HMS_FORMATTER)
+                hmsEnd > 0 -> trimmed
+                epochMs > 0L -> {
+                    val info = resolveMinuteDateInfo(epochMs, zoneId)
+                    val second = Math.floorMod((epochMs / 1000L) + info.offsetSeconds.toLong(), 60L).toInt()
+                    formatHmsFast(info.hour, info.minute, second)
+                }
                 else -> trimmed
             }
         } else {
-            val hmsMatch = HMS_TIMESTAMP_REGEX.matchEntire(trimmed)
             when {
-                hmsMatch != null -> hmsMatch.groupValues[1]
-                HM_TIMESTAMP_REGEX.matches(trimmed) -> trimmed
-                epochMs > 0L -> Instant.ofEpochMilli(epochMs).atZone(zoneId).format(MESSAGE_TIME_HM_FORMATTER)
+                hmsEnd > 0 -> trimmed.substring(0, hmsEnd)
+                isHmTimestamp(trimmed) -> trimmed
+                epochMs > 0L -> {
+                    val info = resolveMinuteDateInfo(epochMs, zoneId)
+                    formatHmFast(info.hour, info.minute)
+                }
                 else -> trimmed
             }
         }
@@ -1072,20 +1494,31 @@ object MessageFormatter {
         if (epochMs <= 0L) {
             return formatFallbackRoomTime(rawTimestamp, is24Hour)
         }
-        val msgZoned = Instant.ofEpochMilli(epochMs).atZone(zoneId)
-        val nowZoned = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId)
-        val timeText = formatClockTime(msgZoned.hour, msgZoned.minute, is24Hour)
-        val msgDate = msgZoned.toLocalDate()
-        val today = nowZoned.toLocalDate()
-        if (msgDate == today) {
+        val msgInfo = resolveMinuteDateInfo(epochMs, zoneId)
+        val today = resolveTodayDate(nowEpochMs, zoneId)
+        val timeText = formatClockTime(msgInfo.hour, msgInfo.minute, is24Hour)
+        if (msgInfo.year == today.year && msgInfo.month == today.monthValue && msgInfo.day == today.dayOfMonth) {
             return timeText
         }
-        val dateText = if (msgDate.year == today.year) {
-            msgDate.format(ROOM_DATE_SAME_YEAR_FORMATTER)
+        return if (msgInfo.year == today.year) {
+            buildString(6 + timeText.length) {
+                appendTwoDigits(msgInfo.month)
+                append('-')
+                appendTwoDigits(msgInfo.day)
+                append(' ')
+                append(timeText)
+            }
         } else {
-            msgDate.format(ROOM_DATE_OTHER_YEAR_FORMATTER)
+            buildString(11 + timeText.length) {
+                appendFourDigits(msgInfo.year)
+                append('-')
+                appendTwoDigits(msgInfo.month)
+                append('-')
+                appendTwoDigits(msgInfo.day)
+                append(' ')
+                append(timeText)
+            }
         }
-        return "$dateText $timeText"
     }
 
     fun formatRoomListTimestamp(
@@ -1101,26 +1534,51 @@ object MessageFormatter {
         zoneId = zoneId,
     )
 
+    private fun StringBuilder.appendTwoDigits(v: Int) {
+        append(('0'.code + (v / 10) % 10).toChar())
+        append(('0'.code + v % 10).toChar())
+    }
+
+    private fun StringBuilder.appendFourDigits(v: Int) {
+        if (v in 0..9999) {
+            append(('0'.code + v / 1000).toChar())
+            append(('0'.code + (v / 100) % 10).toChar())
+            append(('0'.code + (v / 10) % 10).toChar())
+            append(('0'.code + v % 10).toChar())
+        } else {
+            append(v)
+        }
+    }
+
     private fun formatClockTime(hour: Int, minute: Int, is24Hour: Boolean): String {
         if (is24Hour) {
-            return "%02d:%02d".format(Locale.US, hour, minute)
+            return formatHmFast(hour, minute)
         }
-        val period = if (hour < 12) "上午" else "下午"
         val hour12 = when (val mod = hour % 12) {
             0 -> 12
             else -> mod
         }
-        return "$period %02d:%02d".format(Locale.US, hour12, minute)
+        val chars = CharArray(8)
+        chars[0] = if (hour < 12) '上' else '下'
+        chars[1] = '午'
+        chars[2] = ' '
+        chars[3] = ('0'.code + hour12 / 10).toChar()
+        chars[4] = ('0'.code + hour12 % 10).toChar()
+        chars[5] = ':'
+        chars[6] = ('0'.code + minute / 10).toChar()
+        chars[7] = ('0'.code + minute % 10).toChar()
+        return String(chars)
     }
 
     private fun formatFallbackRoomTime(rawTimestamp: String, is24Hour: Boolean): String {
         val trimmed = rawTimestamp.trim()
         if (trimmed.isEmpty()) return ""
-        val normalizedHm = HMS_TIMESTAMP_REGEX.matchEntire(trimmed)?.groupValues?.get(1) ?: trimmed
-        if (HM_TIMESTAMP_REGEX.matches(normalizedHm)) {
-            val parts = normalizedHm.split(':')
-            val hour = parts[0].toIntOrNull()
-            val minute = parts[1].toIntOrNull()
+        val hmsEnd = hmsPrefixEnd(trimmed)
+        val normalizedHm = if (hmsEnd > 0) trimmed.substring(0, hmsEnd) else trimmed
+        if (isHmTimestamp(normalizedHm)) {
+            val colon = normalizedHm.indexOf(':')
+            val hour = normalizedHm.substring(0, colon).toIntOrNull()
+            val minute = normalizedHm.substring(colon + 1).toIntOrNull()
             if (hour != null && minute != null && hour in 0..23 && minute in 0..59) {
                 return formatClockTime(hour, minute, is24Hour)
             }

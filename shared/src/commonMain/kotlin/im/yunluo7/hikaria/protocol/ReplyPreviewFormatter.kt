@@ -34,7 +34,7 @@ data class ReplyDisplayInfo(
 
 object ReplyPreviewFormatter {
 
-    private val MULTILINE_WHITESPACE_REGEX = Regex("""\s+""")
+    private val resolveCache = BoundedLruCache<ReplyPreview, ReplyDisplayInfo>(512)
 
     fun enrich(reply: ReplyPreview, originalMessage: Message?): ReplyPreview {
         if (originalMessage == null) return reply
@@ -56,6 +56,13 @@ object ReplyPreviewFormatter {
     }
 
     fun resolve(reply: ReplyPreview): ReplyDisplayInfo {
+        if (reply.content.length <= 2048 && (reply.code == null || reply.code.length <= 4096)) {
+            return resolveCache.getOrPut(reply) { resolveUncached(reply) }
+        }
+        return resolveUncached(reply)
+    }
+
+    private fun resolveUncached(reply: ReplyPreview): ReplyDisplayInfo {
         val displayUsername = reply.username.trim().ifBlank {
             reply.senderId?.takeIf { it != 0L }?.toString() ?: "未知用户"
         }
@@ -77,17 +84,34 @@ object ReplyPreviewFormatter {
         val effectiveFiles = MessageFormatter.filterRedundantCardFiles(reply.files, richCard)
 
         if (effectiveFiles.isNotEmpty()) {
-            val imageFiles = effectiveFiles.filter { it.isImage }
-            if (imageFiles.isNotEmpty()) {
-                val isSticker = effectiveFiles.all { it.isImage && MessageVisualClassifier.isDeclaredSticker(it) }
-                val firstImage = imageFiles.first()
-                val customSummary = imageFiles.firstOrNull { !it.summary.isNullOrBlank() }?.summary?.trim()
-                    ?.takeIf { it != "[图片]" && it != "[表情]" && it != "[动画表情]" }
+            var firstImage: MessageFile? = null
+            var imageCount = 0
+            var allImagesAreStickers = true
+            var customSummary: String? = null
+            for (file in effectiveFiles) {
+                if (file.isImage) {
+                    if (firstImage == null) firstImage = file
+                    imageCount++
+                    if (allImagesAreStickers && !MessageVisualClassifier.isDeclaredSticker(file)) {
+                        allImagesAreStickers = false
+                    }
+                    if (customSummary == null && !file.summary.isNullOrBlank()) {
+                        val trimmedSummary = file.summary.trim()
+                        if (trimmedSummary != "[图片]" && trimmedSummary != "[表情]" && trimmedSummary != "[动画表情]") {
+                            customSummary = trimmedSummary
+                        }
+                    }
+                } else {
+                    allImagesAreStickers = false
+                }
+            }
+            if (firstImage != null) {
+                val isSticker = allImagesAreStickers
                 val text = when {
                     plainText.isNotEmpty() -> plainText
-                    customSummary != null -> if (imageFiles.size > 1) "$customSummary ×${imageFiles.size}" else customSummary
+                    customSummary != null -> if (imageCount > 1) "$customSummary ×$imageCount" else customSummary
                     isSticker -> "表情"
-                    imageFiles.size > 1 -> "图片 ×${imageFiles.size}"
+                    imageCount > 1 -> "图片 ×$imageCount"
                     else -> "图片"
                 }
                 return ReplyDisplayInfo(
@@ -175,6 +199,49 @@ object ReplyPreviewFormatter {
         )
     }
 
-    private fun normalizeSingleLine(raw: String): String =
-        raw.replace(MULTILINE_WHITESPACE_REGEX, " ").trim()
+    private fun normalizeSingleLine(raw: String): String {
+        val len = raw.length
+        if (len == 0) return ""
+        var start = 0
+        while (start < len && raw[start].isWhitespace()) start++
+        if (start == len) return ""
+        var end = len - 1
+        while (end > start && raw[end].isWhitespace()) end--
+        // Fast scan: check if trimmed slice already has no non-space whitespace or consecutive spaces.
+        var prevSpace = false
+        var needsCollapse = false
+        for (i in start..end) {
+            val ch = raw[i]
+            if (ch == ' ') {
+                if (prevSpace) {
+                    needsCollapse = true
+                    break
+                }
+                prevSpace = true
+            } else if (ch.isWhitespace()) {
+                needsCollapse = true
+                break
+            } else {
+                prevSpace = false
+            }
+        }
+        if (!needsCollapse) {
+            return if (start == 0 && end == len - 1) raw else raw.substring(start, end + 1)
+        }
+        val sb = StringBuilder(end - start + 1)
+        var inWs = false
+        for (i in start..end) {
+            val ch = raw[i]
+            if (ch.isWhitespace()) {
+                if (!inWs) {
+                    sb.append(' ')
+                    inWs = true
+                }
+            } else {
+                sb.append(ch)
+                inWs = false
+            }
+        }
+        return sb.toString()
+    }
 }

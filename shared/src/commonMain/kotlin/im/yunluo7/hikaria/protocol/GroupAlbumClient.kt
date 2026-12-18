@@ -20,13 +20,9 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 class GroupAlbumClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build(),
+    private val httpClient: OkHttpClient = SharedGroupWebHttpClient.client,
 ) {
     suspend fun listAlbums(
         groupId: Long,
@@ -152,7 +148,7 @@ class GroupAlbumClient(
             append("&albumid=").append(encodedAlbumId)
             append("&attach_info=").append(encodedInqqAttach)
         }
-        val reqBody = formPayload.toRequestBody("application/x-www-form-urlencoded; charset=UTF-8".toMediaType())
+        val reqBody = formPayload.toRequestBody(FORM_URLENCODED_MEDIA_TYPE)
         val req = Request.Builder()
             .url("$INQQ_PHOTO_URL?g_tk=$gtk")
             .header("Cookie", cookies)
@@ -345,6 +341,9 @@ class GroupAlbumClient(
             "Mozilla/5.0 (Linux; Android 14; Hikaria) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36 QQ/9.0.0"
 
         private val JSONP_REGEX = Regex("""^[A-Za-z0-9_$.]+\s*\(([\s\S]*)\)\s*;?\s*$""")
+        private val FORM_URLENCODED_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=UTF-8".toMediaType()
+        private val DATE_TIME_FORMAT_LOCAL = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }
+        private val DATE_ONLY_FORMAT_LOCAL = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
 
         private fun groupAlbumReferer(groupId: Long): String =
             "https://h5.qzone.qq.com/groupphoto/index?inqq=1&groupId=$groupId"
@@ -430,9 +429,9 @@ class GroupAlbumClient(
                             }
                         }
                         val parsedMs = runCatching {
-                            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).parse(s)?.time
+                            DATE_TIME_FORMAT_LOCAL.get()?.parse(s)?.time
                         }.getOrNull() ?: runCatching {
-                            SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(s)?.time
+                            DATE_ONLY_FORMAT_LOCAL.get()?.parse(s)?.time
                         }.getOrNull()
                         if (parsedMs != null && parsedMs > 0L) {
                             return parsedMs / 1000L

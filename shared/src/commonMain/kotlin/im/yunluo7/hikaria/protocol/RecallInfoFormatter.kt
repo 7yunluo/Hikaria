@@ -15,13 +15,28 @@ data class ParsedRecallInfo(
 
 object RecallInfoFormatter {
 
-    private val OPERATOR_WITH_QQ_REGEX = Regex("""^(.+?)\((\d+)\)$""")
-    private val DIGITS_ONLY_REGEX = Regex("""^\d+$""")
+    private val parseCache = NullableBoundedLruCache<String, ParsedRecallInfo>(512)
+
+    private fun isAllDigits(s: String, start: Int = 0, end: Int = s.length): Boolean {
+        if (start >= end) return false
+        for (i in start until end) {
+            if (s[i] !in '0'..'9') return false
+        }
+        return true
+    }
 
     fun parse(raw: String?): ParsedRecallInfo? {
-        val trimmed = raw?.trim().orEmpty()
+        if (raw.isNullOrEmpty()) return null
+        val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
-        if (trimmed.startsWith("{")) {
+        if (trimmed.length <= 512) {
+            return parseCache.getOrPut(trimmed) { parseUncached(trimmed) }
+        }
+        return parseUncached(trimmed)
+    }
+
+    private fun parseUncached(trimmed: String): ParsedRecallInfo {
+        if (trimmed[0] == '{') {
             return try {
                 val obj = JSONObject(trimmed)
                 val operatorRaw = obj.optString("operator_id", "")
@@ -31,13 +46,13 @@ object RecallInfoFormatter {
                 var operatorName: String? = null
                 var operatorQq: String? = null
                 if (operatorRaw != null) {
-                    val withQq = OPERATOR_WITH_QQ_REGEX.matchEntire(operatorRaw)
+                    val lastParen = if (operatorRaw.endsWith(')')) operatorRaw.lastIndexOf('(') else -1
                     when {
-                        withQq != null -> {
-                            operatorName = withQq.groupValues[1].trim().takeIf { it.isNotEmpty() }
-                            operatorQq = withQq.groupValues[2]
+                        lastParen > 0 && isAllDigits(operatorRaw, lastParen + 1, operatorRaw.length - 1) -> {
+                            operatorName = operatorRaw.substring(0, lastParen).trim().takeIf { it.isNotEmpty() }
+                            operatorQq = operatorRaw.substring(lastParen + 1, operatorRaw.length - 1)
                         }
-                        DIGITS_ONLY_REGEX.matches(operatorRaw) -> {
+                        isAllDigits(operatorRaw) -> {
                             operatorQq = operatorRaw
                         }
                         else -> {
@@ -59,8 +74,10 @@ object RecallInfoFormatter {
     }
 
     fun isRawRecallInfoJson(text: String?): Boolean {
-        val trimmed = text?.trim().orEmpty()
-        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false
+        if (text.isNullOrEmpty()) return false
+        val trimmed = text.trim()
+        if (trimmed.length < 2 || trimmed[0] != '{' || trimmed[trimmed.lastIndex] != '}') return false
+        if ("operator_id" !in trimmed && "\"time\"" !in trimmed) return false
         return try {
             val obj = JSONObject(trimmed)
             obj.has("operator_id") || (obj.has("time") && obj.length() <= 3)

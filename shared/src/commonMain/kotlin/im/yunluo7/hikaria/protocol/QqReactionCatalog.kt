@@ -10,39 +10,41 @@ data class ReactionChoice(
     val id: String,
     val type: Int,
 ) {
-    val key: String get() = "$type:$id"
+    val key: String = "$type:$id"
 
-    val faceId: Int? get() = if (type == 1) id.toIntOrNull() else null
+    val faceId: Int? = if (type == 1) id.toIntOrNull() else null
 
-    val isSuperEmoji: Boolean get() = faceId?.let { QqFaceCatalog.isSuperEmoji(it) } == true
+    val isSuperEmoji: Boolean = faceId?.let { QqFaceCatalog.isSuperEmoji(it) } == true
 
-    val unicodeEmoji: String?
-        get() {
-            if (type != 2) return null
-            val cp = id.toIntOrNull() ?: return null
-            if (cp !in 1..0x10FFFF || cp in 0xD800..0xDFFF) return null
-            return runCatching { String(Character.toChars(cp)) }.getOrNull()
-        }
-
-    val displayText: String
-        get() {
-            if (type == 2) return unicodeEmoji ?: "[$id]"
-            return when (id) {
-                "76" -> "👍"
-                "66" -> "❤️"
-                "175" -> "🎉"
-                "181" -> "🔥"
-                "63" -> "🌹"
-                else -> faceId?.let { QqFaceCatalog.nameById[it] }?.let { "[$it]" } ?: "[$id]"
-            }
-        }
-
-    val label: String
-        get() = if (type == 1) {
-            faceId?.let { QqFaceCatalog.displayName(it) } ?: "表情#$id"
+    val unicodeEmoji: String? = if (type == 2) {
+        val cp = id.toIntOrNull()
+        if (cp != null && cp in 1..0x10FFFF && cp !in 0xD800..0xDFFF) {
+            runCatching { String(Character.toChars(cp)) }.getOrNull()
         } else {
-            unicodeEmoji ?: id
+            null
         }
+    } else {
+        null
+    }
+
+    val displayText: String = if (type == 2) {
+        unicodeEmoji ?: "[$id]"
+    } else {
+        when (id) {
+            "76" -> "👍"
+            "66" -> "❤️"
+            "175" -> "🎉"
+            "181" -> "🔥"
+            "63" -> "🌹"
+            else -> faceId?.let { QqFaceCatalog.nameById[it] }?.let { "[$it]" } ?: "[$id]"
+        }
+    }
+
+    val label: String = if (type == 1) {
+        faceId?.let { QqFaceCatalog.displayName(it) } ?: "表情#$id"
+    } else {
+        unicodeEmoji ?: id
+    }
 }
 
 enum class ReactionPickerCategory(val label: String) {
@@ -97,6 +99,17 @@ object QqReactionCatalog {
         ReactionChoice("319", 1), // 超级表情：比心
     )
 
+    private val defaultAllChoices: List<ReactionChoice> by lazy {
+        val ordered = LinkedHashMap<String, ReactionChoice>(
+            defaultQuickChoices.size + superEmojiChoices.size + qqFaceChoices.size + unicodeChoices.size,
+        )
+        defaultQuickChoices.forEach { ordered.putIfAbsent(it.key, it) }
+        superEmojiChoices.forEach { ordered.putIfAbsent(it.key, it) }
+        qqFaceChoices.forEach { ordered.putIfAbsent(it.key, it) }
+        unicodeChoices.forEach { ordered.putIfAbsent(it.key, it) }
+        ordered.values.toList()
+    }
+
     fun normalizeKey(id: String, type: Int): String? {
         if (type != 1 && type != 2) return null
         val trimmed = id.trim()
@@ -112,7 +125,7 @@ object QqReactionCatalog {
         val idPart = raw.substring(idx + 1).trim()
         return when (type) {
             1 -> {
-                val faceId = idPart.toIntOrNull()?.takeIf { it in QqFaceCatalog.availableAssetIds } ?: return null
+                val faceId = idPart.toIntOrNull()?.takeIf { QqFaceCatalog.hasAsset(it) } ?: return null
                 ReactionChoice(id = faceId.toString(), type = 1)
             }
             2 -> {
@@ -131,11 +144,14 @@ object QqReactionCatalog {
     ): List<String> {
         val key = normalizeKey(id, type) ?: return existing
         if (maxCount <= 0) return emptyList()
-        return buildList(minOf(existing.size + 1, maxCount)) {
+        val cap = minOf(existing.size + 1, maxCount)
+        val seen = HashSet<String>(cap)
+        seen.add(key)
+        return buildList(cap) {
             add(key)
-            existing.forEach { raw ->
-                if (size >= maxCount) return@forEach
-                if (raw != key && !contains(raw)) {
+            for (raw in existing) {
+                if (size >= maxCount) break
+                if (seen.add(raw)) {
                     add(raw)
                 }
             }
@@ -147,6 +163,9 @@ object QqReactionCatalog {
         limit: Int = QUICK_BAR_LIMIT,
     ): List<ReactionChoice> {
         if (limit <= 0) return emptyList()
+        if (recentKeys.isEmpty()) {
+            return if (limit >= defaultQuickChoices.size) defaultQuickChoices else defaultQuickChoices.take(limit)
+        }
         val ordered = LinkedHashMap<String, ReactionChoice>(limit)
         for (raw in recentKeys) {
             if (ordered.size >= limit) break
@@ -164,26 +183,31 @@ object QqReactionCatalog {
         category: ReactionPickerCategory,
         recentKeys: List<String>,
     ): List<ReactionChoice> {
+        if (recentKeys.isEmpty()) {
+            return when (category) {
+                ReactionPickerCategory.ALL -> defaultAllChoices
+                ReactionPickerCategory.SUPER -> superEmojiChoices
+                ReactionPickerCategory.QQ_FACE -> qqFaceChoices
+                ReactionPickerCategory.EMOJI -> unicodeChoices
+            }
+        }
         val recent = recentKeys.mapNotNull(::parseKey)
         val ordered = LinkedHashMap<String, ReactionChoice>()
         when (category) {
             ReactionPickerCategory.ALL -> {
                 recent.forEach { ordered.putIfAbsent(it.key, it) }
-                defaultQuickChoices.forEach { ordered.putIfAbsent(it.key, it) }
-                superEmojiChoices.forEach { ordered.putIfAbsent(it.key, it) }
-                qqFaceChoices.forEach { ordered.putIfAbsent(it.key, it) }
-                unicodeChoices.forEach { ordered.putIfAbsent(it.key, it) }
+                defaultAllChoices.forEach { ordered.putIfAbsent(it.key, it) }
             }
             ReactionPickerCategory.SUPER -> {
-                recent.filter { it.isSuperEmoji }.forEach { ordered.putIfAbsent(it.key, it) }
+                recent.forEach { if (it.isSuperEmoji) ordered.putIfAbsent(it.key, it) }
                 superEmojiChoices.forEach { ordered.putIfAbsent(it.key, it) }
             }
             ReactionPickerCategory.QQ_FACE -> {
-                recent.filter { it.type == 1 }.forEach { ordered.putIfAbsent(it.key, it) }
+                recent.forEach { if (it.type == 1) ordered.putIfAbsent(it.key, it) }
                 qqFaceChoices.forEach { ordered.putIfAbsent(it.key, it) }
             }
             ReactionPickerCategory.EMOJI -> {
-                recent.filter { it.type == 2 }.forEach { ordered.putIfAbsent(it.key, it) }
+                recent.forEach { if (it.type == 2) ordered.putIfAbsent(it.key, it) }
                 unicodeChoices.forEach { ordered.putIfAbsent(it.key, it) }
             }
         }

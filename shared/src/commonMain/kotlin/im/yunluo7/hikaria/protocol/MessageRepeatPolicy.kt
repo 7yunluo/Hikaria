@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
 import java.net.URI
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -23,46 +22,71 @@ interface MediaContentHashLookup {
 }
 
 object MediaContentHashCache : MediaContentHashLookup {
-    private const val MAX_ENTRIES = 2000
-    private val MD5_EXACT_REGEX = Regex("""^[0-9a-f]{32}$""")
+    private const val MAX_ENTRIES_PER_MAP = 1000
 
-    private val map = ConcurrentHashMap<String, String>()
+    private val origByKey = ConcurrentHashMap<String, String>(128)
+    private val origByUrl = ConcurrentHashMap<String, String>(128)
+    private val thumbByKey = ConcurrentHashMap<String, String>(128)
+    private val thumbByUrl = ConcurrentHashMap<String, String>(128)
     private val _revision = MutableStateFlow(0L)
     val revisionFlow: StateFlow<Long> = _revision.asStateFlow()
 
     private fun normalizeMd5(md5Hex: String): String? {
-        val clean = md5Hex.trim().lowercase(Locale.ROOT)
-        return clean.takeIf { MD5_EXACT_REGEX.matches(it) }
+        val clean = md5Hex.trim()
+        if (clean.length != 32) return null
+        var hasUpper = false
+        for (i in 0 until 32) {
+            val c = clean[i]
+            if (c in '0'..'9' || c in 'a'..'f') continue
+            if (c in 'A'..'F') {
+                hasUpper = true
+                continue
+            }
+            return null
+        }
+        return if (hasUpper) clean.lowercase(Locale.ROOT) else clean
     }
 
     private fun indexableUrl(url: String?): String? {
         val trimmed = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val lower = trimmed.lowercase(Locale.US)
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
         return MediaCacheKey.stableUrlIdentity(trimmed).takeIf { it.isNotBlank() }
     }
 
-    private fun evictIfNeeded() {
-        if (map.size <= MAX_ENTRIES) return
+    private fun trimIfNeeded(target: ConcurrentHashMap<String, String>) {
+        if (target.size <= MAX_ENTRIES_PER_MAP) return
         var removed = 0
-        val it = map.keys.iterator()
-        while (it.hasNext() && removed < 400) {
+        val it = target.keys.iterator()
+        while (it.hasNext() && removed < 200) {
             it.next()
             it.remove()
             removed++
         }
     }
 
-    private fun putEntries(key1: String?, key2: String?, md5Hex: String) {
+    private fun putPair(
+        keyMap: ConcurrentHashMap<String, String>,
+        urlMap: ConcurrentHashMap<String, String>,
+        cacheKey: String?,
+        url: String?,
+        md5Hex: String,
+    ) {
         val norm = normalizeMd5(md5Hex) ?: return
-        if (key1 == null && key2 == null) return
-        evictIfNeeded()
+        val k = cacheKey?.trim()?.takeIf { it.isNotEmpty() }
+        val u = indexableUrl(url)
+        if (k == null && u == null) return
         var changed = false
-        if (key1 != null && map.put(key1, norm) != norm) {
-            changed = true
+        if (k != null) {
+            trimIfNeeded(keyMap)
+            if (keyMap.put(k, norm) != norm) changed = true
         }
-        if (key2 != null && map.put(key2, norm) != norm) {
-            changed = true
+        if (u != null) {
+            trimIfNeeded(urlMap)
+            if (urlMap.put(u, norm) != norm) changed = true
         }
         if (changed) {
             _revision.update { it + 1L }
@@ -70,33 +94,29 @@ object MediaContentHashCache : MediaContentHashLookup {
     }
 
     fun putOriginalMd5(cacheKey: String?, url: String?, md5Hex: String) {
-        val k = cacheKey?.trim()?.takeIf { it.isNotEmpty() }?.let { "k:$it" }
-        val u = indexableUrl(url)?.let { "u:$it" }
-        putEntries(k, u, md5Hex)
+        putPair(origByKey, origByUrl, cacheKey, url, md5Hex)
     }
 
     fun putThumbnailMd5(cacheKey: String?, url: String?, md5Hex: String) {
-        val k = cacheKey?.trim()?.takeIf { it.isNotEmpty() }?.let { "tk:$it" }
-        val u = indexableUrl(url)?.let { "tu:$it" }
-        putEntries(k, u, md5Hex)
+        putPair(thumbByKey, thumbByUrl, cacheKey, url, md5Hex)
     }
 
     override fun getOriginalMd5(cacheKey: String?, url: String?): String? {
         cacheKey?.trim()?.takeIf { it.isNotEmpty() }?.let { k ->
-            map["k:$k"]?.let { return it }
+            origByKey[k]?.let { return it }
         }
         indexableUrl(url)?.let { u ->
-            map["u:$u"]?.let { return it }
+            origByUrl[u]?.let { return it }
         }
         return null
     }
 
     override fun getThumbnailMd5(cacheKey: String?, url: String?): String? {
         cacheKey?.trim()?.takeIf { it.isNotEmpty() }?.let { k ->
-            map["tk:$k"]?.let { return it }
+            thumbByKey[k]?.let { return it }
         }
         indexableUrl(url)?.let { u ->
-            map["tu:$u"]?.let { return it }
+            thumbByUrl[u]?.let { return it }
         }
         return null
     }
@@ -120,14 +140,19 @@ object MediaContentHashCache : MediaContentHashLookup {
     }
 
     fun clear() {
-        if (map.isNotEmpty()) {
-            map.clear()
+        val hadEntries = origByKey.isNotEmpty() || origByUrl.isNotEmpty() ||
+            thumbByKey.isNotEmpty() || thumbByUrl.isNotEmpty()
+        if (hadEntries) {
+            origByKey.clear()
+            origByUrl.clear()
+            thumbByKey.clear()
+            thumbByUrl.clear()
             _revision.update { it + 1L }
         }
     }
 
     fun computeBytesMd5Hex(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("MD5").digest(bytes)
+        val digest = ThreadLocalDigests.md5().digest(bytes)
         return Ed25519Auth.bytesToHex(digest)
     }
 
@@ -138,7 +163,7 @@ object MediaContentHashCache : MediaContentHashLookup {
         if (!file.exists() || !file.isFile) return@runCatching null
         val len = file.length()
         if (len <= 0L || len > maxBytes) return@runCatching null
-        val digest = MessageDigest.getInstance("MD5")
+        val digest = ThreadLocalDigests.md5()
         val buffer = ByteArray(32 * 1024)
         var total = 0L
         file.inputStream().use { input ->
@@ -157,16 +182,14 @@ object MediaContentHashCache : MediaContentHashLookup {
 
 object MessageRepeatPolicy {
 
-    private val MD5_STEM_REGEX = Regex("""(?<![0-9a-fA-F])([0-9a-fA-F]{32})(?![0-9a-fA-F])""")
     private val LEGACY_QPIC_SPEC_REGEX = Regex("""/(?:0|720|198)$""")
     private val ICA_AT_REGEX = Regex("""<IcaAt\s+qq=["']?(\d+|all)["']?>([^<]*)</IcaAt>""", RegexOption.IGNORE_CASE)
     private val LEGACY_AT_REGEX = Regex("""<IcalinguaAt\s+qq=["']?(\d+|all)["']?>([\s\S]*?)</IcalinguaAt>""", RegexOption.IGNORE_CASE)
     private val FACE_TOKEN_REGEX = Regex("""\[Face:\s*(\d+)]""")
     private val QLOTTIE_TOKEN_REGEX = Regex("""\[QLottie:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+))?]""")
-    private val INVISIBLE_CHAR_REGEX = Regex("""[\u200B\u200C\u200D\uFEFF]""")
     private val SENTINEL_HSPACE_REGEX = Regex("""[ \t]*\u0000[ \t]*""")
 
-    private val MEDIA_PLACEHOLDER_CAPTIONS = setOf(
+    private val MEDIA_PLACEHOLDER_CAPTIONS = hashSetOf(
         "[语音]",
         "[audio]",
         "[图片]",
@@ -179,43 +202,106 @@ object MessageRepeatPolicy {
         "[sticker]",
     )
 
+    private fun isHexDigit(c: Char): Boolean =
+        c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
+
+    // Zero-regex equivalent of `(?<![0-9a-fA-F])([0-9a-fA-F]{32})(?![0-9a-fA-F])`
+    private fun findExactHex32Lower(input: String): String? {
+        val len = input.length
+        if (len < 32) return null
+        var i = 0
+        while (i < len) {
+            if (isHexDigit(input[i])) {
+                val start = i
+                var hasUpper = false
+                while (i < len && isHexDigit(input[i])) {
+                    if (input[i] in 'A'..'F') hasUpper = true
+                    i++
+                }
+                if (i - start == 32) {
+                    val token = if (start == 0 && i == len) input else input.substring(start, i)
+                    return if (hasUpper) token.lowercase(Locale.ROOT) else token
+                }
+            } else {
+                i++
+            }
+        }
+        return null
+    }
+
     private fun canonicalMentionId(rawId: String): String =
         if (MessageFormatter.isAllMentionToken(rawId)) "all" else rawId
 
     fun normalizeTextForRepeat(raw: String): String {
         if (raw.isEmpty()) return ""
-        var working = raw
-            .replace("\r\n", "\n")
-            .replace("\r", "\n")
-            .replace(INVISIBLE_CHAR_REGEX, "")
-            .replace('\u00A0', ' ')
-        if (working.contains("IcalinguaAt", ignoreCase = true)) {
-            working = LEGACY_AT_REGEX.replace(working) { match ->
-                "\u0000AT:${canonicalMentionId(match.groupValues[1])}\u0000"
+        var hasCr = false
+        var hasSpecialWsOrInvis = false
+        var hasLt = false
+        var hasBracket = false
+        var hasNul = false
+        for (i in 0 until raw.length) {
+            when (raw[i]) {
+                '\r' -> hasCr = true
+                '\u200B', '\u200C', '\u200D', '\uFEFF', '\u00A0' -> hasSpecialWsOrInvis = true
+                '<' -> hasLt = true
+                '[' -> hasBracket = true
+                '\u0000' -> hasNul = true
             }
         }
-        if (working.contains("IcaAt", ignoreCase = true)) {
-            working = ICA_AT_REGEX.replace(working) { match ->
-                "\u0000AT:${canonicalMentionId(match.groupValues[1])}\u0000"
+        if (!hasCr && !hasSpecialWsOrInvis && !hasLt && !hasBracket && !hasNul) {
+            return raw.trim()
+        }
+        var working = if (hasCr || hasSpecialWsOrInvis) {
+            buildString(raw.length) {
+                var i = 0
+                val len = raw.length
+                while (i < len) {
+                    when (val ch = raw[i]) {
+                        '\r' -> {
+                            append('\n')
+                            if (i + 1 < len && raw[i + 1] == '\n') i++
+                        }
+                        '\u200B', '\u200C', '\u200D', '\uFEFF' -> Unit
+                        '\u00A0' -> append(' ')
+                        else -> append(ch)
+                    }
+                    i++
+                }
+            }
+        } else {
+            raw
+        }
+        if (hasLt) {
+            if (working.contains("IcalinguaAt", ignoreCase = true)) {
+                working = LEGACY_AT_REGEX.replace(working) { match ->
+                    "\u0000AT:${canonicalMentionId(match.groupValues[1])}\u0000"
+                }
+            }
+            if (working.contains("IcaAt", ignoreCase = true)) {
+                working = ICA_AT_REGEX.replace(working) { match ->
+                    "\u0000AT:${canonicalMentionId(match.groupValues[1])}\u0000"
+                }
             }
         }
-        if ('\u0000' in working) {
+        if (hasNul || '\u0000' in working) {
             working = SENTINEL_HSPACE_REGEX.replace(working, "\u0000")
         }
-        if ("[Face:" in working) {
-            working = FACE_TOKEN_REGEX.replace(working) { match ->
-                "[Face:${match.groupValues[1]}]"
+        if (hasBracket) {
+            if ("[Face:" in working) {
+                working = FACE_TOKEN_REGEX.replace(working) { match ->
+                    "[Face:${match.groupValues[1]}]"
+                }
             }
-        }
-        if ("[QLottie:" in working) {
-            working = QLOTTIE_TOKEN_REGEX.replace(working) { match ->
-                val packId = match.groupValues[1]
-                val faceId = match.groupValues[2]
-                val resultId = match.groupValues[3]
-                if (resultId.isNotEmpty()) {
-                    "[QLottie:$packId,$faceId,$resultId]"
-                } else {
-                    "[QLottie:$packId,$faceId]"
+            if ("[QLottie:" in working) {
+                working = QLOTTIE_TOKEN_REGEX.replace(working) { match ->
+                    val packId = match.groupValues[1]
+                    val faceId = match.groupValues[2]
+                    val resultId = match.groupValues[3]
+                    if (resultId.isNotEmpty()) {
+                        "[QLottie:$packId,$faceId,$resultId]"
+                    } else {
+                        "[QLottie:$packId,$faceId]"
+                    }
                 }
             }
         }
@@ -258,14 +344,14 @@ object MessageRepeatPolicy {
         }
         val cleanName = file.name?.trim().orEmpty()
         if (cleanName.isNotEmpty()) {
-            MD5_STEM_REGEX.find(cleanName)?.groupValues?.getOrNull(1)?.let { md5 ->
-                keys.add("md5:${md5.lowercase(Locale.ROOT)}")
+            findExactHex32Lower(cleanName)?.let { md5 ->
+                keys.add("md5:$md5")
             }
         }
         val fid = file.fid?.trim().orEmpty()
         if (fid.isNotEmpty()) {
-            MD5_STEM_REGEX.find(fid)?.groupValues?.getOrNull(1)?.let { md5 ->
-                keys.add("md5:${md5.lowercase(Locale.ROOT)}")
+            findExactHex32Lower(fid)?.let { md5 ->
+                keys.add("md5:$md5")
             }
         }
         val url = file.url.trim()
@@ -281,8 +367,8 @@ object MessageRepeatPolicy {
             }
             if (!extractedNtOrQpic) {
                 val urlPath = url.substringBefore('?').substringBefore('#')
-                MD5_STEM_REGEX.find(urlPath)?.groupValues?.getOrNull(1)?.let { md5 ->
-                    keys.add("md5:${md5.lowercase(Locale.ROOT)}")
+                findExactHex32Lower(urlPath)?.let { md5 ->
+                    keys.add("md5:$md5")
                 }
                 normalizeStaticUrlKey(url)?.let { staticUrl ->
                     keys.add("url:$staticUrl")
@@ -342,6 +428,7 @@ object MessageRepeatPolicy {
     }
 
     private fun extractLegacyQpicRepeatKey(url: String): String? {
+        if (!url.contains("qpic.cn", ignoreCase = true)) return null
         val uri = runCatching { URI(url) }.getOrNull() ?: return null
         val host = uri.host?.lowercase(Locale.US) ?: return null
         val path = uri.rawPath ?: return null
@@ -349,9 +436,9 @@ object MessageRepeatPolicy {
             (host == "c2cpicdw.qpic.cn" && path.startsWith("/offpic_new/"))
         if (!isSupportedPath) return null
         val strippedPath = LEGACY_QPIC_SPEC_REGEX.replace(path, "")
-        val md5 = MD5_STEM_REGEX.find(strippedPath)?.groupValues?.getOrNull(1)
+        val md5 = findExactHex32Lower(strippedPath)
         return if (md5 != null) {
-            "md5:${md5.lowercase(Locale.ROOT)}"
+            "md5:$md5"
         } else {
             "qpic:$strippedPath"
         }

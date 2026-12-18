@@ -154,22 +154,53 @@ object AnimatedEmojiCatalog {
         }
     }
 
-    // Text-default BMP symbols that require explicit VS-16 (0xFE0F) when scanning running text
-    // so ordinary prose like "© 2026" or "Brand™" is not mistaken for an emoji.
-    private val bmpTextPresentationByDefault = setOf(
-        0x00A9, // ©
-        0x00AE, // ®
-        0x2122, // ™
-    )
+    // Fast O(1) Int-keyed map for single-codepoint animated emojis (avoids StringBuilder + hex formatting).
+    private val singleCodepointCanonical: HashMap<Int, String> by lazy {
+        val map = HashMap<Int, String>(allCodepoints.size)
+        for ((normKey, canon) in canonicalByNormalizedKey) {
+            if ('_' !in normKey) {
+                val cp = normKey.toIntOrNull(16)
+                if (cp != null) {
+                    map[cp] = canon
+                }
+            }
+        }
+        map
+    }
+
+    // Fast O(n) pre-filter: returns true only if `text` contains at least one UTF-16 code unit that
+    // could be part of an emoji cluster (surrogate pair in 0x1F000..0x1FAFF, BMP symbol, or keycap U+20E3).
+    // Plain ASCII and CJK prose immediately fail this check with zero allocations.
+    internal fun mayContainEmoji(text: String): Boolean {
+        for (i in 0 until text.length) {
+            val ch = text[i]
+            val c = ch.code
+            if (c < 0x00A9) continue
+            if (c in 0x4E00..0x9FFF) continue
+            if (c in 0xD83C..0xD83E) return true
+            if (c == 0x00A9 || c == 0x00AE || c in 0x203C..0x2BFF ||
+                c == 0x3030 || c == 0x303D || c == 0x3297 || c == 0x3299
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isBmpTextPresentationByDefault(cp: Int): Boolean =
+        cp == 0x00A9 || cp == 0x00AE || cp == 0x2122
 
     fun assetPath(codepoint: String): String = "animated_emoji/$codepoint.json.gz"
 
-    fun normalizeCodepointKey(rawEmoji: String): String? {
-        if (rawEmoji.isEmpty()) return null
-        val sb = StringBuilder(rawEmoji.length * 2)
-        var i = 0
-        while (i < rawEmoji.length) {
-            val cp = Character.codePointAt(rawEmoji, i)
+    fun normalizeCodepointKey(rawEmoji: String): String? =
+        normalizeCodepointKeyRange(rawEmoji, 0, rawEmoji.length)
+
+    private fun normalizeCodepointKeyRange(source: String, start: Int, end: Int): String? {
+        if (start >= end) return null
+        val sb = StringBuilder((end - start) * 2)
+        var i = start
+        while (i < end) {
+            val cp = Character.codePointAt(source, i)
             i += Character.charCount(cp)
             if (cp == VARIATION_SELECTOR_TEXT) return null
             if (cp == VARIATION_SELECTOR_EMOJI) continue
@@ -179,19 +210,31 @@ object AnimatedEmojiCatalog {
         return sb.toString().takeIf { it.isNotEmpty() }
     }
 
-    fun resolveCodepoint(emoji: String): String? {
-        val key = normalizeCodepointKey(emoji) ?: return null
+    private fun resolveCodepointRange(source: String, start: Int, end: Int): String? {
+        if (start >= end) return null
+        val cp0 = Character.codePointAt(source, start)
+        val afterFirst = start + Character.charCount(cp0)
+        if (afterFirst == end) {
+            if (cp0 == VARIATION_SELECTOR_TEXT || cp0 == VARIATION_SELECTOR_EMOJI) return null
+            return singleCodepointCanonical[cp0]
+        }
+        // Single codepoint + trailing VS-16 (0xFE0F)
+        if (afterFirst + 1 == end && source[afterFirst].code == VARIATION_SELECTOR_EMOJI) {
+            if (cp0 == VARIATION_SELECTOR_TEXT || cp0 == VARIATION_SELECTOR_EMOJI) return null
+            return singleCodepointCanonical[cp0]
+        }
+        val key = normalizeCodepointKeyRange(source, start, end) ?: return null
         return canonicalByNormalizedKey[key]
     }
+
+    fun resolveCodepoint(emoji: String): String? =
+        resolveCodepointRange(emoji, 0, emoji.length)
 
     fun resolveReactionCodepoint(id: String, type: Int, fallbackEmoji: String = ""): String? {
         if (type != 2) return null
         val cp = id.trim().toIntOrNull()
         if (cp != null && cp in 1..0x10FFFF && cp !in 0xD800..0xDFFF) {
-            val str = runCatching { String(Character.toChars(cp)) }.getOrNull()
-            if (str != null) {
-                resolveCodepoint(str)?.let { return it }
-            }
+            singleCodepointCanonical[cp]?.let { return it }
         }
         if (fallbackEmoji.isNotBlank()) {
             return resolveCodepoint(fallbackEmoji.trim())
@@ -201,7 +244,7 @@ object AnimatedEmojiCatalog {
 
     fun parseStandaloneEmojis(content: String): List<StandaloneUnicodeEmoji>? {
         val trimmed = content.trim()
-        if (trimmed.isEmpty()) return null
+        if (trimmed.isEmpty() || !mayContainEmoji(trimmed)) return null
         val items = ArrayList<StandaloneUnicodeEmoji>(4)
         var i = 0
         while (i < trimmed.length) {
@@ -211,9 +254,8 @@ object AnimatedEmojiCatalog {
                 continue
             }
             val clusterEnd = scanEmojiClusterEnd(trimmed, i) ?: return null
-            val cluster = trimmed.substring(i, clusterEnd)
-            val resolved = resolveCodepoint(cluster)
-            items.add(StandaloneUnicodeEmoji(emoji = cluster, codepoint = resolved))
+            val resolved = resolveCodepointRange(trimmed, i, clusterEnd)
+            items.add(StandaloneUnicodeEmoji(emoji = trimmed.substring(i, clusterEnd), codepoint = resolved))
             if (items.size > AnimatedEmojiLayoutPolicy.MAX_STANDALONE_EMOJI_COUNT) return null
             i = clusterEnd
         }
@@ -221,12 +263,12 @@ object AnimatedEmojiCatalog {
     }
 
     fun containsAnimatedEmoji(text: String): Boolean {
-        if (text.isEmpty()) return false
+        if (text.isEmpty() || !mayContainEmoji(text)) return false
         var i = 0
         while (i < text.length) {
             val end = scanEmojiClusterEnd(text, i)
             if (end != null) {
-                if (resolveCodepoint(text.substring(i, end)) != null) return true
+                if (resolveCodepointRange(text, i, end) != null) return true
                 i = end
             } else {
                 i += Character.charCount(Character.codePointAt(text, i))
@@ -240,21 +282,28 @@ object AnimatedEmojiCatalog {
         maxAnimatedCount: Int = AnimatedEmojiLayoutPolicy.MAX_INLINE_ANIMATED_EMOJIS_PER_MESSAGE,
     ): List<FormattedSegment> {
         if (text.isEmpty()) return emptyList()
-        if (maxAnimatedCount <= 0) return listOf(FormattedSegment.Plain(text))
-        val result = ArrayList<FormattedSegment>(4)
+        if (maxAnimatedCount <= 0 || !mayContainEmoji(text)) {
+            return listOf(FormattedSegment.Plain(text))
+        }
+        var result: ArrayList<FormattedSegment>? = null
         var plainStart = 0
         var cursor = 0
         var animatedCount = 0
         while (cursor < text.length && animatedCount < maxAnimatedCount) {
             val clusterEnd = scanEmojiClusterEnd(text, cursor)
             if (clusterEnd != null) {
-                val cluster = text.substring(cursor, clusterEnd)
-                val codepoint = resolveCodepoint(cluster)
+                val codepoint = resolveCodepointRange(text, cursor, clusterEnd)
                 if (codepoint != null) {
+                    val out = result ?: ArrayList<FormattedSegment>(4).also { result = it }
                     if (cursor > plainStart) {
-                        result.add(FormattedSegment.Plain(text.substring(plainStart, cursor)))
+                        out.add(FormattedSegment.Plain(text.substring(plainStart, cursor)))
                     }
-                    result.add(FormattedSegment.UnicodeEmoji(emoji = cluster, codepoint = codepoint))
+                    out.add(
+                        FormattedSegment.UnicodeEmoji(
+                            emoji = text.substring(cursor, clusterEnd),
+                            codepoint = codepoint,
+                        ),
+                    )
                     animatedCount++
                     plainStart = clusterEnd
                 }
@@ -263,10 +312,11 @@ object AnimatedEmojiCatalog {
                 cursor += Character.charCount(Character.codePointAt(text, cursor))
             }
         }
+        val out = result ?: return listOf(FormattedSegment.Plain(text))
         if (plainStart < text.length) {
-            result.add(FormattedSegment.Plain(text.substring(plainStart)))
+            out.add(FormattedSegment.Plain(text.substring(plainStart)))
         }
-        return result
+        return out
     }
 
     private fun scanEmojiClusterEnd(text: String, start: Int): Int? {
@@ -353,12 +403,12 @@ object AnimatedEmojiCatalog {
     private fun isEmojiClusterStart(cp: Int, nextCp: Int): Boolean {
         if (cp in 0x1F000..0x1FAFF) return !isSkinToneModifier(cp)
         if (isAlwaysEmojiBmp(cp)) return true
-        if (cp in bmpTextPresentationByDefault) {
+        if (isBmpTextPresentationByDefault(cp)) {
             return nextCp == VARIATION_SELECTOR_EMOJI
         }
         if (isTextDefaultEmojiSymbol(cp)) {
             if (nextCp == VARIATION_SELECTOR_EMOJI || nextCp == ZERO_WIDTH_JOINER) return true
-            return cp.toString(16) in canonicalByNormalizedKey
+            return cp in singleCodepointCanonical
         }
         return false
     }

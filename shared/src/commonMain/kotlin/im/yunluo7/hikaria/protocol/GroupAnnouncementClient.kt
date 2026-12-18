@@ -18,7 +18,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 class GroupAnnouncementApiException(
     val ec: Int,
@@ -26,11 +25,7 @@ class GroupAnnouncementApiException(
 ) : IllegalStateException(message)
 
 class GroupAnnouncementClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build(),
+    private val httpClient: OkHttpClient = SharedGroupWebHttpClient.client,
 ) {
     suspend fun listAnnouncements(
         groupId: Long,
@@ -343,41 +338,61 @@ class GroupAnnouncementClient(
 
         internal fun decodeAnnouncementText(raw: String): String {
             if (raw.isEmpty()) return ""
-            val normalizedLineBreaks = raw
-                .replace("\r\n", "\n")
-                .replace("\r", "\n")
-                .replace(BR_TAG_REGEX, "\n")
-            val decoded = HTML_ENTITY_REGEX.replace(normalizedLineBreaks) { match ->
-                val token = match.groupValues[1]
-                when {
-                    token == "nbsp" -> " "
-                    token == "quot" -> "\""
-                    token == "apos" -> "'"
-                    token == "lt" -> "<"
-                    token == "gt" -> ">"
-                    token == "amp" -> "&"
-                    token.startsWith("#x", ignoreCase = true) -> {
-                        val code = token.substring(2).toIntOrNull(16)
-                        when (code) {
-                            10 -> "\n"
-                            13 -> ""
-                            null -> match.value
-                            else -> runCatching { String(Character.toChars(code)) }.getOrDefault(match.value)
-                        }
-                    }
-                    token.startsWith("#") -> {
-                        val code = token.substring(1).toIntOrNull(10)
-                        when (code) {
-                            10 -> "\n"
-                            13 -> ""
-                            null -> match.value
-                            else -> runCatching { String(Character.toChars(code)) }.getOrDefault(match.value)
-                        }
-                    }
-                    else -> match.value
+            var hasCr = false
+            var hasLt = false
+            var hasAmp = false
+            for (i in 0 until raw.length) {
+                when (raw[i]) {
+                    '\r' -> hasCr = true
+                    '<' -> hasLt = true
+                    '&' -> hasAmp = true
                 }
             }
-            return decoded.replace("\r\n", "\n").replace("\r", "\n")
+            if (!hasCr && !hasLt && !hasAmp) return raw
+
+            var current = raw
+            if (hasCr) {
+                current = current.replace("\r\n", "\n").replace("\r", "\n")
+            }
+            if (hasLt) {
+                current = current.replace(BR_TAG_REGEX, "\n")
+            }
+            if (hasAmp) {
+                current = HTML_ENTITY_REGEX.replace(current) { match ->
+                    val token = match.groupValues[1]
+                    when {
+                        token == "nbsp" -> " "
+                        token == "quot" -> "\""
+                        token == "apos" -> "'"
+                        token == "lt" -> "<"
+                        token == "gt" -> ">"
+                        token == "amp" -> "&"
+                        token.startsWith("#x", ignoreCase = true) -> {
+                            val code = token.substring(2).toIntOrNull(16)
+                            when (code) {
+                                10 -> "\n"
+                                13 -> ""
+                                null -> match.value
+                                else -> runCatching { String(Character.toChars(code)) }.getOrDefault(match.value)
+                            }
+                        }
+                        token.startsWith("#") -> {
+                            val code = token.substring(1).toIntOrNull(10)
+                            when (code) {
+                                10 -> "\n"
+                                13 -> ""
+                                null -> match.value
+                                else -> runCatching { String(Character.toChars(code)) }.getOrDefault(match.value)
+                            }
+                        }
+                        else -> match.value
+                    }
+                }
+                if ('\r' in current) {
+                    current = current.replace("\r\n", "\n").replace("\r", "\n")
+                }
+            }
+            return current
         }
 
         internal fun mapErrorCode(ec: Int, em: String? = null): String = when (ec) {

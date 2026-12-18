@@ -17,7 +17,7 @@ object CloudHistoryPolicy {
     const val MAX_BRIDGE_LOADED_COUNT = 200
     const val BRIDGE_FETCH_EXTRA_COUNT = 20
 
-    private val SYNTHETIC_ID_PREFIXES = listOf(
+    private val SYNTHETIC_ID_PREFIXES = arrayOf(
         "pending-",
         "local-",
         "poke-",
@@ -29,20 +29,34 @@ object CloudHistoryPolicy {
 
     fun isValidCloudAnchorMessageId(id: String): Boolean {
         val trimmed = id.trim()
-        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
-        val lower = trimmed.lowercase()
-        return SYNTHETIC_ID_PREFIXES.none { lower.startsWith(it) }
+        if (trimmed.isEmpty()) return false
+        for (i in 0 until trimmed.length) {
+            if (trimmed[i].isWhitespace()) return false
+        }
+        for (prefix in SYNTHETIC_ID_PREFIXES) {
+            if (trimmed.startsWith(prefix, ignoreCase = true)) return false
+        }
+        return true
     }
 
     fun selectOldestAnchorMessageId(messages: List<Message>): String? {
         if (messages.isEmpty()) return null
-        val sortedCandidates = messages
-            .asSequence()
-            .filter { isValidCloudAnchorMessageId(it.id) }
-            .sortedWith(compareBy<Message>({ it.time }, { it.id }))
-            .toList()
-        return sortedCandidates.firstOrNull { !it.system }?.id?.trim()
-            ?: sortedCandidates.firstOrNull()?.id?.trim()
+        var bestNonSystem: Message? = null
+        var bestAny: Message? = null
+        for (msg in messages) {
+            if (!isValidCloudAnchorMessageId(msg.id)) continue
+            if (bestAny == null || msg.time < bestAny.time || (msg.time == bestAny.time && msg.id < bestAny.id)) {
+                bestAny = msg
+            }
+            if (!msg.system) {
+                if (bestNonSystem == null || msg.time < bestNonSystem.time ||
+                    (msg.time == bestNonSystem.time && msg.id < bestNonSystem.id)
+                ) {
+                    bestNonSystem = msg
+                }
+            }
+        }
+        return (bestNonSystem ?: bestAny)?.id?.trim()
     }
 
     fun buildLatestHistoryAnchor(roomId: Long): String {

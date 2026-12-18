@@ -6,8 +6,6 @@ package im.yunluo7.hikaria.protocol
 import im.yunluo7.hikaria.model.GroupEssenceMessage
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
-import java.util.Base64
-import kotlin.math.abs
 
 enum class GroupRoleRank(val rank: Int, val label: String) {
     MEMBER(0, "群成员"),
@@ -122,7 +120,7 @@ object GroupManagementPolicy {
         canSetAdmin(selfRole, selfUin, targetUin, targetRole) ||
         canSetSpecialTitle(selfRole, targetUin)
 
-    private val SYNTHETIC_NOTICE_PREFIXES = listOf(
+    private val SYNTHETIC_NOTICE_PREFIXES = arrayOf(
         "essence-",
         "mute-",
         "wholemute-",
@@ -138,37 +136,30 @@ object GroupManagementPolicy {
         "temp-",
     )
 
+    private fun hasSyntheticNoticePrefix(id: String): Boolean {
+        if (id.startsWith("pending-", ignoreCase = true)) return true
+        for (prefix in SYNTHETIC_NOTICE_PREFIXES) {
+            if (id.startsWith(prefix, ignoreCase = true)) return true
+        }
+        return false
+    }
+
     fun canManageEssence(
         isGroup: Boolean,
         message: Message,
         selfRole: GroupRoleRank,
     ): Boolean {
-        val trimmedId = message.id.trim()
         if (!isGroup || selfRole.rank < GroupRoleRank.ADMIN.rank) return false
-        if (message.deleted || message.system || trimmedId.isEmpty()) return false
-        val lower = trimmedId.lowercase()
-        if (lower.startsWith("pending-")) return false
-        return SYNTHETIC_NOTICE_PREFIXES.none { lower.startsWith(it) }
+        if (message.deleted || message.system) return false
+        val trimmedId = message.id.trim()
+        if (trimmedId.isEmpty()) return false
+        return !hasSyntheticNoticePrefix(trimmedId)
     }
 
     private val SYNTHETIC_ESSENCE_ID_REGEX = Regex("^\\d+_\\d+_\\d+_\\d+$")
 
-    private fun readUInt32BE(bytes: ByteArray, off: Int): Long =
-        ((bytes[off].toLong() and 0xFFL) shl 24) or
-            ((bytes[off + 1].toLong() and 0xFFL) shl 16) or
-            ((bytes[off + 2].toLong() and 0xFFL) shl 8) or
-            (bytes[off + 3].toLong() and 0xFFL)
-
-    fun extractGroupMessageSeq(messageId: String, roomId: Long? = null): Long? {
-        val trimmed = messageId.trim()
-        if (trimmed.isEmpty()) return null
-        val bytes = runCatching { Base64.getDecoder().decode(trimmed) }.getOrNull() ?: return null
-        if (bytes.size != 21) return null
-        val decodedGroupId = readUInt32BE(bytes, 0)
-        val msgSeq = readUInt32BE(bytes, 8)
-        if (roomId != null && roomId < 0L && decodedGroupId != (abs(roomId) and 0xFFFFFFFFL)) return null
-        return msgSeq.takeIf { it > 0L }
-    }
+    fun extractGroupMessageSeq(messageId: String, roomId: Long? = null): Long? =
+        MessageIdMatcher.extractCachedGroupMessageSeq(messageId, roomId)
 
     fun parseEssenceNoticeMessage(message: Message): EssenceNoticeUpdate? {
         val id = message.id.trim()
@@ -220,11 +211,9 @@ object GroupManagementPolicy {
         val base = existing ?: GroupEssenceIndex()
         val effectiveSeq = msgSeq?.takeIf { it > 0L } ?: extractGroupMessageSeq(messageId, roomId)
         val trimmedId = messageId.trim()
-        val lowerId = trimmedId.lowercase()
         val validId = trimmedId.takeIf {
             it.isNotEmpty() &&
-                !lowerId.startsWith("pending-") &&
-                SYNTHETIC_NOTICE_PREFIXES.none { p -> lowerId.startsWith(p) } &&
+                !hasSyntheticNoticePrefix(it) &&
                 !SYNTHETIC_ESSENCE_ID_REGEX.matches(it)
         }
         val pair = if (senderId != null && senderId > 0L && senderTimeSec != null && senderTimeSec > 0L) {

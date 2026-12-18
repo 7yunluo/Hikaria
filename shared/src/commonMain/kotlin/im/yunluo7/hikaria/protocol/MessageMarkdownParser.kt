@@ -127,18 +127,18 @@ sealed interface MarkdownTexNode {
 
 object MessageMarkdownParser {
 
-    private val ALLOWED_LINK_SCHEMES = setOf("http", "https", "mqqapi", "qqapi", "icalingua", "hikaria")
-    private val ALLOWED_IMAGE_SCHEMES = setOf("http", "https")
+    private const val MAX_CACHEABLE_SOURCE_LEN = 8192
+
+    private val parseCache = BoundedLruCache<String, List<MarkdownBlock>>(512)
+    private val plainTextCache = BoundedLruCache<String, String>(512)
+
+    private val ALLOWED_LINK_SCHEMES = hashSetOf("http", "https", "mqqapi", "qqapi", "icalingua", "hikaria")
+    private val ALLOWED_IMAGE_SCHEMES = hashSetOf("http", "https")
     private val HEADING_REGEX = Regex("""^\s{0,3}(#{1,6})\s+(.+?)\s*$""")
     private val HORIZONTAL_RULE_REGEX = Regex("""^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$""")
-    private val CODE_FENCE_REGEX = Regex("""^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)\s*$""")
-    private val CLOSING_FENCE_REGEX = Regex("""^\s{0,3}(`{3,}|~{3,})\s*$""")
-    private val BLOCKQUOTE_PREFIX_REGEX = Regex("""^\s*>\s?""")
-    private val BLOCKQUOTE_TEST_REGEX = Regex("""^\s*>""")
     private val LIST_LINE_REGEX = Regex("""^(\s*)([-+*]|\d+\.)\s+(.+)$""")
     private val TABLE_DELIMITER_REGEX = Regex("""^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?::?-{3,}:?\s*\|?)?\s*$""")
     private val IMAGE_DIMENSIONS_REGEX = Regex("""\s*#(\d+)px(?:\s+#(\d+)px)?\s*$""", RegexOption.IGNORE_CASE)
-    private val SAFE_COLOR_REGEX = Regex("""^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|[a-z]+)$""", RegexOption.IGNORE_CASE)
     private val TEX_COLOR_CMD_REGEX = Regex("""\\(colorbox|textcolor)\b\s*""")
     private val TEX_COMMAND_REGEX = Regex("""\\([a-zA-Z]+|[^a-zA-Z\s])""")
     private val TEX_BEGIN_END_REGEX = Regex("""\\(begin|end)\s*\{([^}]*)\}""")
@@ -247,22 +247,24 @@ object MessageMarkdownParser {
         "\\" to "\n",
     )
 
-    private val SUPERSCRIPTS = mapOf(
-        '0' to '⁰', '1' to '¹', '2' to '²', '3' to '³', '4' to '⁴',
-        '5' to '⁵', '6' to '⁶', '7' to '⁷', '8' to '⁸', '9' to '⁹',
-        '+' to '⁺', '-' to '⁻', '=' to '⁼', '(' to '⁽', ')' to '⁾',
-        'n' to 'ⁿ', 'i' to 'ⁱ',
-    )
+    private fun mapSuperscriptChar(c: Char): Char = when (c) {
+        '0' -> '⁰'; '1' -> '¹'; '2' -> '²'; '3' -> '³'; '4' -> '⁴'
+        '5' -> '⁵'; '6' -> '⁶'; '7' -> '⁷'; '8' -> '⁸'; '9' -> '⁹'
+        '+' -> '⁺'; '-' -> '⁻'; '=' -> '⁼'; '(' -> '⁽'; ')' -> '⁾'
+        'n' -> 'ⁿ'; 'i' -> 'ⁱ'
+        else -> '\u0000'
+    }
 
-    private val SUBSCRIPTS = mapOf(
-        '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
-        '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
-        '+' to '₊', '-' to '₋', '=' to '₌', '(' to '₍', ')' to '₎',
-        'a' to 'ₐ', 'e' to 'ₑ', 'h' to 'ₕ', 'i' to 'ᵢ', 'j' to 'ⱼ',
-        'k' to 'ₖ', 'l' to 'ₗ', 'm' to 'ₘ', 'n' to 'ₙ', 'o' to 'ₒ',
-        'p' to 'ₚ', 'r' to 'ᵣ', 's' to 'ₛ', 't' to 'ₜ', 'u' to 'ᵤ',
-        'v' to 'ᵥ', 'x' to 'ₓ',
-    )
+    private fun mapSubscriptChar(c: Char): Char = when (c) {
+        '0' -> '₀'; '1' -> '₁'; '2' -> '₂'; '3' -> '₃'; '4' -> '₄'
+        '5' -> '₅'; '6' -> '₆'; '7' -> '₇'; '8' -> '₈'; '9' -> '₉'
+        '+' -> '₊'; '-' -> '₋'; '=' -> '₌'; '(' -> '₍'; ')' -> '₎'
+        'a' -> 'ₐ'; 'e' -> 'ₑ'; 'h' -> 'ₕ'; 'i' -> 'ᵢ'; 'j' -> 'ⱼ'
+        'k' -> 'ₖ'; 'l' -> 'ₗ'; 'm' -> 'ₘ'; 'n' -> 'ₙ'; 'o' -> 'ₒ'
+        'p' -> 'ₚ'; 'r' -> 'ᵣ'; 's' -> 'ₛ'; 't' -> 'ₜ'; 'u' -> 'ᵤ'
+        'v' -> 'ᵥ'; 'x' -> 'ₓ'
+        else -> '\u0000'
+    }
 
     private data class FormatDelimiter(
         val delimiter: String,
@@ -300,6 +302,13 @@ object MessageMarkdownParser {
 
     fun parse(source: String): List<MarkdownBlock> {
         if (source.isEmpty()) return emptyList()
+        if (source.length <= MAX_CACHEABLE_SOURCE_LEN) {
+            return parseCache.getOrPut(source) { parseUncached(source) }
+        }
+        return parseUncached(source)
+    }
+
+    private fun parseUncached(source: String): List<MarkdownBlock> {
         val normalized = normalizeSource(source)
         val rawBlocks = parseBlocks(normalized.split('\n'))
         return normalizeSpacers(rawBlocks)
@@ -317,13 +326,35 @@ object MessageMarkdownParser {
     fun sanitizeUrl(rawUrl: String, imageOnly: Boolean): String? {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
+        val colonIdx = trimmed.indexOf(':')
+        if (colonIdx <= 0 || colonIdx > 16) return null
+        val schemeLower = trimmed.substring(0, colonIdx).lowercase()
+        val allowed = if (imageOnly) ALLOWED_IMAGE_SCHEMES else ALLOWED_LINK_SCHEMES
+        if (schemeLower !in allowed) return null
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase() ?: return null
-        val allowed = if (imageOnly) ALLOWED_IMAGE_SCHEMES else ALLOWED_LINK_SCHEMES
         return if (scheme in allowed) trimmed else null
     }
 
-    fun isSafeTexColor(color: String): Boolean = SAFE_COLOR_REGEX.matches(color.trim())
+    fun isSafeTexColor(color: String): Boolean {
+        val trimmed = color.trim()
+        val len = trimmed.length
+        if (len == 0) return false
+        if (trimmed[0] == '#') {
+            val hexLen = len - 1
+            if (hexLen != 3 && hexLen != 4 && hexLen != 6 && hexLen != 8) return false
+            for (i in 1 until len) {
+                val c = trimmed[i]
+                if (c !in '0'..'9' && c !in 'a'..'f' && c !in 'A'..'F') return false
+            }
+            return true
+        }
+        for (i in 0 until len) {
+            val c = trimmed[i]
+            if (c !in 'a'..'z' && c !in 'A'..'Z') return false
+        }
+        return true
+    }
 
     fun parseTexNodes(expression: String): List<MarkdownTexNode> {
         if (expression.isEmpty()) return emptyList()
@@ -340,6 +371,13 @@ object MessageMarkdownParser {
     }
 
     fun toPlainText(source: String): String {
+        if (source.isEmpty()) return ""
+        if (source.length <= MAX_CACHEABLE_SOURCE_LEN) {
+            return plainTextCache.getOrPut(source) {
+                val blocks = parse(source)
+                if (blocks.isEmpty()) "" else blocksToPlainText(blocks).trim()
+            }
+        }
         val blocks = parse(source)
         if (blocks.isEmpty()) return ""
         return blocksToPlainText(blocks).trim()
@@ -421,10 +459,24 @@ object MessageMarkdownParser {
         }
     }
 
-    private fun normalizeSource(source: String): String = source
-        .replace("\r\n", "\n")
-        .replace('\r', '\n')
-        .replace("\u0000", "")
+    private fun normalizeSource(source: String): String {
+        var hasCr = false
+        var hasNul = false
+        for (i in 0 until source.length) {
+            val ch = source[i]
+            if (ch == '\r') hasCr = true
+            else if (ch == '\u0000') hasNul = true
+        }
+        if (!hasCr && !hasNul) return source
+        var out = source
+        if (hasCr) {
+            out = out.replace("\r\n", "\n").replace('\r', '\n')
+        }
+        if (hasNul) {
+            out = out.replace("\u0000", "")
+        }
+        return out
+    }
 
     private fun normalizeSpacers(blocks: List<MarkdownBlock>): List<MarkdownBlock> {
         val out = mutableListOf<MarkdownBlock>()
@@ -446,86 +498,99 @@ object MessageMarkdownParser {
 
         while (index < lines.size) {
             val line = lines[index]
-            val trimmed = line.trim()
-
-            if (isMetadataLine(trimmed)) {
-                index++
-                continue
-            }
-
-            if (trimmed.isEmpty()) {
+            val firstNonWsIdx = firstNonWhitespaceIndex(line)
+            if (firstNonWsIdx < 0) {
                 result.add(MarkdownBlock.Spacer)
                 index++
                 continue
             }
+            val firstChar = line[firstNonWsIdx]
+            val trimmed = if (firstNonWsIdx == 0 && !line[line.lastIndex].isWhitespace()) line else line.trim()
 
-            val displayMath = readDisplayMathBlock(lines, index)
-            if (displayMath != null) {
-                result.add(
-                    MarkdownBlock.DisplayMath(
-                        nodes = parseTexNodes(displayMath.first),
-                        rawExpression = displayMath.first,
-                    ),
-                )
-                index = displayMath.second
-                continue
-            }
-
-            val headingMatch = HEADING_REGEX.matchEntire(line)
-            if (headingMatch != null) {
-                val level = headingMatch.groupValues[1].length
-                result.add(MarkdownBlock.Heading(level = level, inlines = parseInlines(headingMatch.groupValues[2])))
+            if (firstChar == '[' && isMetadataLine(trimmed)) {
                 index++
                 continue
             }
 
-            if (HORIZONTAL_RULE_REGEX.matches(line)) {
+            if (firstChar == '$' || firstChar == '\\') {
+                val displayMath = readDisplayMathBlock(lines, index)
+                if (displayMath != null) {
+                    result.add(
+                        MarkdownBlock.DisplayMath(
+                            nodes = parseTexNodes(displayMath.first),
+                            rawExpression = displayMath.first,
+                        ),
+                    )
+                    index = displayMath.second
+                    continue
+                }
+            }
+
+            if (firstChar == '#' && firstNonWsIdx <= 3) {
+                val headingMatch = HEADING_REGEX.matchEntire(line)
+                if (headingMatch != null) {
+                    val level = headingMatch.groupValues[1].length
+                    result.add(MarkdownBlock.Heading(level = level, inlines = parseInlines(headingMatch.groupValues[2])))
+                    index++
+                    continue
+                }
+            }
+
+            if ((firstChar == '*' || firstChar == '-' || firstChar == '_') && firstNonWsIdx <= 3 &&
+                HORIZONTAL_RULE_REGEX.matches(line)
+            ) {
                 result.add(MarkdownBlock.HorizontalRule)
                 index++
                 continue
             }
 
-            val fence = matchCodeFence(line)
-            if (fence != null) {
-                val codeLines = mutableListOf<String>()
-                index++
-                while (index < lines.size && !isClosingCodeFence(lines[index], fence)) {
-                    codeLines.add(lines[index])
+            if ((firstChar == '`' || firstChar == '~') && firstNonWsIdx <= 3) {
+                val fence = matchCodeFence(line)
+                if (fence != null) {
+                    val codeLines = mutableListOf<String>()
                     index++
+                    while (index < lines.size && !isClosingCodeFence(lines[index], fence)) {
+                        codeLines.add(lines[index])
+                        index++
+                    }
+                    if (index < lines.size) index++
+                    result.add(MarkdownBlock.CodeBlock(language = fence.language, code = codeLines.joinToString("\n")))
+                    continue
                 }
-                if (index < lines.size) index++
-                result.add(MarkdownBlock.CodeBlock(language = fence.language, code = codeLines.joinToString("\n")))
-                continue
             }
 
-            if (BLOCKQUOTE_TEST_REGEX.containsMatchIn(line)) {
+            if (firstChar == '>') {
                 val quoteLines = mutableListOf<String>()
-                while (index < lines.size && BLOCKQUOTE_TEST_REGEX.containsMatchIn(lines[index])) {
-                    quoteLines.add(lines[index].replaceFirst(BLOCKQUOTE_PREFIX_REGEX, ""))
+                while (index < lines.size && isBlockQuoteLine(lines[index])) {
+                    quoteLines.add(stripBlockQuotePrefix(lines[index]))
                     index++
                 }
                 result.add(MarkdownBlock.BlockQuote(normalizeSpacers(parseBlocks(quoteLines))))
                 continue
             }
 
-            if (matchListLine(line) != null) {
+            if ((firstChar == '-' || firstChar == '+' || firstChar == '*' || firstChar in '0'..'9') &&
+                matchListLine(line) != null
+            ) {
                 val (listBlock, nextIndex) = parseList(lines, index)
                 result.add(listBlock)
                 index = nextIndex
                 continue
             }
 
-            val tableMatch = tryParseTable(lines, index)
-            if (tableMatch != null) {
-                result.add(tableMatch.first)
-                index = tableMatch.second
-                continue
+            if (index + 1 < lines.size && '|' in line) {
+                val tableMatch = tryParseTable(lines, index)
+                if (tableMatch != null) {
+                    result.add(tableMatch.first)
+                    index = tableMatch.second
+                    continue
+                }
             }
 
             val paragraphLines = mutableListOf<String>()
-            while (index < lines.size && lines[index].trim().isNotEmpty() && !isBlockStart(lines, index)) {
+            while (index < lines.size && firstNonWhitespaceIndex(lines[index]) >= 0 && !isBlockStart(lines, index)) {
                 val curTrimmed = lines[index].trim()
-                if (!isMetadataLine(curTrimmed)) {
+                if (curTrimmed[0] != '[' || !isMetadataLine(curTrimmed)) {
                     paragraphLines.add(curTrimmed)
                 }
                 index++
@@ -643,16 +708,27 @@ object MessageMarkdownParser {
         return cells
     }
 
+    private fun hasInlineTrigger(source: String): Boolean {
+        for (i in 0 until source.length) {
+            when (source[i]) {
+                '$', '\\', '`', '!', '[', '<', '*', '_', '~' -> return true
+            }
+        }
+        return false
+    }
+
     fun parseInlines(source: String): List<MarkdownInline> {
         if (source.isEmpty()) return emptyList()
-        val result = mutableListOf<MarkdownInline>()
-        val textBuf = StringBuilder()
+        if (!hasInlineTrigger(source)) return listOf(MarkdownInline.Text(source))
+        val result = ArrayList<MarkdownInline>(4)
+        val textBuf = StringBuilder(minOf(source.length, 128))
         var index = 0
+        val len = source.length
 
         fun flushText() {
             if (textBuf.isNotEmpty()) {
                 val str = textBuf.toString()
-                textBuf.clear()
+                textBuf.setLength(0)
                 val last = result.lastOrNull()
                 if (last is MarkdownInline.Text) {
                     result[result.lastIndex] = MarkdownInline.Text(last.text + str)
@@ -662,120 +738,132 @@ object MessageMarkdownParser {
             }
         }
 
-        while (index < source.length) {
+        while (index < len) {
             val ch = source[index]
-
-            val inlineMath = when {
-                ch == '$' -> readInlineLatexMath(source, index)
-                source.startsWith("\\(", index) -> readParenthesizedLatexMath(source, index)
-                else -> null
-            }
-            if (inlineMath != null) {
-                flushText()
-                result.add(
-                    MarkdownInline.InlineMath(
-                        nodes = parseTexNodes(inlineMath.expression),
-                        rawExpression = inlineMath.expression,
-                    ),
-                )
-                index = inlineMath.end
-                continue
-            }
-
-            // Unmatched `$$` must remain literal instead of letting the second `$` start inline math.
-            if (source.startsWith("$$", index)) {
-                textBuf.append("$$")
-                index += 2
-                continue
-            }
-
-            if (ch == '\\' && index + 1 < source.length) {
-                textBuf.append(source[index + 1])
-                index += 2
-                continue
-            }
-
-            if (ch == '`') {
-                val codeMatch = readInlineCode(source, index)
-                if (codeMatch != null) {
-                    flushText()
-                    result.add(MarkdownInline.Code(codeMatch.first))
-                    index = codeMatch.second
-                    continue
-                }
-            }
-
-            if (source.startsWith("![", index)) {
-                val imageLink = readMarkdownLink(source, index, isImage = true)
-                if (imageLink != null) {
-                    flushText()
-                    val dimMatch = IMAGE_DIMENSIONS_REGEX.find(imageLink.label)
-                    val alt = if (dimMatch != null) {
-                        imageLink.label.substring(0, dimMatch.range.first).trim()
-                    } else {
-                        imageLink.label
-                    }
-                    val widthPx = dimMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    val heightPx = dimMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
-                    val safeUrl = sanitizeUrl(imageLink.destination, imageOnly = true)
-                    if (safeUrl != null) {
-                        result.add(
-                            MarkdownInline.Image(
-                                alt = alt,
-                                url = safeUrl,
-                                widthPx = widthPx,
-                                heightPx = heightPx,
-                            ),
-                        )
-                    } else if (alt.isNotEmpty()) {
-                        textBuf.append(alt)
-                    }
-                    index = imageLink.end
-                    continue
-                }
-            }
-
-            if (ch == '[') {
-                val link = readMarkdownLink(source, index, isImage = false)
-                if (link != null) {
-                    flushText()
-                    val labelInlines = parseInlines(link.label)
-                    val safeUrl = sanitizeUrl(link.destination, imageOnly = false)
-                    if (safeUrl != null) {
-                        result.add(MarkdownInline.Link(label = labelInlines, url = safeUrl))
-                    } else {
-                        appendCoalesced(result, labelInlines)
-                    }
-                    index = link.end
-                    continue
-                }
-            }
-
-            if (ch == '<') {
-                val end = source.indexOf('>', index + 1)
-                if (end > index + 1) {
-                    val dest = source.substring(index + 1, end)
-                    val safeDest = sanitizeUrl(dest, imageOnly = false)
-                    if (safeDest != null) {
+            when (ch) {
+                '$' -> {
+                    val inlineMath = readInlineLatexMath(source, index)
+                    if (inlineMath != null) {
                         flushText()
                         result.add(
-                            MarkdownInline.Link(
-                                label = listOf(MarkdownInline.Text(dest)),
-                                url = safeDest,
+                            MarkdownInline.InlineMath(
+                                nodes = parseTexNodes(inlineMath.expression),
+                                rawExpression = inlineMath.expression,
                             ),
                         )
-                        index = end + 1
+                        index = inlineMath.end
+                        continue
+                    }
+                    // Unmatched `$$` must remain literal instead of letting the second `$` start inline math.
+                    if (index + 1 < len && source[index + 1] == '$') {
+                        textBuf.append("$$")
+                        index += 2
                         continue
                     }
                 }
-            }
-
-            val formatted = matchFormatting(source, index)
-            if (formatted != null) {
-                flushText()
-                result.add(formatted.first)
-                index = formatted.second
-                continue
+                '\\' -> {
+                    if (index + 1 < len) {
+                        if (source[index + 1] == '(') {
+                            val inlineMath = readParenthesizedLatexMath(source, index)
+                            if (inlineMath != null) {
+                                flushText()
+                                result.add(
+                                    MarkdownInline.InlineMath(
+                                        nodes = parseTexNodes(inlineMath.expression),
+                                        rawExpression = inlineMath.expression,
+                                    ),
+                                )
+                                index = inlineMath.end
+                                continue
+                            }
+                        }
+                        textBuf.append(source[index + 1])
+                        index += 2
+                        continue
+                    }
+                }
+                '`' -> {
+                    val codeMatch = readInlineCode(source, index)
+                    if (codeMatch != null) {
+                        flushText()
+                        result.add(MarkdownInline.Code(codeMatch.first))
+                        index = codeMatch.second
+                        continue
+                    }
+                }
+                '!' -> {
+                    if (index + 1 < len && source[index + 1] == '[') {
+                        val imageLink = readMarkdownLink(source, index, isImage = true)
+                        if (imageLink != null) {
+                            flushText()
+                            val dimMatch = if ('#' in imageLink.label) IMAGE_DIMENSIONS_REGEX.find(imageLink.label) else null
+                            val alt = if (dimMatch != null) {
+                                imageLink.label.substring(0, dimMatch.range.first).trim()
+                            } else {
+                                imageLink.label
+                            }
+                            val widthPx = dimMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+                            val heightPx = dimMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
+                            val safeUrl = sanitizeUrl(imageLink.destination, imageOnly = true)
+                            if (safeUrl != null) {
+                                result.add(
+                                    MarkdownInline.Image(
+                                        alt = alt,
+                                        url = safeUrl,
+                                        widthPx = widthPx,
+                                        heightPx = heightPx,
+                                    ),
+                                )
+                            } else if (alt.isNotEmpty()) {
+                                textBuf.append(alt)
+                            }
+                            index = imageLink.end
+                            continue
+                        }
+                    }
+                }
+                '[' -> {
+                    val link = readMarkdownLink(source, index, isImage = false)
+                    if (link != null) {
+                        flushText()
+                        val labelInlines = parseInlines(link.label)
+                        val safeUrl = sanitizeUrl(link.destination, imageOnly = false)
+                        if (safeUrl != null) {
+                            result.add(MarkdownInline.Link(label = labelInlines, url = safeUrl))
+                        } else {
+                            appendCoalesced(result, labelInlines)
+                        }
+                        index = link.end
+                        continue
+                    }
+                }
+                '<' -> {
+                    val end = source.indexOf('>', index + 1)
+                    if (end > index + 1) {
+                        val dest = source.substring(index + 1, end)
+                        val safeDest = sanitizeUrl(dest, imageOnly = false)
+                        if (safeDest != null) {
+                            flushText()
+                            result.add(
+                                MarkdownInline.Link(
+                                    label = listOf(MarkdownInline.Text(dest)),
+                                    url = safeDest,
+                                ),
+                            )
+                            index = end + 1
+                            continue
+                        }
+                    }
+                }
+                '*', '_', '~' -> {
+                    val formatted = matchFormatting(source, index)
+                    if (formatted != null) {
+                        flushText()
+                        result.add(formatted.first)
+                        index = formatted.second
+                        continue
+                    }
+                }
             }
 
             textBuf.append(ch)
@@ -1227,22 +1315,24 @@ object MessageMarkdownParser {
 
     private fun mapSuperscripts(input: String): String? {
         if (input.isEmpty()) return null
-        val sb = StringBuilder(input.length)
-        for (c in input) {
-            val mapped = SUPERSCRIPTS[c] ?: return null
-            sb.append(mapped)
+        val chars = CharArray(input.length)
+        for (i in 0 until input.length) {
+            val mapped = mapSuperscriptChar(input[i])
+            if (mapped == '\u0000') return null
+            chars[i] = mapped
         }
-        return sb.toString()
+        return String(chars)
     }
 
     private fun mapSubscripts(input: String): String? {
         if (input.isEmpty()) return null
-        val sb = StringBuilder(input.length)
-        for (c in input) {
-            val mapped = SUBSCRIPTS[c] ?: return null
-            sb.append(mapped)
+        val chars = CharArray(input.length)
+        for (i in 0 until input.length) {
+            val mapped = mapSubscriptChar(input[i])
+            if (mapped == '\u0000') return null
+            chars[i] = mapped
         }
-        return sb.toString()
+        return String(chars)
     }
 
     private fun skipSpaces(source: String, start: Int): Int {
@@ -1280,7 +1370,31 @@ object MessageMarkdownParser {
         return null
     }
 
+    private fun firstNonWhitespaceIndex(line: String): Int {
+        for (i in 0 until line.length) {
+            if (!line[i].isWhitespace()) return i
+        }
+        return -1
+    }
+
+    private fun isBlockQuoteLine(line: String): Boolean {
+        val idx = firstNonWhitespaceIndex(line)
+        return idx >= 0 && line[idx] == '>'
+    }
+
+    private fun stripBlockQuotePrefix(line: String): String {
+        val idx = firstNonWhitespaceIndex(line)
+        if (idx < 0 || line[idx] != '>') return line
+        var next = idx + 1
+        if (next < line.length && line[next].isWhitespace()) next++
+        return line.substring(next)
+    }
+
     private fun matchListLine(line: String): ListMatch? {
+        val firstNonWs = firstNonWhitespaceIndex(line)
+        if (firstNonWs < 0) return null
+        val ch = line[firstNonWs]
+        if (ch != '-' && ch != '+' && ch != '*' && ch !in '0'..'9') return null
         val match = LIST_LINE_REGEX.matchEntire(line) ?: return null
         val marker = match.groupValues[2]
         val ordered = marker.endsWith('.')
@@ -1294,31 +1408,67 @@ object MessageMarkdownParser {
 
     private fun isBlockStart(lines: List<String>, index: Int): Boolean {
         val line = lines[index]
-        val trimmed = line.trim()
-        return HEADING_REGEX.matches(line) ||
-            BLOCKQUOTE_TEST_REGEX.containsMatchIn(line) ||
-            trimmed.startsWith("$$") ||
-            trimmed.startsWith("\\[") ||
-            matchListLine(line) != null ||
-            matchCodeFence(line) != null ||
-            HORIZONTAL_RULE_REGEX.matches(line) ||
-            (index + 1 < lines.size && '|' in line && TABLE_DELIMITER_REGEX.matches(lines[index + 1]))
+        val firstNonWs = firstNonWhitespaceIndex(line)
+        if (firstNonWs < 0) return false
+        val firstChar = line[firstNonWs]
+        when (firstChar) {
+            '>' -> return true
+            '#' -> if (firstNonWs <= 3 && HEADING_REGEX.matches(line)) return true
+            '$' -> if (firstNonWs + 1 < line.length && line[firstNonWs + 1] == '$') return true
+            '\\' -> if (firstNonWs + 1 < line.length && line[firstNonWs + 1] == '[') return true
+            '`', '~' -> if (firstNonWs <= 3 && matchCodeFence(line) != null) return true
+            '-', '+', '*' -> {
+                if (matchListLine(line) != null) return true
+                if (firstNonWs <= 3 && HORIZONTAL_RULE_REGEX.matches(line)) return true
+            }
+            '_' -> if (firstNonWs <= 3 && HORIZONTAL_RULE_REGEX.matches(line)) return true
+            in '0'..'9' -> if (matchListLine(line) != null) return true
+        }
+        return index + 1 < lines.size && '|' in line && TABLE_DELIMITER_REGEX.matches(lines[index + 1])
     }
 
     private fun matchCodeFence(line: String): CodeFence? {
-        val match = CODE_FENCE_REGEX.matchEntire(line) ?: return null
-        val fenceChars = match.groupValues[1]
+        val len = line.length
+        var i = 0
+        while (i < len && i < 3 && line[i].isWhitespace()) i++
+        if (i >= len) return null
+        val fenceChar = line[i]
+        if (fenceChar != '`' && fenceChar != '~') return null
+        val start = i
+        while (i < len && line[i] == fenceChar) i++
+        val fenceLen = i - start
+        if (fenceLen < 3) return null
+        while (i < len && line[i].isWhitespace()) i++
+        val langStart = i
+        while (i < len && !line[i].isWhitespace()) {
+            if (line[i] == '`') return null
+            i++
+        }
+        val langEnd = i
+        while (i < len) {
+            if (!line[i].isWhitespace()) return null
+            i++
+        }
         return CodeFence(
-            character = fenceChars[0],
-            length = fenceChars.length,
-            language = match.groupValues[2],
+            character = fenceChar,
+            length = fenceLen,
+            language = if (langEnd > langStart) line.substring(langStart, langEnd) else "",
         )
     }
 
     private fun isClosingCodeFence(line: String, fence: CodeFence): Boolean {
-        val match = CLOSING_FENCE_REGEX.matchEntire(line) ?: return false
-        val chars = match.groupValues[1]
-        return chars[0] == fence.character && chars.length >= fence.length
+        val len = line.length
+        var i = 0
+        while (i < len && i < 3 && line[i].isWhitespace()) i++
+        if (i >= len || line[i] != fence.character) return false
+        val start = i
+        while (i < len && line[i] == fence.character) i++
+        if (i - start < fence.length) return false
+        while (i < len) {
+            if (!line[i].isWhitespace()) return false
+            i++
+        }
+        return true
     }
 
     private fun isMetadataLine(trimmedLine: String): Boolean {
@@ -1334,11 +1484,20 @@ object MessageMarkdownParser {
     }
 
     private fun leadingIndent(line: String): Int {
-        var count = 0
-        while (count < line.length && (line[count] == ' ' || line[count] == '\t')) {
-            count++
+        var width = 0
+        var i = 0
+        while (i < line.length) {
+            val ch = line[i]
+            if (ch == ' ') {
+                width += 1
+            } else if (ch == '\t') {
+                width += 4
+            } else {
+                break
+            }
+            i++
         }
-        return indentationWidth(line.substring(0, count))
+        return width
     }
 
     private fun indentationWidth(indentation: String): Int {

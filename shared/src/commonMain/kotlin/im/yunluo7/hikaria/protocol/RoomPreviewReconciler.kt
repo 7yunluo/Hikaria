@@ -5,12 +5,18 @@ package im.yunluo7.hikaria.protocol
 
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
 
 object RoomPreviewReconciler {
-    private val hhmmRegex = Regex("""^\d{2}:\d{2}$""")
+
+    private fun isStrictHhMm(s: String): Boolean =
+        s.length == 5 &&
+            s[0] in '0'..'9' &&
+            s[1] in '0'..'9' &&
+            s[2] == ':' &&
+            s[3] in '0'..'9' &&
+            s[4] in '0'..'9'
 
     fun formatMessagePreview(message: Message): String {
         if (message.deleted) {
@@ -24,7 +30,13 @@ object RoomPreviewReconciler {
         if (textPreview.isNotBlank()) return textPreview
         val first = message.files.firstOrNull() ?: return ""
         return when {
-            first.isImage -> MessageFormatter.formatImageFilesPreview(message.files.filter { it.isImage })
+            first.isImage -> {
+                if (message.files.size == 1) {
+                    MessageFormatter.formatImageFilePreview(first)
+                } else {
+                    MessageFormatter.formatImageFilesPreview(message.files.filter { it.isImage })
+                }
+            }
             first.isVideo -> "[视频]"
             first.isAudio -> "[语音]"
             else -> {
@@ -35,11 +47,15 @@ object RoomPreviewReconciler {
     }
 
     fun formatShortTimestamp(message: Message): String {
-        val candidate = message.timestamp.trim().take(5)
-        if (hhmmRegex.matches(candidate)) return candidate
+        val trimmed = message.timestamp.trim()
+        if (trimmed.length >= 5) {
+            val candidate = if (trimmed.length == 5) trimmed else trimmed.substring(0, 5)
+            if (isStrictHhMm(candidate)) return candidate
+        }
         if (message.time > 0L) {
             val epochMs = if (message.time < 10_000_000_000L) message.time * 1000L else message.time
-            return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochMs))
+            val zdt = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault())
+            return MessageFormatter.formatHmFast(zdt.hour, zdt.minute)
         }
         return ""
     }
