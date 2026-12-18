@@ -35,6 +35,7 @@ data class CachedSnapshot(
     val contacts: List<ContactItem> = emptyList(),
     val messagesByRoom: Map<Long, List<Message>> = emptyMap(),
     val drafts: Map<Long, String> = emptyMap(),
+    val draftRecords: Map<Long, LocalDraftRecord> = emptyMap(),
     val roamingStamps: List<StickerItem> = emptyList(),
 )
 
@@ -42,6 +43,7 @@ data class FastStartupSnapshot(
     val rooms: List<Room> = emptyList(),
     val chatGroups: List<ChatGroup> = emptyList(),
     val drafts: Map<Long, String> = emptyMap(),
+    val draftRecords: Map<Long, LocalDraftRecord> = emptyMap(),
 )
 
 data class SecondaryStartupSnapshot(
@@ -714,22 +716,36 @@ class LocalCacheStore(
         var roomsJson: String? = null
         var groupsJson: String? = null
         var draftsJson: String? = null
+        var draftRecordsJson: String? = null
         db.rawQuery(
-            "SELECT k, v FROM kv_cache WHERE k IN (?, ?, ?)",
-            arrayOf(KEY_ROOMS, KEY_CHAT_GROUPS, KEY_DRAFTS),
+            "SELECT k, v FROM kv_cache WHERE k IN (?, ?, ?, ?)",
+            arrayOf(KEY_ROOMS, KEY_CHAT_GROUPS, KEY_DRAFTS, KEY_DRAFT_RECORDS),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 when (cursor.getString(0)) {
                     KEY_ROOMS -> roomsJson = cursor.getString(1)
                     KEY_CHAT_GROUPS -> groupsJson = cursor.getString(1)
                     KEY_DRAFTS -> draftsJson = cursor.getString(1)
+                    KEY_DRAFT_RECORDS -> draftRecordsJson = cursor.getString(1)
                 }
             }
+        }
+        val legacyDrafts = draftsJson?.let(LocalCacheCodec::decodeDrafts).orEmpty()
+        val draftRecords = if (draftRecordsJson != null) {
+            ChatDraftCodec.decodeLocalRecords(draftRecordsJson)
+        } else {
+            ChatDraftCodec.migrateLegacyDrafts(legacyDrafts)
+        }
+        val drafts = if (draftRecordsJson != null) {
+            ChatDraftCodec.toPlainDraftTextMap(draftRecords)
+        } else {
+            legacyDrafts
         }
         FastStartupSnapshot(
             rooms = roomsJson?.let(LocalCacheCodec::decodeRooms).orEmpty(),
             chatGroups = groupsJson?.let(LocalCacheCodec::decodeChatGroups).orEmpty(),
-            drafts = draftsJson?.let(LocalCacheCodec::decodeDrafts).orEmpty(),
+            drafts = drafts,
+            draftRecords = draftRecords,
         )
     }.getOrDefault(FastStartupSnapshot())
 
@@ -807,6 +823,7 @@ class LocalCacheStore(
         var groupsJson: String? = null
         var contactsJson: String? = null
         var draftsJson: String? = null
+        var draftRecordsJson: String? = null
         var stampsJson: String? = null
         db.rawQuery("SELECT k, v FROM kv_cache", null).use { cursor ->
             while (cursor.moveToNext()) {
@@ -815,6 +832,7 @@ class LocalCacheStore(
                     KEY_CHAT_GROUPS -> groupsJson = cursor.getString(1)
                     KEY_CONTACTS -> contactsJson = cursor.getString(1)
                     KEY_DRAFTS -> draftsJson = cursor.getString(1)
+                    KEY_DRAFT_RECORDS -> draftRecordsJson = cursor.getString(1)
                     KEY_ROAMING_STAMPS -> stampsJson = cursor.getString(1)
                 }
             }
@@ -829,12 +847,24 @@ class LocalCacheStore(
                 messagesMap[roomId] = msgs
             }
         }
+        val legacyDrafts = draftsJson?.let(LocalCacheCodec::decodeDrafts).orEmpty()
+        val draftRecords = if (draftRecordsJson != null) {
+            ChatDraftCodec.decodeLocalRecords(draftRecordsJson)
+        } else {
+            ChatDraftCodec.migrateLegacyDrafts(legacyDrafts)
+        }
+        val drafts = if (draftRecordsJson != null) {
+            ChatDraftCodec.toPlainDraftTextMap(draftRecords)
+        } else {
+            legacyDrafts
+        }
         CachedSnapshot(
             rooms = rooms,
             chatGroups = groupsJson?.let(LocalCacheCodec::decodeChatGroups).orEmpty(),
             contacts = contactsJson?.let(LocalCacheCodec::decodeContacts).orEmpty(),
             messagesByRoom = messagesMap,
-            drafts = draftsJson?.let(LocalCacheCodec::decodeDrafts).orEmpty(),
+            drafts = drafts,
+            draftRecords = draftRecords,
             roamingStamps = stampsJson?.let(LocalCacheCodec::decodeStamps).orEmpty(),
         )
     }.getOrDefault(CachedSnapshot())
@@ -853,6 +883,11 @@ class LocalCacheStore(
 
     fun saveDrafts(drafts: Map<Long, String>) {
         saveKv(KEY_DRAFTS, LocalCacheCodec.encodeDrafts(drafts))
+    }
+
+    fun saveDraftRecords(records: Map<Long, LocalDraftRecord>) {
+        saveKv(KEY_DRAFT_RECORDS, ChatDraftCodec.encodeLocalRecords(records))
+        saveKv(KEY_DRAFTS, LocalCacheCodec.encodeDrafts(ChatDraftCodec.toPlainDraftTextMap(records)))
     }
 
     fun saveRoamingStamps(stamps: List<StickerItem>) {
@@ -1629,13 +1664,17 @@ class LocalCacheStore(
         rooms: List<Room>?,
         drafts: Map<Long, String>?,
         messagesByRoom: Map<Long, List<Message>>,
+        draftRecords: Map<Long, LocalDraftRecord>? = null,
     ) {
         runCatching {
-            val kvEntries = LinkedHashMap<String, String>(2)
+            val kvEntries = LinkedHashMap<String, String>(3)
             if (!rooms.isNullOrEmpty()) {
                 kvEntries[KEY_ROOMS] = LocalCacheCodec.encodeRooms(rooms)
             }
-            if (!drafts.isNullOrEmpty()) {
+            if (draftRecords != null) {
+                kvEntries[KEY_DRAFT_RECORDS] = ChatDraftCodec.encodeLocalRecords(draftRecords)
+                kvEntries[KEY_DRAFTS] = LocalCacheCodec.encodeDrafts(ChatDraftCodec.toPlainDraftTextMap(draftRecords))
+            } else if (!drafts.isNullOrEmpty()) {
                 kvEntries[KEY_DRAFTS] = LocalCacheCodec.encodeDrafts(drafts)
             }
             val readDb = readableDatabase
@@ -1695,6 +1734,7 @@ class LocalCacheStore(
         private const val KEY_CHAT_GROUPS = "chat_groups"
         private const val KEY_CONTACTS = "contacts"
         private const val KEY_DRAFTS = "drafts"
+        private const val KEY_DRAFT_RECORDS = "draft_records"
         private const val KEY_ROAMING_STAMPS = "roaming_stamps"
         private const val INITIAL_HYDRATE_ROOMS = 20
         private const val INITIAL_MEMORY_MESSAGES_PER_ROOM = 40

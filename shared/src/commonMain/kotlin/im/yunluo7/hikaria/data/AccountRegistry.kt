@@ -190,6 +190,7 @@ object AccountScopedPreferenceKeys {
         "played_voice_ids",
         "recent_reaction_keys",
         "bridge_sticker_sync",
+        "bridge_draft_sync",
         "blocked_words",
         "custom_message_summary_enabled",
         "custom_message_summary",

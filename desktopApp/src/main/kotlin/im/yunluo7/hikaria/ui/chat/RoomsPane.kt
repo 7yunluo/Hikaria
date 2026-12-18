@@ -88,6 +88,7 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.RoomListEntry
 import im.yunluo7.hikaria.data.buildRoomListEntries
 import im.yunluo7.hikaria.data.filterAssistantRoomsForList
+import im.yunluo7.hikaria.data.formatDraftRoomPreviewBody
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.HistorySyncProgress
 import im.yunluo7.hikaria.model.MentionType
@@ -1162,8 +1163,12 @@ private fun RoomContextMenuRow(
             }
         },
     ) {
+        val draftPreview by remember(store, room.roomId) {
+            derivedStateOf { formatDraftRoomPreviewBody(store.draftRecordFor(room.roomId)) }
+        }
         RoomItemRow(
             room = room,
+            draftPreview = draftPreview,
             selected = selected,
             isMuted = isRoomMuted,
             indented = indented,
@@ -1180,6 +1185,7 @@ private fun RoomContextMenuRow(
 @Composable
 private fun RoomItemRow(
     room: Room,
+    draftPreview: String? = null,
     selected: Boolean,
     isMuted: Boolean,
     indented: Boolean = false,
@@ -1298,42 +1304,58 @@ private fun RoomItemRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (room.effectiveMention == MentionType.ME) {
+                if (!draftPreview.isNullOrBlank()) {
                     Text(
-                        text = "[有人@我]",
+                        text = "[草稿]",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = liuli.mentionAtMeFg,
                     )
-                } else if (room.effectiveMention == MentionType.ALL) {
                     Text(
-                        text = "[@全体]",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (selected) liuli.onSelectedContainer else liuli.brand,
+                        text = draftPreview,
+                        fontSize = 12.sp,
+                        color = secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    if (room.effectiveMention == MentionType.ME) {
+                        Text(
+                            text = "[有人@我]",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = liuli.mentionAtMeFg,
+                        )
+                    } else if (room.effectiveMention == MentionType.ALL) {
+                        Text(
+                            text = "[@全体]",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) liuli.onSelectedContainer else liuli.brand,
+                        )
+                    }
+                    val textOptions = LocalChatTextDisplayOptions.current
+                    val previewText = remember(
+                        room.isGroup,
+                        room.lastMessage.username,
+                        room.lastMessage.content,
+                        textOptions,
+                    ) {
+                        formatRoomPreviewTextCached(
+                            isGroup = room.isGroup,
+                            username = room.lastMessage.username,
+                            content = room.lastMessage.content,
+                            textOptions = textOptions,
+                        )
+                    }
+                    Text(
+                        text = previewText,
+                        fontSize = 12.sp,
+                        color = secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                val textOptions = LocalChatTextDisplayOptions.current
-                val previewText = remember(
-                    room.isGroup,
-                    room.lastMessage.username,
-                    room.lastMessage.content,
-                    textOptions,
-                ) {
-                    formatRoomPreviewTextCached(
-                        isGroup = room.isGroup,
-                        username = room.lastMessage.username,
-                        content = room.lastMessage.content,
-                        textOptions = textOptions,
-                    )
-                }
-                Text(
-                    text = previewText,
-                    fontSize = 12.sp,
-                    color = secondaryText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
 

@@ -1431,6 +1431,36 @@ fun ChatSettingsScreen(
         item(key = "chat_input_and_text_processing") {
             var newBlockedWord by remember { mutableStateOf("") }
             SectionGroup(title = "输入与消息处理") {
+                val draftSyncSummary = when {
+                    !prefs.bridgeDraftSync -> "关闭后草稿仅保存在本地，不与其他设备同步"
+                    !store.isBridgeConnected -> "开启后将通过 Bridge 在多设备间同步私聊与群聊草稿（当前 Bridge 未连接）"
+                    !store.supportsBridgeDraftSync -> "开启后将通过 Bridge 在多设备间同步私聊与群聊草稿（当前 Bridge 暂不支持）"
+                    else -> "开启后在私聊与群聊中输入的草稿将通过 Bridge 跨设备实时同步"
+                }
+                GlassSwitchPreference(
+                    title = "跨设备同步草稿",
+                    summary = draftSyncSummary,
+                    startAction = { SettingIcon(MiuixIcons.CloudFill) },
+                    checked = prefs.bridgeDraftSync,
+                    onCheckedChange = store::setBridgeDraftSyncEnabled,
+                )
+                if (prefs.bridgeDraftSync && store.isBridgeConnected && store.supportsBridgeDraftSync) {
+                    GroupDivider()
+                    BasicComponent(
+                        title = "立即同步草稿",
+                        summary = if (store.isSyncingDrafts) "正在与 Bridge 同步草稿…" else "立即拉取并合并 Bridge 云端草稿",
+                        startAction = { SettingIcon(MiuixIcons.Refresh) },
+                        endActions = {
+                            ValueText(if (store.isSyncingDrafts) "同步中…" else "同步")
+                        },
+                        onClick = {
+                            if (!store.isSyncingDrafts) {
+                                store.syncDraftsWithBridge(manual = true)
+                            }
+                        },
+                    )
+                }
+                GroupDivider()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

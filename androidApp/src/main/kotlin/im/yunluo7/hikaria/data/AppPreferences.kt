@@ -77,6 +77,7 @@ data class AppPreferencesState(
     val emojiPanelHeightDp: Float = DEFAULT_EMOJI_PANEL_HEIGHT_DP,
     val emojiPanelPinned: Boolean = false,
     val bridgeStickerSync: Boolean = false,
+    val bridgeDraftSync: Boolean = true,
     val showMessageSeconds: Boolean = true,
     val composerPlaceholder: String = "",
     val panguEnabled: Boolean = false,
@@ -178,6 +179,7 @@ class AppPreferences(
         ),
         emojiPanelPinned = globalPrefs.getBoolean(KEY_EMOJI_PANEL_PINNED, false),
         bridgeStickerSync = accountPrefs.getBoolean(KEY_BRIDGE_STICKER_SYNC, false),
+        bridgeDraftSync = accountPrefs.getBoolean(KEY_BRIDGE_DRAFT_SYNC, true),
         showMessageSeconds = globalPrefs.getBoolean(KEY_SHOW_MESSAGE_SECONDS, true),
         composerPlaceholder = sanitizeComposerPlaceholder(globalPrefs.getString(KEY_COMPOSER_PLACEHOLDER, "") ?: ""),
         panguEnabled = globalPrefs.getBoolean(KEY_PANGU_ENABLED, false),
@@ -277,6 +279,9 @@ class AppPreferences(
         }
         if (prev == null || prev.bridgeStickerSync != state.bridgeStickerSync) {
             aEdit().putBoolean(KEY_BRIDGE_STICKER_SYNC, state.bridgeStickerSync)
+        }
+        if (prev == null || prev.bridgeDraftSync != state.bridgeDraftSync) {
+            aEdit().putBoolean(KEY_BRIDGE_DRAFT_SYNC, state.bridgeDraftSync)
         }
         if (prev == null || prev.blockedWords != state.blockedWords) {
             aEdit().putString(KEY_BLOCKED_WORDS, encodeBlockedWords(state.blockedWords))
@@ -423,6 +428,7 @@ class AppPreferences(
         private const val KEY_EMOJI_PANEL_HEIGHT_DP = "emoji_panel_height_dp"
         private const val KEY_EMOJI_PANEL_PINNED = "emoji_panel_pinned"
         private const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
+        private const val KEY_BRIDGE_DRAFT_SYNC = "bridge_draft_sync"
         private const val KEY_SHOW_MESSAGE_SECONDS = "show_message_seconds"
         private const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"
         private const val KEY_PANGU_ENABLED = "pangu_enabled"

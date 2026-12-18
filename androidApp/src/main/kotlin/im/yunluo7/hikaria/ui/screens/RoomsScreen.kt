@@ -95,6 +95,7 @@ import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.UserSearchCandidate
 import im.yunluo7.hikaria.data.UserSearchMatcher
+import im.yunluo7.hikaria.data.formatDraftRoomPreviewBody
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ConnectionState
@@ -685,12 +686,12 @@ fun RoomsScreen(
                     when (entry) {
                         is RoomListEntry.Conversation -> {
                             val room = entry.room
-                            val draftText by remember(room.roomId) {
-                                derivedStateOf { store.draftFor(room.roomId) }
+                            val draftPreview by remember(room.roomId) {
+                                derivedStateOf { formatDraftRoomPreviewBody(store.draftRecordFor(room.roomId)) }
                             }
                             RoomRow(
                                 room = room,
-                                draftText = draftText,
+                                draftPreview = draftPreview,
                                 selected = room.roomId == selectedRoomId,
                                 highlighted = highlightedEntryKey == entry.key,
                                 notificationMode = notificationMode,
@@ -1127,12 +1128,12 @@ fun GroupAssistantScreen(
                         isFirst = index == 0,
                         isLast = index == assistantRooms.lastIndex,
                     ) {
-                        val draftText by remember(room.roomId) {
-                            derivedStateOf { store.draftFor(room.roomId) }
+                        val draftPreview by remember(room.roomId) {
+                            derivedStateOf { formatDraftRoomPreviewBody(store.draftRecordFor(room.roomId)) }
                         }
                         RoomRow(
                             room = room,
-                            draftText = draftText,
+                            draftPreview = draftPreview,
                             selected = room.roomId == selectedRoomId,
                             notificationMode = notificationMode,
                             notifyPriority = notifyPriority,
@@ -1576,7 +1577,7 @@ private fun PinnedPushpinIcon(
 @Composable
 private fun RoomRow(
     room: Room,
-    draftText: String = "",
+    draftPreview: String? = null,
     selected: Boolean,
     highlighted: Boolean = false,
     notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
@@ -1696,13 +1697,13 @@ private fun RoomRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val textOptions = LocalChatTextDisplayOptions.current
-                val summary = remember(draftText, room.effectiveMention, room.isGroup, room.lastMessage, chatColors, textOptions) {
+                val summary = remember(draftPreview, room.effectiveMention, room.isGroup, room.lastMessage, chatColors, textOptions) {
                     buildAnnotatedString {
-                        if (draftText.isNotBlank()) {
+                        if (!draftPreview.isNullOrBlank()) {
                             withStyle(SpanStyle(color = chatColors.mentionAccent, fontWeight = FontWeight.SemiBold)) {
                                 append("[草稿] ")
                             }
-                            append(MessageFormatter.toPlainPreviewText(draftText.trim()))
+                            append(draftPreview)
                         } else {
                             when (room.effectiveMention) {
                                 MentionType.ME -> withStyle(SpanStyle(color = chatColors.mentionAccent, fontWeight = FontWeight.SemiBold)) {

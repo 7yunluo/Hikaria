@@ -120,6 +120,7 @@ data class AppPreferencesState(
     val customFfmpegPath: String = "",
     val recentReactionKeys: List<String> = emptyList(),
     val bridgeStickerSync: Boolean = false,
+    val bridgeDraftSync: Boolean = true,
     val showMessageSeconds: Boolean = true,
     val composerPlaceholder: String = "",
     val panguEnabled: Boolean = false,
@@ -267,6 +268,7 @@ class DesktopPreferences(
                 customFfmpegPath = obj.optString(KEY_CUSTOM_FFMPEG_PATH, "").trim(),
                 recentReactionKeys = decodeRecentReactionKeys(obj.optJSONArray(KEY_RECENT_REACTION_KEYS)),
                 bridgeStickerSync = obj.optBoolean(KEY_BRIDGE_STICKER_SYNC, false),
+                bridgeDraftSync = obj.optBoolean(KEY_BRIDGE_DRAFT_SYNC, true),
                 showMessageSeconds = obj.optBoolean(KEY_SHOW_MESSAGE_SECONDS, true),
                 composerPlaceholder = sanitizeComposerPlaceholder(obj.optString(KEY_COMPOSER_PLACEHOLDER, "")),
                 panguEnabled = obj.optBoolean(KEY_PANGU_ENABLED, false),
@@ -426,6 +428,7 @@ class DesktopPreferences(
         put(KEY_CUSTOM_FFMPEG_PATH, state.customFfmpegPath.trim())
         put(KEY_RECENT_REACTION_KEYS, encodeRecentReactionKeys(state.recentReactionKeys))
         put(KEY_BRIDGE_STICKER_SYNC, state.bridgeStickerSync)
+        put(KEY_BRIDGE_DRAFT_SYNC, state.bridgeDraftSync)
         put(KEY_SHOW_MESSAGE_SECONDS, state.showMessageSeconds)
         put(KEY_COMPOSER_PLACEHOLDER, sanitizeComposerPlaceholder(state.composerPlaceholder))
         put(KEY_PANGU_ENABLED, state.panguEnabled)
@@ -587,6 +590,7 @@ class DesktopPreferences(
         private const val KEY_CUSTOM_FFMPEG_PATH = "custom_ffmpeg_path"
         private const val KEY_RECENT_REACTION_KEYS = "recent_reaction_keys"
         private const val KEY_BRIDGE_STICKER_SYNC = "bridge_sticker_sync"
+        private const val KEY_BRIDGE_DRAFT_SYNC = "bridge_draft_sync"
         private const val KEY_SHOW_MESSAGE_SECONDS = "show_message_seconds"
         private const val KEY_COMPOSER_PLACEHOLDER = "composer_placeholder"
         private const val KEY_PANGU_ENABLED = "pangu_enabled"

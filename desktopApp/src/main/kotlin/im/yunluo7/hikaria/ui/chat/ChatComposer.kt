@@ -55,6 +55,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -442,7 +443,38 @@ fun ChatComposer(
             selection = TextRange(clamped)
         }
     }
-    val selectedMentions = remember(room.roomId) { mutableListOf<AtMention>() }
+    val selectedMentions = remember(room.roomId) {
+        mutableStateListOf<AtMention>().apply {
+            addAll(store.draftMentionsFor(room.roomId))
+        }
+    }
+    val hostWindow = LocalHostAwtWindow.current
+    val externalDraftRevision by remember(store, room.roomId) {
+        derivedStateOf { store.externalDraftRevisionFor(room.roomId) }
+    }
+    LaunchedEffect(room.roomId, externalDraftRevision) {
+        if (externalDraftRevision == 0L) return@LaunchedEffect
+        val remoteDraft = store.draftFor(room.roomId)
+        val currentText = textState.text.toString()
+        if (currentText != remoteDraft && (remoteDraft.isEmpty() || textState.composition == null)) {
+            if (remoteDraft.isEmpty() && textState.composition != null) {
+                DesktopInputFocusBridge.endActiveComposition(hostWindow)
+            }
+            replaceComposerText(remoteDraft, remoteDraft.length)
+        }
+        val remoteMentions = store.draftMentionsFor(room.roomId)
+        if (selectedMentions.toList() != remoteMentions) {
+            selectedMentions.clear()
+            selectedMentions.addAll(remoteMentions)
+        }
+    }
+    LaunchedEffect(room.roomId, selectedMentions) {
+        snapshotFlow { selectedMentions.toList() }
+            .distinctUntilChanged()
+            .collect { currentMentions ->
+                store.updateDraftMentions(room.roomId, currentMentions)
+            }
+    }
     var sendOriginalImages by remember { mutableStateOf(false) }
     var sendOriginalVideos by remember { mutableStateOf(false) }
     val ffmpegAvailable = remember { DesktopVideoEngine.isFfmpegAvailable() }
@@ -453,7 +485,6 @@ fun ChatComposer(
     val voiceRecorder = remember(room.roomId) { DesktopVoiceRecorder() }
     val recordingFocusRequester = remember(room.roomId) { FocusRequester() }
     val inputFocusRequester = remember { FocusRequester() }
-    val hostWindow = LocalHostAwtWindow.current
     var localFocusSeq by remember { mutableIntStateOf(0) }
     var handledLocalFocusSeq by remember { mutableIntStateOf(0) }
     var handledExternalFocusSeq by remember { mutableLongStateOf(0L) }
@@ -483,10 +514,11 @@ fun ChatComposer(
         localFocusSeq += 1
     }
 
-    // 切换会话前结束可能残留的原生 IME 组合输入，防止上一个会话的拼音态串入新会话
+    // 切换会话前结束可能残留的原生 IME 组合输入，防止上一个会话的拼音态串入新会话，并立即同步草稿
     DisposableEffect(room.roomId, hostWindow) {
         onDispose {
             DesktopInputFocusBridge.endActiveComposition(hostWindow)
+            store.flushPendingDraftSync(room.roomId)
         }
     }
 

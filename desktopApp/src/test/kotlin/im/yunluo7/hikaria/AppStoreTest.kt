@@ -6,7 +6,10 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.AppTab
+import im.yunluo7.hikaria.data.ChatDraft
 import im.yunluo7.hikaria.data.DesktopPreferences
+import im.yunluo7.hikaria.data.DraftReplyRef
+import im.yunluo7.hikaria.data.DraftSyncUpdateEvent
 import im.yunluo7.hikaria.data.mergeUserProfile
 import im.yunluo7.hikaria.data.shouldShowServerNotice
 import im.yunluo7.hikaria.model.AtMention
@@ -2395,6 +2398,96 @@ class AppStoreTest {
             assertFalse(store.removeBridgeEndpoint("http://127.0.0.1:6789"))
         } finally {
             store.close()
+        }
+    }
+
+    @Test
+    fun crossDeviceDraftSyncToggleRemoteUpdatesReplyRestorationAndPrefsPersistenceWork() {
+        val store = createSeededStore()
+        val tmpDir = java.nio.file.Files.createTempDirectory("hikaria-draft-prefs-test").toFile()
+        try {
+            val groupRoomId = -98241021L
+            val dmRoomId = 104857601L
+            assertTrue(store.prefsState.bridgeDraftSync)
+
+            store.openRoom(groupRoomId)
+            val revBefore = store.externalDraftRevisionFor(groupRoomId)
+
+            store.applyRemoteDraftUpdate(
+                DraftSyncUpdateEvent(
+                    revision = 2L,
+                    record = ChatDraft(
+                        roomId = groupRoomId,
+                        text = "@林澈 等会开会",
+                        replyTo = DraftReplyRef(
+                            messageId = "msg-reply-1",
+                            content = "几点开始",
+                            senderId = dmRoomId,
+                            username = "林澈",
+                        ),
+                        atMentions = listOf(AtMention(userId = dmRoomId, text = "@林澈")),
+                        updatedAt = 2_000_000_000_000L,
+                        deleted = false,
+                    ),
+                ),
+            )
+            assertEquals("@林澈 等会开会", store.draftFor(groupRoomId))
+            assertEquals("msg-reply-1", store.replyingTo?.id)
+            assertEquals(listOf(AtMention(userId = dmRoomId, text = "@林澈")), store.draftMentionsFor(groupRoomId))
+            assertTrue(store.externalDraftRevisionFor(groupRoomId) > revBefore)
+
+            // 切出再切回该会话应恢复回复草稿
+            store.openRoom(dmRoomId)
+            assertNull(store.replyingTo)
+            store.openRoom(groupRoomId)
+            assertEquals("msg-reply-1", store.replyingTo?.id)
+
+            // 远端清空
+            store.applyRemoteDraftUpdate(
+                DraftSyncUpdateEvent(
+                    revision = 3L,
+                    record = ChatDraft(
+                        roomId = groupRoomId,
+                        text = "",
+                        replyTo = null,
+                        updatedAt = 2_000_000_005_000L,
+                        deleted = true,
+                    ),
+                ),
+            )
+            assertEquals("", store.draftFor(groupRoomId))
+            assertNull(store.draftRecordFor(groupRoomId))
+            assertNull(store.replyingTo)
+
+            // 关闭开关后忽略远端推送但保留本地草稿
+            store.setBridgeDraftSyncEnabled(false)
+            assertFalse(store.prefsState.bridgeDraftSync)
+            store.updateDraft(dmRoomId, "仅本地草稿")
+            store.applyRemoteDraftUpdate(
+                DraftSyncUpdateEvent(
+                    revision = 4L,
+                    record = ChatDraft(
+                        roomId = dmRoomId,
+                        text = "不应覆盖的远端草稿",
+                        updatedAt = 2_000_000_010_000L,
+                        deleted = false,
+                    ),
+                ),
+            )
+            assertEquals("仅本地草稿", store.draftFor(dmRoomId))
+
+            // 持久化验证（含按账号分文件存储）
+            val globalFile = java.io.File(tmpDir, "preferences.json")
+            val accountFile = java.io.File(tmpDir, "preferences-acc1.json")
+            val prefs = DesktopPreferences(prefsFile = accountFile, globalPrefsFile = globalFile)
+            assertTrue(prefs.load().bridgeDraftSync)
+            prefs.save(AppPreferencesState(bridgeDraftSync = false))
+            assertFalse(prefs.load().bridgeDraftSync)
+            prefs.save(AppPreferencesState(bridgeDraftSync = true))
+            assertTrue(prefs.load().bridgeDraftSync)
+        } finally {
+            store.close()
+            tmpDir.deleteRecursively()
         }
     }
 }

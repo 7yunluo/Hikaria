@@ -544,7 +544,18 @@ fun ChatScreen(
     var currentSearchMatchIndex by remember(room.roomId) { mutableIntStateOf(0) }
     var lastJumpedSearchMatchId by remember(room.roomId) { mutableStateOf<String?>(null) }
     val searchFocusRequester = remember { FocusRequester() }
-    var pendingMentions by remember(room.roomId) { mutableStateOf<List<AtMention>>(emptyList()) }
+    var pendingMentions by remember(room.roomId) { mutableStateOf(store.draftMentionsFor(room.roomId)) }
+    val externalDraftRevision by remember(store, room.roomId) {
+        derivedStateOf { store.externalDraftRevisionFor(room.roomId) }
+    }
+    LaunchedEffect(room.roomId, externalDraftRevision) {
+        if (externalDraftRevision > 0L) {
+            pendingMentions = store.draftMentionsFor(room.roomId)
+        }
+    }
+    LaunchedEffect(room.roomId, pendingMentions) {
+        store.updateDraftMentions(room.roomId, pendingMentions)
+    }
     var showAttachPanel by remember(room.roomId) { mutableStateOf(false) }
     var showStickerPanel by remember(room.roomId) { mutableStateOf(false) }
     var pendingOpenStickerPanel by remember(room.roomId) { mutableStateOf(false) }
@@ -7858,6 +7869,8 @@ private fun ComposerDraftTextField(
             mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
         }
         val textFieldValue = if (textFieldValueState.text == draft) {
+            textFieldValueState
+        } else if (draft.isNotEmpty() && textFieldValueState.composition != null) {
             textFieldValueState
         } else {
             TextFieldValue(draft, TextRange(draft.length))

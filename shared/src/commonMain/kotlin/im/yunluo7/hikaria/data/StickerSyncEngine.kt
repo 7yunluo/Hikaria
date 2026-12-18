@@ -106,7 +106,7 @@ private val STICKER_SHA256_THREAD_LOCAL: ThreadLocal<MessageDigest> = ThreadLoca
     MessageDigest.getInstance("SHA-256")
 }
 
-internal fun normalizeBridgeSyncKey(serverUrl: String): String =
+fun normalizeBridgeSyncKey(serverUrl: String): String =
     serverUrl.trim().trimEnd('/')
 
 private fun isIgnoredSyncEntryName(name: String): Boolean =

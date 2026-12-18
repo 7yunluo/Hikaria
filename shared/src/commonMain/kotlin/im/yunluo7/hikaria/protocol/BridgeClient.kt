@@ -4,7 +4,13 @@
 package im.yunluo7.hikaria.protocol
 
 import im.yunluo7.hikaria.data.BridgeHealthClient
+import im.yunluo7.hikaria.data.ChatDraft
+import im.yunluo7.hikaria.data.ChatDraftCodec
 import im.yunluo7.hikaria.data.DownloadedStickerPayload
+import im.yunluo7.hikaria.data.DraftSyncSetResult
+import im.yunluo7.hikaria.data.DraftSyncSnapshot
+import im.yunluo7.hikaria.data.DraftSyncTransport
+import im.yunluo7.hikaria.data.DraftSyncUpdateEvent
 import im.yunluo7.hikaria.data.StickerSyncFileMeta
 import im.yunluo7.hikaria.data.StickerSyncManifest
 import im.yunluo7.hikaria.data.StickerSyncTransport
@@ -104,6 +110,8 @@ interface BridgeCallbacks {
     fun onRoomHistoryProgress(progress: RoomHistoryFetchProgress) = Unit
     fun onStickerSyncCapabilityChanged(supported: Boolean) = Unit
     fun onStickerSyncUpdated(revision: Long) = Unit
+    fun onDraftSyncCapabilityChanged(supported: Boolean) = Unit
+    fun onDraftSyncUpdated(event: DraftSyncUpdateEvent) = Unit
     fun onAuthFailed(reason: String)
     fun onConnectionError(reason: String)
     fun onDisconnected()
@@ -214,6 +222,9 @@ class BridgeClient(
     private var stickerSync: Boolean = false
 
     @Volatile
+    private var draftSync: Boolean = false
+
+    @Volatile
     private var supportsNotifyMode: Boolean = false
 
     @Volatile
@@ -233,6 +244,7 @@ class BridgeClient(
     val isConnected: Boolean get() = socket?.connected() == true
     val hasActiveSocket: Boolean get() = socket != null
     val supportsStickerSync: Boolean get() = stickerSync && isConnected
+    val supportsDraftSync: Boolean get() = draftSync && isConnected
     val supportsHistorySyncProgressCapability: Boolean get() = supportsHistorySyncProgress && isConnected
     val supportsMessageCalendarCapability: Boolean get() = supportsMessageCalendar && isConnected
 
@@ -311,6 +323,7 @@ class BridgeClient(
         reconnectAttemptListener = null
         selfUin = 0L
         stickerSync = false
+        draftSync = false
         supportsNotifyMode = false
         supportsNotificationSync = false
         supportsHistorySyncProgress = false
@@ -381,6 +394,7 @@ class BridgeClient(
             val nextSearchCursor = cap?.optBoolean("searchCursor", false) == true
             val nextHistoryCursor = cap?.optBoolean("historyCursor", false) == true
             val nextStickerSync = cap?.optBoolean("stickerSync", false) == true
+            val nextDraftSync = cap?.optBoolean("draftSync", false) == true
             val nextNotifyMode = cap?.optBoolean("notifyMode", false) == true
             val nextNotificationSync = cap?.optBoolean("syncNotificationSettings", false) == true
             val nextHistorySyncProgress = cap?.optBoolean("historySyncProgress", false) == true
@@ -389,6 +403,7 @@ class BridgeClient(
             searchCursor = nextSearchCursor
             historyCursor = nextHistoryCursor
             stickerSync = nextStickerSync
+            draftSync = nextDraftSync
             supportsNotifyMode = nextNotifyMode
             supportsNotificationSync = nextNotificationSync
             supportsHistorySyncProgress = nextHistorySyncProgress
@@ -396,6 +411,7 @@ class BridgeClient(
             supportsMessageCalendar = nextMessageCalendar
             dispatchInbound(s, gen) {
                 callbacks.onStickerSyncCapabilityChanged(nextStickerSync)
+                callbacks.onDraftSyncCapabilityChanged(nextDraftSync)
                 callbacks.onNotificationCapabilitiesChanged(nextNotifyMode, nextNotificationSync)
                 callbacks.onHistorySyncCapabilityChanged(nextHistorySyncProgress)
             }
@@ -690,6 +706,16 @@ class BridgeClient(
             val obj = args.firstOrNull() as? JSONObject
             val rev = obj?.optLong("revision", 0L) ?: 0L
             dispatchInbound(s, gen) { callbacks.onStickerSyncUpdated(rev) }
+        }
+
+        s.on("draftSyncUpdated") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                ChatDraftCodec.parseUpdateEvent(obj)?.let { event ->
+                    callbacks.onDraftSyncUpdated(event)
+                }
+            }
         }
 
         s.on("historySyncProgress") { args ->
@@ -2982,6 +3008,93 @@ class BridgeClient(
                 )
             }
         }
+    }
+
+    fun asDraftSyncTransport(): DraftSyncTransport = object : DraftSyncTransport {
+        override suspend fun fetchAllDrafts(): Result<DraftSyncSnapshot> = this@BridgeClient.fetchAllDrafts()
+        override suspend fun pushDraft(draft: ChatDraft, force: Boolean): Result<DraftSyncSetResult> =
+            this@BridgeClient.pushDraft(draft, force)
+        override suspend fun clearAllDrafts(): Result<Long> = this@BridgeClient.clearAllDrafts()
+    }
+
+    suspend fun fetchAllDrafts(): Result<DraftSyncSnapshot> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        if (!draftSync) return Result.failure(IllegalStateException("当前 Bridge 不支持草稿同步"))
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "draftSync:getAll",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取云端草稿超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "获取云端草稿失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        return Result.success(ChatDraftCodec.parseSnapshot(obj))
+    }
+
+    suspend fun pushDraft(draft: ChatDraft, force: Boolean = true): Result<DraftSyncSetResult> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        if (!draftSync) return Result.failure(IllegalStateException("当前 Bridge 不支持草稿同步"))
+        val payload = ChatDraftCodec.encodePushPayload(draft, force)
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "draftSync:set",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("同步草稿超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "同步草稿失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        val record = ChatDraftCodec.parseChatDraft(obj.optJSONObject("record"))
+            ?: return Result.failure(IllegalStateException("服务端未返回草稿记录"))
+        return Result.success(
+            DraftSyncSetResult(
+                applied = obj.optBoolean("applied", false),
+                revision = obj.optLong("revision", 0L),
+                record = record,
+            ),
+        )
+    }
+
+    /** 关闭连接前的尽力发送，避免因退出过程取消协程导致最后一次草稿丢失。 */
+    fun pushDraftBestEffort(draft: ChatDraft, force: Boolean = true): Boolean {
+        val s = socket?.takeIf { it.connected() } ?: return false
+        if (!draftSync) return false
+        return runCatching {
+            s.emit("draftSync:set", ChatDraftCodec.encodePushPayload(draft, force))
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun clearAllDrafts(): Result<Long> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        if (!draftSync) return Result.failure(IllegalStateException("当前 Bridge 不支持草稿同步"))
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "draftSync:clearAll",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("清空云端草稿超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "清空云端草稿失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        return Result.success(obj.optLong("updatedAt", System.currentTimeMillis()))
     }
 
     private companion object {

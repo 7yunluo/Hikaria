@@ -35,6 +35,7 @@ data class CachedSnapshot(
     val contacts: List<ContactItem> = emptyList(),
     val messagesByRoom: Map<Long, List<Message>> = emptyMap(),
     val drafts: Map<Long, String> = emptyMap(),
+    val draftRecords: Map<Long, LocalDraftRecord> = emptyMap(),
     val roamingStamps: List<StickerItem> = emptyList(),
 )
 
@@ -762,6 +763,7 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
             var groupsJson: String? = null
             var contactsJson: String? = null
             var draftsJson: String? = null
+            var draftRecordsJson: String? = null
             var stampsJson: String? = null
             c.prepareStatement("SELECT k, v FROM kv_cache").use { ps ->
                 ps.executeQuery().use { rs ->
@@ -774,6 +776,7 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
                             KEY_CHAT_GROUPS -> groupsJson = value
                             KEY_CONTACTS -> contactsJson = value
                             KEY_DRAFTS -> draftsJson = value
+                            KEY_DRAFT_RECORDS -> draftRecordsJson = value
                             KEY_ROAMING_STAMPS -> stampsJson = value
                         }
                     }
@@ -806,12 +809,24 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
                     messagesMap[roomId] = msgs
                 }
             }
+            val legacyDrafts = draftsJson?.let(LocalCacheCodec::decodeDrafts).orEmpty()
+            val draftRecords = if (draftRecordsJson != null) {
+                ChatDraftCodec.decodeLocalRecords(draftRecordsJson)
+            } else {
+                ChatDraftCodec.migrateLegacyDrafts(legacyDrafts)
+            }
+            val drafts = if (draftRecordsJson != null) {
+                ChatDraftCodec.toPlainDraftTextMap(draftRecords)
+            } else {
+                legacyDrafts
+            }
             CachedSnapshot(
                 rooms = rooms,
                 chatGroups = groupsJson?.let(LocalCacheCodec::decodeChatGroups).orEmpty(),
                 contacts = contactsJson?.let(LocalCacheCodec::decodeContacts).orEmpty(),
                 messagesByRoom = messagesMap,
-                drafts = draftsJson?.let(LocalCacheCodec::decodeDrafts).orEmpty(),
+                drafts = drafts,
+                draftRecords = draftRecords,
                 roamingStamps = stampsJson?.let(LocalCacheCodec::decodeStamps).orEmpty(),
             )
         }.getOrDefault(CachedSnapshot())
@@ -831,6 +846,11 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
 
     fun saveDrafts(drafts: Map<Long, String>) {
         saveKv(KEY_DRAFTS, LocalCacheCodec.encodeDrafts(drafts))
+    }
+
+    fun saveDraftRecords(records: Map<Long, LocalDraftRecord>) {
+        saveKv(KEY_DRAFT_RECORDS, ChatDraftCodec.encodeLocalRecords(records))
+        saveKv(KEY_DRAFTS, LocalCacheCodec.encodeDrafts(ChatDraftCodec.toPlainDraftTextMap(records)))
     }
 
     fun saveRoamingStamps(stamps: List<StickerItem>) {
@@ -1705,6 +1725,7 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         const val KEY_CHAT_GROUPS = "chat_groups"
         const val KEY_CONTACTS = "contacts"
         const val KEY_DRAFTS = "drafts"
+        const val KEY_DRAFT_RECORDS = "draft_records"
         const val KEY_ROAMING_STAMPS = "roaming_stamps"
         const val INITIAL_HYDRATE_ROOMS = 30
         const val INITIAL_MEMORY_MESSAGES_PER_ROOM = 40

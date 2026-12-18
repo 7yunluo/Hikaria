@@ -142,6 +142,7 @@ fun SettingsScreen(
         append("sp")
         if (prefs.showMessageSeconds) append(" · 时间显示秒")
         if (prefs.enterToSend) append(" · 回车发送")
+        if (prefs.bridgeDraftSync) append(" · 草稿同步")
     }
     val appearanceSummary = "${prefs.themeMode.label} · 缩放 ${(prefs.uiScale * 100f).roundToInt()}%"
     val notificationSummary = if (prefs.notificationsEnabled) {

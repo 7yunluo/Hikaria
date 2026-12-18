@@ -457,6 +457,12 @@ class AppStore(
     var isSyncingStickers by mutableStateOf(false)
         private set
 
+    var supportsBridgeDraftSync by mutableStateOf(false)
+        private set
+
+    var isSyncingDrafts by mutableStateOf(false)
+        private set
+
     var selfProfile by mutableStateOf<SelfProfile?>(null)
         private set
 
@@ -476,6 +482,12 @@ class AppStore(
         private set
 
     var draftByRoom by mutableStateOf<Map<Long, String>>(emptyMap())
+        private set
+
+    var draftRecordsByRoom by mutableStateOf<Map<Long, LocalDraftRecord>>(emptyMap())
+        private set
+
+    var draftExternalRevisionByRoom by mutableStateOf<Map<Long, Long>>(emptyMap())
         private set
 
     var systemRequests by mutableStateOf<List<SystemRequest>>(emptyList())
@@ -809,6 +821,10 @@ class AppStore(
     @Volatile
     private var latestDraftsSnapshot: Map<Long, String> = emptyMap()
     @Volatile
+    private var latestDraftRecordsSnapshot: Map<Long, LocalDraftRecord> = emptyMap()
+    @Volatile
+    private var draftRecordsDirtyForPersist: Boolean = false
+    @Volatile
     private var latestPrefsSnapshot: AppPreferencesState? = null
     @Volatile
     private var prefsDirty = false
@@ -853,6 +869,10 @@ class AppStore(
     private var stickerSyncDebounceJob: Job? = null
     @Volatile
     private var pendingStickerResync = false
+    private var draftSyncReconcileJob: Job? = null
+    private val draftPushJobs = HashMap<Long, Job>()
+    @Volatile
+    private var pendingDraftResync = false
 
     init {
         injectedMediaCache?.let(::attachMediaCacheCallbacks)
@@ -889,8 +909,25 @@ class AppStore(
                                 messagesByRoom = merged
                             }
                         }
-                        if (snapshot.drafts.isNotEmpty() && draftByRoom.isEmpty()) {
-                            draftByRoom = snapshot.drafts
+                        val hydratedDraftRecords = when {
+                            snapshot.draftRecords.isNotEmpty() -> snapshot.draftRecords
+                            snapshot.drafts.isNotEmpty() -> ChatDraftCodec.migrateLegacyDrafts(snapshot.drafts)
+                            else -> emptyMap()
+                        }
+                        if (hydratedDraftRecords.isNotEmpty() && draftRecordsByRoom.isEmpty() && draftByRoom.isEmpty()) {
+                            draftRecordsByRoom = hydratedDraftRecords
+                            latestDraftRecordsSnapshot = hydratedDraftRecords
+                            val plainDrafts = ChatDraftCodec.toPlainDraftTextMap(hydratedDraftRecords)
+                            if (plainDrafts.isNotEmpty()) {
+                                draftByRoom = plainDrafts
+                                latestDraftsSnapshot = plainDrafts
+                            }
+                            selectedRoomId?.let { activeRoom ->
+                                if (replyingTo == null) {
+                                    replyingTo = resolveDraftReplyMessage(activeRoom, hydratedDraftRecords[activeRoom]?.replyTo)
+                                }
+                            }
+                            bumpExternalDraftRevisions(hydratedDraftRecords.keys)
                         }
                         if (snapshot.roamingStamps.isNotEmpty() && roamingStamps.isEmpty()) {
                             roamingStamps = snapshot.roamingStamps
@@ -1074,9 +1111,13 @@ class AppStore(
                         scheduleAvatarRefresh(listOf(account.uin))
                     }
                     supportsBridgeStickerSync = bridgeClient.supportsStickerSync
+                    supportsBridgeDraftSync = bridgeClient.supportsDraftSync
                     supportsBridgeHistorySyncProgress = bridgeClient.supportsHistorySyncProgressCapability
                     if (prefsState.bridgeStickerSync && supportsBridgeStickerSync) {
                         scheduleStickerSync(300L)
+                    }
+                    if (prefsState.bridgeDraftSync && supportsBridgeDraftSync) {
+                        scheduleDraftReconcile(200L)
                     }
                     refreshContactsFromBridge()
                     refreshSystemRequests()
@@ -1433,6 +1474,10 @@ class AppStore(
                     supportsBridgeStickerSync = supported
                 }
 
+                override fun onDraftSyncCapabilityChanged(supported: Boolean) = onMain {
+                    supportsBridgeDraftSync = supported
+                }
+
                 override fun onHistorySyncCapabilityChanged(supported: Boolean) = onMain {
                     supportsBridgeHistorySyncProgress = supported
                 }
@@ -1451,6 +1496,10 @@ class AppStore(
                     }
                 }
 
+                override fun onDraftSyncUpdated(event: DraftSyncUpdateEvent) = onMain {
+                    applyRemoteDraftUpdate(event)
+                }
+
                 override fun onDisconnected() = onMain {
                     cachedCookiesByDomain.clear()
                     groupMembersRefreshedAtMs.clear()
@@ -1465,9 +1514,14 @@ class AppStore(
                     qqOfflineReason = null
                     isReLoggingInQq = false
                     supportsBridgeStickerSync = false
+                    supportsBridgeDraftSync = false
                     supportsBridgeHistorySyncProgress = false
                     stickerSyncDebounceJob?.cancel()
                     stickerSyncDebounceJob = null
+                    draftSyncReconcileJob?.cancel()
+                    draftSyncReconcileJob = null
+                    draftPushJobs.values.forEach { it.cancel() }
+                    draftPushJobs.clear()
                     bridgeNotificationCapabilitiesKnown = false
                     supportsBridgeNotifyMode = false
                     supportsBridgeNotificationSync = false
@@ -1933,8 +1987,12 @@ class AppStore(
     }
 
     fun openRoom(roomId: Long) {
+        val previousRoomId = selectedRoomId
+        if (previousRoomId != null && previousRoomId != roomId) {
+            flushPendingDraftSync(previousRoomId)
+        }
         selectedRoomId = roomId
-        replyingTo = null
+        replyingTo = resolveDraftReplyMessage(roomId)
         clearRemoteSearch()
         if (pendingJumpTarget?.first != roomId) {
             pendingJumpTarget = null
@@ -2121,10 +2179,16 @@ class AppStore(
                 connectIfConfigured()
                 syncForegroundService()
             }
+            if (changed && prefsState.bridgeDraftSync && isBridgeConnected && supportsBridgeDraftSync) {
+                scheduleDraftReconcile(250L)
+            }
+        } else {
+            flushPendingDraftSync()
         }
     }
 
     fun closeRoom() {
+        selectedRoomId?.let { flushPendingDraftSync(it) }
         selectedRoomId = null
         replyingTo = null
         clearRemoteSearch()
@@ -2218,20 +2282,461 @@ class AppStore(
         if (message != null) {
             replyFocusSeq += 1L
         }
+        val targetRoomId = message?.roomId ?: selectedRoomId ?: return
+        val nextReply = message?.let(DraftReplyRef::fromMessage)
+        val existing = draftRecordsByRoom[targetRoomId]
+        val currentReply = existing?.takeIf { it.isActive }?.replyTo
+        if (currentReply != nextReply) {
+            mutateLocalDraft(
+                roomId = targetRoomId,
+                text = existing?.takeIf { it.isActive }?.text.orEmpty(),
+                replyTo = nextReply,
+                mentions = existing?.takeIf { it.isActive }?.atMentions.orEmpty(),
+                immediateSync = false,
+            )
+        }
     }
 
     fun draftFor(roomId: Long): String = draftByRoom[roomId].orEmpty()
 
+    fun draftRecordFor(roomId: Long): LocalDraftRecord? =
+        draftRecordsByRoom[roomId]?.takeIf { it.isActive }
+
+    fun draftMentionsFor(roomId: Long): List<AtMention> =
+        draftRecordFor(roomId)?.atMentions.orEmpty()
+
+    fun externalDraftRevisionFor(roomId: Long): Long =
+        draftExternalRevisionByRoom[roomId] ?: 0L
+
     fun updateDraft(roomId: Long, text: String) {
+        if (roomId == 0L) return
         val currentText = draftByRoom[roomId].orEmpty()
-        if (currentText == text) return
+        val existing = draftRecordsByRoom[roomId]
+        if (currentText == text && (text.isNotEmpty() || existing == null || !existing.isActive || existing.replyTo != null)) {
+            return
+        }
+        mutateLocalDraft(
+            roomId = roomId,
+            text = text,
+            replyTo = existing?.takeIf { it.isActive }?.replyTo,
+            mentions = existing?.takeIf { it.isActive }?.atMentions.orEmpty(),
+            immediateSync = false,
+        )
+    }
+
+    fun updateDraftMentions(roomId: Long, mentions: List<AtMention>) {
+        if (roomId == 0L) return
+        val existing = draftRecordsByRoom[roomId]?.takeIf { it.isActive } ?: return
+        val normalized = ChatDraftCodec.normalizeMentions(existing.text, mentions)
+        if (existing.atMentions == normalized) return
+        mutateLocalDraft(
+            roomId = roomId,
+            text = existing.text,
+            replyTo = existing.replyTo,
+            mentions = normalized,
+            immediateSync = false,
+        )
+    }
+
+    private fun clearDraftAfterSend(roomId: Long, clearText: Boolean, clearReply: Boolean) {
+        if (roomId == 0L) return
+        val existing = draftRecordsByRoom[roomId]?.takeIf { it.isActive } ?: return
+        val nextText = if (clearText) "" else existing.text
+        val nextReply = if (clearReply) null else existing.replyTo
+        val nextMentions = if (clearText) emptyList() else existing.atMentions
+        mutateLocalDraft(
+            roomId = roomId,
+            text = nextText,
+            replyTo = nextReply,
+            mentions = nextMentions,
+            immediateSync = true,
+        )
+    }
+
+    private fun resolveDraftReplyMessage(
+        roomId: Long,
+        replyRef: DraftReplyRef? = draftRecordFor(roomId)?.replyTo,
+    ): Message? {
+        val ref = replyRef ?: return null
+        val cached = messagesByRoom[roomId]?.firstOrNull { it.id == ref.messageId }
+        return cached ?: ref.toPlaceholderMessage(roomId)
+    }
+
+    private fun currentDraftBridgeKey(): String =
+        normalizeBridgeSyncKey(
+            bridgeClient.currentBaseUrl.ifBlank {
+                activeEndpoint.ifBlank { prefsState.bridgeConfig.serverUrl }
+            },
+        )
+
+    private fun bumpExternalDraftRevisions(roomIds: Collection<Long>) {
+        if (roomIds.isEmpty()) return
+        val next = LinkedHashMap<Long, Long>(draftExternalRevisionByRoom.size + roomIds.size).apply {
+            putAll(draftExternalRevisionByRoom)
+            for (rid in roomIds) {
+                put(rid, (this[rid] ?: 0L) + 1L)
+            }
+        }
+        draftExternalRevisionByRoom = next
+    }
+
+    private fun updatePlainDraftMapForRoom(roomId: Long, text: String) {
+        val current = draftByRoom[roomId].orEmpty()
+        if (current == text) return
         val next = if (text.isEmpty()) {
             draftByRoom - roomId
         } else {
             draftByRoom + (roomId to text)
         }
         draftByRoom = next
-        persistDrafts(next)
+        latestDraftsSnapshot = next
+    }
+
+    private fun mutateLocalDraft(
+        roomId: Long,
+        text: String,
+        replyTo: DraftReplyRef?,
+        mentions: List<AtMention>,
+        immediateSync: Boolean,
+    ) {
+        val existing = draftRecordsByRoom[roomId]
+        val wasActive = existing?.isActive == true
+        val cleanMentions = ChatDraftCodec.normalizeMentions(text, mentions)
+        val isNowEmpty = text.isEmpty() && replyTo == null
+        if (isNowEmpty && !wasActive) {
+            updatePlainDraftMapForRoom(roomId, "")
+            return
+        }
+        if (!isNowEmpty &&
+            wasActive &&
+            existing.text == text &&
+            existing.replyTo == replyTo &&
+            existing.atMentions == cleanMentions
+        ) {
+            return
+        }
+        val nextTs = maxOf(System.currentTimeMillis(), (existing?.updatedAt ?: 0L) + 1L)
+        val nextRecords = if (isNowEmpty) {
+            if (existing != null && (existing.syncedBridgeKey.isNotEmpty() || existing.dirty || (prefsState.bridgeDraftSync && supportsBridgeDraftSync))) {
+                draftRecordsByRoom + (
+                    roomId to LocalDraftRecord(
+                        roomId = roomId,
+                        text = "",
+                        replyTo = null,
+                        atMentions = emptyList(),
+                        updatedAt = nextTs,
+                        deleted = true,
+                        dirty = true,
+                        syncedBridgeKey = existing.syncedBridgeKey,
+                    )
+                )
+            } else {
+                draftRecordsByRoom - roomId
+            }
+        } else {
+            draftRecordsByRoom + (
+                roomId to LocalDraftRecord(
+                    roomId = roomId,
+                    text = text,
+                    replyTo = replyTo,
+                    atMentions = cleanMentions,
+                    updatedAt = nextTs,
+                    deleted = false,
+                    dirty = true,
+                    syncedBridgeKey = existing?.syncedBridgeKey.orEmpty(),
+                )
+            )
+        }
+        draftRecordsByRoom = nextRecords
+        updatePlainDraftMapForRoom(roomId, if (isNowEmpty) "" else text)
+        persistDraftRecords(nextRecords)
+
+        if (prefsState.bridgeDraftSync && isBridgeConnected && supportsBridgeDraftSync) {
+            scheduleDraftPush(
+                roomId = roomId,
+                delayMs = if (immediateSync) 0L else DRAFT_SYNC_DEBOUNCE_MS,
+                force = true,
+            )
+        }
+    }
+
+    fun setBridgeDraftSyncEnabled(enabled: Boolean) {
+        if (prefsState.bridgeDraftSync == enabled) return
+        updatePrefs { it.copy(bridgeDraftSync = enabled) }
+        if (enabled) {
+            if (isBridgeConnected && supportsBridgeDraftSync) {
+                scheduleDraftReconcile(100L)
+            }
+        } else {
+            draftSyncReconcileJob?.cancel()
+            draftSyncReconcileJob = null
+            draftPushJobs.values.forEach { it.cancel() }
+            draftPushJobs.clear()
+        }
+    }
+
+    fun scheduleDraftReconcile(delayMs: Long = 200L) {
+        if (!prefsState.bridgeDraftSync || !isBridgeConnected || !supportsBridgeDraftSync) return
+        draftSyncReconcileJob?.cancel()
+        draftSyncReconcileJob = ioScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            onMain {
+                syncDraftsWithBridge(manual = false)
+            }
+        }
+    }
+
+    fun flushPendingDraftSync(roomId: Long? = null) {
+        if (!prefsState.bridgeDraftSync || !isBridgeConnected || !supportsBridgeDraftSync) return
+        if (roomId != null) {
+            val rec = draftRecordsByRoom[roomId]
+            if (rec != null && rec.dirty) {
+                scheduleDraftPush(roomId = roomId, delayMs = 0L, force = true)
+            }
+            return
+        }
+        for ((rid, rec) in draftRecordsByRoom) {
+            if (rec.dirty) {
+                scheduleDraftPush(roomId = rid, delayMs = 0L, force = true)
+            }
+        }
+    }
+
+    private fun scheduleDraftPush(roomId: Long, delayMs: Long, force: Boolean) {
+        draftPushJobs.remove(roomId)?.cancel()
+        val job = ioScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            val snapshotRecord = latestDraftRecordsSnapshot[roomId] ?: return@launch
+            if (!snapshotRecord.dirty) return@launch
+            if (!prefsState.bridgeDraftSync || !bridgeClient.isConnected || !bridgeClient.supportsDraftSync) {
+                return@launch
+            }
+            val bridgeKey = currentDraftBridgeKey()
+            val sentUpdatedAt = snapshotRecord.updatedAt
+            val res = bridgeClient.pushDraft(snapshotRecord.toChatDraft(), force = force)
+            onMain {
+                if (draftPushJobs[roomId] === coroutineContext[Job]) {
+                    draftPushJobs.remove(roomId)
+                }
+                val setResult = res.getOrNull() ?: return@onMain
+                val current = draftRecordsByRoom[roomId] ?: return@onMain
+                if (current.updatedAt != sentUpdatedAt) {
+                    return@onMain
+                }
+                if (setResult.applied || current.hasSameContentAs(setResult.record)) {
+                    val nextRecords = if (setResult.record.isEmpty) {
+                        draftRecordsByRoom - roomId
+                    } else {
+                        draftRecordsByRoom + (roomId to setResult.record.toSyncedLocalRecord(bridgeKey))
+                    }
+                    if (nextRecords != draftRecordsByRoom) {
+                        draftRecordsByRoom = nextRecords
+                        persistDraftRecords(nextRecords)
+                    }
+                } else {
+                    applyRemoteDraftUpdate(
+                        DraftSyncUpdateEvent(
+                            revision = setResult.revision,
+                            record = setResult.record,
+                        ),
+                    )
+                }
+            }
+        }
+        draftPushJobs[roomId] = job
+    }
+
+    fun syncDraftsWithBridge(manual: Boolean = false) {
+        if (!prefsState.bridgeDraftSync && !manual) return
+        if (!isBridgeConnected || !supportsBridgeDraftSync) {
+            if (manual) emitToast("当前 Bridge 不支持或未连接草稿同步")
+            return
+        }
+        if (isSyncingDrafts) {
+            pendingDraftResync = true
+            return
+        }
+        isSyncingDrafts = true
+        ioScope.launch {
+            var lastError: String? = null
+            try {
+                do {
+                    pendingDraftResync = false
+                    if (!prefsState.bridgeDraftSync || !bridgeClient.isConnected || !bridgeClient.supportsDraftSync) {
+                        break
+                    }
+                    val bridgeKey = currentDraftBridgeKey()
+                    val snapshotRes = bridgeClient.fetchAllDrafts()
+                    val snapshot = snapshotRes.getOrElse { err ->
+                        lastError = err.message ?: "获取云端草稿失败"
+                        break
+                    }
+                    val uploads = CompletableDeferred<List<ChatDraft>>()
+                    onMain {
+                        val currentLocal = draftRecordsByRoom
+                        val plan = reconcileDraftSync(currentLocal, snapshot.drafts, bridgeKey)
+                        val nextRecords = LinkedHashMap<Long, LocalDraftRecord>(currentLocal)
+                        val externallyChanged = ArrayList<Long>()
+
+                        for (rid in plan.removeLocalRoomIds) {
+                            val prev = nextRecords.remove(rid)
+                            if (prev != null && prev.isActive) {
+                                externallyChanged.add(rid)
+                                draftPushJobs.remove(rid)?.cancel()
+                            }
+                        }
+                        for ((rid, rec) in plan.applyLocal) {
+                            val prev = nextRecords[rid]
+                            if (prev != null && prev.dirty && prev.updatedAt > rec.updatedAt) {
+                                continue
+                            }
+                            nextRecords[rid] = rec
+                            if (prev == null || !prev.hasSameContentAs(rec)) {
+                                externallyChanged.add(rid)
+                                draftPushJobs.remove(rid)?.cancel()
+                            }
+                        }
+
+                        if (nextRecords != currentLocal) {
+                            draftRecordsByRoom = nextRecords
+                            val nextPlain = ChatDraftCodec.toPlainDraftTextMap(nextRecords)
+                            if (nextPlain != draftByRoom) {
+                                draftByRoom = nextPlain
+                                latestDraftsSnapshot = nextPlain
+                            }
+                            persistDraftRecords(nextRecords)
+                        }
+                        if (externallyChanged.isNotEmpty()) {
+                            bumpExternalDraftRevisions(externallyChanged)
+                            val openId = selectedRoomId
+                            if (openId != null && openId in externallyChanged) {
+                                replyingTo = resolveDraftReplyMessage(openId, nextRecords[openId]?.replyTo)
+                            }
+                        }
+                        uploads.complete(plan.uploadToRemote)
+                    }
+
+                    val toUpload = uploads.await()
+                    for (draft in toUpload) {
+                        if (!prefsState.bridgeDraftSync || !bridgeClient.isConnected || !bridgeClient.supportsDraftSync) {
+                            break
+                        }
+                        val pushRes = bridgeClient.pushDraft(draft, force = false)
+                        val setResult = pushRes.getOrNull() ?: continue
+                        onMain {
+                            val current = draftRecordsByRoom[draft.roomId] ?: return@onMain
+                            if (current.updatedAt != draft.updatedAt) return@onMain
+                            if (setResult.applied || current.hasSameContentAs(setResult.record)) {
+                                val nextRecords = if (setResult.record.isEmpty) {
+                                    draftRecordsByRoom - draft.roomId
+                                } else {
+                                    draftRecordsByRoom + (draft.roomId to setResult.record.toSyncedLocalRecord(bridgeKey))
+                                }
+                                if (nextRecords != draftRecordsByRoom) {
+                                    draftRecordsByRoom = nextRecords
+                                    persistDraftRecords(nextRecords)
+                                }
+                            } else {
+                                applyRemoteDraftUpdate(
+                                    DraftSyncUpdateEvent(
+                                        revision = setResult.revision,
+                                        record = setResult.record,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                } while (pendingDraftResync && !closed)
+            } finally {
+                onMain {
+                    isSyncingDrafts = false
+                    if (manual) {
+                        if (lastError != null) {
+                            emitToast("草稿同步失败：$lastError")
+                        } else {
+                            emitToast("草稿同步完成")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun applyRemoteDraftUpdate(event: DraftSyncUpdateEvent) {
+        if (!prefsState.bridgeDraftSync) return
+        val bridgeKey = currentDraftBridgeKey()
+        if (event.clearedAll) {
+            val nextRecords = LinkedHashMap<Long, LocalDraftRecord>(draftRecordsByRoom)
+            val changedRooms = ArrayList<Long>()
+            val iter = nextRecords.entries.iterator()
+            while (iter.hasNext()) {
+                val (rid, local) = iter.next()
+                if (!local.dirty || local.updatedAt <= event.updatedAt) {
+                    if (local.isActive) {
+                        changedRooms.add(rid)
+                    }
+                    draftPushJobs.remove(rid)?.cancel()
+                    iter.remove()
+                }
+            }
+            if (nextRecords != draftRecordsByRoom) {
+                draftRecordsByRoom = nextRecords
+                val nextPlain = ChatDraftCodec.toPlainDraftTextMap(nextRecords)
+                if (nextPlain != draftByRoom) {
+                    draftByRoom = nextPlain
+                    latestDraftsSnapshot = nextPlain
+                }
+                persistDraftRecords(nextRecords)
+            }
+            if (changedRooms.isNotEmpty()) {
+                bumpExternalDraftRevisions(changedRooms)
+                val openId = selectedRoomId
+                if (openId != null && openId in changedRooms) {
+                    replyingTo = null
+                }
+            }
+            return
+        }
+
+        val record = event.record ?: return
+        val roomId = record.roomId
+        val local = draftRecordsByRoom[roomId]
+        if (local != null && local.dirty && !record.isEmpty) {
+            if (record.updatedAt < local.updatedAt) return
+            if (roomId == selectedRoomId && draftPushJobs[roomId]?.isActive == true) return
+        }
+
+        if (local != null && local.hasSameContentAs(record)) {
+            val nextRecords = if (record.isEmpty) {
+                draftRecordsByRoom - roomId
+            } else {
+                draftRecordsByRoom + (
+                    roomId to record.toSyncedLocalRecord(
+                        bridgeKey = bridgeKey,
+                        updatedAt = maxOf(local.updatedAt, record.updatedAt),
+                    )
+                )
+            }
+            if (nextRecords != draftRecordsByRoom) {
+                draftRecordsByRoom = nextRecords
+                persistDraftRecords(nextRecords)
+            }
+            return
+        }
+
+        draftPushJobs.remove(roomId)?.cancel()
+        val nextRecords = if (record.isEmpty) {
+            draftRecordsByRoom - roomId
+        } else {
+            draftRecordsByRoom + (roomId to record.toSyncedLocalRecord(bridgeKey))
+        }
+        draftRecordsByRoom = nextRecords
+        updatePlainDraftMapForRoom(roomId, if (record.isEmpty) "" else record.text)
+        persistDraftRecords(nextRecords)
+        bumpExternalDraftRevisions(listOf(roomId))
+        if (selectedRoomId == roomId) {
+            replyingTo = if (record.isEmpty) null else resolveDraftReplyMessage(roomId, record.replyTo)
+        }
     }
 
     suspend fun resolveUnreadTargetMessageId(roomId: Long, unreadCount: Int): String? {
@@ -3331,7 +3836,7 @@ class AppStore(
         pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Text(text, activeMentions)
         appendOptimisticMessages(roomId, listOf(pendingMsg))
         replyingTo = null
-        updateDraft(roomId, "")
+        clearDraftAfterSend(roomId, clearText = true, clearReply = true)
         if (sentOk) {
             schedulePendingTimeout(roomId, pendingId)
         } else {
@@ -5242,9 +5747,7 @@ class AppStore(
         val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         replyingTo = null
-        if (trimmedCaption.isNotEmpty()) {
-            updateDraft(roomId, "")
-        }
+        clearDraftAfterSend(roomId, clearText = trimmedCaption.isNotEmpty(), clearReply = true)
 
         ioScope.launch {
             val probedList = files.map { file ->
@@ -5528,9 +6031,7 @@ class AppStore(
         )
         appendOptimisticMessages(roomId, listOf(pendingMsg))
         replyingTo = null
-        if (trimmedCaption.isNotEmpty()) {
-            updateDraft(roomId, "")
-        }
+        clearDraftAfterSend(roomId, clearText = trimmedCaption.isNotEmpty(), clearReply = true)
 
         val job = ioScope.launch(outgoingImageSendDispatcher, start = CoroutineStart.LAZY) {
             if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
@@ -5696,6 +6197,7 @@ class AppStore(
         )
         appendOptimisticMessages(roomId, listOf(pendingMsg))
         replyingTo = null
+        clearDraftAfterSend(roomId, clearText = false, clearReply = true)
 
         val voiceJob = ioScope.launch(start = CoroutineStart.LAZY) {
             if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
@@ -6011,10 +6513,8 @@ class AppStore(
 
         val trimmedCaption = caption.trim()
         val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
-        if (trimmedCaption.isNotEmpty()) {
-            updateDraft(roomId, "")
-        }
         replyingTo = null
+        clearDraftAfterSend(roomId, clearText = trimmedCaption.isNotEmpty(), clearReply = true)
 
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val now = System.currentTimeMillis()
@@ -8618,6 +9118,7 @@ class AppStore(
         pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Sticker(stickerUrl)
         appendOptimisticMessages(roomId, listOf(pendingMsg))
         replyingTo = null
+        clearDraftAfterSend(roomId, clearText = false, clearReply = true)
 
         ioScope.launch {
             val sentOk = bridgeClient.sendStickerMessage(
@@ -10876,20 +11377,24 @@ class AppStore(
                 if (latestRoomsSnapshot.isNotEmpty()) {
                     runCatching { store.saveRooms(latestRoomsSnapshot) }
                 }
-                if (latestDraftsSnapshot.isNotEmpty()) {
-                    runCatching { store.saveDrafts(latestDraftsSnapshot) }
+                if (draftRecordsDirtyForPersist || latestDraftRecordsSnapshot.isNotEmpty()) {
+                    runCatching { store.saveDraftRecords(latestDraftRecordsSnapshot) }
+                    draftRecordsDirtyForPersist = false
                 }
             }
         }
     }
 
-    private fun persistDrafts(snapshot: Map<Long, String>) {
-        latestDraftsSnapshot = snapshot
+    private fun persistDraftRecords(snapshot: Map<Long, LocalDraftRecord>) {
+        latestDraftRecordsSnapshot = snapshot
+        latestDraftsSnapshot = ChatDraftCodec.toPlainDraftTextMap(snapshot)
+        draftRecordsDirtyForPersist = true
         val store = cacheStore ?: return
         draftsPersistJob?.cancel()
         draftsPersistJob = ioScope.launch(kvWriteDispatcher) {
             delay(350L)
-            store.saveDrafts(latestDraftsSnapshot)
+            store.saveDraftRecords(latestDraftRecordsSnapshot)
+            draftRecordsDirtyForPersist = false
         }
     }
 
@@ -10988,15 +11493,26 @@ class AppStore(
         draftsPersistJob?.cancel()
         messagesPersistJob?.cancel()
         stickerSyncDebounceJob?.cancel()
+        draftSyncReconcileJob?.cancel()
+        draftPushJobs.values.forEach { it.cancel() }
+        draftPushJobs.clear()
         flushPendingPrefsToDisk()
+        if (prefsState.bridgeDraftSync && bridgeClient.isConnected && bridgeClient.supportsDraftSync) {
+            latestDraftRecordsSnapshot.values.forEach { rec ->
+                if (rec.dirty) {
+                    bridgeClient.pushDraftBestEffort(rec.toChatDraft(), force = true)
+                }
+            }
+        }
         if (cacheStoreLazy.isInitialized()) {
             cacheStoreLazy.value?.let { store ->
                 runCatching { flushPendingRoomMessagesToDb() }
                 if (latestRoomsSnapshot.isNotEmpty()) {
                     runCatching { store.saveRooms(latestRoomsSnapshot) }
                 }
-                if (latestDraftsSnapshot.isNotEmpty()) {
-                    runCatching { store.saveDrafts(latestDraftsSnapshot) }
+                if (draftRecordsDirtyForPersist || latestDraftRecordsSnapshot.isNotEmpty()) {
+                    runCatching { store.saveDraftRecords(latestDraftRecordsSnapshot) }
+                    draftRecordsDirtyForPersist = false
                 }
             }
         }
@@ -11007,6 +11523,7 @@ class AppStore(
         pendingSendJobs.clear()
         pendingTimeoutJobs.values.forEach { it.cancel() }
         pendingTimeoutJobs.clear()
+        supportsBridgeDraftSync = false
         bridgeClient.disconnect()
         if (ioScopeLazy.isInitialized()) {
             ioScopeLazy.value.cancel()
