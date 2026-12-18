@@ -136,14 +136,12 @@ fun GroupAlbumDialog(
         res.onSuccess { page ->
             albumNextStart = page.nextStart
             albumHasMore = page.hasMore
-            albums = if (append) {
-                val merged = LinkedHashMap<String, GroupAlbum>()
-                albums.forEach { merged[it.id] = it }
-                page.items.forEach { if (!merged.containsKey(it.id)) merged[it.id] = it }
-                merged.values.toList()
-            } else {
-                page.items
-            }
+            albums = mergeUniquePageItems(
+                existing = albums,
+                incoming = page.items,
+                append = append,
+                idSelector = { it.id },
+            )
         }.onFailure { err ->
             val msg = err.message ?: "加载群相册失败"
             if (append) Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() else albumError = msg
@@ -170,14 +168,12 @@ fun GroupAlbumDialog(
             photoNextStart = page.nextStart
             photoAttachInfo = page.attachInfo
             photoHasMore = page.hasMore
-            photos = if (append) {
-                val merged = LinkedHashMap<String, GroupAlbumPhoto>()
-                photos.forEach { merged[it.id] = it }
-                page.items.forEach { if (!merged.containsKey(it.id)) merged[it.id] = it }
-                merged.values.toList()
-            } else {
-                page.items
-            }
+            photos = mergeUniquePageItems(
+                existing = photos,
+                incoming = page.items,
+                append = append,
+                idSelector = { it.id },
+            )
         }.onFailure { err ->
             val msg = err.message ?: "加载相册照片失败"
             if (append) Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() else photoError = msg
@@ -293,7 +289,10 @@ fun GroupAlbumDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(albums, key = { it.id }) { album ->
+                        itemsIndexed(
+                            items = albums,
+                            key = { idx, album -> album.id.ifBlank { "album_blank_$idx" } },
+                        ) { _, album ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -426,7 +425,10 @@ fun GroupAlbumDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        itemsIndexed(currentPhotos, key = { _, p -> p.id }) { idx, photo ->
+                        itemsIndexed(
+                            items = currentPhotos,
+                            key = { idx, p -> p.id.ifBlank { "photo_blank_$idx" } },
+                        ) { idx, photo ->
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -656,4 +658,31 @@ fun GroupAlbumDialog(
 private fun formatAndroidAlbumTime(sec: Long): String {
     if (sec <= 0L) return "更新于未知时间"
     return SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(sec * 1000L))
+}
+
+internal fun <T> mergeUniquePageItems(
+    existing: List<T>,
+    incoming: List<T>,
+    append: Boolean,
+    idSelector: (T) -> String,
+): List<T> {
+    val capacity = (if (append) existing.size else 0) + incoming.size
+    if (capacity == 0) return emptyList()
+    val result = ArrayList<T>(capacity)
+    val seen = HashSet<String>(capacity)
+    if (append) {
+        for (item in existing) {
+            val id = idSelector(item)
+            if (id.isBlank() || seen.add(id)) {
+                result.add(item)
+            }
+        }
+    }
+    for (item in incoming) {
+        val id = idSelector(item)
+        if (id.isBlank() || seen.add(id)) {
+            result.add(item)
+        }
+    }
+    return result
 }

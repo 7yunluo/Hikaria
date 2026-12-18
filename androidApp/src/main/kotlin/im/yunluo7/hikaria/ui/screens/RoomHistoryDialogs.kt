@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -939,8 +940,12 @@ fun SenderMessagesDialog(
         isLoading = false
         res.onSuccess { fetched ->
             if (reset) messages.clear()
-            val existing = messages.mapTo(HashSet()) { it.id }
-            messages.addAll(fetched.filterNot { it.id in existing })
+            val existing = messages.mapNotNullTo(HashSet()) { it.id.takeIf(String::isNotBlank) }
+            for (msg in fetched) {
+                if (msg.id.isBlank() || existing.add(msg.id)) {
+                    messages.add(msg)
+                }
+            }
             hasMore = fetched.size >= 20
         }.onFailure { err ->
             errorText = err.message ?: "查询发言记录失败"
@@ -991,7 +996,12 @@ fun SenderMessagesDialog(
                     .verticalScrollbar(senderListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(messages, key = { it.id }) { msg ->
+                itemsIndexed(
+                    items = messages,
+                    key = { index, msg ->
+                        msg.id.ifBlank { "sender_blank_${index}_${msg.time}_${msg.senderId}" }
+                    },
+                ) { _, msg ->
                     val preview = MessageTextPostProcessor.processPlainPreviewText(
                         MessageFormatter.toPlainPreviewText(msg.content, msg.code, isMarkdown = msg.isMarkdown),
                         textOptions,

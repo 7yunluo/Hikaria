@@ -2322,7 +2322,9 @@ fun ChatScreen(
                     ) {
                         itemsIndexed(
                             items = displayedMessages,
-                            key = { _, msg -> msg.id },
+                            key = { index, msg ->
+                                msg.id.ifBlank { "remote_blank_${index}_${msg.time}_${msg.senderId}" }
+                            },
                             contentType = { _, msg -> classifyMessageRowContentType(msg, antiRecallEnabled) },
                         ) { _, msg ->
                             val showIncomingAvatarSlot = (room.isGroup || showSelfAvatarInChat) && !msg.isSelf
@@ -2593,7 +2595,13 @@ fun ChatScreen(
                         }
                         items(
                             count = displayedMessages.size,
-                            key = { r -> store.stableMessageKey(displayedMessages[displayedMessages.lastIndex - r]) },
+                            key = { r ->
+                                val chronoIdx = displayedMessages.lastIndex - r
+                                val msg = displayedMessages[chronoIdx]
+                                store.stableMessageKey(msg).ifBlank {
+                                    "blank_${chronoIdx}_${msg.time}_${msg.senderId}"
+                                }
+                            },
                             contentType = { r ->
                                 classifyMessageRowContentType(
                                     message = displayedMessages[displayedMessages.lastIndex - r],

@@ -8440,13 +8440,8 @@ class AppStore(
         isGlobalSearching = false
     }
 
-    private fun mergeSearchPages(existing: List<Message>, incoming: List<Message>): List<Message> {
-        if (existing.isEmpty()) return incoming
-        if (incoming.isEmpty()) return existing
-        val seen = existing.mapTo(HashSet()) { it.roomId to it.id }
-        val appended = incoming.filter { (it.roomId to it.id) !in seen }
-        return existing + appended
-    }
+    private fun mergeSearchPages(existing: List<Message>, incoming: List<Message>): List<Message> =
+        mergeUniqueSearchPages(existing, incoming)
 
     private fun filterMessagesInMemory(
         source: List<Message>,
@@ -12373,4 +12368,21 @@ private fun applyOptimisticReactionToggle(
             }
         }
     }
+}
+
+internal fun mergeUniqueSearchPages(existing: List<Message>, incoming: List<Message>): List<Message> {
+    if (existing.isEmpty() && incoming.isEmpty()) return emptyList()
+    val seen = HashSet<Pair<Long, String>>(existing.size + incoming.size)
+    val result = ArrayList<Message>(existing.size + incoming.size)
+    for (msg in existing) {
+        if (msg.id.isBlank() || seen.add(msg.roomId to msg.id)) {
+            result.add(msg)
+        }
+    }
+    for (msg in incoming) {
+        if (msg.id.isBlank() || seen.add(msg.roomId to msg.id)) {
+            result.add(msg)
+        }
+    }
+    return result
 }

@@ -125,6 +125,31 @@ object MessageSendTransitionSpec {
         return Rect(left, top, safeRight, safeBottom)
     }
 
+    fun resolveTargetTextRect(
+        toBubble: Rect,
+        reportedText: Rect?,
+        replyRect: Rect?,
+        density: Float,
+    ): Rect {
+        val validReported = reportedText?.takeIf { !it.isEmpty }?.let { tr ->
+            if (replyRect != null && !replyRect.isEmpty) {
+                val top = maxOf(tr.top, replyRect.bottom + 6f * density)
+                Rect(tr.left, top, maxOf(tr.left, tr.right), maxOf(top, tr.bottom))
+            } else {
+                tr
+            }
+        }
+        if (validReported != null) return validReported
+        val left = toBubble.left + 11f * density
+        val top = toBubble.top + 7f * density
+        return Rect(
+            left = left,
+            top = top,
+            right = maxOf(left, toBubble.right - 17f * density),
+            bottom = maxOf(top, toBubble.bottom - 7f * density),
+        )
+    }
+
     fun computeVoiceFrame(rawProgress: Float): VoiceTransitionFrame {
         val t = rawProgress.coerceIn(0f, 1f)
         return VoiceTransitionFrame(
@@ -674,20 +699,17 @@ private fun TextTransitionLayer(
 ) {
     val density = LocalDensity.current
     val d = density.density
-    val target = controller.targetGeometryFor(transition.stableKey) ?: transition.lastTargetGeometry
+    val target = controller.targetGeometryFor(transition.stableKey)?.takeIf { !it.bubbleRect.isEmpty }
+        ?: transition.lastTargetGeometry?.takeIf { !it.bubbleRect.isEmpty }
     if (target != null) {
         transition.lastTargetGeometry = target
         val frame = MessageSendTransitionSpec.computeTextFrame(transition.progress.value)
         val toBubble = target.bubbleRect
-        val reportedText = target.textRect?.takeIf { !it.isEmpty }?.let { tr ->
-            val rr = target.replyRect
-            if (rr != null && !rr.isEmpty) Rect(tr.left, maxOf(tr.top, rr.bottom + 6f * d), tr.right, tr.bottom) else tr
-        }
-        val toText = reportedText ?: Rect(
-            toBubble.left + 11f * d,
-            toBubble.top + 7f * d,
-            toBubble.right - 17f * d,
-            toBubble.bottom - 7f * d,
+        val toText = MessageSendTransitionSpec.resolveTargetTextRect(
+            toBubble = toBubble,
+            reportedText = target.textRect,
+            replyRect = target.replyRect,
+            density = d,
         )
         val bubbleRect = MessageSendTransitionSpec.computeBubbleRect(
             fromTextRect = transition.fromTextRect,
@@ -733,8 +755,8 @@ private fun TextTransitionLayer(
             modifier = Modifier
                 .offset { IntOffset(bubbleRect.left.roundToInt(), bubbleRect.top.roundToInt()) }
                 .requiredSize(
-                    with(density) { bubbleRect.width.toDp() },
-                    with(density) { bubbleRect.height.toDp() },
+                    with(density) { bubbleRect.width.coerceAtLeast(0f).toDp() },
+                    with(density) { bubbleRect.height.coerceAtLeast(0f).toDp() },
                 )
                 .clip(bubbleShape)
                 .drawBehind {
@@ -818,7 +840,7 @@ private fun TextTransitionLayer(
                     modifier = Modifier
                         .wrapContentSize(Alignment.TopStart, unbounded = true)
                         .offset { localTextOffset }
-                        .width(with(density) { maxOf(toText.width, transition.fromTextRect.width).toDp() }),
+                        .width(with(density) { maxOf(toText.width, transition.fromTextRect.width, 0f).toDp() }),
                 ) {
                     BasicText(
                         text = transition.displayBody,
@@ -836,7 +858,7 @@ private fun TextTransitionLayer(
                         modifier = Modifier
                             .wrapContentSize(Alignment.TopStart, unbounded = true)
                             .offset { localTextOffset }
-                            .width(with(density) { transition.fromTextRect.width.toDp() })
+                            .width(with(density) { transition.fromTextRect.width.coerceAtLeast(0f).toDp() })
                             .graphicsLayer { alpha = 1f - frame.alphaProgress },
                     ) {
                         BasicText(
@@ -849,7 +871,7 @@ private fun TextTransitionLayer(
                     modifier = Modifier
                         .wrapContentSize(Alignment.TopStart, unbounded = true)
                         .offset { localTextOffset }
-                        .width(with(density) { toText.width.toDp() })
+                        .width(with(density) { toText.width.coerceAtLeast(0f).toDp() })
                         .graphicsLayer { alpha = frame.alphaProgress },
                 ) {
                     targetTextContent(transition.displayBody, transition.toTextColor)
@@ -895,7 +917,9 @@ private fun VoiceTransitionLayer(
 ) {
     val density = LocalDensity.current
     val d = density.density
-    val target = controller.targetGeometryFor(transition.stableKey) ?: transition.lastTargetGeometry ?: return
+    val target = controller.targetGeometryFor(transition.stableKey)?.takeIf { !it.bubbleRect.isEmpty }
+        ?: transition.lastTargetGeometry?.takeIf { !it.bubbleRect.isEmpty }
+        ?: return
     transition.lastTargetGeometry = target
     val frame = MessageSendTransitionSpec.computeVoiceFrame(transition.progress.value)
     val toBubble = target.bubbleRect
@@ -936,8 +960,8 @@ private fun VoiceTransitionLayer(
         modifier = Modifier
             .offset { IntOffset(toBubble.left.roundToInt(), (toBubble.top + shiftY).roundToInt()) }
             .requiredSize(
-                with(density) { toBubble.width.toDp() },
-                with(density) { toBubble.height.toDp() },
+                with(density) { toBubble.width.coerceAtLeast(0f).toDp() },
+                with(density) { toBubble.height.coerceAtLeast(0f).toDp() },
             )
             .graphicsLayer { alpha = frame.progressY }
             .clip(bubbleShape)

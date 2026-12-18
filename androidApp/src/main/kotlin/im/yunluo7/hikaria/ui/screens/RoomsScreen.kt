@@ -760,7 +760,13 @@ fun RoomsScreen(
                 else -> {
                     itemsIndexed(
                         items = searchResults,
-                        key = { _, msg -> "search_msg_${msg.roomId}_${msg.id}" },
+                        key = { index, msg ->
+                            if (msg.id.isNotBlank()) {
+                                "search_msg_${msg.roomId}_${msg.id}"
+                            } else {
+                                "search_msg_blank_${index}_${msg.roomId}_${msg.time}"
+                            }
+                        },
                         contentType = { _, _ -> "search_message_row" },
                     ) { index, msg ->
                         val roomLabel = remember(msg.roomId, msg.roomName, searchRoomNameById) {

@@ -3,10 +3,12 @@
 
 package im.yunluo7.hikaria
 
+import im.yunluo7.hikaria.data.mergeUniqueSearchPages
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.SearchTimeRange
 import im.yunluo7.hikaria.ui.screens.filterLocalSearchMatches
 import im.yunluo7.hikaria.ui.screens.formatSearchMatchCounter
+import im.yunluo7.hikaria.ui.screens.mergeUniquePageItems
 import im.yunluo7.hikaria.ui.screens.resolveSearchMatches
 import im.yunluo7.hikaria.ui.screens.stepSearchMatchIndex
 import org.junit.Assert.assertEquals
@@ -126,5 +128,47 @@ class ChatSearchTest {
         assertEquals(4, stepSearchMatchIndex(4, 5, stepOlder = true))
         assertEquals(3, stepSearchMatchIndex(4, 5, stepOlder = false))
         assertEquals(0, stepSearchMatchIndex(0, 5, stepOlder = false))
+    }
+
+    @Test
+    fun mergeUniqueSearchPagesDeduplicatesInitialAndAppendedPages() {
+        val a1 = msg("m1", 1L, "A", "first", 100L)
+        val a1Dup = msg("m1", 1L, "A", "dup", 101L)
+        val a2 = msg("m2", 1L, "A", "second", 102L)
+        val b1 = msg("", 2L, "B", "blank1", 103L)
+        val b2 = msg("", 2L, "B", "blank2", 104L)
+        val otherRoomSameId = a1.copy(roomId = 200L)
+
+        val firstPage = mergeUniqueSearchPages(
+            existing = emptyList(),
+            incoming = listOf(a1, a1Dup, b1, b2, otherRoomSameId),
+        )
+        assertEquals(listOf("m1", "", "", "m1"), firstPage.map { it.id })
+        assertEquals(listOf(100L, 100L, 100L, 200L), firstPage.map { it.roomId })
+
+        val secondPage = mergeUniqueSearchPages(
+            existing = firstPage,
+            incoming = listOf(a1, a2, a2.copy(content = "dup-in-page2")),
+        )
+        assertEquals(listOf("m1", "", "", "m1", "m2"), secondPage.map { it.id })
+    }
+
+    @Test
+    fun mergeUniquePageItemsDeduplicatesBothInitialAndAppendedPages() {
+        val page1 = mergeUniquePageItems(
+            existing = listOf("old"),
+            incoming = listOf("a", "b", "a", "", ""),
+            append = false,
+            idSelector = { it },
+        )
+        assertEquals(listOf("a", "b", "", ""), page1)
+
+        val page2 = mergeUniquePageItems(
+            existing = page1,
+            incoming = listOf("b", "c", "c"),
+            append = true,
+            idSelector = { it },
+        )
+        assertEquals(listOf("a", "b", "", "", "c"), page2)
     }
 }

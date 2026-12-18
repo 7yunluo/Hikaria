@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -370,7 +370,16 @@ fun GlobalSearchDialog(
                     .verticalScrollbar(resultsListState, compact = true),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(results, key = { "${it.roomId}:${it.id}" }) { msg ->
+                itemsIndexed(
+                    items = results,
+                    key = { index, msg ->
+                        if (msg.id.isNotBlank()) {
+                            "${msg.roomId}:${msg.id}"
+                        } else {
+                            "blank:${index}:${msg.roomId}:${msg.time}"
+                        }
+                    },
+                ) { _, msg ->
                     val roomLabel = remember(msg.roomId, msg.roomName, store.rooms, store.contacts) {
                         resolveSearchRoomLabel(msg, store.rooms, store.contacts)
                     }

@@ -141,4 +141,35 @@ class MessageSendTransitionTest {
         assertFalse(isFreshOutgoingMessage("12345", isSelf = true, messageTimeMs = 10_000L, nowMs = 10_100L))
         assertFalse(isFreshOutgoingMessage("pending-1", isSelf = false, messageTimeMs = 10_000L, nowMs = 10_100L))
     }
+
+    @Test
+    fun resolveTargetTextRectNeverReturnsNegativeDimensions() {
+        val narrowBubble = Rect(0f, 0f, 10f, 8f)
+        val fallback = MessageSendTransitionSpec.resolveTargetTextRect(
+            toBubble = narrowBubble,
+            reportedText = null,
+            replyRect = null,
+            density = 3f,
+        )
+        assertTrue(fallback.width >= 0f)
+        assertTrue(fallback.height >= 0f)
+
+        val zeroBubbleFallback = MessageSendTransitionSpec.resolveTargetTextRect(
+            toBubble = Rect.Zero,
+            reportedText = null,
+            replyRect = null,
+            density = 3f,
+        )
+        assertTrue(zeroBubbleFallback.width >= 0f)
+        assertTrue(zeroBubbleFallback.height >= 0f)
+
+        val overlapped = MessageSendTransitionSpec.resolveTargetTextRect(
+            toBubble = Rect(0f, 0f, 200f, 60f),
+            reportedText = Rect(10f, 20f, 120f, 40f),
+            replyRect = Rect(10f, 10f, 120f, 50f),
+            density = 2f,
+        )
+        assertTrue(overlapped.width >= 0f)
+        assertTrue(overlapped.height >= 0f)
+    }
 }

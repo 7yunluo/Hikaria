@@ -28,7 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -118,14 +118,12 @@ fun GroupEssenceDialog(
             canManage = page.canManage
             nextPageStart = page.nextPageStart
             hasMore = page.hasMore
-            items = if (append) {
-                val merged = LinkedHashMap<String, GroupEssenceMessage>()
-                items.forEach { merged[it.id] = it }
-                page.items.forEach { if (!merged.containsKey(it.id)) merged[it.id] = it }
-                merged.values.toList()
-            } else {
-                page.items
-            }
+            items = mergeUniquePageItems(
+                existing = items,
+                incoming = page.items,
+                append = append,
+                idSelector = { it.id },
+            )
         }.onFailure { err ->
             val msg = err.message ?: "加载群精华消息失败"
             if (append) {
@@ -256,7 +254,10 @@ fun GroupEssenceDialog(
                         .verticalScrollbar(essenceListState, compact = true),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(filteredItems, key = { it.id }) { item ->
+                    itemsIndexed(
+                        items = filteredItems,
+                        key = { idx, item -> item.id.ifBlank { "essence_blank_$idx" } },
+                    ) { _, item ->
                         val plainText = remember(item) { buildAndroidEssencePlainText(item) }
                         val imageUrls = remember(item) {
                             item.segments.filter { it.kind == GroupEssenceSegmentKind.IMAGE && it.imageUrl.isNotBlank() }
