@@ -16,6 +16,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +25,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,12 +53,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -130,6 +135,7 @@ import top.yukonga.miuix.kmp.icon.extended.VolumeUp
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -281,6 +287,25 @@ fun WindowScope.RoomsPane(
     }.value
 
     val listState = rememberLazyListState()
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            Triple(
+                listState.isScrollInProgress,
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+            )
+        }
+            .distinctUntilChanged()
+            .collect { (scrolling, firstIndex, firstOffset) ->
+                if (!scrolling &&
+                    firstIndex == ROOMS_ENTRY_START_LAZY_INDEX &&
+                    firstOffset == 0 &&
+                    listState.layoutInfo.totalItemsCount > ROOMS_ENTRY_START_LAZY_INDEX
+                ) {
+                    listState.scrollToItem(0, 0)
+                }
+            }
+    }
     val coroutineScope = rememberCoroutineScope()
     var highlightedEntryKey by remember { mutableStateOf<String?>(null) }
     var highlightSeq by remember { mutableStateOf(0) }
@@ -349,36 +374,27 @@ fun WindowScope.RoomsPane(
 
                     RoomsActiveFilterChipHost(store = store)
 
-                    RoomsNotificationBannerHost(
-                        store = store,
-                        entries = entries,
-                        listState = listState,
-                        onJumpToEntry = { entryKey, targetIdx ->
-                            if (entries.isNotEmpty()) {
-                                highlightedEntryKey = entryKey
-                                highlightSeq += 1
-                                coroutineScope.launch {
-                                    listState.animateScrollToItem(targetIdx.coerceIn(0, entries.lastIndex))
-                                }
-                            }
-                        },
-                    )
+                    Spacer(modifier = Modifier.height(4.dp))
 
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    if (entries.isEmpty()) {
-                        RoomsEmptyPlaceholder(
-                            store = store,
-                            onOpenBridgeConfig = onOpenBridgeConfig,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        )
-                    } else {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        if (entries.isEmpty()) {
+                            RoomsEmptyPlaceholder(
+                                store = store,
+                                onOpenBridgeConfig = onOpenBridgeConfig,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
+                                item(
+                                    key = ROOMS_TOP_ANCHOR_KEY,
+                                    contentType = ROOMS_TOP_ANCHOR_KEY,
+                                ) {
+                                    Spacer(modifier = Modifier.height(0.dp))
+                                }
                                 items(
                                     items = entries,
                                     key = { it.key },
@@ -426,6 +442,21 @@ fun WindowScope.RoomsPane(
                             }
                             DesktopVerticalScrollbarOverlay(listState = listState)
                         }
+
+                        RoomsNotificationBannerOverlay(
+                            store = store,
+                            entries = entries,
+                            listState = listState,
+                            onJumpToEntry = { entryKey, targetLazyIdx ->
+                                if (entries.isNotEmpty()) {
+                                    highlightedEntryKey = entryKey
+                                    highlightSeq += 1
+                                    coroutineScope.launch {
+                                        listState.animateScrollToItem(targetLazyIdx)
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -622,89 +653,124 @@ private fun RoomsActiveFilterChipHost(store: AppStore) {
 }
 
 @Composable
-private fun RoomsNotificationBannerHost(
+private fun BoxScope.RoomsNotificationBannerOverlay(
     store: AppStore,
     entries: List<RoomListEntry>,
     listState: androidx.compose.foundation.lazy.LazyListState,
-    onJumpToEntry: (entryKey: String, targetIndex: Int) -> Unit,
+    onJumpToEntry: (entryKey: String, targetLazyIndex: Int) -> Unit,
 ) {
-    val visibleIndexRange by remember(listState) {
+    val visibleEntryRange by remember(listState, entries.size) {
         derivedStateOf {
             val info = listState.layoutInfo
             val items = info.visibleItemsInfo
-            if (items.isEmpty()) {
-                IntRange.EMPTY
-            } else {
-                val vpStart = info.viewportStartOffset
-                val vpEnd = info.viewportEndOffset
-                var firstMostly = -1
-                var lastMostly = -1
-                for (i in items.indices) {
-                    val item = items[i]
-                    val top = maxOf(item.offset, vpStart)
-                    val bottom = minOf(item.offset + item.size, vpEnd)
-                    if (item.size > 0 && (bottom - top) * 3 >= item.size) {
-                        if (firstMostly < 0) firstMostly = item.index
-                        lastMostly = item.index
-                    }
-                }
-                if (firstMostly < 0) {
-                    items.first().index..items.last().index
-                } else {
-                    firstMostly..lastMostly
-                }
-            }
+            computeVisibleRoomEntryRange(
+                visibleItemCount = items.size,
+                viewportStartOffset = info.viewportStartOffset,
+                viewportEndOffset = info.viewportEndOffset,
+                entryStartLazyIndex = ROOMS_ENTRY_START_LAZY_INDEX,
+                entryCount = entries.size,
+                indexAt = { items[it].index },
+                offsetAt = { items[it].offset },
+                sizeAt = { items[it].size },
+            )
         }
     }
     val selectedFilter = store.selectedFilter
     val roomQuery = store.roomQuery
     val prefsState = store.prefsState
-    val notificationTracker = remember(selectedFilter) { RoomListNotificationTracker() }
-    var trackerRevision by remember(selectedFilter) { mutableStateOf(0) }
-    LaunchedEffect(entries, prefsState, visibleIndexRange, roomQuery, notificationTracker) {
-        if (notificationTracker.observe(entries, prefsState, visibleIndexRange, roomQuery.isNotBlank())) {
+    val notificationTracker = remember(store, selectedFilter) { RoomListNotificationTracker() }
+    var trackerRevision by remember(store, selectedFilter) { mutableStateOf(0) }
+    LaunchedEffect(entries, prefsState, visibleEntryRange, roomQuery, notificationTracker) {
+        if (notificationTracker.observe(entries, prefsState, visibleEntryRange, roomQuery.isNotBlank())) {
             trackerRevision += 1
         }
     }
     val notificationBanner = remember(
         entries,
         prefsState,
-        visibleIndexRange,
+        visibleEntryRange,
         roomQuery,
         trackerRevision,
         notificationTracker,
     ) {
-        notificationTracker.resolve(entries, prefsState, visibleIndexRange, roomQuery.isNotBlank())
+        notificationTracker.resolve(entries, prefsState, visibleEntryRange, roomQuery.isNotBlank())
     }
-    var lastRenderedBanner by remember { mutableStateOf<RoomListNotificationBanner?>(null) }
-    LaunchedEffect(notificationBanner) {
-        if (notificationBanner != null) lastRenderedBanner = notificationBanner
+    val topBanner = notificationBanner?.takeIf { it.direction == RoomBannerDirection.UP }
+    val bottomBanner = notificationBanner?.takeIf { it.direction == RoomBannerDirection.DOWN }
+    var lastTopBanner by remember { mutableStateOf<RoomListNotificationBanner?>(null) }
+    var lastBottomBanner by remember { mutableStateOf<RoomListNotificationBanner?>(null) }
+    LaunchedEffect(topBanner) {
+        if (topBanner != null) lastTopBanner = topBanner
+    }
+    LaunchedEffect(bottomBanner) {
+        if (bottomBanner != null) lastBottomBanner = bottomBanner
     }
 
     AnimatedVisibility(
-        visible = notificationBanner != null,
-        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+        visible = topBanner != null,
+        enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { -it / 2 },
+        exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { -it / 2 },
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 6.dp, start = 10.dp, end = 10.dp),
     ) {
-        val shownBanner = notificationBanner ?: lastRenderedBanner
+        val shownBanner = topBanner ?: lastTopBanner
         if (shownBanner != null) {
-            Column {
-                Spacer(modifier = Modifier.height(6.dp))
-                RoomNotificationJumpBanner(
-                    banner = shownBanner,
-                    onJump = {
-                        if (entries.isNotEmpty()) {
-                            val idx = entries.indexOfFirst { it.key == shownBanner.targetEntryKey }
-                                .takeIf { it >= 0 } ?: shownBanner.targetIndex
-                            onJumpToEntry(shownBanner.targetEntryKey, idx)
-                        }
-                    },
-                    onDismiss = {
-                        notificationTracker.dismiss(shownBanner)
-                        trackerRevision += 1
-                    },
-                )
-            }
+            RoomNotificationJumpBanner(
+                banner = shownBanner,
+                onJump = {
+                    if (entries.isNotEmpty()) {
+                        val entryIdx = entries.indexOfFirst { it.key == shownBanner.targetEntryKey }
+                            .takeIf { it >= 0 } ?: shownBanner.targetIndex
+                        val targetLazyIdx = computeRoomBannerJumpLazyIndex(
+                            targetEntryIndex = entryIdx,
+                            entryCount = entries.size,
+                            direction = shownBanner.direction,
+                            offscreenRoomCount = shownBanner.offscreenRoomCount,
+                            entryStartLazyIndex = ROOMS_ENTRY_START_LAZY_INDEX,
+                        )
+                        onJumpToEntry(shownBanner.targetEntryKey, targetLazyIdx)
+                    }
+                },
+                onDismiss = {
+                    notificationTracker.dismiss(shownBanner)
+                    trackerRevision += 1
+                },
+            )
+        }
+    }
+
+    AnimatedVisibility(
+        visible = bottomBanner != null,
+        enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { it / 2 },
+        exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = 8.dp, start = 10.dp, end = 10.dp),
+    ) {
+        val shownBanner = bottomBanner ?: lastBottomBanner
+        if (shownBanner != null) {
+            RoomNotificationJumpBanner(
+                banner = shownBanner,
+                onJump = {
+                    if (entries.isNotEmpty()) {
+                        val entryIdx = entries.indexOfFirst { it.key == shownBanner.targetEntryKey }
+                            .takeIf { it >= 0 } ?: shownBanner.targetIndex
+                        val targetLazyIdx = computeRoomBannerJumpLazyIndex(
+                            targetEntryIndex = entryIdx,
+                            entryCount = entries.size,
+                            direction = shownBanner.direction,
+                            offscreenRoomCount = shownBanner.offscreenRoomCount,
+                            entryStartLazyIndex = ROOMS_ENTRY_START_LAZY_INDEX,
+                        )
+                        onJumpToEntry(shownBanner.targetEntryKey, targetLazyIdx)
+                    }
+                },
+                onDismiss = {
+                    notificationTracker.dismiss(shownBanner)
+                    trackerRevision += 1
+                },
+            )
         }
     }
 }
@@ -1398,12 +1464,37 @@ private fun GroupAssistantPaneContent(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
             val assistantListState = rememberLazyListState()
+            LaunchedEffect(assistantListState) {
+                snapshotFlow {
+                    Triple(
+                        assistantListState.isScrollInProgress,
+                        assistantListState.firstVisibleItemIndex,
+                        assistantListState.firstVisibleItemScrollOffset,
+                    )
+                }
+                    .distinctUntilChanged()
+                    .collect { (scrolling, firstIndex, firstOffset) ->
+                        if (!scrolling &&
+                            firstIndex == ROOMS_ENTRY_START_LAZY_INDEX &&
+                            firstOffset == 0 &&
+                            assistantListState.layoutInfo.totalItemsCount > ROOMS_ENTRY_START_LAZY_INDEX
+                        ) {
+                            assistantListState.scrollToItem(0, 0)
+                        }
+                    }
+            }
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = assistantListState,
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    item(
+                        key = GROUP_ASSISTANT_TOP_ANCHOR_KEY,
+                        contentType = GROUP_ASSISTANT_TOP_ANCHOR_KEY,
+                    ) {
+                        Spacer(modifier = Modifier.height(0.dp))
+                    }
                     items(
                         items = assistantRooms,
                         key = { "assistant_page_${it.roomId}" },
@@ -1621,28 +1712,30 @@ private fun RoomNotificationJumpBanner(
     val chatColors = LocalChatColors.current
     var hovered by remember { mutableStateOf(false) }
     var closeHovered by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = CircleShape
     val accent = if (banner.hasMentionMe) liuli.mentionAtMeFg else liuli.brand
     // 单层玻璃铁律：外层 GlassPanel 已采样背景，这里仅用合成实色，不再挂 drawBackdrop
     val bg = if (banner.hasMentionMe) {
         liuli.mentionAtMeBg
+            .copy(alpha = if (hovered) 0.98f else 0.94f)
+            .compositeOver(liuli.acrylicElevated.copy(alpha = 0.96f))
     } else {
         liuli.brand
-            .copy(alpha = if (hovered) 0.26f else 0.18f)
-            .compositeOver(liuli.acrylicElevated.copy(alpha = 0.72f))
+            .copy(alpha = if (hovered) 0.24f else 0.16f)
+            .compositeOver(liuli.acrylicElevated.copy(alpha = 0.96f))
     }
 
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp)
+            .shadow(6.dp, shape)
             .clip(shape)
             .background(bg)
             .border(1.dp, accent.copy(alpha = if (hovered) 0.55f else 0.35f), shape)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onJump)
-            .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+            .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1659,7 +1752,7 @@ private fun RoomNotificationJumpBanner(
             color = if (banner.hasMentionMe) liuli.mentionAtMeFg else liuli.onGlass,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f, fill = false),
         )
         if (banner.totalUnreadCount > 0) {
             Box(

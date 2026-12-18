@@ -213,3 +213,71 @@ fun formatRoomNotificationBannerText(banner: RoomListNotificationBanner): String
     banner.offscreenRoomCount == 1 -> "有新消息"
     else -> "${banner.offscreenRoomCount} 个会话有新消息"
 }
+
+internal const val ROOMS_TOP_ANCHOR_KEY = "rooms_top_anchor"
+internal const val GROUP_ASSISTANT_TOP_ANCHOR_KEY = "group_assistant_top_anchor"
+internal const val ROOMS_ENTRY_START_LAZY_INDEX = 1
+
+/**
+ * 将会话列表 LazyColumn 的可见 item 映射回 `entries` 的下标区间（忽略顶部锚点等非会话项）。
+ * 使用内联索引回调避免滚动热路径分配临时列表。
+ */
+internal inline fun computeVisibleRoomEntryRange(
+    visibleItemCount: Int,
+    viewportStartOffset: Int,
+    viewportEndOffset: Int,
+    entryStartLazyIndex: Int,
+    entryCount: Int,
+    indexAt: (Int) -> Int,
+    offsetAt: (Int) -> Int,
+    sizeAt: (Int) -> Int,
+): IntRange {
+    if (entryCount <= 0 || visibleItemCount <= 0) return IntRange.EMPTY
+    val endLazyIndex = entryStartLazyIndex + entryCount
+    var firstAny = -1
+    var lastAny = -1
+    var firstMostly = -1
+    var lastMostly = -1
+    for (i in 0 until visibleItemCount) {
+        val idx = indexAt(i)
+        if (idx < entryStartLazyIndex || idx >= endLazyIndex) continue
+        if (firstAny < 0) firstAny = idx
+        lastAny = idx
+        val offset = offsetAt(i)
+        val size = sizeAt(i)
+        val top = maxOf(offset, viewportStartOffset)
+        val bottom = minOf(offset + size, viewportEndOffset)
+        if (size > 0 && (bottom - top) * 3 >= size) {
+            if (firstMostly < 0) firstMostly = idx
+            lastMostly = idx
+        }
+    }
+    if (firstAny < 0) return IntRange.EMPTY
+    val rawFirst = if (firstMostly >= 0) firstMostly else firstAny
+    val rawLast = if (firstMostly >= 0) lastMostly else lastAny
+    val first = (rawFirst - entryStartLazyIndex).coerceIn(0, entryCount - 1)
+    val last = (rawLast - entryStartLazyIndex).coerceIn(first, entryCount - 1)
+    return first..last
+}
+
+/**
+ * 计算点击通知跳转悬浮条后的 LazyColumn 目标下标：
+ * - 定位到首条会话时直接滚回懒加载下标 0（顶部锚点），确保后续新消息顶入首行时视口继续固定在顶部；
+ * - 向上跳转且上方仍有其他未读会保留顶部悬浮胶囊时，额外多向上滚一行，避免悬浮胶囊遮挡目标会话。
+ */
+internal fun computeRoomBannerJumpLazyIndex(
+    targetEntryIndex: Int,
+    entryCount: Int,
+    direction: RoomBannerDirection,
+    offscreenRoomCount: Int,
+    entryStartLazyIndex: Int = ROOMS_ENTRY_START_LAZY_INDEX,
+): Int {
+    if (entryCount <= 0) return 0
+    val clampedEntry = targetEntryIndex.coerceIn(0, entryCount - 1)
+    if (clampedEntry == 0) return 0
+    val lazyIdx = entryStartLazyIndex + clampedEntry
+    if (direction == RoomBannerDirection.UP && offscreenRoomCount > 1) {
+        return if (clampedEntry == 1) 0 else (lazyIdx - 1).coerceAtLeast(0)
+    }
+    return lazyIdx
+}

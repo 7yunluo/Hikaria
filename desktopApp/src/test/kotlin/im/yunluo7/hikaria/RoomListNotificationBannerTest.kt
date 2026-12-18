@@ -3,14 +3,35 @@
 
 package im.yunluo7.hikaria
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.RoomListEntry
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
+import im.yunluo7.hikaria.ui.chat.ROOMS_ENTRY_START_LAZY_INDEX
+import im.yunluo7.hikaria.ui.chat.ROOMS_TOP_ANCHOR_KEY
 import im.yunluo7.hikaria.ui.chat.RoomBannerDirection
 import im.yunluo7.hikaria.ui.chat.RoomListNotificationBanner
 import im.yunluo7.hikaria.ui.chat.RoomListNotificationTracker
+import im.yunluo7.hikaria.ui.chat.computeRoomBannerJumpLazyIndex
+import im.yunluo7.hikaria.ui.chat.computeVisibleRoomEntryRange
 import im.yunluo7.hikaria.ui.chat.formatRoomNotificationBannerText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -237,5 +258,303 @@ class RoomListNotificationBannerTest {
             ),
         ) + filler
         assertNull(tracker.resolve(privateMuted, prefs, 1..4, false))
+    }
+
+    @Test
+    fun computeVisibleRoomEntryRangeIgnoresTopAnchorAndMapsIndices() {
+        // Lazy index 0 is the 0dp top anchor; lazy indices 1..4 correspond to entries 0..3
+        val indices = intArrayOf(0, 1, 2, 3, 4)
+        val offsets = intArrayOf(0, 2, 62, 122, 182)
+        val sizes = intArrayOf(0, 58, 58, 58, 58)
+
+        val range = computeVisibleRoomEntryRange(
+            visibleItemCount = indices.size,
+            viewportStartOffset = 0,
+            viewportEndOffset = 200,
+            entryStartLazyIndex = ROOMS_ENTRY_START_LAZY_INDEX,
+            entryCount = 10,
+            indexAt = { indices[it] },
+            offsetAt = { offsets[it] },
+            sizeAt = { sizes[it] },
+        )
+        // Item at lazy index 4 has visible height 200 - 182 = 18; 18 * 3 = 54 < 58, so excluded.
+        assertEquals(0..2, range)
+
+        // When only the anchor is visible, return empty.
+        val onlyAnchor = computeVisibleRoomEntryRange(
+            visibleItemCount = 1,
+            viewportStartOffset = 0,
+            viewportEndOffset = 200,
+            entryStartLazyIndex = ROOMS_ENTRY_START_LAZY_INDEX,
+            entryCount = 10,
+            indexAt = { 0 },
+            offsetAt = { 0 },
+            sizeAt = { 0 },
+        )
+        assertTrue(onlyAnchor.isEmpty())
+    }
+
+    @Test
+    fun computeRoomBannerJumpLazyIndexReengagesTopAnchorAndAvoidsOverlayOcclusion() {
+        // Jumping to entry 0 lands on lazy index 0 (top anchor)
+        assertEquals(
+            0,
+            computeRoomBannerJumpLazyIndex(
+                targetEntryIndex = 0,
+                entryCount = 20,
+                direction = RoomBannerDirection.UP,
+                offscreenRoomCount = 1,
+            ),
+        )
+        // Jumping UP to entry 1 when another unread exists above lands on lazy index 0 to show both
+        assertEquals(
+            0,
+            computeRoomBannerJumpLazyIndex(
+                targetEntryIndex = 1,
+                entryCount = 20,
+                direction = RoomBannerDirection.UP,
+                offscreenRoomCount = 2,
+            ),
+        )
+        // Jumping UP to entry 5 when more unreads stay above scrolls one extra row up for overlay clearance
+        assertEquals(
+            5,
+            computeRoomBannerJumpLazyIndex(
+                targetEntryIndex = 5,
+                entryCount = 20,
+                direction = RoomBannerDirection.UP,
+                offscreenRoomCount = 3,
+            ),
+        )
+        // Jumping UP to entry 5 as the only offscreen unread clears the banner, so exact lazy index is used
+        assertEquals(
+            6,
+            computeRoomBannerJumpLazyIndex(
+                targetEntryIndex = 5,
+                entryCount = 20,
+                direction = RoomBannerDirection.UP,
+                offscreenRoomCount = 1,
+            ),
+        )
+        // Jumping DOWN targets the exact lazy index (entryStart + entryIdx)
+        assertEquals(
+            16,
+            computeRoomBannerJumpLazyIndex(
+                targetEntryIndex = 15,
+                entryCount = 20,
+                direction = RoomBannerDirection.DOWN,
+                offscreenRoomCount = 2,
+            ),
+        )
+    }
+
+    @Test
+    fun topAnchorKeepsNewTopMessageVisibleAndOverlayDoesNotPushListDown() {
+        val listState = LazyListState()
+        val entriesState = mutableStateOf(
+            (1L..15L).map { id ->
+                conv(room(id = id, name = "Room $id", unread = 0, utime = 1000L - id))
+            },
+        )
+        val showOverlayState = mutableStateOf(false)
+        var listTopPx = -1f
+
+        val scene = ImageComposeScene(
+            width = 300,
+            height = 400,
+            density = Density(1f),
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { coords ->
+                            listTopPx = coords.boundsInRoot().top
+                        },
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    item(
+                        key = ROOMS_TOP_ANCHOR_KEY,
+                        contentType = ROOMS_TOP_ANCHOR_KEY,
+                    ) {
+                        Spacer(modifier = Modifier.height(0.dp))
+                    }
+                    items(
+                        items = entriesState.value,
+                        key = { it.key },
+                    ) {
+                        Spacer(modifier = Modifier.fillMaxWidth().height(56.dp))
+                    }
+                }
+                if (showOverlayState.value) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .height(32.dp)
+                            .fillMaxWidth(),
+                    )
+                }
+            }
+        }
+        try {
+            scene.render(0L)
+            assertEquals(0, listState.firstVisibleItemIndex)
+            assertEquals(0, listState.firstVisibleItemScrollOffset)
+            assertEquals(0f, listTopPx, 0.01f)
+
+            val tracker = RoomListNotificationTracker()
+            val initialVisible = computeVisibleRoomEntryRange(
+                visibleItemCount = listState.layoutInfo.visibleItemsInfo.size,
+                viewportStartOffset = listState.layoutInfo.viewportStartOffset,
+                viewportEndOffset = listState.layoutInfo.viewportEndOffset,
+                entryStartLazyIndex = ROOMS_ENTRY_START_LAZY_INDEX,
+                entryCount = entriesState.value.size,
+                indexAt = { listState.layoutInfo.visibleItemsInfo[it].index },
+                offsetAt = { listState.layoutInfo.visibleItemsInfo[it].offset },
+                sizeAt = { listState.layoutInfo.visibleItemsInfo[it].size },
+            )
+            assertEquals(0, initialVisible.first)
+            tracker.observe(entriesState.value, prefs, initialVisible, searchActive = false)
+
+            // Room 15 receives a new message and moves to index 0 (ahead of Room 1).
+            val updatedEntries = listOf(
+                conv(room(id = 15L, name = "Room 15", unread = 1, utime = 5000L)),
+            ) + (1L..14L).map { id ->
+                conv(room(id = id, name = "Room $id", unread = 0, utime = 1000L - id))
+            }
+            entriesState.value = updatedEntries
+            scene.render(16_000_000L)
+            scene.render(32_000_000L)
+
+            // Top anchor must keep viewport pinned to top so the new message at entry 0 is visible immediately.
+            assertEquals(0, listState.firstVisibleItemIndex)
+            assertEquals(0, listState.firstVisibleItemScrollOffset)
+            val afterVisible = computeVisibleRoomEntryRange(
+                visibleItemCount = listState.layoutInfo.visibleItemsInfo.size,
+                viewportStartOffset = listState.layoutInfo.viewportStartOffset,
+                viewportEndOffset = listState.layoutInfo.viewportEndOffset,
+                entryStartLazyIndex = ROOMS_ENTRY_START_LAZY_INDEX,
+                entryCount = updatedEntries.size,
+                indexAt = { listState.layoutInfo.visibleItemsInfo[it].index },
+                offsetAt = { listState.layoutInfo.visibleItemsInfo[it].offset },
+                sizeAt = { listState.layoutInfo.visibleItemsInfo[it].size },
+            )
+            assertEquals(0, afterVisible.first)
+            tracker.observe(updatedEntries, prefs, afterVisible, searchActive = false)
+            assertNull(tracker.resolve(updatedEntries, prefs, afterVisible, searchActive = false))
+
+            // Even when the notification overlay appears, the LazyColumn top Y coordinate must not shift down.
+            showOverlayState.value = true
+            scene.render(48_000_000L)
+            assertEquals(0f, listTopPx, 0.01f)
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
+    fun scrolledDownNewTopMessageTriggersUpBannerAndJumpReengagesTopAnchor() {
+        val listState = LazyListState(firstVisibleItemIndex = ROOMS_ENTRY_START_LAZY_INDEX + 5)
+        val entriesState = mutableStateOf(
+            (1L..20L).map { id ->
+                conv(room(id = id, name = "Room $id", unread = 0, utime = 1000L - id))
+            },
+        )
+
+        val scene = ImageComposeScene(
+            width = 300,
+            height = 400,
+            density = Density(1f),
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                item(
+                    key = ROOMS_TOP_ANCHOR_KEY,
+                    contentType = ROOMS_TOP_ANCHOR_KEY,
+                ) {
+                    Spacer(modifier = Modifier.height(0.dp))
+                }
+                items(
+                    items = entriesState.value,
+                    key = { it.key },
+                ) {
+                    Spacer(modifier = Modifier.fillMaxWidth().height(56.dp))
+                }
+            }
+        }
+        try {
+            scene.render(0L)
+            val tracker = RoomListNotificationTracker()
+            val initialVisible = computeVisibleRoomEntryRange(
+                visibleItemCount = listState.layoutInfo.visibleItemsInfo.size,
+                viewportStartOffset = listState.layoutInfo.viewportStartOffset,
+                viewportEndOffset = listState.layoutInfo.viewportEndOffset,
+                entryStartLazyIndex = ROOMS_ENTRY_START_LAZY_INDEX,
+                entryCount = entriesState.value.size,
+                indexAt = { listState.layoutInfo.visibleItemsInfo[it].index },
+                offsetAt = { listState.layoutInfo.visibleItemsInfo[it].offset },
+                sizeAt = { listState.layoutInfo.visibleItemsInfo[it].size },
+            )
+            assertEquals(5, initialVisible.first)
+            tracker.observe(entriesState.value, prefs, initialVisible, searchActive = false)
+
+            // Room 20 receives a new message and moves to index 0 while user is browsing Room 6 (index 5).
+            val updatedEntries = listOf(
+                conv(room(id = 20L, name = "Room 20", unread = 1, utime = 5000L)),
+            ) + (1L..19L).map { id ->
+                conv(room(id = id, name = "Room $id", unread = 0, utime = 1000L - id))
+            }
+            entriesState.value = updatedEntries
+            scene.render(16_000_000L)
+            scene.render(32_000_000L)
+
+            val afterVisible = computeVisibleRoomEntryRange(
+                visibleItemCount = listState.layoutInfo.visibleItemsInfo.size,
+                viewportStartOffset = listState.layoutInfo.viewportStartOffset,
+                viewportEndOffset = listState.layoutInfo.viewportEndOffset,
+                entryStartLazyIndex = ROOMS_ENTRY_START_LAZY_INDEX,
+                entryCount = updatedEntries.size,
+                indexAt = { listState.layoutInfo.visibleItemsInfo[it].index },
+                offsetAt = { listState.layoutInfo.visibleItemsInfo[it].offset },
+                sizeAt = { listState.layoutInfo.visibleItemsInfo[it].size },
+            )
+            // Room 6 (now index 6) stays anchored in view, and UP banner points to Room 20 at entry 0.
+            assertEquals(6, afterVisible.first)
+            tracker.observe(updatedEntries, prefs, afterVisible, searchActive = false)
+            val banner = tracker.resolve(updatedEntries, prefs, afterVisible, searchActive = false)
+            assertNotNull(banner)
+            assertEquals(RoomBannerDirection.UP, banner!!.direction)
+            assertEquals("room_20", banner.targetEntryKey)
+
+            val jumpLazyIdx = computeRoomBannerJumpLazyIndex(
+                targetEntryIndex = banner.targetIndex,
+                entryCount = updatedEntries.size,
+                direction = banner.direction,
+                offscreenRoomCount = banner.offscreenRoomCount,
+            )
+            assertEquals(0, jumpLazyIdx)
+            listState.requestScrollToItem(jumpLazyIdx)
+            scene.render(48_000_000L)
+
+            assertEquals(0, listState.firstVisibleItemIndex)
+            val topVisible = computeVisibleRoomEntryRange(
+                visibleItemCount = listState.layoutInfo.visibleItemsInfo.size,
+                viewportStartOffset = listState.layoutInfo.viewportStartOffset,
+                viewportEndOffset = listState.layoutInfo.viewportEndOffset,
+                entryStartLazyIndex = ROOMS_ENTRY_START_LAZY_INDEX,
+                entryCount = updatedEntries.size,
+                indexAt = { listState.layoutInfo.visibleItemsInfo[it].index },
+                offsetAt = { listState.layoutInfo.visibleItemsInfo[it].offset },
+                sizeAt = { listState.layoutInfo.visibleItemsInfo[it].size },
+            )
+            assertEquals(0, topVisible.first)
+            assertNull(tracker.resolve(updatedEntries, prefs, topVisible, searchActive = false))
+        } finally {
+            scene.close()
+        }
     }
 }
