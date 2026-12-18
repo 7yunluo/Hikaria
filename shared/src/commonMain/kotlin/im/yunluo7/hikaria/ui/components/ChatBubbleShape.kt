@@ -115,18 +115,26 @@ class ChatBubbleShape(
             val tr = if (isSelf && isTopNear) nearRad else rad
             val br = if (isSelf && isBottomNear) nearRad else rad
             val bl = if (!isSelf && isBottomNear) nearRad else rad
-            Outline.Rounded(
-                RoundRect(
-                    left = bodyLeft,
-                    top = 0f,
-                    right = bodyRight,
-                    bottom = h,
-                    topLeftCornerRadius = CornerRadius(tl),
-                    topRightCornerRadius = CornerRadius(tr),
-                    bottomRightCornerRadius = CornerRadius(br),
-                    bottomLeftCornerRadius = CornerRadius(bl),
-                ),
+            val roundRect = RoundRect(
+                left = bodyLeft,
+                top = 0f,
+                right = bodyRight,
+                bottom = h,
+                topLeftCornerRadius = CornerRadius(tl),
+                topRightCornerRadius = CornerRadius(tr),
+                bottomRightCornerRadius = CornerRadius(br),
+                bottomLeftCornerRadius = CornerRadius(bl),
             )
+            // Compose Foundation's Modifier.border assumes Outline.Rounded spans [0..width, 0..height]
+            // (createInsetRoundedRect drops roundRect.left/top and uses width/height as right/bottom,
+            // and the uniform-radius branch strokes DrawScope.size). Whenever the bubble body is inset
+            // to align with tailed bubbles in the same group, return Outline.Generic so borders use
+            // exact path bounds without painting a tailWidth-wide crescent on the opposite edge.
+            if (bodyLeft == 0f && bodyRight == w) {
+                Outline.Rounded(roundRect)
+            } else {
+                Outline.Generic(Path().apply { addRoundRect(roundRect) })
+            }
         } else {
             val path = Path()
             val tipDrop = min(0.5f * d, h * 0.05f)

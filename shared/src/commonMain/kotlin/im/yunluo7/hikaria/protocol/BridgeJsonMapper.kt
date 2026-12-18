@@ -1858,6 +1858,35 @@ object BridgeJsonMapper {
         error = obj.optNullableString("error"),
     )
 
+    fun parseMessageCalendarDays(obj: JSONObject?, baseUrl: String): List<ChatCalendarDaySummary> {
+        val arr = obj?.optJSONArray("days") ?: return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val epochDay = item.optNullableLong("epochDay") ?: continue
+                val firstMessageId = item.optCleanAnyString("firstMessageId").trim()
+                if (firstMessageId.isEmpty()) continue
+                val firstTime = item.optNullableLong("firstTime") ?: 0L
+                val count = (item.optNullableIntSingle("count") ?: 0).coerceAtLeast(1)
+                val rawPreviewUrl = item.optNullableString("previewImageUrl")
+                val resolvedPreview = rawPreviewUrl?.let { resolveBridgeAssetUrl(it, baseUrl) }?.takeIf { it.isNotBlank() }
+                val previewMsgId = item.optNullableString("previewMessageId")
+                val previewFileId = item.optNullableString("previewFileId")
+                add(
+                    ChatCalendarDaySummary(
+                        epochDay = epochDay,
+                        firstMessageId = firstMessageId,
+                        firstTime = firstTime,
+                        count = count,
+                        previewImageUrl = resolvedPreview,
+                        previewMessageId = previewMsgId,
+                        previewFileId = previewFileId,
+                    ),
+                )
+            }
+        }
+    }
+
     private fun JSONObject.optNullableLong(key: String): Long? {
         val value = opt(key) ?: return null
         if (value === JSONObject.NULL) return null

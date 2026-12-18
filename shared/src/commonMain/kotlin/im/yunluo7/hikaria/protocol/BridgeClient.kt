@@ -225,12 +225,16 @@ class BridgeClient(
     @Volatile
     private var supportsAccountConfig: Boolean = false
 
+    @Volatile
+    private var supportsMessageCalendar: Boolean = false
+
     val currentBaseUrl: String get() = baseUrl
     val currentSelfUin: Long get() = selfUin
     val isConnected: Boolean get() = socket?.connected() == true
     val hasActiveSocket: Boolean get() = socket != null
     val supportsStickerSync: Boolean get() = stickerSync && isConnected
     val supportsHistorySyncProgressCapability: Boolean get() = supportsHistorySyncProgress && isConnected
+    val supportsMessageCalendarCapability: Boolean get() = supportsMessageCalendar && isConnected
 
     fun reconnectIfDisconnected() {
         val current = socket ?: return
@@ -311,6 +315,7 @@ class BridgeClient(
         supportsNotificationSync = false
         supportsHistorySyncProgress = false
         supportsAccountConfig = false
+        supportsMessageCalendar = false
         if (current != null && listener != null) {
             current.io()?.off(Manager.EVENT_RECONNECT_ATTEMPT, listener)
         }
@@ -380,6 +385,7 @@ class BridgeClient(
             val nextNotificationSync = cap?.optBoolean("syncNotificationSettings", false) == true
             val nextHistorySyncProgress = cap?.optBoolean("historySyncProgress", false) == true
             val nextAccountConfig = cap?.optBoolean("accountConfig", false) == true
+            val nextMessageCalendar = cap?.optBoolean("messageCalendar", false) == true
             searchCursor = nextSearchCursor
             historyCursor = nextHistoryCursor
             stickerSync = nextStickerSync
@@ -387,6 +393,7 @@ class BridgeClient(
             supportsNotificationSync = nextNotificationSync
             supportsHistorySyncProgress = nextHistorySyncProgress
             supportsAccountConfig = nextAccountConfig
+            supportsMessageCalendar = nextMessageCalendar
             dispatchInbound(s, gen) {
                 callbacks.onStickerSyncCapabilityChanged(nextStickerSync)
                 callbacks.onNotificationCapabilitiesChanged(nextNotifyMode, nextNotificationSync)
@@ -1887,6 +1894,73 @@ class BridgeClient(
         return Result.success(
             withContext(Dispatchers.IO) {
                 sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl))
+            },
+        )
+    }
+
+    suspend fun fetchMessageCalendar(
+        roomId: Long,
+        tzOffsetMinutes: Int = ChatDateFormatter.currentTzOffsetMinutes(),
+    ): Result<List<ChatCalendarDaySummary>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        if (!supportsMessageCalendar) {
+            return Result.failure(UnsupportedOperationException("当前 Bridge 不支持按日期日历索引"))
+        }
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "fetchMessageCalendar",
+                    roomId,
+                    tzOffsetMinutes,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("加载日期索引超时"))
+        return Result.success(
+            withContext(Dispatchers.Default) {
+                BridgeJsonMapper.parseMessageCalendarDays(obj, baseUrl)
+            },
+        )
+    }
+
+    /**
+     * Fetches the earliest messages starting at or after [startTimeInclusiveMs] using the standard
+     * `fetchMessages` cursor API with an empty sentinel id. Used as a backward-compatible
+     * fallback when jumping to a date on Bridges without `messageCalendar` capability.
+     */
+    suspend fun fetchMessagesStartingAt(
+        roomId: Long,
+        startTimeInclusiveMs: Long,
+    ): Result<List<Message>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val options = JSONObject().apply {
+            put(
+                "after",
+                JSONObject().apply {
+                    put("time", (startTimeInclusiveMs - 1L).coerceAtLeast(0L))
+                    put("id", "")
+                },
+            )
+        }
+        val ackArgs = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<Array<Any?>> { cont ->
+                s.emit(
+                    "fetchMessages",
+                    roomId,
+                    options,
+                    Ack { args ->
+                        if (cont.isActive) cont.resume(args)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("按日期定位消息超时"))
+        val response = ackArgs.firstOrNull() as? JSONArray
+            ?: return Result.failure(IllegalStateException("按日期定位消息失败：Bridge 返回数据无效"))
+        return Result.success(
+            withContext(Dispatchers.IO) {
+                sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(response, roomId, selfUin, baseUrl))
             },
         )
     }

@@ -21,7 +21,9 @@ import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.protocol.ChatDateFormatter
 import im.yunluo7.hikaria.platform.DesktopPaths
 import im.yunluo7.hikaria.ui.chat.applyDesktopEmojiPanelWidthDrag
 import im.yunluo7.hikaria.ui.chat.computeDesktopMaxEmojiPanelHeightDp
@@ -580,6 +582,81 @@ class DesktopStorageTest {
             }
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun localCacheStoreCalendarAggregationAndRangeLookupWork() {
+        val dbFile = File(tempFolder.root, "data/calendar_cache.db")
+        val store = LocalCacheStore(dbFile)
+        try {
+            val roomId = -901L
+            val day1 = java.time.LocalDate.of(2026, 12, 16).toEpochDay()
+            val day2 = java.time.LocalDate.of(2026, 12, 18).toEpochDay()
+            val (day1Start, day1End) = ChatDateFormatter.dayBoundsMs(day1)
+            val (day2Start, day2End) = ChatDateFormatter.dayBoundsMs(day2)
+            store.upsertRoomMessages(
+                roomId,
+                listOf(
+                    Message(
+                        id = "d1-first",
+                        roomId = roomId,
+                        senderId = 1L,
+                        username = "Alice",
+                        content = "hello",
+                        timestamp = "09:00",
+                        time = day1Start + 60_000L,
+                    ),
+                    Message(
+                        id = "d1-photo",
+                        roomId = roomId,
+                        senderId = 2L,
+                        username = "Bob",
+                        content = "",
+                        timestamp = "12:00",
+                        time = day1Start + 3_600_000L,
+                        files = listOf(MessageFile("image/jpeg", "https://example.com/day1.jpg", fid = "fid-d1")),
+                    ),
+                    Message(
+                        id = "d1-deleted",
+                        roomId = roomId,
+                        senderId = 1L,
+                        username = "Alice",
+                        content = "recalled",
+                        timestamp = "08:00",
+                        time = day1Start + 10_000L,
+                        deleted = true,
+                    ),
+                    Message(
+                        id = "d2-only",
+                        roomId = roomId,
+                        senderId = 1L,
+                        username = "Alice",
+                        content = "today",
+                        timestamp = "10:00",
+                        time = day2Start + 60_000L,
+                    ),
+                ),
+            )
+            val days = store.loadMessageCalendarDaysLocal(roomId)
+            assertEquals(2, days.size)
+            assertEquals(day1, days[0].epochDay)
+            assertEquals("d1-first", days[0].firstMessageId)
+            assertEquals(2, days[0].count)
+            assertEquals("https://example.com/day1.jpg", days[0].previewImageUrl)
+            assertEquals("d1-photo", days[0].previewMessageId)
+            assertEquals("fid-d1", days[0].previewFileId)
+
+            assertEquals(day2, days[1].epochDay)
+            assertEquals("d2-only", days[1].firstMessageId)
+            assertEquals(1, days[1].count)
+            assertNull(days[1].previewImageUrl)
+
+            assertEquals("d1-first", store.findFirstMessageIdInRangeLocal(roomId, day1Start, day1End))
+            assertEquals("d2-only", store.findFirstMessageIdInRangeLocal(roomId, day2Start, day2End))
+            assertNull(store.findFirstMessageIdInRangeLocal(roomId, day1End + 1L, day2Start - 1L))
+        } finally {
+            store.close()
         }
     }
 }

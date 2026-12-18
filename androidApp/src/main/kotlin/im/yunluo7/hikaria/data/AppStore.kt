@@ -66,6 +66,10 @@ import im.yunluo7.hikaria.model.buildQqAvatarUrl
 import im.yunluo7.hikaria.protocol.AddFriendValidation
 import im.yunluo7.hikaria.protocol.BridgeCallbacks
 import im.yunluo7.hikaria.protocol.BridgeClient
+import im.yunluo7.hikaria.protocol.ChatCalendarDaySummary
+import im.yunluo7.hikaria.protocol.ChatCalendarLoadResult
+import im.yunluo7.hikaria.protocol.ChatCalendarPolicy
+import im.yunluo7.hikaria.protocol.ChatDateFormatter
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.CloudHistoryPolicy
@@ -5999,6 +6003,107 @@ class AppStore(
             }
         }
         return bridgeClient.fetchMessagesBySender(roomId, senderId, offset)
+    }
+
+    suspend fun loadLocalMessageCalendarSnapshot(roomId: Long): List<ChatCalendarDaySummary> {
+        val inMemorySnapshot = messagesByRoom[roomId].orEmpty()
+        val store = cacheStore
+        return withContext(Dispatchers.IO) {
+            val dbDays = store?.loadMessageCalendarDaysLocal(roomId).orEmpty()
+            val memDays = ChatCalendarPolicy.summarizeMessages(inMemorySnapshot)
+            ChatCalendarPolicy.mergeDaySummaries(primary = dbDays, secondary = memDays, preferPrimaryCounts = false)
+        }
+    }
+
+    suspend fun fetchRoomMessageCalendar(roomId: Long): ChatCalendarLoadResult {
+        val localBaseline = loadLocalMessageCalendarSnapshot(roomId)
+        val inMemoryDays = withContext(Dispatchers.Default) {
+            ChatCalendarPolicy.summarizeMessages(messagesByRoom[roomId].orEmpty())
+        }
+        if (!bridgeClient.isConnected) {
+            return ChatCalendarLoadResult(
+                days = localBaseline,
+                isAuthoritative = true,
+            )
+        }
+        if (bridgeClient.supportsMessageCalendarCapability) {
+            val res = bridgeClient.fetchMessageCalendar(roomId, ChatDateFormatter.currentTzOffsetMinutes())
+            return res.fold(
+                onSuccess = { remoteDays ->
+                    val merged = ChatCalendarPolicy.mergeDaySummaries(
+                        primary = remoteDays,
+                        secondary = inMemoryDays,
+                        preferPrimaryCounts = true,
+                    )
+                    ChatCalendarLoadResult(
+                        days = merged,
+                        isAuthoritative = true,
+                    )
+                },
+                onFailure = { err ->
+                    ChatCalendarLoadResult(
+                        days = localBaseline,
+                        isAuthoritative = false,
+                        error = err.message ?: "加载云端日期索引失败",
+                    )
+                },
+            )
+        }
+        // Fallback for older Bridges without `messageCalendar`: enrich local cache with recent room media pages.
+        val mediaMessages = ArrayList<Message>(60)
+        for (offset in listOf(0, 30)) {
+            val page = bridgeClient.fetchImageMessages(roomId, offset).getOrNull().orEmpty()
+            if (page.isEmpty()) break
+            mediaMessages.addAll(page)
+            if (page.size < 20) break
+        }
+        val mediaDays = withContext(Dispatchers.Default) {
+            ChatCalendarPolicy.summarizeMessages(mediaMessages)
+        }
+        val combined = ChatCalendarPolicy.mergeDaySummaries(
+            primary = localBaseline,
+            secondary = mediaDays,
+            preferPrimaryCounts = false,
+        )
+        return ChatCalendarLoadResult(
+            days = combined,
+            isAuthoritative = false,
+        )
+    }
+
+    suspend fun resolveFirstMessageIdForDate(
+        roomId: Long,
+        targetEpochDay: Long,
+        knownFirstMessageId: String? = null,
+    ): String? {
+        if (!knownFirstMessageId.isNullOrBlank()) return knownFirstMessageId
+        val inMemoryMatch = ChatCalendarPolicy.resolveInMemoryDateJumpMessageId(
+            messages = messagesByRoom[roomId].orEmpty(),
+            targetEpochDay = targetEpochDay,
+        )
+        if (inMemoryMatch != null) return inMemoryMatch
+        val (startMs, endMs) = ChatDateFormatter.dayBoundsMs(targetEpochDay)
+        if (bridgeClient.isConnected) {
+            val started = bridgeClient.fetchMessagesStartingAt(roomId, startMs).getOrNull().orEmpty()
+            val directMatch = started
+                .filter { !it.deleted && it.id.isNotBlank() && it.time in startMs..endMs }
+                .minWithOrNull(compareBy<Message> { it.time }.thenBy { it.id })
+            if (directMatch != null) return directMatch.id
+
+            val searched = bridgeClient.searchMessagesRemote(
+                roomId = roomId,
+                keyword = "",
+                startTime = startMs,
+                endTime = endMs,
+            ).getOrNull().orEmpty()
+            val searchMatch = searched
+                .filter { !it.deleted && it.id.isNotBlank() && it.time in startMs..endMs }
+                .minWithOrNull(compareBy<Message> { it.time }.thenBy { it.id })
+            if (searchMatch != null) return searchMatch.id
+        }
+        return withContext(Dispatchers.IO) {
+            cacheStore?.findFirstMessageIdInRangeLocal(roomId, startMs, endMs)
+        }
     }
 
     fun updatePendingShare(payload: PendingSharePayload?) {

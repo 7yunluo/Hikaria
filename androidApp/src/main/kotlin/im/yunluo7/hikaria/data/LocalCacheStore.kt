@@ -20,6 +20,9 @@ import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.StickerItem
+import im.yunluo7.hikaria.protocol.ChatCalendarDaySummary
+import im.yunluo7.hikaria.protocol.ChatCalendarPolicy
+import im.yunluo7.hikaria.protocol.ChatDateFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import org.json.JSONArray
@@ -1334,6 +1337,87 @@ class LocalCacheStore(
         }
         list
     }.getOrDefault(emptyList())
+
+    fun loadMessageCalendarDaysLocal(roomId: Long): List<ChatCalendarDaySummary> = runCatching {
+        val db = readableDatabase
+        class MutableLocalDay(
+            val epochDay: Long,
+            var firstMessageId: String,
+            var firstTime: Long,
+            var count: Int,
+            var previewImageUrl: String? = null,
+            var previewMessageId: String? = null,
+            var previewFileId: String? = null,
+        )
+
+        val dayMap = LinkedHashMap<Long, MutableLocalDay>()
+        db.rawQuery(
+            "SELECT message_id, time FROM messages WHERE room_id = ? AND deleted = 0 AND time > 0 ORDER BY time ASC, message_id ASC",
+            arrayOf(roomId.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val msgId = cursor.getString(0) ?: continue
+                val time = cursor.getLong(1)
+                if (time <= 0L || msgId.isBlank()) continue
+                val epochDay = ChatDateFormatter.epochDayOf(time)
+                val existing = dayMap[epochDay]
+                if (existing == null) {
+                    dayMap[epochDay] = MutableLocalDay(
+                        epochDay = epochDay,
+                        firstMessageId = msgId,
+                        firstTime = time,
+                        count = 1,
+                    )
+                } else {
+                    existing.count += 1
+                }
+            }
+        }
+        if (dayMap.isEmpty()) return@runCatching emptyList()
+        db.rawQuery(
+            "SELECT message_id, time, payload_json FROM messages WHERE room_id = ? AND deleted = 0 AND has_image = 1 AND time > 0 ORDER BY time DESC, message_id DESC LIMIT 600",
+            arrayOf(roomId.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val msgId = cursor.getString(0) ?: continue
+                val time = cursor.getLong(1)
+                val epochDay = ChatDateFormatter.epochDayOf(time)
+                val day = dayMap[epochDay] ?: continue
+                if (!day.previewImageUrl.isNullOrBlank()) continue
+                val decoded = LocalCacheCodec.decodeMessage(cursor.getString(2)) ?: continue
+                val photo = ChatCalendarPolicy.pickPreviewImage(decoded.files) ?: continue
+                day.previewImageUrl = photo.url
+                day.previewMessageId = msgId
+                day.previewFileId = photo.fid?.takeIf { it.isNotBlank() }
+            }
+        }
+        dayMap.values
+            .sortedBy { it.epochDay }
+            .map { d ->
+                ChatCalendarDaySummary(
+                    epochDay = d.epochDay,
+                    firstMessageId = d.firstMessageId,
+                    firstTime = d.firstTime,
+                    count = d.count,
+                    previewImageUrl = d.previewImageUrl,
+                    previewMessageId = d.previewMessageId,
+                    previewFileId = d.previewFileId,
+                )
+            }
+    }.getOrDefault(emptyList())
+
+    fun findFirstMessageIdInRangeLocal(
+        roomId: Long,
+        startTimeMs: Long,
+        endTimeMs: Long,
+    ): String? = runCatching {
+        readableDatabase.rawQuery(
+            "SELECT message_id FROM messages WHERE room_id = ? AND deleted = 0 AND time >= ? AND time <= ? ORDER BY time ASC, message_id ASC LIMIT 1",
+            arrayOf(roomId.toString(), startTimeMs.toString(), endTimeMs.toString()),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+        }
+    }.getOrNull()
 
     fun databaseStats(): DatabaseStats = runCatching {
         var msgCount = 0

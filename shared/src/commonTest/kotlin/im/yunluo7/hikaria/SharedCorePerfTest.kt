@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import im.yunluo7.hikaria.data.ApngCodec
 import im.yunluo7.hikaria.data.ApngSequence
 import im.yunluo7.hikaria.data.AroundWindowResult
@@ -485,14 +486,20 @@ class SharedCorePerfTest {
     @Test
     fun chatBubbleShapeCachesOutlinesAndUsesHardwareRoundedPathWithoutTail() {
         val density = Density(2f)
-        // Uniform-radius non-tail bubble exercises Outline.Rounded without requiring native Path libraries.
-        val simpleNoTail = ChatBubbleShape(isSelf = true, isTopNear = false, isBottomNear = false, hasTail = false)
-        val rounded1 = simpleNoTail.createOutline(Size(200f, 80f), LayoutDirection.Ltr, density)
-        val rounded2 = simpleNoTail.createOutline(Size(200f, 80f), LayoutDirection.Ltr, density)
+        // Full-bounds (zero tail inset) uniform-radius bubble uses Outline.Rounded without requiring native Path libraries.
+        val fullBoundsNoTail = ChatBubbleShape(
+            isSelf = true,
+            isTopNear = false,
+            isBottomNear = false,
+            hasTail = false,
+            tailWidth = 0.dp,
+        )
+        val rounded1 = fullBoundsNoTail.createOutline(Size(200f, 80f), LayoutDirection.Ltr, density)
+        val rounded2 = fullBoundsNoTail.createOutline(Size(200f, 80f), LayoutDirection.Ltr, density)
         assertTrue(rounded1 is Outline.Rounded)
         assertSame(rounded1, rounded2)
 
-        val roundedResized = simpleNoTail.createOutline(Size(240f, 80f), LayoutDirection.Ltr, density)
+        val roundedResized = fullBoundsNoTail.createOutline(Size(240f, 80f), LayoutDirection.Ltr, density)
         assertTrue(roundedResized is Outline.Rounded)
         assertNotSame(rounded1, roundedResized)
 
@@ -500,14 +507,20 @@ class SharedCorePerfTest {
         val empty = withTail.createOutline(Size(0f, 80f), LayoutDirection.Ltr, density)
         assertEquals(Outline.Rectangle(Rect.Zero), empty)
 
-        // Verify asymmetric rounded and tailed Generic Path outlines whenever native Path operations are available.
+        // Verify inset non-tail and tailed Generic Path outlines whenever native Path operations are available.
         val canUseNativePath = runCatching { Path().apply { moveTo(0f, 0f) } }.isSuccess
         if (canUseNativePath) {
-            val groupedNoTail = ChatBubbleShape(isSelf = true, isTopNear = false, isBottomNear = true)
-            val asym1 = groupedNoTail.createOutline(Size(200f, 80f), LayoutDirection.Ltr, density)
-            val asym2 = groupedNoTail.createOutline(Size(200f, 80f), LayoutDirection.Ltr, density)
-            assertTrue(asym1 is Outline.Rounded)
-            assertSame(asym1, asym2)
+            val incomingGroupedNoTail = ChatBubbleShape(isSelf = false, isTopNear = false, isBottomNear = true)
+            val inset1 = incomingGroupedNoTail.createOutline(Size(200f, 80f), LayoutDirection.Ltr, density)
+            val inset2 = incomingGroupedNoTail.createOutline(Size(200f, 80f), LayoutDirection.Ltr, density)
+            assertTrue(inset1 is Outline.Generic)
+            assertSame(inset1, inset2)
+            assertEquals(Rect(12f, 0f, 200f, 80f), inset1.bounds)
+
+            val outgoingGroupedNoTail = ChatBubbleShape(isSelf = true, isTopNear = false, isBottomNear = true)
+            val outInset = outgoingGroupedNoTail.createOutline(Size(200f, 80f), LayoutDirection.Ltr, density)
+            assertTrue(outInset is Outline.Generic)
+            assertEquals(Rect(0f, 0f, 188f, 80f), outInset.bounds)
 
             val generic1 = withTail.createOutline(Size(200f, 80f), LayoutDirection.Ltr, density)
             val generic2 = withTail.createOutline(Size(200f, 80f), LayoutDirection.Ltr, density)

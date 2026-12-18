@@ -171,4 +171,36 @@ class ChatListScrollMathTest {
             ),
         )
     }
+
+    @Test
+    fun computeTopVisibleChronoIndexSkipsItemMostlyBehindTopOverlay() {
+        // messageCount = 10, bottomOffset = 1 => lazy 1 = chrono 9 (newest), lazy 4 = chrono 6, lazy 5 = chrono 5 (mostly clipped past viewportEnd=500)
+        val metrics = listOf(
+            Triple(0, 0, 1), // bottom anchor
+            Triple(1, 20, 120),
+            Triple(2, 140, 120),
+            Triple(3, 260, 120),
+            Triple(4, 380, 120), // mid = 440 <= 500 -> visible
+            Triple(5, 490, 120), // mid = 550 > 500 -> mostly clipped behind top bar
+        )
+        assertEquals(
+            6,
+            ChatListScrollMath.computeTopVisibleChronoIndex(
+                visibleItemMetrics = metrics,
+                viewportEndOffset = 500,
+                messageCount = 10,
+                bottomOffset = 1,
+            ),
+        )
+        // Falls back to topmost message item when all items exceed viewportEnd
+        assertEquals(
+            5,
+            ChatListScrollMath.computeTopVisibleChronoIndex(
+                visibleItemMetrics = listOf(Triple(5, 490, 120)),
+                viewportEndOffset = 500,
+                messageCount = 10,
+                bottomOffset = 1,
+            ),
+        )
+    }
 }

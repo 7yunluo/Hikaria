@@ -239,6 +239,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.MediaContentHashCache
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageEssenceState
+import im.yunluo7.hikaria.protocol.ChatDateFormatter
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
@@ -581,6 +582,9 @@ fun ChatScreen(
     var showGroupFilesDialog by remember { mutableStateOf(false) }
     var activeWebAppTarget by remember { mutableStateOf<QqWebAppTarget?>(null) }
     var senderHistoryTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var showDateCalendar by remember(room.roomId) { mutableStateOf(false) }
+    var calendarInitialEpochDay by remember(room.roomId) { mutableStateOf<Long?>(null) }
+    var floatingDateJumpPulseSeq by remember(room.roomId) { mutableIntStateOf(0) }
     var activeVideo by remember { mutableStateOf<Triple<Message, MessageFile, String>?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
@@ -2618,10 +2622,16 @@ fun ChatScreen(
                                             .padding(vertical = 6.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
+                                        val dividerEpochDay = MessageDayLabelFormatter.dayKey(msg)
+                                            .takeIf { it != Long.MIN_VALUE }
                                         Box(
                                             modifier = Modifier
                                                 .clip(CircleShape)
                                                 .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
+                                                .clickable(enabled = !multiSelectMode && !isSearchActive) {
+                                                    calendarInitialEpochDay = dividerEpochDay
+                                                    showDateCalendar = true
+                                                }
                                                 .padding(horizontal = 10.dp, vertical = 3.dp),
                                         ) {
                                             Text(
@@ -2825,8 +2835,14 @@ fun ChatScreen(
                     listState = listState,
                     displayedMessagesState = displayedMessagesState,
                     bottomOffset = bottomOffset,
-                    enabled = !isRemoteSearchMode && !isSearchActive,
+                    enabled = !isRemoteSearchMode && !isSearchActive && !multiSelectMode,
                     topPadding = listTopPadding + 6.dp,
+                    backdrop = backdrop,
+                    jumpPulseSeq = floatingDateJumpPulseSeq,
+                    onClick = { focusedDay ->
+                        calendarInitialEpochDay = focusedDay
+                        showDateCalendar = true
+                    },
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
@@ -4969,6 +4985,44 @@ fun ChatScreen(
                 target = webApp,
                 store = store,
                 onDismiss = { activeWebAppTarget = null },
+            )
+        }
+
+        if (showDateCalendar) {
+            ChatDateCalendarDialog(
+                roomId = room.roomId,
+                roomName = room.roomName,
+                initialFocusedEpochDay = calendarInitialEpochDay,
+                store = store,
+                onJumpToMessage = { targetId, _ ->
+                    val preOrigin = captureJumpOrigin()
+                    val exists = allMessagesState.value.any { MessageIdMatcher.isEquivalent(it.id, targetId) }
+                    if (exists) {
+                        jumpRequestSeq++
+                        jumpNavigator.pushOrigin(preOrigin)
+                        jumpStateVersion++
+                        exitSearchMode()
+                        pendingScrollAnimated = true
+                        pendingScrollMessageId = targetId
+                        floatingDateJumpPulseSeq++
+                    } else {
+                        scope.launch {
+                            loadAroundAndScheduleScroll(
+                                targetId = targetId,
+                                beforeSchedule = {
+                                    jumpNavigator.pushOrigin(preOrigin)
+                                    jumpStateVersion++
+                                    exitSearchMode()
+                                    floatingDateJumpPulseSeq++
+                                },
+                                onFailure = {
+                                    Toast.makeText(context, "未能定位该日期的消息记录", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                        }
+                    }
+                },
+                onDismiss = { showDateCalendar = false },
             )
         }
 
@@ -8608,24 +8662,33 @@ private fun ChatFloatingDateOverlay(
     bottomOffset: Int,
     enabled: Boolean,
     topPadding: Dp,
+    backdrop: LayerBackdrop?,
+    jumpPulseSeq: Int,
+    onClick: (Long?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (!enabled) return
-    val currentFloatingDate by remember(listState, bottomOffset) {
+    val currentFloatingInfo by remember(listState, bottomOffset) {
         derivedStateOf {
             val msgs = displayedMessagesState.value
             if (msgs.isEmpty()) {
-                ""
+                "" to null
             } else {
                 val oldestVis = computeOldestVisibleChronoIndex(listState, msgs.size, bottomOffset)
-                msgs.getOrNull(oldestVis)?.let(MessageDayLabelFormatter::formatLabel).orEmpty()
+                val msg = msgs.getOrNull(oldestVis)
+                val label = msg?.let { MessageDayLabelFormatter.formatLabel(it) }.orEmpty()
+                val epochDay = msg?.let { MessageDayLabelFormatter.dayKey(it) }?.takeIf { it != Long.MIN_VALUE }
+                label to epochDay
             }
         }
     }
+    val currentFloatingDate = currentFloatingInfo.first
+    val currentFloatingEpochDay = currentFloatingInfo.second
     var floatingDateVisible by remember { mutableStateOf(false) }
+    var lastShownJumpSeq by remember { mutableIntStateOf(jumpPulseSeq) }
     LaunchedEffect(listState, enabled) {
         snapshotFlow {
-            listState.isScrollInProgress to currentFloatingDate
+            listState.isScrollInProgress to currentFloatingInfo.first
         }
             .distinctUntilChanged()
             .collectLatest { (scrolling, dateText) ->
@@ -8634,27 +8697,52 @@ private fun ChatFloatingDateOverlay(
                 } else if (scrolling) {
                     floatingDateVisible = true
                 } else if (floatingDateVisible) {
-                    delay(1200L)
+                    delay(1400L)
                     floatingDateVisible = false
                 }
             }
     }
+    LaunchedEffect(jumpPulseSeq, enabled) {
+        if (enabled && jumpPulseSeq > lastShownJumpSeq) {
+            lastShownJumpSeq = jumpPulseSeq
+            withFrameNanos { }
+            withFrameNanos { }
+            if (currentFloatingInfo.first.isNotBlank()) {
+                floatingDateVisible = true
+                delay(1400L)
+                if (!listState.isScrollInProgress) {
+                    floatingDateVisible = false
+                }
+            }
+        }
+    }
     androidx.compose.animation.AnimatedVisibility(
         visible = floatingDateVisible && currentFloatingDate.isNotBlank(),
-        enter = fadeIn() + slideInVertically { -it / 2 },
-        exit = fadeOut() + slideOutVertically { -it / 2 },
+        enter = fadeIn(tween(150)) + slideInVertically(tween(150)) { -it / 2 },
+        exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 2 },
         modifier = modifier.padding(top = topPadding),
     ) {
-        Box(
-            modifier = Modifier
+        val pillModifier = if (backdrop != null) {
+            Modifier
+                .glassPillSurface(shape = CircleShape, backdrop = backdrop)
+                .clip(CircleShape)
+        } else {
+            Modifier
                 .clip(CircleShape)
                 .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f))
                 .border(0.75.dp, MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f), CircleShape)
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+        }
+        Box(
+            modifier = pillModifier
+                .clickable {
+                    floatingDateVisible = false
+                    onClick(currentFloatingEpochDay)
+                }
+                .padding(horizontal = 13.dp, vertical = 5.dp),
         ) {
             Text(
                 text = currentFloatingDate,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = MiuixTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -8903,50 +8991,9 @@ private fun ChatMentionJumpBannerOverlay(
 }
 
 internal object MessageDayLabelFormatter {
-    private const val MILLIS_PER_DAY = 86_400_000L
-    private val sameYearFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.getDefault())
-    private val otherYearFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.getDefault())
-    private val labelCache = ConcurrentHashMap<Long, String>()
+    fun dayKey(message: Message): Long = ChatDateFormatter.dayKey(message)
 
-    private val systemZone: ZoneId by lazy(LazyThreadSafetyMode.NONE) { ZoneId.systemDefault() }
-    private val fixedOffsetMs: Long? by lazy(LazyThreadSafetyMode.NONE) {
-        val rules = systemZone.rules
-        if (rules.isFixedOffset) rules.getOffset(Instant.EPOCH).totalSeconds * 1000L else null
-    }
-
-    @Volatile
-    private var cachedTodayEpochDay: Long = Long.MIN_VALUE
-
-    private fun epochDayFor(timeMs: Long): Long {
-        val fixed = fixedOffsetMs
-        val tzOffset = fixed ?: (systemZone.rules.getOffset(Instant.ofEpochMilli(timeMs)).totalSeconds * 1000L)
-        return Math.floorDiv(timeMs + tzOffset, MILLIS_PER_DAY)
-    }
-
-    fun dayKey(message: Message): Long {
-        if (message.time <= 0L) return Long.MIN_VALUE
-        return epochDayFor(message.time)
-    }
-
-    fun formatLabel(message: Message): String {
-        if (message.time <= 0L) return message.date.trim()
-        val nowMs = System.currentTimeMillis()
-        val todayDay = epochDayFor(nowMs)
-        if (cachedTodayEpochDay != todayDay) {
-            labelCache.clear()
-            cachedTodayEpochDay = todayDay
-        }
-        val msgDay = epochDayFor(message.time)
-        if (msgDay == todayDay) return "今天"
-        if (msgDay == todayDay - 1L) return "昨天"
-        return labelCache.getOrPut(msgDay) {
-            val zone = ZoneId.systemDefault()
-            val msgDate = Instant.ofEpochMilli(message.time).atZone(zone).toLocalDate()
-            val nowYear = Instant.ofEpochMilli(nowMs).atZone(zone).year
-            val formatter = if (msgDate.year == nowYear) sameYearFormatter else otherYearFormatter
-            msgDate.format(formatter)
-        }
-    }
+    fun formatLabel(message: Message): String = ChatDateFormatter.formatLabel(message)
 }
 
 private fun matchFreshGalleryFile(item: GalleryImageItem, freshMessage: Message?): MessageFile {

@@ -17,6 +17,8 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -103,6 +105,7 @@ import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
+import im.yunluo7.hikaria.protocol.ChatDateFormatter
 import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.MediaContentHashCache
@@ -120,6 +123,7 @@ import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.dialogs.DesktopCardSourceDialog
+import im.yunluo7.hikaria.ui.dialogs.DesktopChatDateCalendarDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSaveToStickerPackDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSenderMessagesDialog
@@ -238,6 +242,7 @@ private data class DesktopMessageItemMeta(
     val showDate: Boolean,
     val nextShowsDate: Boolean,
     val dateLabel: String,
+    val dayKey: Long = Long.MIN_VALUE,
 )
 
 private fun resolveMessageContentType(msg: Message): String = when {
@@ -293,6 +298,7 @@ private fun buildDesktopMessageItemMetas(
             showDate = showDate,
             nextShowsDate = nextShowsDate,
             dateLabel = if (showDate) labels[i].orEmpty() else "",
+            dayKey = dayKeys[i],
         )
     }
 }
@@ -520,6 +526,9 @@ fun WindowScope.ChatPane(
     val pendingDeleteMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     val pendingScreenshotMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     val senderHistoryTargetState = remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
+    val showDateCalendarState = remember(room.roomId) { mutableStateOf(false) }
+    val calendarInitialEpochDayState = remember(room.roomId) { mutableStateOf<Long?>(null) }
+    val floatingDateJumpPulseSeqState = remember(room.roomId) { mutableIntStateOf(0) }
     val viewingCardSourceState = remember(room.roomId) { mutableStateOf<String?>(null) }
     val pendingSaveStickerTargetState = remember(room.roomId) { mutableStateOf<Triple<String, String?, java.io.File?>?>(null) }
     val preferPrependOnSaveState = remember { mutableStateOf(true) }
@@ -676,7 +685,10 @@ fun WindowScope.ChatPane(
         },
     )
 
-    fun jumpToMessage(targetId: String) {
+    fun jumpToMessage(
+        targetId: String,
+        pulseFloatingDate: Boolean = false,
+    ) {
         if (targetId.isBlank() || isNavigatingJumpState.value) return
         val curMsgs = messagesState.value
         val newestVis = newestVisibleChronoIndexState.value
@@ -704,14 +716,21 @@ fun WindowScope.ChatPane(
             try {
                 val currentMsgs = store.messagesFor(room.roomId)
                 val localMatch = currentMsgs.firstOrNull { MessageIdMatcher.isEquivalent(it.id, targetId) }
-                if (localMatch != null) {
+                val jumped = if (localMatch != null) {
                     scrollToTargetAfterWindowUpdate(localMatch.id, waitForFrame = false)
                 } else if (store.loadMessagesAround(room.roomId, targetId)) {
                     if (scrollRefs.jumpRequestSeq == reqSeq) {
                         scrollToTargetAfterWindowUpdate(targetId, waitForFrame = true)
+                    } else {
+                        false
                     }
                 } else {
                     store.emitLocalToast("未找到目标消息")
+                    false
+                }
+                if (jumped && pulseFloatingDate) {
+                    withFrameNanos { }
+                    floatingDateJumpPulseSeqState.intValue += 1
                 }
             } finally {
                 if (scrollRefs.activeScrollToken == token) {
@@ -917,6 +936,17 @@ fun WindowScope.ChatPane(
     }
     val onJumpToMessageCallback = remember(room.roomId, store) {
         { targetId: String -> jumpToMessage(targetId) }
+    }
+    val onOpenDateCalendarCallback = remember(room.roomId) {
+        { focusedDay: Long? ->
+            calendarInitialEpochDayState.value = focusedDay
+            showDateCalendarState.value = true
+        }
+    }
+    val onJumpToCalendarMessageCallback = remember(room.roomId, store) {
+        { targetId: String, _: Long ->
+            jumpToMessage(targetId, pulseFloatingDate = true)
+        }
     }
     val onJumpBackOrBottomCallback = remember(room.roomId, store) {
         { jumpBackOrBottom() }
@@ -1181,6 +1211,7 @@ fun WindowScope.ChatPane(
                             onToggleSelectById = onToggleSelectById,
                             onEnterSelectionById = onEnterSelectionById,
                             onJumpToMessage = onJumpToMessageCallback,
+                            onOpenDateCalendar = onOpenDateCalendarCallback,
                             onOpenImageViewer = onOpenImageViewer,
                             onOpenVideoViewer = onOpenVideoViewer,
                             onOpenForward = onOpenForward,
@@ -1339,6 +1370,22 @@ fun WindowScope.ChatPane(
                         reverseLayout = true,
                     )
                 }
+
+                // 滚动时顶部居中悬浮日期胶囊（点击打开按日期跳转子界面）
+                DesktopChatFloatingDateOverlay(
+                    roomId = room.roomId,
+                    listState = listState,
+                    messagesState = messagesState,
+                    bottomOffsetState = bottomOffsetState,
+                    readyRoomIdState = readyRoomIdState,
+                    isProgrammaticScrollingState = isProgrammaticScrollingState,
+                    jumpPulseSeqState = floatingDateJumpPulseSeqState,
+                    enabled = !selectionMode && !showSessionSearch,
+                    onClick = onOpenDateCalendarCallback,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = topOverlayHeightDp + 10.dp),
+                )
 
                 // 顶部未读定位横幅与 @提及 跳转横幅
                 ChatUnreadAndMentionBannersHost(
@@ -1549,7 +1596,10 @@ fun WindowScope.ChatPane(
             preferPrependOnSaveState = preferPrependOnSaveState,
             pendingScreenshotMessagesState = pendingScreenshotMessagesState,
             pendingDeleteMessagesState = pendingDeleteMessagesState,
+            showDateCalendarState = showDateCalendarState,
+            calendarInitialEpochDayState = calendarInitialEpochDayState,
             onJumpToMessage = onJumpToMessageCallback,
+            onJumpToCalendarMessage = onJumpToCalendarMessageCallback,
         )
     }
 }
@@ -2033,6 +2083,7 @@ private fun ChatMessageListItem(
     onToggleSelectById: (String) -> Unit,
     onEnterSelectionById: (String) -> Unit,
     onJumpToMessage: (String) -> Unit,
+    onOpenDateCalendar: (Long?) -> Unit,
     onOpenImageViewer: (urls: List<String>, initialIndex: Int) -> Unit,
     onOpenVideoViewer: (DesktopVideoViewerTarget) -> Unit,
     onOpenForward: (ForwardCardInfo) -> Unit,
@@ -2067,20 +2118,13 @@ private fun ChatMessageListItem(
 
     Column(modifier = modifier) {
         if (meta.showDate && meta.dateLabel.isNotBlank()) {
-            Box(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = meta.dateLabel,
-                    fontSize = 11.sp,
-                    color = liuli.onGlassSecondary,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(liuli.acrylicBase.copy(alpha = if (liuli.hasWallpaper) 0.62f else 0.85f))
-                        .padding(horizontal = 10.dp, vertical = 3.dp),
-                )
-            }
+            DesktopInlineDateDivider(
+                label = meta.dateLabel,
+                enabled = !selectionMode,
+                onClick = {
+                    onOpenDateCalendar(meta.dayKey.takeIf { it != Long.MIN_VALUE })
+                },
+            )
         }
 
         DesktopMessageRow(
@@ -3067,8 +3111,22 @@ private fun ChatRoomDialogsHost(
     preferPrependOnSaveState: MutableState<Boolean>,
     pendingScreenshotMessagesState: MutableState<List<Message>?>,
     pendingDeleteMessagesState: MutableState<List<Message>?>,
+    showDateCalendarState: MutableState<Boolean>,
+    calendarInitialEpochDayState: MutableState<Long?>,
     onJumpToMessage: (String) -> Unit,
+    onJumpToCalendarMessage: (String, Long) -> Unit,
 ) {
+    if (showDateCalendarState.value) {
+        DesktopChatDateCalendarDialog(
+            roomId = room.roomId,
+            roomName = room.roomName,
+            initialFocusedEpochDay = calendarInitialEpochDayState.value,
+            store = store,
+            onJumpToMessage = onJumpToCalendarMessage,
+            onDismiss = { showDateCalendarState.value = false },
+        )
+    }
+
     senderHistoryTargetState.value?.let { (senderId, senderName) ->
         DesktopSenderMessagesDialog(
             roomId = room.roomId,
@@ -3445,43 +3503,194 @@ private fun SessionSearchBar(
 }
 
 internal object MessageDayLabelFormatter {
-    private const val MILLIS_PER_DAY = 86_400_000L
-    private val sameYearFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.getDefault())
-    private val otherYearFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.getDefault())
-    private val labelCache = ConcurrentHashMap<Long, String>()
+    fun dayKey(message: Message): Long = ChatDateFormatter.dayKey(message)
 
-    private val systemZone: ZoneId by lazy(LazyThreadSafetyMode.NONE) { ZoneId.systemDefault() }
+    fun formatLabel(message: Message): String = ChatDateFormatter.formatLabel(message)
+}
 
-    @Volatile
-    private var cachedTodayEpochDay: Long = Long.MIN_VALUE
-
-    private fun epochDayFor(timeMs: Long): Long {
-        val tzOffset = systemZone.rules.getOffset(Instant.ofEpochMilli(timeMs)).totalSeconds * 1000L
-        return Math.floorDiv(timeMs + tzOffset, MILLIS_PER_DAY)
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopInlineDateDivider(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember { mutableStateOf(false) }
+    val baseAlpha = if (liuli.hasWallpaper) 0.62f else 0.85f
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = if (hovered && enabled) FontWeight.Medium else FontWeight.Normal,
+            color = if (hovered && enabled) liuli.onGlass else liuli.onGlassSecondary,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(
+                    if (hovered && enabled) {
+                        liuli.acrylicBase.copy(alpha = (baseAlpha + 0.12f).coerceAtMost(0.96f))
+                    } else {
+                        liuli.acrylicBase.copy(alpha = baseAlpha)
+                    },
+                )
+                .then(
+                    if (enabled) {
+                        Modifier
+                            .border(
+                                width = 0.6.dp,
+                                color = if (hovered) liuli.brand.copy(alpha = 0.36f) else Color.Transparent,
+                                shape = CircleShape,
+                            )
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+                            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+                            .clickable(onClick = onClick)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        )
     }
+}
 
-    fun dayKey(message: Message): Long {
-        if (message.time <= 0L) return Long.MIN_VALUE
-        return epochDayFor(message.time)
-    }
-
-    fun formatLabel(message: Message): String {
-        if (message.time <= 0L) return message.date.trim()
-        val nowMs = System.currentTimeMillis()
-        val todayDay = epochDayFor(nowMs)
-        if (cachedTodayEpochDay != todayDay) {
-            labelCache.clear()
-            cachedTodayEpochDay = todayDay
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopChatFloatingDateOverlay(
+    roomId: Long,
+    listState: LazyListState,
+    messagesState: State<List<Message>>,
+    bottomOffsetState: State<Int>,
+    readyRoomIdState: State<Long?>,
+    isProgrammaticScrollingState: State<Boolean>,
+    jumpPulseSeqState: MutableIntState,
+    enabled: Boolean,
+    onClick: (Long?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!enabled) return
+    val liuli = LocalLiuliPalette.current
+    val currentFloatingInfo by remember(roomId, listState) {
+        derivedStateOf {
+            val msgs = messagesState.value
+            if (msgs.isEmpty()) {
+                "" to null
+            } else {
+                val topVis = ChatListScrollMath.computeTopVisibleChronoIndexFromLayout(
+                    layoutInfo = listState.layoutInfo,
+                    messageCount = msgs.size,
+                    bottomOffset = bottomOffsetState.value,
+                )
+                val msg = msgs.getOrNull(topVis)
+                val label = msg?.let { MessageDayLabelFormatter.formatLabel(it) }.orEmpty()
+                val epochDay = msg?.let { MessageDayLabelFormatter.dayKey(it) }?.takeIf { it != Long.MIN_VALUE }
+                label to epochDay
+            }
         }
-        val msgDay = epochDayFor(message.time)
-        if (msgDay == todayDay) return "今天"
-        if (msgDay == todayDay - 1L) return "昨天"
-        return labelCache.getOrPut(msgDay) {
-            val zone = ZoneId.systemDefault()
-            val msgDate = Instant.ofEpochMilli(message.time).atZone(zone).toLocalDate()
-            val nowYear = Instant.ofEpochMilli(nowMs).atZone(zone).year
-            val formatter = if (msgDate.year == nowYear) sameYearFormatter else otherYearFormatter
-            msgDate.format(formatter)
+    }
+    val currentLabel = currentFloatingInfo.first
+    val currentEpochDay = currentFloatingInfo.second
+
+    var floatingVisible by remember(roomId) { mutableStateOf(false) }
+    var isHovered by remember(roomId) { mutableStateOf(false) }
+    var activitySeq by remember(roomId) { mutableIntStateOf(0) }
+    val jumpPulseSeq = jumpPulseSeqState.intValue
+    var lastHandledJumpSeq by remember(roomId) { mutableIntStateOf(jumpPulseSeq) }
+
+    // Detect both drag/fling scrolling and discrete mouse-wheel scroll position changes.
+    LaunchedEffect(roomId, listState, enabled) {
+        var settledReady = false
+        var lastIndex = -1
+        var lastOffset = -1
+        snapshotFlow {
+            val ready = readyRoomIdState.value == roomId
+            val programmatic = isProgrammaticScrollingState.value
+            val scrolling = listState.isScrollInProgress
+            val idx = listState.firstVisibleItemIndex
+            val off = listState.firstVisibleItemScrollOffset
+            val dateText = currentFloatingInfo.first
+            Triple(ready && !programmatic, scrolling to dateText, idx to off)
+        }
+            .distinctUntilChanged()
+            .collect { (userReady, scrollAndDate, pos) ->
+                val (scrolling, dateText) = scrollAndDate
+                if (!userReady || dateText.isBlank()) {
+                    settledReady = false
+                    lastIndex = pos.first
+                    lastOffset = pos.second
+                    return@collect
+                }
+                val moved = settledReady && (pos.first != lastIndex || pos.second != lastOffset)
+                settledReady = true
+                lastIndex = pos.first
+                lastOffset = pos.second
+                if (scrolling || moved) {
+                    floatingVisible = true
+                    activitySeq++
+                }
+            }
+    }
+
+    LaunchedEffect(roomId, jumpPulseSeq, enabled) {
+        if (enabled && jumpPulseSeq > lastHandledJumpSeq) {
+            lastHandledJumpSeq = jumpPulseSeq
+            if (currentFloatingInfo.first.isNotBlank()) {
+                floatingVisible = true
+                activitySeq++
+            }
+        }
+    }
+
+    // Auto-hide after scroll settles unless the pointer is hovering over the floating pill.
+    val isScrolling = listState.isScrollInProgress
+    LaunchedEffect(roomId, floatingVisible, isHovered, isScrolling, activitySeq, enabled) {
+        if (!floatingVisible || isHovered || isScrolling) return@LaunchedEffect
+        delay(1400L)
+        if (!isHovered && !listState.isScrollInProgress) {
+            floatingVisible = false
+        }
+    }
+
+    AnimatedVisibility(
+        visible = floatingVisible && currentLabel.isNotBlank(),
+        enter = fadeIn(tween(150)) + slideInVertically(tween(150)) { -it / 2 },
+        exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 2 },
+        modifier = modifier,
+    ) {
+        GlassPanel(
+            role = GlassPanelRole.CAPSULE,
+            elevated = true,
+            shape = CircleShape,
+            modifier = Modifier
+                .then(
+                    if (isHovered) {
+                        Modifier.border(0.85.dp, liuli.brand.copy(alpha = 0.45f), CircleShape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .pointerHoverIcon(PointerIcon.Hand)
+                .onPointerEvent(PointerEventType.Enter) { isHovered = true }
+                .onPointerEvent(PointerEventType.Exit) { isHovered = false }
+                .clickable {
+                    floatingVisible = false
+                    isHovered = false
+                    onClick(currentEpochDay)
+                },
+        ) {
+            Text(
+                text = currentLabel,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (isHovered) liuli.brand else liuli.onGlass,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+            )
         }
     }
 }

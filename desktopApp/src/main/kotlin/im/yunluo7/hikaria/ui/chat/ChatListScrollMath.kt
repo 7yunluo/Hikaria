@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.ui.chat
 
 import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import im.yunluo7.hikaria.data.MessageWindowReducer
 
 data class RoomScrollAnchor(
@@ -98,6 +99,74 @@ object ChatListScrollMath {
             }
         }
         return if (minChrono == Int.MAX_VALUE) -1 else minChrono
+    }
+
+    /**
+     * Resolves the chronological index of the topmost visually readable message in a
+     * `reverseLayout = true` LazyColumn, ignoring items scrolled mostly past [viewportEndOffset]
+     * behind top floating headers.
+     */
+    fun computeTopVisibleChronoIndex(
+        visibleItemMetrics: List<Triple<Int, Int, Int>>,
+        viewportEndOffset: Int,
+        messageCount: Int,
+        bottomOffset: Int,
+    ): Int {
+        if (messageCount <= 0 || visibleItemMetrics.isEmpty()) return -1
+        val maxIdx = bottomOffset + messageCount
+        var lastMsgLazyIdx = -1
+        var topContainedLazyIdx = -1
+        for (i in visibleItemMetrics.lastIndex downTo 0) {
+            val (lazyIdx, offset, size) = visibleItemMetrics[i]
+            if (lazyIdx in bottomOffset until maxIdx) {
+                if (lastMsgLazyIdx < 0) {
+                    lastMsgLazyIdx = lazyIdx
+                }
+                if (offset + size / 2 <= viewportEndOffset) {
+                    topContainedLazyIdx = lazyIdx
+                    break
+                }
+            }
+        }
+        val chosenLazy = if (topContainedLazyIdx >= 0) topContainedLazyIdx else lastMsgLazyIdx
+        return if (chosenLazy >= 0) {
+            lazyToChronoIndex(chosenLazy, messageCount, bottomOffset) ?: -1
+        } else {
+            -1
+        }
+    }
+
+    internal fun computeTopVisibleChronoIndexFromLayout(
+        layoutInfo: LazyListLayoutInfo,
+        messageCount: Int,
+        bottomOffset: Int,
+    ): Int {
+        if (messageCount <= 0) return -1
+        val items = layoutInfo.visibleItemsInfo
+        if (items.isEmpty()) return -1
+        val maxIdx = bottomOffset + messageCount
+        val viewportEnd = layoutInfo.viewportEndOffset
+        var lastMsgLazyIdx = -1
+        var topContainedLazyIdx = -1
+        for (i in items.lastIndex downTo 0) {
+            val item = items[i]
+            val lazyIdx = item.index
+            if (lazyIdx in bottomOffset until maxIdx) {
+                if (lastMsgLazyIdx < 0) {
+                    lastMsgLazyIdx = lazyIdx
+                }
+                if (item.offset + item.size / 2 <= viewportEnd) {
+                    topContainedLazyIdx = lazyIdx
+                    break
+                }
+            }
+        }
+        val chosenLazy = if (topContainedLazyIdx >= 0) topContainedLazyIdx else lastMsgLazyIdx
+        return if (chosenLazy >= 0) {
+            lazyToChronoIndex(chosenLazy, messageCount, bottomOffset) ?: -1
+        } else {
+            -1
+        }
     }
 
     fun computeIsAtBottom(
