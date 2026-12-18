@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -61,6 +63,12 @@ import top.yukonga.miuix.kmp.icon.extended.Contacts
 import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.icon.extended.Settings
 
+private val LeftNavIslandShape = RoundedCornerShape(14.dp)
+private val LeftNavHandleShape = RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
+private val LeftNavHandleBarShape = RoundedCornerShape(2.dp)
+private val LeftNavItemShape = RoundedCornerShape(11.dp)
+private val BuiltinLeftNavFilterKeys = setOf("全部", "未读", "群聊", "私聊")
+
 @Composable
 fun LeftNavPinnedIsland(
     store: AppStore,
@@ -80,7 +88,7 @@ fun LeftNavPinnedIsland(
         modifier = modifier
             .width(64.dp)
             .fillMaxHeight(),
-        shape = RoundedCornerShape(14.dp),
+        shape = LeftNavIslandShape,
     ) {
         LeftNavColumnContent(
             store = store,
@@ -129,11 +137,16 @@ fun BoxScope.LeftNavAutoHideOverlay(
         }
     }
 
-    val drawerOffsetX by animateDpAsState(
+    val drawerOffsetXState = animateDpAsState(
         targetValue = if (expanded) 8.dp else (-74).dp,
         animationSpec = tween(durationMillis = 200),
     )
-    val totalUnread = store.totalUnreadCount()
+    val showDrawer by remember {
+        derivedStateOf { expanded || drawerOffsetXState.value > (-73.5).dp }
+    }
+    val hasUnread by remember(store) {
+        derivedStateOf { store.totalUnreadCount() > 0 }
+    }
     val liuli = LocalLiuliPalette.current
 
     // 左缘极窄感应条 + 磨砂拉手
@@ -149,7 +162,7 @@ fun BoxScope.LeftNavAutoHideOverlay(
     ) {
         if (!expanded) {
             GlassPanel(
-                shape = RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp),
+                shape = LeftNavHandleShape,
                 opacityOverride = 0.78f,
                 modifier = Modifier.size(width = 12.dp, height = 64.dp),
             ) {
@@ -158,7 +171,7 @@ fun BoxScope.LeftNavAutoHideOverlay(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (totalUnread > 0) {
+                    if (hasUnread) {
                         Box(
                             modifier = Modifier
                                 .size(6.dp)
@@ -170,7 +183,7 @@ fun BoxScope.LeftNavAutoHideOverlay(
                     Box(
                         modifier = Modifier
                             .size(width = 3.dp, height = 26.dp)
-                            .clip(RoundedCornerShape(2.dp))
+                            .clip(LeftNavHandleBarShape)
                             .background(liuli.onGlass.copy(alpha = 0.55f)),
                     )
                 }
@@ -178,37 +191,39 @@ fun BoxScope.LeftNavAutoHideOverlay(
         }
     }
 
-    // 滑出浮岛（展开时提高不透明度至 0.90f 防透字串字）
-    Box(
-        modifier = Modifier
-            .align(Alignment.CenterStart)
-            .zIndex(31f)
-            .offset(x = drawerOffsetX)
-            .padding(vertical = 8.dp)
-            .width(68.dp)
-            .fillMaxHeight()
-            .onPointerEvent(PointerEventType.Enter) { hoveringDrawer = true }
-            .onPointerEvent(PointerEventType.Exit) { hoveringDrawer = false },
-    ) {
-        GlassPanel(
-            shape = RoundedCornerShape(14.dp),
-            opacityOverride = 0.90f,
-            elevated = true,
-            modifier = Modifier.fillMaxHeight().fillMaxWidth(),
+    // 滑出浮岛（展开时提高不透明度至 0.90f 防透字串字；完全收起时不合成离屏模糊层）
+    if (showDrawer) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .zIndex(31f)
+                .offset { IntOffset(drawerOffsetXState.value.roundToPx(), 0) }
+                .padding(vertical = 8.dp)
+                .width(68.dp)
+                .fillMaxHeight()
+                .onPointerEvent(PointerEventType.Enter) { hoveringDrawer = true }
+                .onPointerEvent(PointerEventType.Exit) { hoveringDrawer = false },
         ) {
-            LeftNavColumnContent(
-                store = store,
-                accountRegistry = accountRegistry,
-                onOpenSelfProfile = onOpenSelfProfile,
-                onOpenContacts = onOpenContacts,
-                onOpenGlobalSearch = onOpenGlobalSearch,
-                onOpenGroupManager = onOpenGroupManager,
-                onOpenSettings = onOpenSettings,
-                onSwitchAccount = onSwitchAccount,
-                onOpenAddAccount = onOpenAddAccount,
-                onOpenManageAccounts = onOpenManageAccounts,
-                onFilterSelected = onFilterSelected,
-            )
+            GlassPanel(
+                shape = LeftNavIslandShape,
+                opacityOverride = 0.90f,
+                elevated = true,
+                modifier = Modifier.fillMaxHeight().fillMaxWidth(),
+            ) {
+                LeftNavColumnContent(
+                    store = store,
+                    accountRegistry = accountRegistry,
+                    onOpenSelfProfile = onOpenSelfProfile,
+                    onOpenContacts = onOpenContacts,
+                    onOpenGlobalSearch = onOpenGlobalSearch,
+                    onOpenGroupManager = onOpenGroupManager,
+                    onOpenSettings = onOpenSettings,
+                    onSwitchAccount = onSwitchAccount,
+                    onOpenAddAccount = onOpenAddAccount,
+                    onOpenManageAccounts = onOpenManageAccounts,
+                    onFilterSelected = onFilterSelected,
+                )
+            }
         }
     }
 }
@@ -229,10 +244,13 @@ private fun LeftNavColumnContent(
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
-    val self = store.selfAccount
+    val self by remember(store) { derivedStateOf { store.selfAccount } }
     val activeProfile = accountRegistry.active
-    val isConnected = store.sessionState is BridgeSessionState.Connected
-    val totalUnread = store.totalUnreadCount()
+    val isConnected by remember(store) { derivedStateOf { store.sessionState is BridgeSessionState.Connected } }
+    val totalUnread by remember(store) { derivedStateOf { store.totalUnreadCount() } }
+    val selectedFilter by remember(store) { derivedStateOf { store.selectedFilter } }
+    val reqCount by remember(store) { derivedStateOf { store.systemRequests.size } }
+    val chatGroups = store.chatGroups
 
     Column(
         modifier = Modifier
@@ -277,15 +295,16 @@ private fun LeftNavColumnContent(
         )
         Spacer(modifier = Modifier.height(8.dp))
 
-        val filterOptions = buildList {
-            val builtinFilterKeys = setOf("全部", "未读", "群聊", "私聊")
-            add("全部" to "全部")
-            add("未读" to if (totalUnread > 0) "未读 $totalUnread" else "未读")
-            add("群聊" to "群聊")
-            add("私聊" to "私聊")
-            store.chatGroups.forEach { group ->
-                if (group.name !in builtinFilterKeys) {
-                    add(group.name to group.name)
+        val filterOptions = remember(chatGroups, totalUnread) {
+            buildList {
+                add("全部" to "全部")
+                add("未读" to if (totalUnread > 0) "未读 $totalUnread" else "未读")
+                add("群聊" to "群聊")
+                add("私聊" to "私聊")
+                chatGroups.forEach { group ->
+                    if (group.name !in BuiltinLeftNavFilterKeys) {
+                        add(group.name to group.name)
+                    }
                 }
             }
         }
@@ -304,7 +323,7 @@ private fun LeftNavColumnContent(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 filterOptions.forEach { (filterKey, label) ->
-                    val selected = store.selectedFilter == filterKey
+                    val selected = selectedFilter == filterKey
                     FilterNavPill(
                         label = label,
                         shortBadge = filterKey.take(2),
@@ -339,7 +358,6 @@ private fun LeftNavColumnContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            val reqCount = store.systemRequests.size
             IconNavAction(
                 icon = MiuixIcons.Search,
                 label = "全局搜索",
@@ -382,7 +400,7 @@ private fun FilterNavPill(
         modifier = Modifier
             .fillMaxWidth()
             .height(42.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .clip(LeftNavItemShape)
             .background(bg)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
@@ -424,7 +442,7 @@ private fun IconNavAction(
     Box(
         modifier = Modifier
             .size(42.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .clip(LeftNavItemShape)
             .background(if (hovered) liuli.brand.copy(alpha = 0.12f) else Color.Transparent)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }

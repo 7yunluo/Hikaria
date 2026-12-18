@@ -11,9 +11,11 @@ import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.BlendMode
@@ -43,9 +45,11 @@ import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
 import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.blur.BackdropEffectScope
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.blur
 import top.yukonga.miuix.kmp.blur.drawBackdrop
+import com.kyant.backdrop.BackdropEffectScope as KyantBackdropEffectScope
 
 /**
  * 全窗唯一底层采样源（由 WallpaperLayer 提供）。
@@ -120,7 +124,18 @@ class CombinedBackdrop(
             drawBackdrop(density, coordinates, layerBlock, downscaleFactor)
         }
     }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CombinedBackdrop) return false
+        return first == other.first && second == other.second
+    }
+
+    override fun hashCode(): Int = 31 * first.hashCode() + second.hashCode()
 }
+
+private val RectangleShapeProvider: () -> Shape = { RectangleShape }
+private val EmptyDrawSurface: DrawScope.() -> Unit = {}
 
 private val TopMessageBlurMaskBrush = Brush.verticalGradient(
     0.00f to Color.Transparent,
@@ -138,6 +153,10 @@ private val BottomMessageBlurMaskBrush = Brush.verticalGradient(
     1.00f to Color.Transparent,
 )
 
+private val OffscreenLayerBlock: GraphicsLayerScope.() -> Unit = {
+    compositingStrategy = CompositingStrategy.Offscreen
+}
+
 /**
  * 仅对消息列表自身应用顶部与底部的边缘垂直淡出（BlendMode.DstIn），不叠加任何背景或矩形遮罩，
  * 避免与壁纸产生分界线。放在 `.layerBackdrop(chatContentBackdrop)` 之外，使浮层仍可采样完整清晰的消息。
@@ -146,37 +165,43 @@ fun Modifier.chatMessageEdgeFadeMask(
     topFadeHeight: Dp,
     bottomFadeHeight: Dp,
 ): Modifier = this
-    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
+    .graphicsLayer(OffscreenLayerBlock)
+    .drawWithCache {
         val h = size.height
-        if (h > 1f) {
+        val maskBrush = if (h > 1f) {
             val topF = (topFadeHeight.toPx() / h).coerceIn(0f, 0.45f)
             val botF = (bottomFadeHeight.toPx() / h).coerceIn(0f, 0.45f)
-            val stops = buildList<Pair<Float, Color>> {
-                if (topF > 0f) {
-                    add(0f to Color.Transparent)
-                    add((topF * 0.28f) to Color.Transparent)
-                    add((topF * 0.57f) to Color.Black.copy(alpha = 0.32f))
-                    add((topF * 0.81f) to Color.Black.copy(alpha = 0.78f))
-                    add(topF to Color.Black)
-                } else {
-                    add(0f to Color.Black)
-                }
-                if (botF > 0f) {
-                    add((1f - botF) to Color.Black)
-                    add((1f - botF * 0.75f) to Color.Black.copy(alpha = 0.82f))
-                    add((1f - botF * 0.45f) to Color.Black.copy(alpha = 0.42f))
-                    add((1f - botF * 0.18f) to Color.Black.copy(alpha = 0.10f))
-                    add(1f to Color.Transparent)
-                } else {
-                    add(1f to Color.Black)
-                }
+            val stops = ArrayList<Pair<Float, Color>>(10)
+            if (topF > 0f) {
+                stops.add(0f to Color.Transparent)
+                stops.add((topF * 0.28f) to Color.Transparent)
+                stops.add((topF * 0.57f) to Color.Black.copy(alpha = 0.32f))
+                stops.add((topF * 0.81f) to Color.Black.copy(alpha = 0.78f))
+                stops.add(topF to Color.Black)
+            } else {
+                stops.add(0f to Color.Black)
             }
-            drawRect(
-                brush = Brush.verticalGradient(*stops.toTypedArray()),
-                blendMode = BlendMode.DstIn,
-            )
+            if (botF > 0f) {
+                stops.add((1f - botF) to Color.Black)
+                stops.add((1f - botF * 0.75f) to Color.Black.copy(alpha = 0.82f))
+                stops.add((1f - botF * 0.45f) to Color.Black.copy(alpha = 0.42f))
+                stops.add((1f - botF * 0.18f) to Color.Black.copy(alpha = 0.10f))
+                stops.add(1f to Color.Transparent)
+            } else {
+                stops.add(1f to Color.Black)
+            }
+            Brush.verticalGradient(*stops.toTypedArray())
+        } else {
+            null
+        }
+        onDrawWithContent {
+            drawContent()
+            if (maskBrush != null) {
+                drawRect(
+                    brush = maskBrush,
+                    blendMode = BlendMode.DstIn,
+                )
+            }
         }
     }
 
@@ -191,24 +216,30 @@ fun Modifier.chatMessageEdgeBlurOverlay(
     blurRadiusDp: Dp = 10.dp,
 ): Modifier {
     val maskBrush = if (fromTop) TopMessageBlurMaskBrush else BottomMessageBlurMaskBrush
-    return this
-        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithContent {
+    val effects: BackdropEffectScope.() -> Unit = remember(blurRadiusDp) {
+        {
+            downscaleFactor = 2
+            val px = blurRadiusDp.toPx()
+            blur(px, px)
+        }
+    }
+    val drawMask: androidx.compose.ui.graphics.drawscope.ContentDrawScope.() -> Unit = remember(maskBrush) {
+        {
             drawContent()
             drawRect(
                 brush = maskBrush,
                 blendMode = BlendMode.DstIn,
             )
         }
+    }
+    return this
+        .graphicsLayer(OffscreenLayerBlock)
+        .drawWithContent(drawMask)
         .drawBackdrop(
             backdrop = contentBackdrop,
-            shape = { RectangleShape },
-            effects = {
-                downscaleFactor = 2
-                val px = blurRadiusDp.toPx()
-                blur(px, px)
-            },
-            onDrawSurface = {},
+            shape = RectangleShapeProvider,
+            effects = effects,
+            onDrawSurface = EmptyDrawSurface,
         )
 }
 
@@ -222,24 +253,30 @@ fun Modifier.liquidChatMessageEdgeBlurOverlay(
     blurRadiusDp: Dp = 10.dp,
 ): Modifier {
     val maskBrush = if (fromTop) TopMessageBlurMaskBrush else BottomMessageBlurMaskBrush
-    return this
-        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithContent {
+    val effects: KyantBackdropEffectScope.() -> Unit = remember(blurRadiusDp) {
+        {
+            val px = blurRadiusDp.toPx()
+            if (px > 0.1f) {
+                kyantBlur(px)
+            }
+        }
+    }
+    val drawMask: androidx.compose.ui.graphics.drawscope.ContentDrawScope.() -> Unit = remember(maskBrush) {
+        {
             drawContent()
             drawRect(
                 brush = maskBrush,
                 blendMode = BlendMode.DstIn,
             )
         }
+    }
+    return this
+        .graphicsLayer(OffscreenLayerBlock)
+        .drawWithContent(drawMask)
         .kyantDrawPlainBackdrop(
             backdrop = contentBackdrop,
-            shape = { RectangleShape },
-            effects = {
-                val px = blurRadiusDp.toPx()
-                if (px > 0.1f) {
-                    kyantBlur(px)
-                }
-            },
+            shape = RectangleShapeProvider,
+            effects = effects,
         )
 }
 
@@ -256,27 +293,33 @@ fun Modifier.liuliBackdropBlur(
     val liuli = LocalLiuliPalette.current
     if (!LocalLiquidGlass.current) return this
 
+    val shapeProvider = remember(shape) { { shape } }
     if (liuli.materialStyle == GlassMaterialStyle.LIQUID) {
         val liquidBackdrop = LocalLiquidBackdrop.current ?: LocalLiquidRootBackdrop.current ?: return this
         val effectiveBlurDp = (blurOverrideDp ?: liuli.liquidBlurDp).coerceAtLeast(0f)
-        return this.kyantDrawPlainBackdrop(
-            backdrop = liquidBackdrop,
-            shape = { shape },
-            effects = {
-                if (liuli.liquidVibrancy) {
+        val liquidVibrancy = liuli.liquidVibrancy
+        val canLens = shape.supportsLiquidLens()
+        val refHeightDp = liuli.liquidRefractionHeightDp
+        val refAmountDp = liuli.liquidRefractionAmountDp
+        val effects: KyantBackdropEffectScope.() -> Unit = remember(
+            liquidVibrancy,
+            effectiveBlurDp,
+            canLens,
+            refHeightDp,
+            refAmountDp,
+        ) {
+            {
+                if (liquidVibrancy) {
                     kyantVibrancy()
                 }
                 if (effectiveBlurDp > 0.1f) {
                     kyantBlur(effectiveBlurDp.dp.toPx())
                 }
-                if (shape.supportsLiquidLens() &&
-                    liuli.liquidRefractionHeightDp > 0.1f &&
-                    liuli.liquidRefractionAmountDp > 0.1f
-                ) {
+                if (canLens && refHeightDp > 0.1f && refAmountDp > 0.1f) {
                     val minDimPx = minOf(size.width, size.height)
                     if (minDimPx > 2f) {
-                        val heightPx = minOf((liuli.liquidRefractionHeightDp * 0.55f).dp.toPx(), minDimPx * 0.45f)
-                        val amountPx = minOf((liuli.liquidRefractionAmountDp * 0.50f).dp.toPx(), minDimPx * 0.90f)
+                        val heightPx = minOf((refHeightDp * 0.55f).dp.toPx(), minDimPx * 0.45f)
+                        val amountPx = minOf((refAmountDp * 0.50f).dp.toPx(), minDimPx * 0.90f)
                         if (heightPx > 0.5f && amountPx > 0.5f) {
                             kyantLens(
                                 refractionHeight = heightPx,
@@ -287,21 +330,29 @@ fun Modifier.liuliBackdropBlur(
                         }
                     }
                 }
-            },
+            }
+        }
+        return this.kyantDrawPlainBackdrop(
+            backdrop = liquidBackdrop,
+            shape = shapeProvider,
+            effects = effects,
         )
     }
 
     val backdrop: Backdrop = LocalBackdrop.current ?: LocalRootBackdrop.current ?: return this
     val effectiveBlurDp = (blurOverrideDp ?: liuli.blurDp).coerceAtLeast(0f)
     if (effectiveBlurDp <= 0.5f) return this
-    return this.drawBackdrop(
-        backdrop = backdrop,
-        shape = { shape },
-        effects = {
+    val effects: BackdropEffectScope.() -> Unit = remember(effectiveBlurDp) {
+        {
             downscaleFactor = 2
             val px = effectiveBlurDp.dp.toPx()
             blur(px, px)
-        },
+        }
+    }
+    return this.drawBackdrop(
+        backdrop = backdrop,
+        shape = shapeProvider,
+        effects = effects,
     )
 }
 
@@ -384,65 +435,87 @@ fun GlassPanel(
 
         val canLens = shape.supportsLiquidLens()
         val panelModifier = if (useLiquidBackdrop) {
-            val highlightProvider: (() -> KyantHighlight)? = if (highlightAlpha > 0.01f && canLens) {
-                {
-                    KyantHighlight(
+            val shapeProvider = remember(shape) { { shape } }
+            val highlightProvider: (() -> KyantHighlight)? = remember(highlightWidth, highlightAlpha, canLens) {
+                if (highlightAlpha > 0.01f && canLens) {
+                    val cached = KyantHighlight(
                         width = highlightWidth,
                         blurRadius = highlightWidth,
                         alpha = highlightAlpha,
                     )
+                    val provider: () -> KyantHighlight = { cached }
+                    provider
+                } else {
+                    null
                 }
-            } else {
-                null
             }
-            val shadowProvider: (() -> KyantShadow)? = if (liquidShadowAlpha > 0.005f) {
-                {
-                    KyantShadow(
+            val shadowProvider: (() -> KyantShadow)? = remember(shadowRadius, liquidShadowAlpha) {
+                if (liquidShadowAlpha > 0.005f) {
+                    val cached = KyantShadow(
                         radius = shadowRadius,
                         color = Color.Black.copy(alpha = liquidShadowAlpha),
                     )
+                    val provider: () -> KyantShadow = { cached }
+                    provider
+                } else {
+                    null
                 }
-            } else {
-                null
+            }
+            val liquidVibrancy = liuli.liquidVibrancy
+            val refHeightDp = liuli.liquidRefractionHeightDp
+            val refAmountDp = liuli.liquidRefractionAmountDp
+            val liquidEffects: KyantBackdropEffectScope.() -> Unit = remember(
+                liquidVibrancy,
+                effectiveBlurDp,
+                canLens,
+                refHeightDp,
+                refAmountDp,
+                lensHeightScale,
+                lensAmountScale,
+                depthEffect,
+                chromaticAberration,
+            ) {
+                {
+                    if (liquidVibrancy) {
+                        kyantVibrancy()
+                    }
+                    if (effectiveBlurDp > 0.1f) {
+                        kyantBlur(effectiveBlurDp.dp.toPx())
+                    }
+                    if (canLens && refHeightDp > 0.1f && refAmountDp > 0.1f) {
+                        val minDimPx = minOf(size.width, size.height)
+                        if (minDimPx > 2f) {
+                            val heightPx = minOf(
+                                (refHeightDp * lensHeightScale).dp.toPx(),
+                                (minDimPx * 0.45f).coerceAtLeast(1f),
+                            )
+                            val amountPx = minOf(
+                                (refAmountDp * lensAmountScale).dp.toPx(),
+                                (minDimPx * 0.90f).coerceAtLeast(1f),
+                            )
+                            if (heightPx > 0.5f && amountPx > 0.5f) {
+                                kyantLens(
+                                    refractionHeight = heightPx,
+                                    refractionAmount = amountPx,
+                                    depthEffect = depthEffect,
+                                    chromaticAberration = chromaticAberration,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            val drawSurface: DrawScope.() -> Unit = remember(tintColor) {
+                { drawRect(tintColor) }
             }
             modifier
                 .kyantDrawBackdrop(
                     backdrop = liquidBackdrop,
-                    shape = { shape },
-                    effects = {
-                        if (liuli.liquidVibrancy) {
-                            kyantVibrancy()
-                        }
-                        if (effectiveBlurDp > 0.1f) {
-                            kyantBlur(effectiveBlurDp.dp.toPx())
-                        }
-                        if (canLens && liuli.liquidRefractionHeightDp > 0.1f && liuli.liquidRefractionAmountDp > 0.1f) {
-                            val minDimPx = minOf(size.width, size.height)
-                            if (minDimPx > 2f) {
-                                val heightPx = minOf(
-                                    (liuli.liquidRefractionHeightDp * lensHeightScale).dp.toPx(),
-                                    (minDimPx * 0.45f).coerceAtLeast(1f),
-                                )
-                                val amountPx = minOf(
-                                    (liuli.liquidRefractionAmountDp * lensAmountScale).dp.toPx(),
-                                    (minDimPx * 0.90f).coerceAtLeast(1f),
-                                )
-                                if (heightPx > 0.5f && amountPx > 0.5f) {
-                                    kyantLens(
-                                        refractionHeight = heightPx,
-                                        refractionAmount = amountPx,
-                                        depthEffect = depthEffect,
-                                        chromaticAberration = chromaticAberration,
-                                    )
-                                }
-                            }
-                        }
-                    },
+                    shape = shapeProvider,
+                    effects = liquidEffects,
                     highlight = highlightProvider,
                     shadow = shadowProvider,
-                    onDrawSurface = {
-                        drawRect(tintColor)
-                    },
+                    onDrawSurface = drawSurface,
                 )
                 .clip(shape)
                 .then(
@@ -453,14 +526,17 @@ fun GlassPanel(
                     },
                 )
         } else {
+            val fallbackShadow = remember(shadowRadius, liquidShadowAlpha) {
+                Shadow(
+                    radius = shadowRadius,
+                    color = Color.Black,
+                    alpha = liquidShadowAlpha,
+                )
+            }
             modifier
                 .dropShadow(
                     shape = shape,
-                    shadow = Shadow(
-                        radius = shadowRadius,
-                        color = Color.Black,
-                        alpha = liquidShadowAlpha,
-                    ),
+                    shadow = fallbackShadow,
                 )
                 .clip(shape)
                 .background(tintColor, shape)
@@ -493,15 +569,18 @@ fun GlassPanel(
         .copy(alpha = effectiveAlpha)
     val shadowRadius = if (elevated) 16.dp else 10.dp
     val shadowAlpha = (liuli.shadowAlpha * if (elevated) 1.25f else 0.75f).coerceIn(0f, 0.85f)
+    val panelShadow = remember(shadowRadius, shadowAlpha) {
+        Shadow(
+            radius = shadowRadius,
+            color = Color.Black,
+            alpha = shadowAlpha,
+        )
+    }
 
     val panelModifier = modifier
         .dropShadow(
             shape = shape,
-            shadow = Shadow(
-                radius = shadowRadius,
-                color = Color.Black,
-                alpha = shadowAlpha,
-            ),
+            shadow = panelShadow,
         )
         .liuliBackdropBlur(
             shape = shape,
@@ -534,15 +613,19 @@ fun SolidFloatingCard(
     elevationDp: Dp = 8.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val shadowAlpha = LocalLiuliPalette.current.shadowAlpha
+    val cardShadow = remember(elevationDp, shadowAlpha) {
+        Shadow(
+            radius = elevationDp,
+            color = Color.Black,
+            alpha = shadowAlpha,
+        )
+    }
     Box(
         modifier = modifier
             .dropShadow(
                 shape = shape,
-                shadow = Shadow(
-                    radius = elevationDp,
-                    color = Color.Black,
-                    alpha = LocalLiuliPalette.current.shadowAlpha,
-                ),
+                shadow = cardShadow,
             )
             .clip(shape)
             .background(backgroundColor, shape)

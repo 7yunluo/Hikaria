@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -21,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -51,6 +53,17 @@ private fun cachedAvatarPalette(id: Long, isDark: Boolean): Pair<Color, Color> {
 }
 
 val LocalForceDefaultAvatar = compositionLocalOf { false }
+
+private val EmptyAvatarPlaceholder: @Composable BoxScope.() -> Unit = {}
+
+private fun resolveAvatarDecodeMaxPx(targetPx: Int): Int = when {
+    targetPx <= 64 -> 64
+    targetPx <= 96 -> 96
+    targetPx <= 128 -> 128
+    targetPx <= 192 -> 192
+    targetPx <= 256 -> 256
+    else -> targetPx.coerceAtMost(512)
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -118,6 +131,8 @@ fun ChatAvatar(
                 maxLines = 1,
             )
             if (cleanUrl.isNotEmpty()) {
+                val targetPx = with(LocalDensity.current) { size.roundToPx() }
+                val decodeMaxDimPx = resolveAvatarDecodeMaxPx(targetPx)
                 CachedMediaImage(
                     cacheKey = cacheKey,
                     roomId = 0L,
@@ -129,10 +144,10 @@ fun ChatAvatar(
                     contentScale = ContentScale.Crop,
                     animated = false,
                     refreshToken = avatarVersion,
-                    maxDimensionPx = 192,
+                    maxDimensionPx = decodeMaxDimPx,
                     showLoadingSpinner = false,
                     modifier = Modifier.fillMaxSize(),
-                    placeholder = {},
+                    placeholder = EmptyAvatarPlaceholder,
                 )
             }
         }

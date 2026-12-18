@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +59,7 @@ import im.yunluo7.hikaria.platform.DesktopInputFocusBridge
 import im.yunluo7.hikaria.platform.LocalHostAwtWindow
 import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -116,6 +118,9 @@ internal fun resolveDesktopOutputTransformation(
     return null
 }
 
+private val SearchFieldPillShape = RoundedCornerShape(percent = 50)
+private val CompactFieldShape = RoundedCornerShape(10.dp)
+
 @Composable
 fun DesktopSearchField(
     query: String,
@@ -135,6 +140,9 @@ fun DesktopSearchField(
         externalValue = query,
         onValueChange = onQueryChange,
     )
+    val isTextEmpty by remember(textState) {
+        derivedStateOf { textState.text.isEmpty() }
+    }
 
     LaunchedEffect(autoFocus) {
         if (autoFocus) {
@@ -146,29 +154,35 @@ fun DesktopSearchField(
         }
     }
 
-    LaunchedEffect(
-        focused,
-        textState.selection,
-        textState.text.length,
-        textState.composition,
-        fieldBoundsInRoot,
-        hostWindow,
-    ) {
+    LaunchedEffect(focused, textState, hostWindow) {
         if (!focused) return@LaunchedEffect
-        withFrameNanos { }
-        DesktopInputFocusBridge.syncFocusedFieldCaret(hostWindow, fieldBoundsInRoot)
+        snapshotFlow {
+            Triple(textState.selection, textState.text.length, textState.composition) to fieldBoundsInRoot
+        }
+            .distinctUntilChanged()
+            .collectLatest { (_, bounds) ->
+                withFrameNanos { }
+                DesktopInputFocusBridge.syncFocusedFieldCaret(hostWindow, bounds)
+            }
     }
 
-    val shape = RoundedCornerShape(percent = 50)
     val borderColor = if (focused) liuli.brand.copy(alpha = 0.65f) else liuli.hairline
+    val fieldTextStyle = remember(liuli.onGlass, fontFamily) {
+        TextStyle(
+            color = liuli.onGlass,
+            fontSize = 13.sp,
+            fontFamily = fontFamily,
+        )
+    }
+    val cursorBrush = remember(liuli.brand) { SolidColor(liuli.brand) }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(36.dp)
-            .clip(shape)
-            .background(liuli.surfaceCardSubtle, shape)
-            .border(1.dp, borderColor, shape)
+            .clip(SearchFieldPillShape)
+            .background(liuli.surfaceCardSubtle, SearchFieldPillShape)
+            .border(1.dp, borderColor, SearchFieldPillShape)
             .pointerInput(focusRequester, hostWindow) {
                 detectTapGestures {
                     DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow, fieldBoundsInRoot)
@@ -189,7 +203,7 @@ fun DesktopSearchField(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart,
         ) {
-            if (textState.text.isEmpty()) {
+            if (isTextEmpty) {
                 Text(
                     text = placeholder,
                     fontSize = 13.sp,
@@ -201,12 +215,8 @@ fun DesktopSearchField(
             BasicTextField(
                 state = textState,
                 lineLimits = TextFieldLineLimits.SingleLine,
-                textStyle = TextStyle(
-                    color = liuli.onGlass,
-                    fontSize = 13.sp,
-                    fontFamily = fontFamily,
-                ),
-                cursorBrush = SolidColor(liuli.brand),
+                textStyle = fieldTextStyle,
+                cursorBrush = cursorBrush,
                 keyboardOptions = KeyboardOptions(
                     imeAction = if (onSubmit != null) ImeAction.Search else ImeAction.Done,
                 ),
@@ -216,7 +226,12 @@ fun DesktopSearchField(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focusRequester)
-                    .onGloballyPositioned { fieldBoundsInRoot = it.boundsInRoot() }
+                    .onGloballyPositioned { coords ->
+                        val nextBounds = coords.boundsInRoot()
+                        if (fieldBoundsInRoot != nextBounds) {
+                            fieldBoundsInRoot = nextBounds
+                        }
+                    }
                     .onFocusChanged { state ->
                         focused = state.isFocused
                         if (state.isFocused) {
@@ -225,7 +240,7 @@ fun DesktopSearchField(
                     },
             )
         }
-        if (textState.text.isNotEmpty()) {
+        if (!isTextEmpty) {
             Spacer(modifier = Modifier.width(4.dp))
             Box(
                 modifier = Modifier
@@ -270,33 +285,43 @@ fun DesktopCompactTextField(
         externalValue = value,
         onValueChange = onValueChange,
     )
+    val isTextEmpty by remember(textState) {
+        derivedStateOf { textState.text.isEmpty() }
+    }
     val outputTransformation = remember(visualTransformation) {
         resolveDesktopOutputTransformation(visualTransformation)
     }
 
-    LaunchedEffect(
-        focused,
-        textState.selection,
-        textState.text.length,
-        textState.composition,
-        fieldBoundsInRoot,
-        hostWindow,
-    ) {
+    LaunchedEffect(focused, textState, hostWindow) {
         if (!focused) return@LaunchedEffect
-        withFrameNanos { }
-        DesktopInputFocusBridge.syncFocusedFieldCaret(hostWindow, fieldBoundsInRoot)
+        snapshotFlow {
+            Triple(textState.selection, textState.text.length, textState.composition) to fieldBoundsInRoot
+        }
+            .distinctUntilChanged()
+            .collectLatest { (_, bounds) ->
+                withFrameNanos { }
+                DesktopInputFocusBridge.syncFocusedFieldCaret(hostWindow, bounds)
+            }
     }
 
-    val shape = RoundedCornerShape(10.dp)
     val borderColor = if (focused) liuli.brand.copy(alpha = 0.70f) else liuli.hairline
+    val fieldTextStyle = remember(liuli.onGlass, fontFamily) {
+        TextStyle(
+            color = liuli.onGlass,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            fontFamily = fontFamily,
+        )
+    }
+    val cursorBrush = remember(liuli.brand) { SolidColor(liuli.brand) }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 36.dp)
-            .clip(shape)
-            .background(liuli.surfaceCardSubtle, shape)
-            .border(1.dp, borderColor, shape)
+            .clip(CompactFieldShape)
+            .background(liuli.surfaceCardSubtle, CompactFieldShape)
+            .border(1.dp, borderColor, CompactFieldShape)
             .pointerInput(focusRequester, hostWindow) {
                 detectTapGestures {
                     DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow, fieldBoundsInRoot)
@@ -306,7 +331,7 @@ fun DesktopCompactTextField(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
     ) {
-        if (textState.text.isEmpty()) {
+        if (isTextEmpty) {
             Text(
                 text = placeholder,
                 fontSize = 13.sp,
@@ -322,13 +347,8 @@ fun DesktopCompactTextField(
             } else {
                 TextFieldLineLimits.MultiLine(maxHeightInLines = 5)
             },
-            textStyle = TextStyle(
-                color = liuli.onGlass,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                fontFamily = fontFamily,
-            ),
-            cursorBrush = SolidColor(liuli.brand),
+            textStyle = fieldTextStyle,
+            cursorBrush = cursorBrush,
             outputTransformation = outputTransformation,
             keyboardOptions = KeyboardOptions(
                 imeAction = if (onSubmit != null) ImeAction.Done else ImeAction.Default,
@@ -339,7 +359,12 @@ fun DesktopCompactTextField(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focusRequester)
-                .onGloballyPositioned { fieldBoundsInRoot = it.boundsInRoot() }
+                .onGloballyPositioned { coords ->
+                    val nextBounds = coords.boundsInRoot()
+                    if (fieldBoundsInRoot != nextBounds) {
+                        fieldBoundsInRoot = nextBounds
+                    }
+                }
                 .onFocusChanged { state ->
                     focused = state.isFocused
                     if (state.isFocused) {

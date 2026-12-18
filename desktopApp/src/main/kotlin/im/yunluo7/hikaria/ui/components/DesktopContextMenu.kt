@@ -71,6 +71,7 @@ import top.yukonga.miuix.kmp.icon.extended.Unlock
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal val DESKTOP_CONTEXT_MENU_SHAPE = RoundedCornerShape(14.dp)
+private val DESKTOP_CONTEXT_MENU_ROW_SHAPE = RoundedCornerShape(8.dp)
 
 @Composable
 internal fun DesktopContextMenuDivider(
@@ -167,7 +168,7 @@ internal fun DesktopContextMenuCustomRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 1.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(DESKTOP_CONTEXT_MENU_ROW_SHAPE)
             .background(if (hovered) hoverBg else Color.Transparent)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }

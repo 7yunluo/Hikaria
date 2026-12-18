@@ -47,6 +47,9 @@ import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.Remove
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+private val WindowControlsCapsuleShape = RoundedCornerShape(12.dp)
+private val WindowControlButtonShape = RoundedCornerShape(8.dp)
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun BoxScope.WindowControlsOverlay(
@@ -96,7 +99,7 @@ fun BoxScope.WindowControlsOverlay(
     ) {
         GlassPanel(
             role = GlassPanelRole.CAPSULE,
-            shape = RoundedCornerShape(12.dp),
+            shape = WindowControlsCapsuleShape,
             elevated = true,
             modifier = Modifier
                 .onPointerEvent(PointerEventType.Enter) { hoveringCapsule = true }
@@ -170,7 +173,7 @@ private fun WindowControlButton(
     Box(
         modifier = Modifier
             .size(width = 32.dp, height = 26.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(WindowControlButtonShape)
             .background(bg)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }

@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.ui.chat
 
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import im.yunluo7.hikaria.data.MessageWindowReducer
 
 data class RoomScrollAnchor(
@@ -41,9 +42,14 @@ object ChatListScrollMath {
         bottomOffset: Int,
     ): Int {
         if (messageCount <= 0 || visibleLazyIndices.isEmpty()) return -1
-        return visibleLazyIndices
-            .mapNotNull { lazyToChronoIndex(it, messageCount, bottomOffset) }
-            .maxOrNull() ?: -1
+        var maxChrono = -1
+        for (i in visibleLazyIndices.indices) {
+            val chrono = lazyToChronoIndex(visibleLazyIndices[i], messageCount, bottomOffset)
+            if (chrono != null && chrono > maxChrono) {
+                maxChrono = chrono
+            }
+        }
+        return maxChrono
     }
 
     fun computeOldestVisibleChronoIndex(
@@ -52,9 +58,46 @@ object ChatListScrollMath {
         bottomOffset: Int,
     ): Int {
         if (messageCount <= 0 || visibleLazyIndices.isEmpty()) return -1
-        return visibleLazyIndices
-            .mapNotNull { lazyToChronoIndex(it, messageCount, bottomOffset) }
-            .minOrNull() ?: -1
+        var minChrono = Int.MAX_VALUE
+        for (i in visibleLazyIndices.indices) {
+            val chrono = lazyToChronoIndex(visibleLazyIndices[i], messageCount, bottomOffset)
+            if (chrono != null && chrono < minChrono) {
+                minChrono = chrono
+            }
+        }
+        return if (minChrono == Int.MAX_VALUE) -1 else minChrono
+    }
+
+    internal fun computeNewestVisibleChronoIndexFromItems(
+        visibleItems: List<LazyListItemInfo>,
+        messageCount: Int,
+        bottomOffset: Int,
+    ): Int {
+        if (messageCount <= 0 || visibleItems.isEmpty()) return -1
+        var maxChrono = -1
+        for (i in visibleItems.indices) {
+            val chrono = lazyToChronoIndex(visibleItems[i].index, messageCount, bottomOffset)
+            if (chrono != null && chrono > maxChrono) {
+                maxChrono = chrono
+            }
+        }
+        return maxChrono
+    }
+
+    internal fun computeOldestVisibleChronoIndexFromItems(
+        visibleItems: List<LazyListItemInfo>,
+        messageCount: Int,
+        bottomOffset: Int,
+    ): Int {
+        if (messageCount <= 0 || visibleItems.isEmpty()) return -1
+        var minChrono = Int.MAX_VALUE
+        for (i in visibleItems.indices) {
+            val chrono = lazyToChronoIndex(visibleItems[i].index, messageCount, bottomOffset)
+            if (chrono != null && chrono < minChrono) {
+                minChrono = chrono
+            }
+        }
+        return if (minChrono == Int.MAX_VALUE) -1 else minChrono
     }
 
     fun computeIsAtBottom(

@@ -47,15 +47,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,6 +83,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowScope
@@ -148,6 +149,7 @@ import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -155,7 +157,6 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -172,6 +173,24 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 private val ChatRevealEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+private val ChatRevealAnimSpec = tween<Float>(durationMillis = 220, easing = ChatRevealEasing)
+private val ChatMessagePlacementAnimSpec = tween<IntOffset>(
+    durationMillis = MessageSendTransitionSpec.LIST_PUSH_DURATION_MS,
+    easing = MessageSendTransitionSpec.DefaultInterpolator,
+)
+private val StickerPanelEnterSpec = tween<Float>(durationMillis = 180, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
+private val StickerPanelExitSpec = tween<Float>(durationMillis = 130, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f))
+private val StickerPanelTransformOrigin = TransformOrigin(0.15f, 1f)
+
+private val ChatEmptyCardShape = RoundedCornerShape(16.dp)
+private val ChatLoadButtonShape = RoundedCornerShape(8.dp)
+private val ChatBannerShape = RoundedCornerShape(12.dp)
+private val ChatJumpButtonShape = RoundedCornerShape(16.dp)
+private val ChatCloudPillShape = RoundedCornerShape(14.dp)
+private val ChatSelectionBarShape = RoundedCornerShape(14.dp)
+private val ChatHeaderPillShape = RoundedCornerShape(24.dp)
+private val ChatHeaderTitleShape = RoundedCornerShape(18.dp)
+private val ChatSearchBarShape = RoundedCornerShape(12.dp)
 
 private data class DesktopViewportTick(
     val newestVis: Int,
@@ -185,6 +204,97 @@ private data class DesktopViewportTick(
     val shouldLoadOlder: Boolean,
     val shouldLoadNewer: Boolean,
 )
+
+private data class DesktopViewportLogicKey(
+    val newestVis: Int,
+    val oldestVis: Int,
+    val atBottom: Boolean,
+    val total: Int,
+    val roomReady: Boolean,
+    val isProgrammatic: Boolean,
+    val hasMoreNewer: Boolean,
+    val shouldLoadOlder: Boolean,
+    val shouldLoadNewer: Boolean,
+)
+
+private class ChatRoomScrollRefs {
+    var activeScrollJob: Job? = null
+    var activeScrollToken: Int = 0
+    var jumpRequestSeq: Long = 0L
+    var previousTailId: String? = null
+    var previousTailStableKey: String? = null
+    var previousLatestNonSendingId: String? = null
+    var wasDetachedWindow: Boolean = false
+    var knownMessageIds: Set<String> = emptySet()
+    val autoRenewedMsgIds: HashSet<String> = HashSet()
+    val autoRenewedReplyMsgIds: HashSet<String> = HashSet()
+}
+
+private data class DesktopMessageItemMeta(
+    val stableKey: String,
+    val listKey: String,
+    val contentType: String,
+    val showDate: Boolean,
+    val nextShowsDate: Boolean,
+    val dateLabel: String,
+)
+
+private fun resolveMessageContentType(msg: Message): String = when {
+    msg.system -> "system"
+    msg.deleted -> "recalled"
+    !msg.code.isNullOrBlank() -> if (msg.isSelf) "self_card" else "other_card"
+    msg.files.any { it.isAudio } -> if (msg.isSelf) "self_voice" else "other_voice"
+    msg.files.any { it.isVideo } -> if (msg.isSelf) "self_video" else "other_video"
+    msg.files.any { it.isImage } -> if (msg.isSelf) "self_image" else "other_image"
+    msg.files.isNotEmpty() -> if (msg.isSelf) "self_file" else "other_file"
+    msg.isMarkdown -> if (msg.isSelf) "self_markdown" else "other_markdown"
+    msg.isSelf -> "self_text"
+    else -> "other_text"
+}
+
+private fun buildDesktopMessageItemMetas(
+    messages: List<Message>,
+    store: AppStore,
+): List<DesktopMessageItemMeta> {
+    if (messages.isEmpty()) return emptyList()
+    val size = messages.size
+    val dayKeys = LongArray(size) { i -> MessageDayLabelFormatter.dayKey(messages[i]) }
+    val showDates = BooleanArray(size)
+    val labels = arrayOfNulls<String>(size)
+    for (i in 0 until size) {
+        val msg = messages[i]
+        val prev = if (i > 0) messages[i - 1] else null
+        val showDate = if (prev == null) {
+            true
+        } else if (prev.time > 0L && msg.time > 0L) {
+            dayKeys[i - 1] != dayKeys[i]
+        } else {
+            val prevLabel = labels[i - 1] ?: MessageDayLabelFormatter.formatLabel(prev).also { labels[i - 1] = it }
+            val currLabel = labels[i] ?: MessageDayLabelFormatter.formatLabel(msg).also { labels[i] = it }
+            prevLabel != currLabel
+        }
+        showDates[i] = showDate
+        if (showDate && labels[i] == null) {
+            labels[i] = MessageDayLabelFormatter.formatLabel(msg)
+        }
+    }
+    return List(size) { i ->
+        val msg = messages[i]
+        val revIdx = (size - 1) - i
+        val stableKey = store.stableMessageKey(msg)
+        val listKey = stableKey.ifBlank { "${msg.time}_${msg.senderId}_$revIdx" }
+        val showDate = showDates[i]
+        val nextShowsDate = i + 1 < size && showDates[i + 1]
+        DesktopMessageItemMeta(
+            stableKey = stableKey,
+            listKey = listKey,
+            contentType = resolveMessageContentType(msg),
+            showDate = showDate,
+            nextShowsDate = nextShowsDate,
+            dateLabel = if (showDate) labels[i].orEmpty() else "",
+        )
+    }
+}
 
 internal fun buildRoomGalleryUrls(
     messages: List<Message>,
@@ -261,9 +371,12 @@ fun WindowScope.ChatPane(
     val liuli = LocalLiuliPalette.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val savedRoomAnchors = remember { mutableStateMapOf<Long, RoomScrollAnchor>() }
-    var messageViewportHeightDp by remember { mutableFloatStateOf(0f) }
-    var messageViewportWidthDp by remember { mutableFloatStateOf(0f) }
+    val savedRoomAnchors = remember { HashMap<Long, RoomScrollAnchor>() }
+    val messageViewportHeightDpState = remember { mutableFloatStateOf(0f) }
+    val messageViewportWidthDpState = remember { mutableFloatStateOf(0f) }
+    val titleBarMode by remember(store) {
+        derivedStateOf { store.prefsState.titleBarMode }
+    }
 
     LaunchedEffect(Unit) {
         if (desktopQqFacesPrewarmed.compareAndSet(false, true)) {
@@ -278,7 +391,7 @@ fun WindowScope.ChatPane(
         Column(modifier = modifier.fillMaxHeight().padding(top = topSafeInsetDp, bottom = bottomSafeInsetDp)) {
             TransparentChatHeader(
                 room = null,
-                titleBarMode = store.prefsState.titleBarMode,
+                titleBarMode = titleBarMode,
                 isRightPanelExpanded = isRightPanelExpanded,
                 onToggleMaximize = onToggleWindowMaximize,
                 onRestoreBeforeDrag = onRestoreBeforeDrag,
@@ -291,7 +404,7 @@ fun WindowScope.ChatPane(
                 contentAlignment = Alignment.Center,
             ) {
                 GlassPanel(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = ChatEmptyCardShape,
                     modifier = Modifier.padding(24.dp),
                 ) {
                     Column(
@@ -317,43 +430,51 @@ fun WindowScope.ChatPane(
         return
     }
 
-    val messages = store.messagesFor(room.roomId)
+    val currentRoom by rememberUpdatedState(room)
+    val currentShowSessionSearch by rememberUpdatedState(showSessionSearch)
+    val currentShowStickerPanel by rememberUpdatedState(showStickerPanel)
+    val currentOnMentionMember by rememberUpdatedState(onMentionMember)
+    val currentOnOpenForwardTargets by rememberUpdatedState(onOpenForwardTargets)
+    val currentOnOpenImageViewer by rememberUpdatedState(onOpenImageViewer)
+    val currentOnOpenVideoViewer by rememberUpdatedState(onOpenVideoViewer)
+    val currentOnOpenGroupProfile by rememberUpdatedState(onOpenGroupProfile)
+    val currentOnOpenUserProfile by rememberUpdatedState(onOpenUserProfile)
+    val currentOnSetShowSessionSearch by rememberUpdatedState(onSetShowSessionSearch)
+    val currentOnSetShowStickerPanel by rememberUpdatedState(onSetShowStickerPanel)
+
+    val messages by remember(store, room.roomId) {
+        derivedStateOf { store.messagesFor(room.roomId) }
+    }
     val roomMessagesById = remember(messages) {
         messages.associateBy { it.id }
     }
-    val windowState = store.windowStateFor(room.roomId)
+    val messageItemMetas = remember(messages, store) {
+        buildDesktopMessageItemMetas(messages, store)
+    }
+    val windowState by remember(store, room.roomId) {
+        derivedStateOf { store.windowStateFor(room.roomId) }
+    }
+    val isLoadingHistoryForRoom by remember(store, room.roomId) {
+        derivedStateOf { store.loadingHistoryRoomId == room.roomId }
+    }
+    val isFetchingCloudForRoom by remember(store, room.roomId) {
+        derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
+    }
     val mediaCache = LocalMediaCache.current
-    val mediaHashRevision by MediaContentHashCache.revisionFlow.collectAsState()
-    val plusOneMessageIds = remember(messages, windowState.hasMoreNewer, mediaHashRevision) {
-        MessageRepeatPolicy.computePlusOneMessageIds(
-            messages = messages,
-            isAtLiveTail = !windowState.hasMoreNewer,
+    val plusOneMessageIdsState = remember(room.roomId) {
+        mutableStateOf(
+            MessageRepeatPolicy.computePlusOneMessageIds(
+                messages = messages,
+                isAtLiveTail = !windowState.hasMoreNewer,
+            ),
         )
     }
-    val tailImageIndexingTargets = remember(messages, windowState.hasMoreNewer) {
-        if (windowState.hasMoreNewer) {
-            emptyList()
-        } else {
-            MessageRepeatPolicy.tailImageMessagesNeedingHash(messages).flatMap { msg ->
-                val roomForMsg = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                msg.files.filter { it.isImage && it.url.isNotBlank() }.map { file ->
-                    MediaCacheKey.forMessageFile(roomForMsg, msg.id, file) to file.url
-                }
-            }
-        }
+    val groupMembers by remember(store, room.roomId, room.isGroup) {
+        derivedStateOf { if (room.isGroup) store.groupMembersByRoom[room.roomId] else null }
     }
-    LaunchedEffect(room.roomId, tailImageIndexingTargets, mediaCache) {
-        val mgr = mediaCache ?: return@LaunchedEffect
-        if (tailImageIndexingTargets.isEmpty()) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            for ((cacheKey, url) in tailImageIndexingTargets) {
-                if (!MediaContentHashCache.hasOriginalMd5(cacheKey, url)) {
-                    mgr.ensureImageContentHashIndexed(cacheKey, url)
-                }
-            }
-        }
+    val selfUin by remember(store) {
+        derivedStateOf { store.selfAccount?.uin ?: 0L }
     }
-    val groupMembers = store.groupMembersByRoom[room.roomId]
     val groupMembersById = remember(room.isGroup, groupMembers) {
         if (room.isGroup) {
             groupMembers.orEmpty().associateBy { it.userId }
@@ -361,52 +482,47 @@ fun WindowScope.ChatPane(
             emptyMap()
         }
     }
-    val selfGroupRole = remember(room.isGroup, groupMembers, store.selfAccount?.uin) {
+    val selfGroupRole = remember(room.isGroup, groupMembers, selfUin) {
         if (room.isGroup) {
-            GroupManagementPolicy.resolveSelfRole(groupMembers.orEmpty(), store.selfAccount?.uin ?: 0L)
+            GroupManagementPolicy.resolveSelfRole(groupMembers.orEmpty(), selfUin)
         } else {
             im.yunluo7.hikaria.protocol.GroupRoleRank.MEMBER
         }
     }
-    val roomEssenceIndex = store.groupEssenceIndexByRoom[room.roomId]
     val listState = remember(room.roomId) { LazyListState() }
     val jumpNavigator = remember(room.roomId) { ChatJumpNavigator() }
     val unreadTracker = remember(room.roomId) { UnreadAboveTracker() }
     val mentionTracker = remember(room.roomId) { MentionJumpTracker() }
-    var jumpStateVersion by remember(room.roomId) { mutableIntStateOf(0) }
-    var unreadTrackerVersion by remember(room.roomId) { mutableIntStateOf(0) }
-    var mentionTrackerVersion by remember(room.roomId) { mutableIntStateOf(0) }
-    var isJumpingToMention by remember(room.roomId) { mutableStateOf(false) }
+    val scrollRefs = remember(room.roomId) { ChatRoomScrollRefs() }
+    val jumpStateVersionState = remember(room.roomId) { mutableIntStateOf(0) }
+    val unreadTrackerVersionState = remember(room.roomId) { mutableIntStateOf(0) }
+    val mentionTrackerVersionState = remember(room.roomId) { mutableIntStateOf(0) }
+    val isJumpingToMentionState = remember(room.roomId) { mutableStateOf(false) }
 
-    var highlightedMessageId by remember(room.roomId) { mutableStateOf<String?>(null) }
-    var selectionMode by remember(room.roomId) { mutableStateOf(false) }
-    val selectedIds = remember(room.roomId) { mutableStateListOf<String>() }
-    var searchQuery by remember(room.roomId) { mutableStateOf("") }
-    var searchCursorIdx by remember(room.roomId) { mutableIntStateOf(0) }
-    var insertFaceRequest by remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
-    var insertSeq by remember(room.roomId) { mutableIntStateOf(0) }
-    var backspaceSeq by remember(room.roomId) { mutableIntStateOf(0) }
-    var replaceDraftRequest by remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
-    var replaceDraftSeq by remember(room.roomId) { mutableIntStateOf(0) }
-    var reEditRequest by remember(room.roomId) { mutableStateOf<Pair<Long, Message>?>(null) }
-    var reEditSeq by remember(room.roomId) { mutableIntStateOf(0) }
-    var isNavigatingJump by remember(room.roomId) { mutableStateOf(false) }
-    var readyRoomId by remember(room.roomId) { mutableStateOf<Long?>(null) }
-    var isProgrammaticScrolling by remember(room.roomId) { mutableStateOf(false) }
-    var activeScrollJob by remember(room.roomId) { mutableStateOf<Job?>(null) }
-    var activeScrollToken by remember(room.roomId) { mutableIntStateOf(0) }
-    var jumpRequestSeq by remember(room.roomId) { mutableLongStateOf(0L) }
-    var menuAnchor by remember(room.roomId) { mutableStateOf<DesktopMessageMenuAnchor?>(null) }
-    var pendingDeleteMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
-    var pendingScreenshotMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
-    var senderHistoryTarget by remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
-    var viewingCardSource by remember(room.roomId) { mutableStateOf<String?>(null) }
-    var pendingSaveStickerTarget by remember(room.roomId) { mutableStateOf<Triple<String, String?, java.io.File?>?>(null) }
-    var preferPrependOnSave by remember { mutableStateOf(true) }
-    val autoRenewedMsgIds = remember(room.roomId) { mutableStateListOf<String>() }
-    val autoRenewedReplyMsgIds = remember(room.roomId) { mutableStateListOf<String>() }
+    val highlightedMessageIdState = remember(room.roomId) { mutableStateOf<String?>(null) }
+    val selectionModeState = remember(room.roomId) { mutableStateOf(false) }
+    val selectionMode = selectionModeState.value
+    val selectedIdsState = remember(room.roomId) { mutableStateOf<Set<String>>(emptySet()) }
+    val insertFaceRequestState = remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
+    val insertSeqState = remember(room.roomId) { mutableIntStateOf(0) }
+    val backspaceSeqState = remember(room.roomId) { mutableIntStateOf(0) }
+    val replaceDraftRequestState = remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
+    val replaceDraftSeqState = remember(room.roomId) { mutableIntStateOf(0) }
+    val reEditRequestState = remember(room.roomId) { mutableStateOf<Pair<Long, Message>?>(null) }
+    val reEditSeqState = remember(room.roomId) { mutableIntStateOf(0) }
+    val isNavigatingJumpState = remember(room.roomId) { mutableStateOf(false) }
+    val readyRoomIdState = remember(room.roomId) { mutableStateOf<Long?>(null) }
+    val isProgrammaticScrollingState = remember(room.roomId) { mutableStateOf(false) }
+    val menuAnchorState = remember(room.roomId) { mutableStateOf<DesktopMessageMenuAnchor?>(null) }
+    val pendingDeleteMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
+    val pendingScreenshotMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
+    val senderHistoryTargetState = remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
+    val viewingCardSourceState = remember(room.roomId) { mutableStateOf<String?>(null) }
+    val pendingSaveStickerTargetState = remember(room.roomId) { mutableStateOf<Triple<String, String?, java.io.File?>?>(null) }
+    val preferPrependOnSaveState = remember { mutableStateOf(true) }
 
     val messagesState = rememberUpdatedState(messages)
+    val windowStateState = rememberUpdatedState(windowState)
 
     fun computeDesktopBottomOffset(win: RoomMessageWindow): Int =
         1 + if (win.hasMoreNewer || win.isLoadingNewer || win.newerLoadError != null) 1 else 0
@@ -452,7 +568,7 @@ fun WindowScope.ChatPane(
         val bOff = computeDesktopBottomOffset(store.windowStateFor(room.roomId))
         val lazyIdx = ChatListScrollMath.chronoToLazyIndex(idx, currentMsgs.size, bOff)
         if (highlight) {
-            highlightedMessageId = resolvedMsg.id
+            highlightedMessageIdState.value = resolvedMsg.id
         }
         scrollToLazyIndexDistanceAware(
             lazyIdx = lazyIdx,
@@ -482,28 +598,28 @@ fun WindowScope.ChatPane(
         onDispose { transitionController.clearAll() }
     }
 
-    val newestVisibleChronoIndex by remember(room.roomId) {
+    val newestVisibleChronoIndexState = remember(room.roomId) {
         derivedStateOf {
             val msgs = messagesState.value
-            val indices = listState.layoutInfo.visibleItemsInfo.map { it.index }
-            ChatListScrollMath.computeNewestVisibleChronoIndex(indices, msgs.size, bottomOffsetState.value)
+            val visibleItems = listState.layoutInfo.visibleItemsInfo
+            ChatListScrollMath.computeNewestVisibleChronoIndexFromItems(visibleItems, msgs.size, bottomOffsetState.value)
         }
     }
 
-    val oldestVisibleChronoIndex by remember(room.roomId) {
+    val oldestVisibleChronoIndexState = remember(room.roomId) {
         derivedStateOf {
             val msgs = messagesState.value
-            val indices = listState.layoutInfo.visibleItemsInfo.map { it.index }
-            ChatListScrollMath.computeOldestVisibleChronoIndex(indices, msgs.size, bottomOffsetState.value)
+            val visibleItems = listState.layoutInfo.visibleItemsInfo
+            ChatListScrollMath.computeOldestVisibleChronoIndexFromItems(visibleItems, msgs.size, bottomOffsetState.value)
         }
     }
 
-    val isAtBottom by remember(room.roomId) {
+    val isAtBottomState = remember(room.roomId) {
         derivedStateOf {
             val msgs = messagesState.value
-            val win = store.windowStateFor(room.roomId)
+            val win = windowStateState.value
             ChatListScrollMath.computeIsAtBottom(
-                newestVisibleChronoIndex = newestVisibleChronoIndex,
+                newestVisibleChronoIndex = newestVisibleChronoIndexState.value,
                 firstVisibleLazyIndex = listState.firstVisibleItemIndex,
                 messageCount = msgs.size,
                 bottomOffset = bottomOffsetState.value,
@@ -512,386 +628,92 @@ fun WindowScope.ChatPane(
         }
     }
 
-    // 同步未读条横幅状态
-    val entryUnread = store.roomEntryUnreadByRoom[room.roomId]
-    val entryMention = store.roomEntryMentionByRoom[room.roomId]
-    val deferredMentions = store.deferredMentionsByRoom[room.roomId].orEmpty()
-    val selfUin = store.selfAccount?.uin ?: 0L
-    LaunchedEffect(
-        room.roomId,
-        entryUnread,
-        messages.size,
-        readyRoomId,
-        windowState.isInitialLoading,
-        windowState.hasMoreNewer,
-        isProgrammaticScrolling,
-    ) {
-        if (entryUnread != null) {
-            unreadTracker.configure(
-                unreadCount = entryUnread.first,
-                targetMsgId = entryUnread.second,
-                displayedMessages = messages,
-                allowCaptureBaseline = readyRoomId == room.roomId &&
-                    !windowState.isInitialLoading &&
-                    !windowState.hasMoreNewer &&
-                    !isProgrammaticScrolling &&
-                    messages.isNotEmpty(),
-            )
-        } else {
-            unreadTracker.clear()
-        }
-        unreadTrackerVersion++
-    }
-
-    LaunchedEffect(
-        room.roomId,
-        entryMention,
-        entryUnread,
-        messages,
-        readyRoomId,
-        windowState.isInitialLoading,
-        windowState.hasMoreNewer,
-        isProgrammaticScrolling,
-        selfUin,
-    ) {
-        val allowBaseline = readyRoomId == room.roomId &&
-            !windowState.isInitialLoading &&
-            !windowState.hasMoreNewer &&
-            !isProgrammaticScrolling &&
-            messages.isNotEmpty()
-        mentionTracker.configureEntry(
-            seed = entryMention,
-            unreadAnchorMsgId = entryUnread?.second,
-            displayedMessages = messages,
-            selfUin = selfUin,
-            allowCaptureBaseline = allowBaseline,
-        )
-        mentionTracker.syncDisplayedMessages(messages)
-        if (readyRoomId == room.roomId &&
-            !windowState.isInitialLoading &&
-            !windowState.isJumping &&
-            !isProgrammaticScrolling &&
-            !isNavigatingJump &&
-            !isJumpingToMention &&
-            messages.isNotEmpty() &&
-            oldestVisibleChronoIndex >= 0 &&
-            newestVisibleChronoIndex >= oldestVisibleChronoIndex
-        ) {
-            mentionTracker.onViewportUpdated(messages, oldestVisibleChronoIndex, newestVisibleChronoIndex)
-            if (!mentionTracker.hasPending && entryMention != null) {
-                store.dismissRoomEntryMention(room.roomId)
-            }
-        }
-        mentionTrackerVersion++
-    }
-
-    LaunchedEffect(room.roomId, deferredMentions) {
-        if (deferredMentions.isNotEmpty() && mentionTracker.syncDeferredIncomingMentions(deferredMentions)) {
-            mentionTrackerVersion++
-        }
-    }
-
-    // 打开/切换会话时停在底部或恢复上次阅读锚点
-    LaunchedEffect(room.roomId, messages.isNotEmpty(), windowState.isInitialLoading) {
-        if (readyRoomId == room.roomId ||
-            windowState.isInitialLoading ||
-            messages.isEmpty() ||
-            store.pendingJumpTarget?.first == room.roomId ||
-            isNavigatingJump ||
-            isProgrammaticScrolling
-        ) {
-            return@LaunchedEffect
-        }
-        val saved = savedRoomAnchors[room.roomId]
-        val token = ++activeScrollToken
-        activeScrollJob?.cancel()
-        isProgrammaticScrolling = true
-        try {
-            if (saved != null && !saved.wasAtBottom) {
-                val chronoIdx = messages.indexOfFirst { it.id == saved.anchorMessageId }
-                if (chronoIdx >= 0) {
-                    val targetLazy = ChatListScrollMath.chronoToLazyIndex(chronoIdx, messages.size, bottomOffset)
-                    listState.scrollToItem(targetLazy, saved.scrollOffset)
-                } else {
-                    listState.scrollToItem(0)
-                }
-            } else {
-                listState.scrollToItem(0)
-            }
-        } finally {
-            if (activeScrollToken == token) {
-                isProgrammaticScrolling = false
-            }
-            readyRoomId = room.roomId
+    val suppressPlacementAnimState = remember(room.roomId) {
+        derivedStateOf {
+            isProgrammaticScrollingState.value ||
+                isNavigatingJumpState.value ||
+                windowStateState.value.isJumping
         }
     }
 
     val contentReveal = remember(room.roomId) { Animatable(0f) }
-    val contentReady = readyRoomId == room.roomId || (!windowState.isInitialLoading && messages.isEmpty())
-    LaunchedEffect(room.roomId, contentReady) {
-        if (contentReady) {
-            contentReveal.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 220, easing = ChatRevealEasing),
-            )
-        }
-    }
 
-    // 新消息到来时（处于底部或自己发送）保持在最底部
-    var previousTailId by remember(room.roomId) { mutableStateOf<String?>(null) }
-    var previousTailStableKey by remember(room.roomId) { mutableStateOf<String?>(null) }
-    var previousLatestNonSendingId by remember(room.roomId) { mutableStateOf<String?>(null) }
-    var wasDetachedWindow by remember(room.roomId) { mutableStateOf(false) }
-    var knownMessageIds by remember(room.roomId) { mutableStateOf<Set<String>>(emptySet()) }
-    val latestNonSendingId = messages.lastOrNull { !MessageWindowReducer.isActivelySendingPending(it) }?.id
-    LaunchedEffect(room.roomId, messages.lastOrNull()?.id, latestNonSendingId, windowState.hasMoreNewer) {
-        val currentIds = messages.mapTo(HashSet(messages.size)) { it.id }
-        val newlyAdded = if (knownMessageIds.isEmpty()) emptyList() else messages.filter { it.id !in knownMessageIds }
-        val newTail = messages.lastOrNull()
-        val tailId = newTail?.id
-        val tailStableKey = newTail?.let(store::stableMessageKey)
-        if (tailId != null && (tailId != previousTailId || latestNonSendingId != previousLatestNonSendingId)) {
-            val wasNull = previousTailId == null
-            val isBrandNewSelfTail = newTail.isSelf &&
-                tailId != previousTailId &&
-                tailStableKey != previousTailStableKey
-            previousTailId = tailId
-            previousTailStableKey = tailStableKey
-            previousLatestNonSendingId = latestNonSendingId
-            val jumpInProgress = isProgrammaticScrolling ||
-                isNavigatingJump ||
-                windowState.isJumping ||
-                store.pendingJumpTarget?.first == room.roomId
-            if (!wasNull &&
-                readyRoomId == room.roomId &&
-                !jumpInProgress &&
-                !wasDetachedWindow &&
-                !windowState.hasMoreNewer
-            ) {
-                if (isAtBottom || isBrandNewSelfTail) {
-                    val token = ++activeScrollToken
-                    activeScrollJob?.cancel()
-                    isProgrammaticScrolling = true
-                    try {
-                        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
-                            listState.scrollToItem(0)
-                        }
-                    } finally {
-                        if (activeScrollToken == token) {
-                            isProgrammaticScrolling = false
-                        }
-                    }
-                } else {
-                    val incoming = newlyAdded.ifEmpty { listOf(newTail) }
-                    jumpNavigator.onIncomingMessages(incoming, isAtBottom = false)
-                    jumpStateVersion++
-                    if (mentionTracker.onIncomingMessages(incoming, isAtBottom = false, selfUin = store.selfAccount?.uin ?: 0L)) {
-                        mentionTrackerVersion++
-                    }
-                }
-            }
-        } else if (tailId == null) {
-            previousTailId = null
-            previousTailStableKey = null
-            previousLatestNonSendingId = null
-        }
-        knownMessageIds = currentIds
-        wasDetachedWindow = windowState.hasMoreNewer
-    }
-
-    // 处理从全局搜索或外部打开的跳转目标
-    LaunchedEffect(room.roomId, store.pendingJumpTarget) {
-        val targetId = store.consumePendingJumpTarget(room.roomId) ?: return@LaunchedEffect
-        val reqSeq = ++jumpRequestSeq
-        val token = ++activeScrollToken
-        activeScrollJob?.cancel()
-        isNavigatingJump = true
-        isProgrammaticScrolling = true
-        try {
-            val localMatch = store.messagesFor(room.roomId).firstOrNull {
-                MessageIdMatcher.isEquivalent(it.id, targetId)
-            }
-            if (localMatch != null) {
-                scrollToTargetAfterWindowUpdate(localMatch.id, waitForFrame = false)
-            } else if (store.loadMessagesAround(room.roomId, targetId) && jumpRequestSeq == reqSeq) {
-                scrollToTargetAfterWindowUpdate(targetId, waitForFrame = true)
-            }
-        } finally {
-            readyRoomId = room.roomId
-            if (activeScrollToken == token) {
-                isProgrammaticScrolling = false
-                isNavigatingJump = false
-            }
-        }
-    }
-
-    // 高亮闪烁自动消失
-    LaunchedEffect(highlightedMessageId) {
-        if (highlightedMessageId != null) {
-            delay(2000L)
-            highlightedMessageId = null
-        }
-    }
-
-    // 滚动监听：记录阅读锚点 + 自动预加载更早 / 更新消息 + 更新未读计数
-    LaunchedEffect(room.roomId) {
-        snapshotFlow {
-            val msgs = messagesState.value
-            val win = store.windowStateFor(room.roomId)
-            val bOff = bottomOffsetState.value
-            val roomReady = readyRoomId == room.roomId
-            val programmatic = isProgrammaticScrolling
-            val jumping = win.isJumping || isNavigatingJump
-            if (msgs.isEmpty() || listState.layoutInfo.visibleItemsInfo.isEmpty()) {
-                null
-            } else {
-                val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
-                val newestVis = ChatListScrollMath.computeNewestVisibleChronoIndex(visibleIndices, msgs.size, bOff)
-                val oldestVis = ChatListScrollMath.computeOldestVisibleChronoIndex(visibleIndices, msgs.size, bOff)
-                val atBottom = ChatListScrollMath.computeIsAtBottom(
-                    newestVisibleChronoIndex = newestVis,
-                    firstVisibleLazyIndex = listState.firstVisibleItemIndex,
-                    messageCount = msgs.size,
-                    bottomOffset = bOff,
-                    hasMoreNewer = win.hasMoreNewer,
-                )
-                DesktopViewportTick(
-                    newestVis = newestVis,
-                    oldestVis = oldestVis,
-                    atBottom = atBottom,
-                    firstOffset = listState.firstVisibleItemScrollOffset,
-                    total = msgs.size,
-                    roomReady = roomReady,
-                    isProgrammatic = programmatic,
-                    hasMoreNewer = win.hasMoreNewer,
-                    shouldLoadOlder = ChatListScrollMath.shouldPrefetchOlder(
-                        roomReady = roomReady,
-                        isProgrammaticScrolling = programmatic,
-                        isInitialLoading = win.isInitialLoading,
-                        isLoadingOlder = win.isLoadingOlder,
-                        isJumping = jumping,
-                        hasMoreOlder = win.hasMoreOlder,
-                        olderLoadError = win.olderLoadError,
-                        oldestVisibleChronoIndex = oldestVis,
-                        messageCount = msgs.size,
-                    ),
-                    shouldLoadNewer = ChatListScrollMath.shouldPrefetchNewer(
-                        roomReady = roomReady,
-                        isProgrammaticScrolling = programmatic,
-                        isInitialLoading = win.isInitialLoading,
-                        isLoadingNewer = win.isLoadingNewer,
-                        isJumping = jumping,
-                        hasMoreNewer = win.hasMoreNewer,
-                        newerLoadError = win.newerLoadError,
-                        newestVisibleChronoIndex = newestVis,
-                        messageCount = msgs.size,
-                    ),
-                )
-            }
-        }
-            .distinctUntilChanged()
-            .collect { tick ->
-                val t = tick ?: return@collect
-                val msgs = messagesState.value
-                if (msgs.size != t.total) return@collect
-
-                if (t.roomReady && !t.isProgrammatic && t.newestVis >= 0) {
-                    val anchorMsg = msgs.getOrNull(t.newestVis.coerceIn(0, msgs.lastIndex))
-                    if (anchorMsg != null) {
-                        savedRoomAnchors[room.roomId] = RoomScrollAnchor(
-                            anchorMessageId = anchorMsg.id,
-                            scrollOffset = t.firstOffset,
-                            wasAtBottom = t.atBottom,
-                        )
-                    }
-                }
-
-                val beforeUnread = jumpNavigator.unreadBelowCount
-                val hadJump = jumpNavigator.hasJumpBack
-                if (t.newestVis >= 0) {
-                    jumpNavigator.onViewportAdvanced(msgs, t.newestVis)
-                }
-                if (!t.isProgrammatic && t.atBottom && !t.hasMoreNewer && jumpNavigator.hasJumpBack) {
-                    jumpNavigator.clearJumpStack()
-                }
-                if (jumpNavigator.unreadBelowCount != beforeUnread || jumpNavigator.hasJumpBack != hadJump) {
-                    jumpStateVersion++
-                }
-                if (t.oldestVis >= 0) {
-                    val prevUnread = unreadTracker.peekRemaining(msgs, t.oldestVis)
-                    val nextUnread = unreadTracker.onViewportUpdated(msgs, t.oldestVis)
-                    if (nextUnread != prevUnread || nextUnread <= 0) {
-                        unreadTrackerVersion++
-                    }
-                    if (t.roomReady && !t.isProgrammatic && !t.hasMoreNewer && nextUnread <= 0 &&
-                        store.roomEntryUnreadByRoom.containsKey(room.roomId)
-                    ) {
-                        store.dismissRoomUnreadBanner(room.roomId)
-                    }
-                }
-                if (t.roomReady && !t.isProgrammatic && !isNavigatingJump && !isJumpingToMention &&
-                    t.oldestVis >= 0 && t.newestVis >= 0
-                ) {
-                    if (mentionTracker.onViewportUpdated(msgs, t.oldestVis, t.newestVis)) {
-                        mentionTrackerVersion++
-                        if (!mentionTracker.hasPending && store.roomEntryMentionByRoom.containsKey(room.roomId)) {
-                            store.dismissRoomEntryMention(room.roomId)
-                        }
-                    }
-                }
-                if (t.shouldLoadOlder) {
-                    store.loadOlderMessages(
-                        roomId = room.roomId,
-                        viewportNewestChronoIndex = t.newestVis.takeIf { it >= 0 },
-                    )
-                }
-                if (t.shouldLoadNewer) {
-                    store.loadNewerMessages(
-                        roomId = room.roomId,
-                        viewportOldestChronoIndex = t.oldestVis.takeIf { it >= 0 },
-                    )
-                }
-            }
-    }
+    ChatRoomEffectsHost(
+        store = store,
+        roomId = room.roomId,
+        messages = messages,
+        messagesState = messagesState,
+        windowState = windowState,
+        windowStateState = windowStateState,
+        bottomOffset = bottomOffset,
+        bottomOffsetState = bottomOffsetState,
+        selfUin = selfUin,
+        mediaCache = mediaCache,
+        listState = listState,
+        savedRoomAnchors = savedRoomAnchors,
+        scrollRefs = scrollRefs,
+        jumpNavigator = jumpNavigator,
+        unreadTracker = unreadTracker,
+        mentionTracker = mentionTracker,
+        jumpStateVersionState = jumpStateVersionState,
+        unreadTrackerVersionState = unreadTrackerVersionState,
+        mentionTrackerVersionState = mentionTrackerVersionState,
+        isJumpingToMentionState = isJumpingToMentionState,
+        highlightedMessageIdState = highlightedMessageIdState,
+        plusOneMessageIdsState = plusOneMessageIdsState,
+        readyRoomIdState = readyRoomIdState,
+        isProgrammaticScrollingState = isProgrammaticScrollingState,
+        isNavigatingJumpState = isNavigatingJumpState,
+        newestVisibleChronoIndexState = newestVisibleChronoIndexState,
+        oldestVisibleChronoIndexState = oldestVisibleChronoIndexState,
+        isAtBottomState = isAtBottomState,
+        contentReveal = contentReveal,
+        scrollToTargetAfterWindowUpdate = { targetId, waitForFrame ->
+            scrollToTargetAfterWindowUpdate(targetId, waitForFrame = waitForFrame)
+        },
+    )
 
     fun jumpToMessage(targetId: String) {
-        if (targetId.isBlank() || isNavigatingJump) return
+        if (targetId.isBlank() || isNavigatingJumpState.value) return
+        val curMsgs = messagesState.value
+        val newestVis = newestVisibleChronoIndexState.value
+        val oldestVis = oldestVisibleChronoIndexState.value
         val anchorIdx = when {
-            newestVisibleChronoIndex >= 0 -> newestVisibleChronoIndex.coerceIn(0, (messages.size - 1).coerceAtLeast(0))
-            oldestVisibleChronoIndex >= 0 -> oldestVisibleChronoIndex.coerceIn(0, (messages.size - 1).coerceAtLeast(0))
+            newestVis >= 0 -> newestVis.coerceIn(0, (curMsgs.size - 1).coerceAtLeast(0))
+            oldestVis >= 0 -> oldestVis.coerceIn(0, (curMsgs.size - 1).coerceAtLeast(0))
             else -> 0
         }
         jumpNavigator.pushOrigin(
             ChatJumpOrigin(
-                anchorMessageId = messages.getOrNull(anchorIdx)?.id,
+                anchorMessageId = curMsgs.getOrNull(anchorIdx)?.id,
                 firstVisibleIndex = listState.firstVisibleItemIndex,
                 firstVisibleOffset = listState.firstVisibleItemScrollOffset,
-                wasAtBottom = isAtBottom,
+                wasAtBottom = isAtBottomState.value,
             ),
         )
-        jumpStateVersion++
-        val reqSeq = ++jumpRequestSeq
-        val token = ++activeScrollToken
-        activeScrollJob?.cancel()
-        isNavigatingJump = true
-        isProgrammaticScrolling = true
-        activeScrollJob = scope.launch {
+        jumpStateVersionState.intValue++
+        val reqSeq = ++scrollRefs.jumpRequestSeq
+        val token = ++scrollRefs.activeScrollToken
+        scrollRefs.activeScrollJob?.cancel()
+        isNavigatingJumpState.value = true
+        isProgrammaticScrollingState.value = true
+        scrollRefs.activeScrollJob = scope.launch {
             try {
                 val currentMsgs = store.messagesFor(room.roomId)
                 val localMatch = currentMsgs.firstOrNull { MessageIdMatcher.isEquivalent(it.id, targetId) }
                 if (localMatch != null) {
                     scrollToTargetAfterWindowUpdate(localMatch.id, waitForFrame = false)
                 } else if (store.loadMessagesAround(room.roomId, targetId)) {
-                    if (jumpRequestSeq == reqSeq) {
+                    if (scrollRefs.jumpRequestSeq == reqSeq) {
                         scrollToTargetAfterWindowUpdate(targetId, waitForFrame = true)
                     }
                 } else {
                     store.emitLocalToast("未找到目标消息")
                 }
             } finally {
-                if (activeScrollToken == token) {
-                    isProgrammaticScrolling = false
-                    isNavigatingJump = false
+                if (scrollRefs.activeScrollToken == token) {
+                    isProgrammaticScrollingState.value = false
+                    isNavigatingJumpState.value = false
                 }
             }
         }
@@ -899,13 +721,13 @@ fun WindowScope.ChatPane(
 
     fun jumpBackOrBottom() {
         val origin = jumpNavigator.popOrigin()
-        jumpStateVersion++
-        val reqSeq = ++jumpRequestSeq
-        val token = ++activeScrollToken
-        activeScrollJob?.cancel()
-        isNavigatingJump = true
-        isProgrammaticScrolling = true
-        activeScrollJob = scope.launch {
+        jumpStateVersionState.intValue++
+        val reqSeq = ++scrollRefs.jumpRequestSeq
+        val token = ++scrollRefs.activeScrollToken
+        scrollRefs.activeScrollJob?.cancel()
+        isNavigatingJumpState.value = true
+        isProgrammaticScrollingState.value = true
+        scrollRefs.activeScrollJob = scope.launch {
             try {
                 if (origin != null) {
                     if (origin.wasAtBottom) {
@@ -918,7 +740,7 @@ fun WindowScope.ChatPane(
                         if (localMatch != null) {
                             scrollToTargetAfterWindowUpdate(localMatch.id, waitForFrame = false, highlight = false)
                         } else if (store.loadMessagesAround(room.roomId, origin.anchorMessageId)) {
-                            if (jumpRequestSeq == reqSeq) {
+                            if (scrollRefs.jumpRequestSeq == reqSeq) {
                                 val jumped = scrollToTargetAfterWindowUpdate(
                                     origin.anchorMessageId,
                                     waitForFrame = true,
@@ -938,53 +760,56 @@ fun WindowScope.ChatPane(
                     returnToLatestAndScrollBottom(animatedWhenAlreadyLatest = true)
                 }
             } finally {
-                if (activeScrollToken == token) {
-                    isProgrammaticScrolling = false
-                    isNavigatingJump = false
+                if (scrollRefs.activeScrollToken == token) {
+                    isProgrammaticScrollingState.value = false
+                    isNavigatingJumpState.value = false
                 }
             }
         }
     }
 
     fun jumpToNextMention() {
-        if (isNavigatingJump || isJumpingToMention) return
+        if (isNavigatingJumpState.value || isJumpingToMentionState.value) return
         val target = mentionTracker.peekNextTarget() ?: return
+        val curMsgs = messagesState.value
+        val newestVis = newestVisibleChronoIndexState.value
+        val oldestVis = oldestVisibleChronoIndexState.value
         val anchorIdx = when {
-            newestVisibleChronoIndex >= 0 -> newestVisibleChronoIndex.coerceIn(0, (messages.size - 1).coerceAtLeast(0))
-            oldestVisibleChronoIndex >= 0 -> oldestVisibleChronoIndex.coerceIn(0, (messages.size - 1).coerceAtLeast(0))
+            newestVis >= 0 -> newestVis.coerceIn(0, (curMsgs.size - 1).coerceAtLeast(0))
+            oldestVis >= 0 -> oldestVis.coerceIn(0, (curMsgs.size - 1).coerceAtLeast(0))
             else -> 0
         }
         val preOrigin = ChatJumpOrigin(
-            anchorMessageId = messages.getOrNull(anchorIdx)?.id,
+            anchorMessageId = curMsgs.getOrNull(anchorIdx)?.id,
             firstVisibleIndex = listState.firstVisibleItemIndex,
             firstVisibleOffset = listState.firstVisibleItemScrollOffset,
-            wasAtBottom = isAtBottom,
+            wasAtBottom = isAtBottomState.value,
         )
-        val reqSeq = ++jumpRequestSeq
-        val token = ++activeScrollToken
-        activeScrollJob?.cancel()
-        isJumpingToMention = true
-        isNavigatingJump = true
-        isProgrammaticScrolling = true
-        activeScrollJob = scope.launch {
+        val reqSeq = ++scrollRefs.jumpRequestSeq
+        val token = ++scrollRefs.activeScrollToken
+        scrollRefs.activeScrollJob?.cancel()
+        isJumpingToMentionState.value = true
+        isNavigatingJumpState.value = true
+        isProgrammaticScrollingState.value = true
+        scrollRefs.activeScrollJob = scope.launch {
             try {
                 val currentMsgs = store.messagesFor(room.roomId)
                 val localMatch = currentMsgs.firstOrNull { MessageIdMatcher.isEquivalent(it.id, target.messageId) }
                 if (localMatch != null) {
                     jumpNavigator.pushOrigin(preOrigin)
-                    jumpStateVersion++
+                    jumpStateVersionState.intValue++
                     mentionTracker.markConsumed(target.messageId)
-                    mentionTrackerVersion++
+                    mentionTrackerVersionState.intValue++
                     if (!mentionTracker.hasPending) {
                         store.dismissRoomEntryMention(room.roomId)
                     }
                     scrollToTargetAfterWindowUpdate(localMatch.id, waitForFrame = false)
                 } else if (store.loadMessagesAround(room.roomId, target.messageId)) {
-                    if (jumpRequestSeq == reqSeq) {
+                    if (scrollRefs.jumpRequestSeq == reqSeq) {
                         jumpNavigator.pushOrigin(preOrigin)
-                        jumpStateVersion++
+                        jumpStateVersionState.intValue++
                         mentionTracker.markConsumed(target.messageId)
-                        mentionTrackerVersion++
+                        mentionTrackerVersionState.intValue++
                         if (!mentionTracker.hasPending) {
                             store.dismissRoomEntryMention(room.roomId)
                         }
@@ -992,35 +817,35 @@ fun WindowScope.ChatPane(
                     }
                 } else {
                     mentionTracker.markConsumed(target.messageId)
-                    mentionTrackerVersion++
+                    mentionTrackerVersionState.intValue++
                     if (!mentionTracker.hasPending) {
                         store.dismissRoomEntryMention(room.roomId)
                     }
                     store.emitLocalToast("未找到目标@消息")
                 }
             } finally {
-                if (activeScrollToken == token) {
-                    isProgrammaticScrolling = false
-                    isNavigatingJump = false
+                if (scrollRefs.activeScrollToken == token) {
+                    isProgrammaticScrollingState.value = false
+                    isNavigatingJumpState.value = false
                 }
-                isJumpingToMention = false
+                isJumpingToMentionState.value = false
             }
         }
     }
 
     fun highlightReplyTarget(targetId: String) {
         if (targetId.isBlank()) return
-        jumpRequestSeq++
-        val token = ++activeScrollToken
-        activeScrollJob?.cancel()
-        isProgrammaticScrolling = true
-        activeScrollJob = scope.launch {
+        scrollRefs.jumpRequestSeq++
+        val token = ++scrollRefs.activeScrollToken
+        scrollRefs.activeScrollJob?.cancel()
+        isProgrammaticScrollingState.value = true
+        scrollRefs.activeScrollJob = scope.launch {
             try {
                 scrollToTargetAfterWindowUpdate(targetId, waitForFrame = false)
             } finally {
-                if (activeScrollToken == token) {
-                    isProgrammaticScrolling = false
-                    isNavigatingJump = false
+                if (scrollRefs.activeScrollToken == token) {
+                    isProgrammaticScrollingState.value = false
+                    isNavigatingJumpState.value = false
                 }
             }
         }
@@ -1038,8 +863,8 @@ fun WindowScope.ChatPane(
                 if (inlineCmd.reply) {
                     startReplyInRoom(msg)
                 }
-                replaceDraftSeq += 1
-                replaceDraftRequest = replaceDraftSeq.toLong() to inlineCmd.command
+                replaceDraftSeqState.intValue += 1
+                replaceDraftRequestState.value = replaceDraftSeqState.intValue.toLong() to inlineCmd.command
                 store.updateDraft(room.roomId, inlineCmd.command)
                 store.emitLocalToast("已填入命令")
             }
@@ -1050,6 +875,132 @@ fun WindowScope.ChatPane(
                 store.emitLocalToast("该按钮暂不支持在桌面端直接触发")
             }
         }
+    }
+
+    val onMentionMemberFromRow = remember(room.roomId) {
+        { target: GroupMember ->
+            if (selectionModeState.value) {
+                selectionModeState.value = false
+                selectedIdsState.value = emptySet()
+            }
+            currentOnMentionMember(target)
+        }
+    }
+    val onFilterBySenderFromRow = remember(room.roomId) {
+        { uid: Long, name: String ->
+            senderHistoryTargetState.value = uid to name
+        }
+    }
+    val onRepeatMessageFromRow: (Message) -> Unit = remember(room.roomId, store) {
+        { targetMsg: Message ->
+            val targetRoomId = targetMsg.roomId.takeIf { it != 0L } ?: room.roomId
+            store.repeatMessage(targetRoomId, targetMsg)
+        }
+    }
+    val onToggleSelectById = remember(room.roomId) {
+        { msgId: String ->
+            val cur = selectedIdsState.value
+            selectedIdsState.value = if (msgId in cur) cur - msgId else cur + msgId
+        }
+    }
+    val onEnterSelectionById = remember(room.roomId) {
+        { msgId: String ->
+            selectionModeState.value = true
+            val cur = selectedIdsState.value
+            if (msgId !in cur) {
+                selectedIdsState.value = cur + msgId
+            }
+        }
+    }
+    val onJumpToMessageCallback = remember(room.roomId, store) {
+        { targetId: String -> jumpToMessage(targetId) }
+    }
+    val onJumpBackOrBottomCallback = remember(room.roomId, store) {
+        { jumpBackOrBottom() }
+    }
+    val onJumpToNextMentionCallback = remember(room.roomId, store) {
+        { jumpToNextMention() }
+    }
+    val onHighlightReplyTargetCallback = remember(room.roomId, store) {
+        { targetId: String -> highlightReplyTarget(targetId) }
+    }
+    val onOpenForwardTargetFromRow = remember(room.roomId) {
+        { msg: Message ->
+            currentOnOpenForwardTargets(ForwardTargetRequest(listOf(msg), merged = false))
+        }
+    }
+    val onOpenContextMenuFromRow = remember(room.roomId) {
+        { anchor: DesktopMessageMenuAnchor -> menuAnchorState.value = anchor }
+    }
+    val onDoubleClickReplyFromRow = remember(room.roomId, store) {
+        { msg: Message -> startReplyInRoom(msg) }
+    }
+    val onAutoRenewImageFromRow = remember(room.roomId, store) {
+        { targetMsg: Message ->
+            if (targetMsg.id.isNotBlank() && scrollRefs.autoRenewedMsgIds.add(targetMsg.id)) {
+                store.renewMessage(room.roomId, targetMsg)
+            }
+        }
+    }
+    val onAutoRenewReplyImageFromRow = remember(room.roomId, store) {
+        { targetMsg: Message ->
+            if (targetMsg.id.isNotBlank() && scrollRefs.autoRenewedReplyMsgIds.add(targetMsg.id)) {
+                store.renewReplyImage(room.roomId, targetMsg.id)
+            }
+        }
+    }
+    val onViewCardSourceFromRow = remember(room.roomId) {
+        { targetMsg: Message -> viewingCardSourceState.value = targetMsg.code }
+    }
+    val onHandleActionUrlFromRow = remember(room.roomId, store) {
+        { msg: Message, rawUrl: String -> handleMessageActionUrl(msg, rawUrl) }
+    }
+    val onReEditRecalledFromRow = remember(room.roomId) {
+        { targetMsg: Message ->
+            reEditSeqState.intValue += 1
+            reEditRequestState.value = reEditSeqState.intValue.toLong() to targetMsg
+        }
+    }
+    val onPreviewMessageImageFromRow = remember(room.roomId) {
+        { targetMsg: Message, tappedFile: MessageFile, isSticker: Boolean ->
+            val (urls, idx) = buildRoomGalleryUrls(
+                messages = messagesState.value,
+                targetMessage = targetMsg,
+                tappedFile = tappedFile,
+                isSticker = isSticker,
+            )
+            currentOnOpenImageViewer(urls, idx)
+        }
+    }
+    val onOpenRoomProfileCallback = remember(room.roomId) {
+        {
+            val curRoom = currentRoom
+            if (!curRoom.isGroup) {
+                currentOnOpenUserProfile(
+                    UserProfileTarget(
+                        userId = curRoom.roomId,
+                        nameHint = curRoom.roomName,
+                    ),
+                )
+            } else {
+                currentOnOpenGroupProfile(curRoom.roomId)
+            }
+        }
+    }
+    val onToggleSessionSearchCallback = remember(room.roomId) {
+        { currentOnSetShowSessionSearch(!currentShowSessionSearch) }
+    }
+    val onCloseSessionSearchCallback = remember(room.roomId, store) {
+        {
+            currentOnSetShowSessionSearch(false)
+            store.clearRemoteSearch()
+        }
+    }
+    val onToggleStickerPanelCallback = remember(room.roomId) {
+        { currentOnSetShowStickerPanel(!currentShowStickerPanel) }
+    }
+    val messagesProviderForComposer = remember(store, room.roomId) {
+        { store.messagesFor(room.roomId) }
     }
 
     var topOverlayHeightDp by remember(topSafeInsetDp) { mutableStateOf(topSafeInsetDp + 54.dp) }
@@ -1109,8 +1060,6 @@ fun WindowScope.ChatPane(
             }
         }
 
-        val activeVoiceId = DesktopVoicePlaybackController.activeMessageId
-
         Box(modifier = Modifier.fillMaxSize()) {
             // 第一层：全铺滚动消息列表（外层对屏幕显示应用消息边缘淡出，内层由 chatContentBackdrop 捕获完整清晰消息供浮层采样）
             Box(
@@ -1134,18 +1083,15 @@ fun WindowScope.ChatPane(
                     .onSizeChanged { size ->
                         val fullDp = with(density) { size.height.toDp().value }
                         val viewport = (fullDp - topOverlayHeightDp.value - bottomOverlayHeightDp.value).coerceAtLeast(120f)
-                        if (kotlin.math.abs(viewport - messageViewportHeightDp) >= 1f) {
-                            messageViewportHeightDp = viewport
+                        if (kotlin.math.abs(viewport - messageViewportHeightDpState.floatValue) >= 1f) {
+                            messageViewportHeightDpState.floatValue = viewport
                         }
                         val fullWidthDp = with(density) { size.width.toDp().value }
-                        if (fullWidthDp > 0f && kotlin.math.abs(fullWidthDp - messageViewportWidthDp) >= 0.5f) {
-                            messageViewportWidthDp = fullWidthDp
+                        if (fullWidthDp > 0f && kotlin.math.abs(fullWidthDp - messageViewportWidthDpState.floatValue) >= 0.5f) {
+                            messageViewportWidthDpState.floatValue = fullWidthDp
                         }
                     },
             ) {
-                val suppressPlacementAnim = isProgrammaticScrolling ||
-                    isNavigatingJump ||
-                    windowState.isJumping
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -1159,260 +1105,175 @@ fun WindowScope.ChatPane(
                     contentPadding = PaddingValues(top = topOverlayHeightDp + 8.dp, bottom = bottomOverlayHeightDp + 10.dp),
                     verticalArrangement = Arrangement.Bottom,
                 ) {
-                item(key = "bottom_anchor", contentType = "bottom_anchor") {
-                    Spacer(modifier = Modifier.height(0.dp))
-                }
-                if (hasLoadNewerRow) {
-                    item(key = "load_newer") {
-                        val label = when {
-                            windowState.isLoadingNewer -> "正在加载更新消息…"
-                            windowState.newerLoadError != null -> "加载更新消息失败，点击重试"
-                            else -> "点击加载更新消息"
-                        }
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 11.sp,
-                                color = if (windowState.newerLoadError != null) MiuixTheme.colorScheme.error else liuli.brand,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(liuli.acrylicBase.copy(alpha = 0.65f))
-                                    .clickable(enabled = !windowState.isLoadingNewer) {
-                                        store.loadNewerMessages(
-                                            roomId = room.roomId,
-                                            viewportOldestChronoIndex = oldestVisibleChronoIndex.takeIf { it >= 0 },
-                                            forceRetry = true,
-                                        )
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
+                    item(key = "bottom_anchor", contentType = "bottom_anchor") {
+                        Spacer(modifier = Modifier.height(0.dp))
                     }
-                }
-
-                items(
-                    count = messages.size,
-                    key = { revIdx ->
-                        val msg = messages[messages.lastIndex - revIdx]
-                        store.stableMessageKey(msg).ifBlank { "${msg.time}_${msg.senderId}_$revIdx" }
-                    },
-                ) { revIdx ->
-                    val idx = messages.lastIndex - revIdx
-                    val msg = messages[idx]
-                    val prev = messages.getOrNull(idx - 1)
-                    val next = messages.getOrNull(idx + 1)
-                    val showDate = prev == null ||
-                        (if (prev.time > 0L && msg.time > 0L) {
-                            MessageDayLabelFormatter.dayKey(prev) != MessageDayLabelFormatter.dayKey(msg)
-                        } else {
-                            MessageDayLabelFormatter.formatLabel(prev) != MessageDayLabelFormatter.formatLabel(msg)
-                        })
-                    val nextShowsDate = next != null &&
-                        (if (msg.time > 0L && next.time > 0L) {
-                            MessageDayLabelFormatter.dayKey(msg) != MessageDayLabelFormatter.dayKey(next)
-                        } else {
-                            MessageDayLabelFormatter.formatLabel(msg) != MessageDayLabelFormatter.formatLabel(next)
-                        })
-                    val dateLabel = if (showDate) MessageDayLabelFormatter.formatLabel(msg) else ""
-                    val stableKey = store.stableMessageKey(msg)
-
-                    Column(
-                        modifier = Modifier
-                            .messageDissolveCapture(
-                                stableKey = stableKey,
-                                controller = dissolveController,
-                            )
-                            .animateItem(
-                                fadeInSpec = null,
-                                placementSpec = if (suppressPlacementAnim) {
-                                    null
-                                } else {
-                                    tween(
-                                        durationMillis = MessageSendTransitionSpec.LIST_PUSH_DURATION_MS,
-                                        easing = MessageSendTransitionSpec.DefaultInterpolator,
-                                    )
-                                },
-                                fadeOutSpec = null,
-                            )
-                            .fillMaxWidth(),
-                    ) {
-                        if (showDate && dateLabel.isNotBlank()) {
+                    if (hasLoadNewerRow) {
+                        item(key = "load_newer", contentType = "load_newer") {
+                            val label = when {
+                                windowState.isLoadingNewer -> "正在加载更新消息…"
+                                windowState.newerLoadError != null -> "加载更新消息失败，点击重试"
+                                else -> "点击加载更新消息"
+                            }
                             Box(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = dateLabel,
+                                    text = label,
                                     fontSize = 11.sp,
-                                    color = liuli.onGlassSecondary,
+                                    color = if (windowState.newerLoadError != null) MiuixTheme.colorScheme.error else liuli.brand,
                                     modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(liuli.acrylicBase.copy(alpha = if (liuli.hasWallpaper) 0.62f else 0.85f))
-                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                        .clip(ChatLoadButtonShape)
+                                        .background(liuli.acrylicBase.copy(alpha = 0.65f))
+                                        .clickable(enabled = !windowState.isLoadingNewer) {
+                                            store.loadNewerMessages(
+                                                roomId = room.roomId,
+                                                viewportOldestChronoIndex = oldestVisibleChronoIndexState.value.takeIf { it >= 0 },
+                                                forceRetry = true,
+                                            )
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
                                 )
                             }
                         }
+                    }
 
-                        DesktopMessageRow(
+                    items(
+                        count = messages.size,
+                        key = { revIdx -> messageItemMetas[messages.lastIndex - revIdx].listKey },
+                        contentType = { revIdx -> messageItemMetas[messages.lastIndex - revIdx].contentType },
+                    ) { revIdx ->
+                        val idx = messages.lastIndex - revIdx
+                        val msg = messages[idx]
+                        val meta = messageItemMetas[idx]
+                        val prev = messages.getOrNull(idx - 1)
+                        val next = messages.getOrNull(idx + 1)
+                        val suppressPlacementAnim = suppressPlacementAnimState.value
+
+                        ChatMessageListItem(
                             store = store,
                             message = msg,
-                            stableKey = stableKey,
-                            transitionController = transitionController,
+                            meta = meta,
+                            prevMessage = prev,
+                            nextMessage = next,
                             originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { roomMessagesById[it] },
                             senderMember = if (room.isGroup) {
                                 val memberUid = msg.senderId.takeIf { it > 0L }
-                                    ?: if (msg.isSelf) store.selfAccount?.uin ?: 0L else 0L
+                                    ?: if (msg.isSelf) selfUin else 0L
                                 groupMembersById[memberUid]
                             } else null,
                             selfGroupRole = selfGroupRole,
-                            onMentionMember = { target ->
-                                if (selectionMode) {
-                                    selectionMode = false
-                                    selectedIds.clear()
-                                }
-                                onMentionMember(target)
-                            },
-                            onFilterBySender = { uid, name ->
-                                senderHistoryTarget = uid to name
-                            },
+                            isGroup = room.isGroup,
+                            selectionMode = selectionMode,
+                            highlightedMessageIdState = highlightedMessageIdState,
+                            selectedIdsState = selectedIdsState,
+                            plusOneMessageIdsState = plusOneMessageIdsState,
+                            transitionController = transitionController,
+                            onMentionMember = onMentionMemberFromRow,
+                            onFilterBySender = onFilterBySenderFromRow,
                             onManageGroupMember = onManageGroupMember,
                             onCustomMuteMember = onCustomMuteGroupMember,
-                            prevMessage = prev,
-                            nextMessage = next,
-                            isGroup = room.isGroup,
-                            showDateHeader = showDate,
-                            nextShowsDateHeader = nextShowsDate,
-                            highlighted = highlightedMessageId == msg.id,
-                            selectionMode = selectionMode,
-                            isSelected = msg.id in selectedIds,
-                            showPlusOne = !selectionMode && msg.id in plusOneMessageIds,
-                            onRepeatMessage = { targetMsg ->
-                                val targetRoomId = targetMsg.roomId.takeIf { it != 0L } ?: room.roomId
-                                store.repeatMessage(targetRoomId, targetMsg)
-                            },
-                            onToggleSelect = {
-                                if (msg.id in selectedIds) selectedIds.remove(msg.id)
-                                else selectedIds.add(msg.id)
-                            },
-                            onEnterSelection = {
-                                selectionMode = true
-                                if (msg.id !in selectedIds) selectedIds.add(msg.id)
-                            },
-                            onJumpToMessage = { jumpToMessage(it) },
+                            onRepeatMessage = onRepeatMessageFromRow,
+                            onToggleSelectById = onToggleSelectById,
+                            onEnterSelectionById = onEnterSelectionById,
+                            onJumpToMessage = onJumpToMessageCallback,
                             onOpenImageViewer = onOpenImageViewer,
                             onOpenVideoViewer = onOpenVideoViewer,
                             onOpenForward = onOpenForward,
-                            onOpenForwardTarget = { onOpenForwardTargets(ForwardTargetRequest(listOf(it), merged = false)) },
+                            onOpenForwardTarget = onOpenForwardTargetFromRow,
                             onOpenUserProfile = onOpenUserProfile,
-                            onOpenContextMenu = { menuAnchor = it },
-                            onDoubleClickReply = { startReplyInRoom(it) },
-                            onAutoRenewImage = { targetMsg ->
-                                if (targetMsg.id.isNotBlank() && targetMsg.id !in autoRenewedMsgIds) {
-                                    autoRenewedMsgIds.add(targetMsg.id)
-                                    store.renewMessage(room.roomId, targetMsg)
-                                }
-                            },
-                            onAutoRenewReplyImage = { targetMsg ->
-                                if (targetMsg.id.isNotBlank() && targetMsg.id !in autoRenewedReplyMsgIds) {
-                                    autoRenewedReplyMsgIds.add(targetMsg.id)
-                                    store.renewReplyImage(room.roomId, targetMsg.id)
-                                }
-                            },
-                            onViewCardSource = { targetMsg ->
-                                viewingCardSource = targetMsg.code
-                            },
-                            onHandleActionUrl = { msg, rawUrl -> handleMessageActionUrl(msg, rawUrl) },
-                            onReEditRecalled = { targetMsg ->
-                                reEditSeq += 1
-                                reEditRequest = reEditSeq.toLong() to targetMsg
-                            },
-                            onPreviewMessageImage = { targetMsg, tappedFile, isSticker ->
-                                val (urls, idx) = buildRoomGalleryUrls(
-                                    messages = messages,
-                                    targetMessage = targetMsg,
-                                    tappedFile = tappedFile,
-                                    isSticker = isSticker,
+                            onOpenContextMenu = onOpenContextMenuFromRow,
+                            onDoubleClickReply = onDoubleClickReplyFromRow,
+                            onAutoRenewImage = onAutoRenewImageFromRow,
+                            onAutoRenewReplyImage = onAutoRenewReplyImageFromRow,
+                            onViewCardSource = onViewCardSourceFromRow,
+                            onHandleActionUrl = onHandleActionUrlFromRow,
+                            onReEditRecalled = onReEditRecalledFromRow,
+                            onPreviewMessageImage = onPreviewMessageImageFromRow,
+                            modifier = Modifier
+                                .messageDissolveCapture(
+                                    stableKey = meta.stableKey,
+                                    controller = dissolveController,
                                 )
-                                onOpenImageViewer(urls, idx)
-                            },
+                                .animateItem(
+                                    fadeInSpec = null,
+                                    placementSpec = if (suppressPlacementAnim) null else ChatMessagePlacementAnimSpec,
+                                    fadeOutSpec = null,
+                                )
+                                .fillMaxWidth(),
                         )
                     }
-                }
 
-                if (windowState.isLoadingOlder || store.loadingHistoryRoomId == room.roomId) {
-                    item(key = "loading_older") {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "正在加载更早消息…",
-                                fontSize = 11.sp,
-                                color = liuli.onGlassSecondary,
-                            )
+                    if (windowState.isLoadingOlder || isLoadingHistoryForRoom) {
+                        item(key = "loading_older", contentType = "loading_older") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "正在加载更早消息…",
+                                    fontSize = 11.sp,
+                                    color = liuli.onGlassSecondary,
+                                )
+                            }
                         }
-                    }
-                } else if (windowState.hasMoreOlder && messages.isNotEmpty()) {
-                    item(key = "load_older_btn") {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "点击加载更早消息",
-                                fontSize = 11.sp,
-                                color = liuli.brand,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(liuli.acrylicBase.copy(alpha = 0.65f))
-                                    .clickable {
-                                        store.loadOlderMessages(
-                                            roomId = room.roomId,
-                                            viewportNewestChronoIndex = newestVisibleChronoIndex.takeIf { it >= 0 },
-                                        )
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
+                    } else if (windowState.hasMoreOlder && messages.isNotEmpty()) {
+                        item(key = "load_older_btn", contentType = "load_older_btn") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "点击加载更早消息",
+                                    fontSize = 11.sp,
+                                    color = liuli.brand,
+                                    modifier = Modifier
+                                        .clip(ChatLoadButtonShape)
+                                        .background(liuli.acrylicBase.copy(alpha = 0.65f))
+                                        .clickable {
+                                            store.loadOlderMessages(
+                                                roomId = room.roomId,
+                                                viewportNewestChronoIndex = newestVisibleChronoIndexState.value.takeIf { it >= 0 },
+                                            )
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
                         }
-                    }
-                } else if (!windowState.isInitialLoading) {
-                    val isFetchingCloud = room.roomId in store.fetchingCloudHistoryRoomIds
-                    item(key = "cloud_backfill_btn") {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = when {
-                                    isFetchingCloud -> "正在从云端补拉历史…"
-                                    messages.isNotEmpty() -> "从 QQ 云端补拉更早历史"
-                                    else -> "补拉 QQ 云端历史"
-                                },
-                                fontSize = 11.sp,
-                                color = if (isFetchingCloud) liuli.onGlassSecondary else liuli.brand,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(liuli.acrylicBase.copy(alpha = 0.65f))
-                                    .clickable(enabled = !isFetchingCloud) {
-                                        store.fetchRoomCloudHistory(
-                                            roomId = room.roomId,
-                                            mode = if (messages.isNotEmpty()) {
-                                                CloudHistoryFetchMode.OLDER_FROM_EARLIEST
-                                            } else {
-                                                CloudHistoryFetchMode.LATEST
-                                            },
-                                        )
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
+                    } else if (!windowState.isInitialLoading) {
+                        item(key = "cloud_backfill_btn", contentType = "cloud_backfill_btn") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = when {
+                                        isFetchingCloudForRoom -> "正在从云端补拉历史…"
+                                        messages.isNotEmpty() -> "从 QQ 云端补拉更早历史"
+                                        else -> "补拉 QQ 云端历史"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = if (isFetchingCloudForRoom) liuli.onGlassSecondary else liuli.brand,
+                                    modifier = Modifier
+                                        .clip(ChatLoadButtonShape)
+                                        .background(liuli.acrylicBase.copy(alpha = 0.65f))
+                                        .clickable(enabled = !isFetchingCloudForRoom) {
+                                            store.fetchRoomCloudHistory(
+                                                roomId = room.roomId,
+                                                mode = if (messages.isNotEmpty()) {
+                                                    CloudHistoryFetchMode.OLDER_FROM_EARLIEST
+                                                } else {
+                                                    CloudHistoryFetchMode.LATEST
+                                                },
+                                            )
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
                         }
                     }
                 }
-            }
-
             } // 结束消息列表 .layerBackdrop(chatContentBackdrop) 容器
 
             // 第二层：仅对消息内容本身在顶/底边缘叠加模糊过渡（空白壁纸透明，无矩形边界）
@@ -1477,174 +1338,52 @@ fun WindowScope.ChatPane(
                 }
 
                 // 顶部未读定位横幅与 @提及 跳转横幅
-                val remainingUnread = unreadTrackerVersion.let {
-                    unreadTracker.peekRemaining(
-                        messages,
-                        if (oldestVisibleChronoIndex >= 0) oldestVisibleChronoIndex else 0,
-                    )
-                }
-                val unreadBannerText = unreadTracker.formatBannerText(remainingUnread)
-                val mentionDirection = mentionTrackerVersion.let {
-                    mentionTracker.resolveDirection(
-                        displayedMessages = messages,
-                        firstVisibleMessageIndex = oldestVisibleChronoIndex,
-                        lastVisibleMessageIndex = newestVisibleChronoIndex,
-                        hasMoreNewer = windowState.hasMoreNewer,
-                    )
-                }
-                val mentionBannerText = if (room.isGroup) {
-                    mentionTracker.formatBannerText(
-                        direction = mentionDirection,
-                        isLoading = isJumpingToMention,
-                    )
-                } else {
-                    null
-                }
-                if (unreadBannerText != null || mentionBannerText != null) {
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = topOverlayHeightDp + 10.dp, end = 16.dp),
-                    ) {
-                        if (unreadBannerText != null) {
-                            GlassPanel(
-                                role = GlassPanelRole.CAPSULE,
-                                elevated = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.clickable {
-                                    unreadTracker.resolveTargetMessageId(messages)?.let { tid ->
-                                        jumpToMessage(tid)
-                                    }
-                                    unreadTracker.dismiss()
-                                    unreadTrackerVersion++
-                                    store.dismissRoomUnreadBanner(room.roomId)
-                                },
-                            ) {
-                                Text(
-                                    text = unreadBannerText,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = liuli.brand,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-
-                        if (mentionBannerText != null) {
-                            val mentionAccentColor = if (mentionTracker.hasAnyDirectMe) {
-                                liuli.mentionAtMeFg
-                            } else {
-                                liuli.brand
-                            }
-                            GlassPanel(
-                                role = GlassPanelRole.CAPSULE,
-                                elevated = true,
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(
-                                        start = 12.dp,
-                                        end = if (isJumpingToMention) 12.dp else 6.dp,
-                                        top = 5.dp,
-                                        bottom = 5.dp,
-                                    ),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = mentionBannerText,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = mentionAccentColor,
-                                        modifier = Modifier.clickable(enabled = !isJumpingToMention) {
-                                            jumpToNextMention()
-                                        },
-                                    )
-                                    if (!isJumpingToMention) {
-                                        Text(
-                                            text = "×",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = liuli.onGlassSecondary,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .clickable {
-                                                    mentionTracker.dismissAll()
-                                                    mentionTrackerVersion++
-                                                    store.dismissRoomEntryMention(room.roomId)
-                                                }
-                                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                ChatUnreadAndMentionBannersHost(
+                    roomId = room.roomId,
+                    isGroup = room.isGroup,
+                    store = store,
+                    messages = messages,
+                    windowState = windowState,
+                    unreadTracker = unreadTracker,
+                    mentionTracker = mentionTracker,
+                    unreadTrackerVersionState = unreadTrackerVersionState,
+                    mentionTrackerVersionState = mentionTrackerVersionState,
+                    isJumpingToMentionState = isJumpingToMentionState,
+                    oldestVisibleChronoIndexState = oldestVisibleChronoIndexState,
+                    newestVisibleChronoIndexState = newestVisibleChronoIndexState,
+                    onJumpToMessage = onJumpToMessageCallback,
+                    onJumpToNextMention = onJumpToNextMentionCallback,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = topOverlayHeightDp + 10.dp, end = 16.dp),
+                )
 
                 // 右下角回底 / 返回跳转浮钮
-                val badgeText = jumpStateVersion.let {
-                    jumpNavigator.formatBadgeText(windowState.deferredIncomingCount)
-                }
-                if (!isAtBottom || jumpNavigator.hasJumpBack || windowState.hasMoreNewer) {
-                    GlassPanel(
-                        role = GlassPanelRole.CAPSULE,
-                        elevated = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 16.dp, bottom = bottomOverlayHeightDp + 10.dp)
-                            .clickable { jumpBackOrBottom() },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = when {
-                                    jumpNavigator.jumpDepth > 1 -> "↩ 返回 (${jumpNavigator.jumpDepth})"
-                                    jumpNavigator.hasJumpBack -> "↩ 返回"
-                                    else -> "↓ 回到底部"
-                                },
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = liuli.onGlass,
-                            )
-                            if (badgeText != null && !badgeText.startsWith("↩")) {
-                                Text(
-                                    text = badgeText,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = liuli.brand,
-                                )
-                            }
-                        }
-                    }
-                }
+                ChatJumpBottomButtonHost(
+                    windowState = windowState,
+                    jumpNavigator = jumpNavigator,
+                    jumpStateVersionState = jumpStateVersionState,
+                    isAtBottomState = isAtBottomState,
+                    onClick = onJumpBackOrBottomCallback,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = bottomOverlayHeightDp + 10.dp),
+                )
 
                 // 贴纸表情面板浮层
-                val maxStickerPanelHeightDp = computeDesktopMaxEmojiPanelHeightDp(messageViewportHeightDp)
-                val maxStickerPanelWidthDp = computeDesktopMaxEmojiPanelWidthDp(messageViewportWidthDp)
-                WarmAnimatedDesktopStickerPanelHost(
+                ChatStickerPanelHost(
                     visible = showStickerPanel,
+                    messageViewportHeightDpState = messageViewportHeightDpState,
+                    messageViewportWidthDpState = messageViewportWidthDpState,
+                    insertSeqState = insertSeqState,
+                    insertFaceRequestState = insertFaceRequestState,
+                    backspaceSeqState = backspaceSeqState,
+                    onClose = { currentOnSetShowStickerPanel(false) },
+                    stickerPanelContent = stickerPanelContent,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = 10.dp, end = 10.dp, bottom = bottomOverlayHeightDp + 6.dp),
-                ) {
-                    stickerPanelContent(
-                        { faceToken ->
-                            insertSeq += 1
-                            insertFaceRequest = insertSeq.toLong() to faceToken
-                        },
-                        { backspaceSeq += 1 },
-                        { onSetShowStickerPanel(false) },
-                        maxStickerPanelHeightDp,
-                        maxStickerPanelWidthDp,
-                    )
-                }
+                )
 
                 // 顶部透明标题栏、会话搜索条与语音播放条
                 Column(
@@ -1653,156 +1392,39 @@ fun WindowScope.ChatPane(
                         .fillMaxWidth()
                         .onSizeChanged { size ->
                             val h = with(density) { size.height.toDp() }
-                            if (h > 0.dp) topOverlayHeightDp = h
+                            if (h > 0.dp && h != topOverlayHeightDp) topOverlayHeightDp = h
                         }
                         .padding(top = topSafeInsetDp),
                 ) {
                     TransparentChatHeader(
                         room = room,
-                        titleBarMode = store.prefsState.titleBarMode,
+                        titleBarMode = titleBarMode,
                         isRightPanelExpanded = isRightPanelExpanded,
                         onToggleMaximize = onToggleWindowMaximize,
                         onRestoreBeforeDrag = onRestoreBeforeDrag,
-                        onOpenRoomProfile = {
-                            if (!room.isGroup) {
-                                onOpenUserProfile(
-                                    UserProfileTarget(
-                                        userId = room.roomId,
-                                        nameHint = room.roomName,
-                                    ),
-                                )
-                            } else {
-                                onOpenGroupProfile(room.roomId)
-                            }
-                        },
-                        onToggleSearch = { onSetShowSessionSearch(!showSessionSearch) },
+                        onOpenRoomProfile = onOpenRoomProfileCallback,
+                        onToggleSearch = onToggleSessionSearchCallback,
                         onToggleRightPanel = onToggleRightPanel,
                     )
 
-                    AnimatedVisibility(visible = showSessionSearch) {
-                        SessionSearchBar(
-                            query = searchQuery,
-                            onQueryChange = { q ->
-                                searchQuery = q
-                                searchCursorIdx = 0
-                                if (q.isNotBlank()) {
-                                    store.searchMessagesRemote(room.roomId, q)
-                                } else {
-                                    store.clearRemoteSearch()
-                                }
-                            },
-                            results = store.remoteSearchResults.orEmpty(),
-                            currentIndex = searchCursorIdx,
-                            isSearching = store.isSearchingRemote,
-                            onStepResult = { delta ->
-                                val list = store.remoteSearchResults.orEmpty()
-                                if (list.isNotEmpty()) {
-                                    val nextIdx = (searchCursorIdx + delta).coerceIn(0, list.lastIndex)
-                                    searchCursorIdx = nextIdx
-                                    jumpToMessage(list[nextIdx].id)
-                                }
-                            },
-                            onClose = {
-                                onSetShowSessionSearch(false)
-                                store.clearRemoteSearch()
-                            },
-                        )
-                    }
+                    ChatSessionSearchBarHost(
+                        roomId = room.roomId,
+                        showSessionSearch = showSessionSearch,
+                        store = store,
+                        onJumpToMessage = onJumpToMessageCallback,
+                        onClose = onCloseSessionSearchCallback,
+                    )
 
-                    AnimatedVisibility(visible = activeVoiceId != null && !DesktopVoicePlaybackController.isPreviewMode) {
-                        VoicePlaybackTopBar(
-                            senderName = DesktopVoicePlaybackController.activeSenderName,
-                            isPlaying = DesktopVoicePlaybackController.isPlaying,
-                            currentPositionMs = DesktopVoicePlaybackController.currentPositionMs,
-                            durationMs = DesktopVoicePlaybackController.durationMs,
-                            progress = DesktopVoicePlaybackController.progress,
-                            playbackSpeed = DesktopVoicePlaybackController.playbackSpeed,
-                            onTogglePlayPause = {
-                                if (DesktopVoicePlaybackController.isPlaying) {
-                                    DesktopVoicePlaybackController.pause()
-                                } else {
-                                    DesktopVoicePlaybackController.resume()
-                                }
-                            },
-                            onCycleSpeed = {
-                                val nextSpeed = VoicePlaybackSpeed.fromRate(DesktopVoicePlaybackController.playbackSpeed).next().rate
-                                DesktopVoicePlaybackController.setSpeed(nextSpeed)
-                                store.setVoicePlaybackSpeed(nextSpeed)
-                            },
-                            onJumpToMessage = {
-                                val targetRoom = DesktopVoicePlaybackController.activeRoomId
-                                val targetMsg = DesktopVoicePlaybackController.activeMessageId
-                                if (targetRoom != null && targetMsg != null) {
-                                    if (targetRoom == room.roomId) {
-                                        jumpToMessage(targetMsg)
-                                    } else {
-                                        store.openRoomAndJumpToMessage(targetRoom, targetMsg)
-                                    }
-                                }
-                            },
-                            onClose = { DesktopVoicePlaybackController.stop() },
-                        )
-                    }
+                    ChatVoicePlaybackTopBarHost(
+                        roomId = room.roomId,
+                        store = store,
+                        onJumpToMessage = onJumpToMessageCallback,
+                    )
 
-                    val activeRoomProgress = store.roomHistoryProgressByRoom[room.roomId]
-                    val isFetchingRoomCloud = if (store.supportsBridgeHistorySyncProgress) {
-                        activeRoomProgress?.active == true && activeRoomProgress.fetchedCount > 0
-                    } else {
-                        room.roomId in store.fetchingCloudHistoryRoomIds
-                    }
-                    AnimatedVisibility(visible = isFetchingRoomCloud) {
-                        val progressText = if (activeRoomProgress != null && activeRoomProgress.pages > 0) {
-                            "正在拉取云端历史 · 新增 ${activeRoomProgress.fetchedCount} 条 (第 ${activeRoomProgress.pages} 页)"
-                        } else {
-                            "正在拉取云端历史…"
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            GlassPanel(
-                                role = GlassPanelRole.CAPSULE,
-                                elevated = true,
-                                shape = RoundedCornerShape(14.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    MediaLoadingSpinner(
-                                        size = 15.dp,
-                                        strokeWidth = 2.dp,
-                                        showBackdrop = false,
-                                        ringColor = liuli.brand,
-                                        trackColor = liuli.brand.copy(alpha = 0.2f),
-                                    )
-                                    Text(
-                                        text = progressText,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = liuli.onGlass,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (store.supportsBridgeHistorySyncProgress) {
-                                        Text(
-                                            text = "停止",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = liuli.brand,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable { store.stopRoomCloudHistory(room.roomId) }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    ChatRoomCloudProgressHost(
+                        roomId = room.roomId,
+                        store = store,
+                    )
                 }
 
                 // 底部多选操作栏 / 悬浮输入胶囊
@@ -1818,144 +1440,43 @@ fun WindowScope.ChatPane(
                         .fillMaxWidth()
                         .onSizeChanged { size ->
                             val h = with(density) { size.height.toDp() }
-                            if (h > 0.dp) bottomOverlayHeightDp = h
+                            if (h > 0.dp && h != bottomOverlayHeightDp) bottomOverlayHeightDp = h
                         }
                         .padding(bottom = bottomSafeInsetDp),
                 ) {
-                    if (selectionMode) {
-                        GlassPanel(
-                            shape = RoundedCornerShape(14.dp),
-                            elevated = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "已选择 ${selectedIds.size} 条消息",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = liuli.onGlass,
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f, fill = false)
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    TextButton(
-                                        text = "取消",
-                                        onClick = {
-                                            selectionMode = false
-                                            selectedIds.clear()
-                                        },
-                                    )
-                                    TextButton(
-                                        text = "生成截图",
-                                        enabled = selectedIds.isNotEmpty(),
-                                        onClick = {
-                                            val chosen = messages.filter { it.id in selectedIds }
-                                            if (chosen.isNotEmpty()) {
-                                                pendingScreenshotMessages = chosen
-                                            }
-                                        },
-                                    )
-                                    TextButton(
-                                        text = "转发",
-                                        enabled = selectedIds.isNotEmpty(),
-                                        onClick = {
-                                            val chosen = messages.filter { it.id in selectedIds }
-                                            if (chosen.isNotEmpty()) {
-                                                onOpenForwardTargets(ForwardTargetRequest(chosen, merged = false))
-                                            }
-                                            selectionMode = false
-                                            selectedIds.clear()
-                                        },
-                                    )
-                                    TextButton(
-                                        text = "删除",
-                                        colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
-                                        enabled = selectedIds.isNotEmpty(),
-                                        onClick = {
-                                            val chosen = messages.filter { it.id in selectedIds }
-                                            if (chosen.isNotEmpty()) {
-                                                pendingDeleteMessages = chosen
-                                            }
-                                        },
-                                    )
-                                    TextButton(
-                                        text = "合并转发",
-                                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                                        enabled = selectedIds.isNotEmpty(),
-                                        onClick = {
-                                            val chosen = messages.filter { it.id in selectedIds }
-                                            if (chosen.isNotEmpty()) {
-                                                onOpenForwardTargets(ForwardTargetRequest(chosen, merged = true))
-                                            }
-                                            selectionMode = false
-                                            selectedIds.clear()
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        ChatComposer(
-                            store = store,
-                            room = room,
-                            messages = messages,
-                            pendingAttachments = pendingAttachments,
-                            showStickerPanel = showStickerPanel,
-                            onToggleStickerPanel = { onSetShowStickerPanel(!showStickerPanel) },
-                            externalInsertRequest = insertFaceRequest,
-                            onConsumeExternalInsert = { seq ->
-                                if (insertFaceRequest?.first == seq) {
-                                    insertFaceRequest = null
-                                }
-                            },
-                            externalBackspaceRequest = backspaceSeq.toLong(),
-                            onConsumeExternalBackspace = { seq ->
-                                if (backspaceSeq.toLong() == seq) {
-                                    backspaceSeq = 0
-                                }
-                            },
-                            externalReplaceDraftRequest = replaceDraftRequest,
-                            onConsumeExternalReplaceDraft = { seq ->
-                                if (replaceDraftRequest?.first == seq) {
-                                    replaceDraftRequest = null
-                                }
-                            },
-                            externalMentionRequest = externalMentionRequest,
-                            onConsumeExternalMention = onConsumeExternalMention,
-                            externalReEditRequest = reEditRequest,
-                            onConsumeExternalReEdit = { seq ->
-                                if (reEditRequest?.first == seq) {
-                                    reEditRequest = null
-                                }
-                            },
-                            externalDropTextRequest = externalDropTextRequest,
-                            onConsumeExternalDropText = onConsumeExternalDropText,
-                            externalFocusRequest = focusComposerRequest,
-                            canAutoFocus = canAutoFocusComposer &&
-                                !selectionMode &&
-                                pendingScreenshotMessages == null &&
-                                pendingDeleteMessages == null &&
-                                menuAnchor == null &&
-                                senderHistoryTarget == null &&
-                                viewingCardSource == null &&
-                                pendingSaveStickerTarget == null,
-                            onJumpToReply = { jumpToMessage(it) },
-                            onHighlightReplyTarget = { highlightReplyTarget(it) },
-                            onPreviewImages = onOpenImageViewer,
-                            onPreviewVideo = onOpenVideoViewer,
-                            transitionController = transitionController,
-                            modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp, top = 4.dp),
-                        )
-                    }
+                    ChatBottomOverlayHost(
+                        store = store,
+                        room = room,
+                        messagesState = messagesState,
+                        messagesProvider = messagesProviderForComposer,
+                        pendingAttachments = pendingAttachments,
+                        selectionModeState = selectionModeState,
+                        selectedIdsState = selectedIdsState,
+                        showStickerPanel = showStickerPanel,
+                        onToggleStickerPanel = onToggleStickerPanelCallback,
+                        insertFaceRequestState = insertFaceRequestState,
+                        backspaceSeqState = backspaceSeqState,
+                        replaceDraftRequestState = replaceDraftRequestState,
+                        externalMentionRequest = externalMentionRequest,
+                        onConsumeExternalMention = onConsumeExternalMention,
+                        reEditRequestState = reEditRequestState,
+                        externalDropTextRequest = externalDropTextRequest,
+                        onConsumeExternalDropText = onConsumeExternalDropText,
+                        focusComposerRequest = focusComposerRequest,
+                        canAutoFocusComposer = canAutoFocusComposer,
+                        pendingScreenshotMessagesState = pendingScreenshotMessagesState,
+                        pendingDeleteMessagesState = pendingDeleteMessagesState,
+                        menuAnchorState = menuAnchorState,
+                        senderHistoryTargetState = senderHistoryTargetState,
+                        viewingCardSourceState = viewingCardSourceState,
+                        pendingSaveStickerTargetState = pendingSaveStickerTargetState,
+                        onJumpToReply = onJumpToMessageCallback,
+                        onHighlightReplyTarget = onHighlightReplyTargetCallback,
+                        onOpenForwardTargets = onOpenForwardTargets,
+                        onPreviewImages = onOpenImageViewer,
+                        onPreviewVideo = onOpenVideoViewer,
+                        transitionController = transitionController,
+                    )
                 }
             }
         }
@@ -1968,7 +1489,7 @@ fun WindowScope.ChatPane(
                     displayBody = body,
                     textColor = color,
                     linkColor = color,
-                    selfUin = store.selfAccount?.uin ?: 0L,
+                    selfUin = selfUin,
                     roomId = room.roomId,
                     selectionMode = true,
                     onToggleSelect = {},
@@ -1988,171 +1509,1454 @@ fun WindowScope.ChatPane(
 
         MessageDissolveOverlay(controller = dissolveController)
 
-        LaunchedEffect(menuAnchor?.message?.id, room.roomId, selfGroupRole) {
-            val anchorMsg = menuAnchor?.message
-            if (anchorMsg != null && GroupManagementPolicy.canManageEssence(room.isGroup, anchorMsg, selfGroupRole)) {
-                store.ensureGroupEssenceIndexLoaded(room.roomId)
+        ChatMessageContextMenuHost(
+            store = store,
+            roomId = room.roomId,
+            isGroup = room.isGroup,
+            selfGroupRole = selfGroupRole,
+            groupMembersById = groupMembersById,
+            mediaCache = mediaCache,
+            scope = scope,
+            menuAnchorState = menuAnchorState,
+            selectionModeState = selectionModeState,
+            selectedIdsState = selectedIdsState,
+            pendingDeleteMessagesState = pendingDeleteMessagesState,
+            senderHistoryTargetState = senderHistoryTargetState,
+            viewingCardSourceState = viewingCardSourceState,
+            pendingSaveStickerTargetState = pendingSaveStickerTargetState,
+            onReply = onDoubleClickReplyFromRow,
+            onMentionMember = onMentionMemberFromRow,
+            onOpenVideoViewer = currentOnOpenVideoViewer,
+            onOpenForwardTargets = currentOnOpenForwardTargets,
+        )
+
+        ChatRoomDialogsHost(
+            store = store,
+            room = room,
+            roomMessagesById = roomMessagesById,
+            groupMembersById = groupMembersById,
+            dissolveController = dissolveController,
+            scope = scope,
+            densityPx = density.density,
+            selectionModeState = selectionModeState,
+            selectedIdsState = selectedIdsState,
+            senderHistoryTargetState = senderHistoryTargetState,
+            viewingCardSourceState = viewingCardSourceState,
+            pendingSaveStickerTargetState = pendingSaveStickerTargetState,
+            preferPrependOnSaveState = preferPrependOnSaveState,
+            pendingScreenshotMessagesState = pendingScreenshotMessagesState,
+            pendingDeleteMessagesState = pendingDeleteMessagesState,
+            onJumpToMessage = onJumpToMessageCallback,
+        )
+    }
+}
+
+@Composable
+private fun ChatRoomEffectsHost(
+    store: AppStore,
+    roomId: Long,
+    messages: List<Message>,
+    messagesState: State<List<Message>>,
+    windowState: RoomMessageWindow,
+    windowStateState: State<RoomMessageWindow>,
+    bottomOffset: Int,
+    bottomOffsetState: State<Int>,
+    selfUin: Long,
+    mediaCache: im.yunluo7.hikaria.data.MediaCacheManager?,
+    listState: LazyListState,
+    savedRoomAnchors: HashMap<Long, RoomScrollAnchor>,
+    scrollRefs: ChatRoomScrollRefs,
+    jumpNavigator: ChatJumpNavigator,
+    unreadTracker: UnreadAboveTracker,
+    mentionTracker: MentionJumpTracker,
+    jumpStateVersionState: MutableIntState,
+    unreadTrackerVersionState: MutableIntState,
+    mentionTrackerVersionState: MutableIntState,
+    isJumpingToMentionState: MutableState<Boolean>,
+    highlightedMessageIdState: MutableState<String?>,
+    plusOneMessageIdsState: MutableState<Set<String>>,
+    readyRoomIdState: MutableState<Long?>,
+    isProgrammaticScrollingState: MutableState<Boolean>,
+    isNavigatingJumpState: MutableState<Boolean>,
+    newestVisibleChronoIndexState: State<Int>,
+    oldestVisibleChronoIndexState: State<Int>,
+    isAtBottomState: State<Boolean>,
+    contentReveal: Animatable<Float, *>,
+    scrollToTargetAfterWindowUpdate: suspend (String, Boolean) -> Boolean,
+) {
+    val entryUnread by remember(store, roomId) {
+        derivedStateOf { store.roomEntryUnreadByRoom[roomId] }
+    }
+    val entryMention by remember(store, roomId) {
+        derivedStateOf { store.roomEntryMentionByRoom[roomId] }
+    }
+    val deferredMentions by remember(store, roomId) {
+        derivedStateOf { store.deferredMentionsByRoom[roomId].orEmpty() }
+    }
+    val pendingJumpTargetForRoom by remember(store, roomId) {
+        derivedStateOf { store.pendingJumpTarget?.takeIf { it.first == roomId } }
+    }
+    val readyRoomId = readyRoomIdState.value
+    val isProgrammaticScrolling = isProgrammaticScrollingState.value
+
+    LaunchedEffect(roomId, messages, windowState.hasMoreNewer) {
+        val initial = MessageRepeatPolicy.computePlusOneMessageIds(
+            messages = messages,
+            isAtLiveTail = !windowState.hasMoreNewer,
+        )
+        if (plusOneMessageIdsState.value != initial) {
+            plusOneMessageIdsState.value = initial
+        }
+        MediaContentHashCache.revisionFlow.collect {
+            val updated = MessageRepeatPolicy.computePlusOneMessageIds(
+                messages = messagesState.value,
+                isAtLiveTail = !windowStateState.value.hasMoreNewer,
+            )
+            if (plusOneMessageIdsState.value != updated) {
+                plusOneMessageIdsState.value = updated
             }
         }
+    }
 
-        DesktopMessageContextMenu(
-            anchor = menuAnchor,
-            isGroup = room.isGroup,
-            antiRecallEnabled = store.prefsState.antiRecallEnabled,
-            canSetMessageReaction = store.canSetMessageReaction,
-            recentReactionKeys = store.prefsState.recentReactionKeys,
-            selfRole = selfGroupRole,
-            groupMembersById = groupMembersById,
-            resolveEssenceState = { msg ->
-                GroupManagementPolicy.resolveMessageEssenceState(room.roomId, msg, roomEssenceIndex)
-            },
-            onDismiss = { menuAnchor = null },
-            onReact = { msg, choice ->
-                menuAnchor = null
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                store.toggleReaction(targetRoomId, msg.id, choice)
-            },
-            onReply = { msg ->
-                menuAnchor = null
-                startReplyInRoom(msg)
-            },
-            onMention = { msg ->
-                menuAnchor = null
-                if (selectionMode) {
-                    selectionMode = false
-                    selectedIds.clear()
+    val tailImageIndexingTargets = remember(roomId, messages, windowState.hasMoreNewer) {
+        if (windowState.hasMoreNewer) {
+            emptyList()
+        } else {
+            MessageRepeatPolicy.tailImageMessagesNeedingHash(messages).flatMap { msg ->
+                val roomForMsg = msg.roomId.takeIf { it != 0L } ?: roomId
+                msg.files.filter { it.isImage && it.url.isNotBlank() }.map { file ->
+                    MediaCacheKey.forMessageFile(roomForMsg, msg.id, file) to file.url
                 }
-                onMentionMember(resolveMentionTargetFromMessage(msg, groupMembersById))
-            },
-            onRepeat = { msg ->
-                menuAnchor = null
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                store.repeatMessage(targetRoomId, msg)
-            },
-            onCopy = { _, text ->
-                menuAnchor = null
-                if (DesktopPlatform.copyTextToClipboard(text)) {
-                    store.emitLocalToast("已复制消息文本")
+            }
+        }
+    }
+    LaunchedEffect(roomId, tailImageIndexingTargets, mediaCache) {
+        val mgr = mediaCache ?: return@LaunchedEffect
+        if (tailImageIndexingTargets.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            for ((cacheKey, url) in tailImageIndexingTargets) {
+                if (!MediaContentHashCache.hasOriginalMd5(cacheKey, url)) {
+                    mgr.ensureImageContentHashIndexed(cacheKey, url)
                 }
-            },
-            onCopySelectedText = { text ->
-                menuAnchor = null
-                if (DesktopPlatform.copyTextToClipboard(text)) {
-                    store.emitLocalToast("已复制选中文本")
+            }
+        }
+    }
+
+    // 同步未读条横幅状态
+    LaunchedEffect(
+        roomId,
+        entryUnread,
+        messages.size,
+        readyRoomId,
+        windowState.isInitialLoading,
+        windowState.hasMoreNewer,
+        isProgrammaticScrolling,
+    ) {
+        val unread = entryUnread
+        if (unread != null) {
+            unreadTracker.configure(
+                unreadCount = unread.first,
+                targetMsgId = unread.second,
+                displayedMessages = messages,
+                allowCaptureBaseline = readyRoomId == roomId &&
+                    !windowState.isInitialLoading &&
+                    !windowState.hasMoreNewer &&
+                    !isProgrammaticScrolling &&
+                    messages.isNotEmpty(),
+            )
+        } else {
+            unreadTracker.clear()
+        }
+        unreadTrackerVersionState.intValue++
+    }
+
+    LaunchedEffect(
+        roomId,
+        entryMention,
+        entryUnread,
+        messages,
+        readyRoomId,
+        windowState.isInitialLoading,
+        windowState.hasMoreNewer,
+        isProgrammaticScrolling,
+        selfUin,
+    ) {
+        val allowBaseline = readyRoomId == roomId &&
+            !windowState.isInitialLoading &&
+            !windowState.hasMoreNewer &&
+            !isProgrammaticScrolling &&
+            messages.isNotEmpty()
+        mentionTracker.configureEntry(
+            seed = entryMention,
+            unreadAnchorMsgId = entryUnread?.second,
+            displayedMessages = messages,
+            selfUin = selfUin,
+            allowCaptureBaseline = allowBaseline,
+        )
+        mentionTracker.syncDisplayedMessages(messages)
+        val oldestVis = oldestVisibleChronoIndexState.value
+        val newestVis = newestVisibleChronoIndexState.value
+        if (readyRoomId == roomId &&
+            !windowState.isInitialLoading &&
+            !windowState.isJumping &&
+            !isProgrammaticScrolling &&
+            !isNavigatingJumpState.value &&
+            !isJumpingToMentionState.value &&
+            messages.isNotEmpty() &&
+            oldestVis >= 0 &&
+            newestVis >= oldestVis
+        ) {
+            mentionTracker.onViewportUpdated(messages, oldestVis, newestVis)
+            if (!mentionTracker.hasPending && entryMention != null) {
+                store.dismissRoomEntryMention(roomId)
+            }
+        }
+        mentionTrackerVersionState.intValue++
+    }
+
+    LaunchedEffect(roomId, deferredMentions) {
+        if (deferredMentions.isNotEmpty() && mentionTracker.syncDeferredIncomingMentions(deferredMentions)) {
+            mentionTrackerVersionState.intValue++
+        }
+    }
+
+    // 打开/切换会话时停在底部或恢复上次阅读锚点
+    LaunchedEffect(roomId, messages.isNotEmpty(), windowState.isInitialLoading) {
+        if (readyRoomIdState.value == roomId ||
+            windowState.isInitialLoading ||
+            messages.isEmpty() ||
+            store.pendingJumpTarget?.first == roomId ||
+            isNavigatingJumpState.value ||
+            isProgrammaticScrollingState.value
+        ) {
+            return@LaunchedEffect
+        }
+        val saved = savedRoomAnchors[roomId]
+        val token = ++scrollRefs.activeScrollToken
+        scrollRefs.activeScrollJob?.cancel()
+        isProgrammaticScrollingState.value = true
+        try {
+            if (saved != null && !saved.wasAtBottom) {
+                val chronoIdx = messages.indexOfFirst { it.id == saved.anchorMessageId }
+                if (chronoIdx >= 0) {
+                    val targetLazy = ChatListScrollMath.chronoToLazyIndex(chronoIdx, messages.size, bottomOffset)
+                    listState.scrollToItem(targetLazy, saved.scrollOffset)
+                } else {
+                    listState.scrollToItem(0)
                 }
-            },
-            onCopyImage = { msg ->
-                menuAnchor = null
-                val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() }
-                if (firstImg != null) {
-                    val isSticker = msg.files.isNotEmpty() &&
-                        msg.files.all { it.isImage && MessageVisualClassifier.isDeclaredSticker(it) }
-                    scope.launch {
-                        val bytes = if (firstImg.url.startsWith("file://")) {
-                            withContext(Dispatchers.IO) {
-                                val path = DesktopPlatform.fileUriToPath(firstImg.url)
-                                    ?: firstImg.url.removePrefix("file://")
-                                java.io.File(path).takeIf { it.exists() && it.isFile }?.readBytes()
+            } else {
+                listState.scrollToItem(0)
+            }
+        } finally {
+            if (scrollRefs.activeScrollToken == token) {
+                isProgrammaticScrollingState.value = false
+            }
+            readyRoomIdState.value = roomId
+        }
+    }
+
+    val contentReady = readyRoomId == roomId || (!windowState.isInitialLoading && messages.isEmpty())
+    LaunchedEffect(roomId, contentReady) {
+        if (contentReady) {
+            contentReveal.animateTo(
+                targetValue = 1f,
+                animationSpec = ChatRevealAnimSpec,
+            )
+        }
+    }
+
+    // 新消息到来时（处于底部或自己发送）保持在最底部
+    val latestNonSendingId = remember(messages) {
+        messages.lastOrNull { !MessageWindowReducer.isActivelySendingPending(it) }?.id
+    }
+    LaunchedEffect(roomId, messages.lastOrNull()?.id, latestNonSendingId, windowState.hasMoreNewer) {
+        val currentIds = messages.mapTo(HashSet(messages.size)) { it.id }
+        val newlyAdded = if (scrollRefs.knownMessageIds.isEmpty()) emptyList() else messages.filter { it.id !in scrollRefs.knownMessageIds }
+        val newTail = messages.lastOrNull()
+        val tailId = newTail?.id
+        val tailStableKey = newTail?.let { store.stableMessageKey(it) }
+        if (tailId != null && (tailId != scrollRefs.previousTailId || latestNonSendingId != scrollRefs.previousLatestNonSendingId)) {
+            val wasNull = scrollRefs.previousTailId == null
+            val isBrandNewSelfTail = newTail.isSelf &&
+                tailId != scrollRefs.previousTailId &&
+                tailStableKey != scrollRefs.previousTailStableKey
+            scrollRefs.previousTailId = tailId
+            scrollRefs.previousTailStableKey = tailStableKey
+            scrollRefs.previousLatestNonSendingId = latestNonSendingId
+            val jumpInProgress = isProgrammaticScrollingState.value ||
+                isNavigatingJumpState.value ||
+                windowState.isJumping ||
+                store.pendingJumpTarget?.first == roomId
+            if (!wasNull &&
+                readyRoomIdState.value == roomId &&
+                !jumpInProgress &&
+                !scrollRefs.wasDetachedWindow &&
+                !windowState.hasMoreNewer
+            ) {
+                if (isAtBottomState.value || isBrandNewSelfTail) {
+                    if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                        val token = ++scrollRefs.activeScrollToken
+                        scrollRefs.activeScrollJob?.cancel()
+                        isProgrammaticScrollingState.value = true
+                        try {
+                            listState.scrollToItem(0)
+                        } finally {
+                            if (scrollRefs.activeScrollToken == token) {
+                                isProgrammaticScrollingState.value = false
                             }
-                        } else {
-                            val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
-                            val cached = mediaCache?.getCachedFile(key, touchAccess = true)
-                            val resolved = cached ?: mediaCache?.downloadAndCache(
-                                cacheKey = key,
-                                roomId = msg.roomId,
-                                messageId = msg.id,
-                                category = if (isSticker) MediaCacheCategory.STICKERS else MediaCacheCategory.PHOTOS,
-                                url = firstImg.url,
-                                suggestedName = firstImg.name,
-                                mimeType = firstImg.type,
-                            )?.getOrNull()
-                            if (resolved != null && resolved.exists()) {
-                                withContext(Dispatchers.IO) { resolved.readBytes() }
-                            } else {
-                                null
-                            }
-                        }
-                        val copied = bytes != null && withContext(Dispatchers.IO) {
-                            DesktopPlatform.copyImageToClipboard(bytes)
-                        }
-                        if (copied) {
-                            store.emitLocalToast(if (isSticker) "已复制表情到剪贴板" else "已复制图片到剪贴板")
-                        } else {
-                            store.emitLocalToast(if (isSticker) "复制表情失败" else "复制图片失败")
                         }
                     }
                 } else {
-                    val faceId = (MessageFormatter.parseStandaloneFaceContent(msg.content) as? StandaloneFaceContent.Faces)
-                        ?.faces
-                        ?.singleOrNull()
-                        ?.id
-                    if (faceId != null) {
-                        scope.launch {
-                            val copied = withContext(Dispatchers.IO) {
-                                val bytes = loadBundledQqFaceBytes(faceId) ?: return@withContext false
-                                DesktopPlatform.copyImageToClipboard(bytes)
-                            }
-                            if (copied) {
-                                store.emitLocalToast("已复制表情到剪贴板")
-                            } else {
-                                store.emitLocalToast("复制表情失败")
-                            }
+                    val incoming = newlyAdded.ifEmpty { listOf(newTail) }
+                    jumpNavigator.onIncomingMessages(incoming, isAtBottom = false)
+                    jumpStateVersionState.intValue++
+                    if (mentionTracker.onIncomingMessages(incoming, isAtBottom = false, selfUin = store.selfAccount?.uin ?: 0L)) {
+                        mentionTrackerVersionState.intValue++
+                    }
+                }
+            }
+        } else if (tailId == null) {
+            scrollRefs.previousTailId = null
+            scrollRefs.previousTailStableKey = null
+            scrollRefs.previousLatestNonSendingId = null
+        }
+        scrollRefs.knownMessageIds = currentIds
+        scrollRefs.wasDetachedWindow = windowState.hasMoreNewer
+    }
+
+    // 处理从全局搜索或外部打开的跳转目标
+    LaunchedEffect(roomId, pendingJumpTargetForRoom) {
+        val targetId = store.consumePendingJumpTarget(roomId) ?: return@LaunchedEffect
+        val reqSeq = ++scrollRefs.jumpRequestSeq
+        val token = ++scrollRefs.activeScrollToken
+        scrollRefs.activeScrollJob?.cancel()
+        isNavigatingJumpState.value = true
+        isProgrammaticScrollingState.value = true
+        try {
+            val localMatch = store.messagesFor(roomId).firstOrNull {
+                MessageIdMatcher.isEquivalent(it.id, targetId)
+            }
+            if (localMatch != null) {
+                scrollToTargetAfterWindowUpdate(localMatch.id, false)
+            } else if (store.loadMessagesAround(roomId, targetId) && scrollRefs.jumpRequestSeq == reqSeq) {
+                scrollToTargetAfterWindowUpdate(targetId, true)
+            }
+        } finally {
+            readyRoomIdState.value = roomId
+            if (scrollRefs.activeScrollToken == token) {
+                isProgrammaticScrollingState.value = false
+                isNavigatingJumpState.value = false
+            }
+        }
+    }
+
+    // 高亮闪烁自动消失
+    LaunchedEffect(roomId) {
+        snapshotFlow { highlightedMessageIdState.value }
+            .distinctUntilChanged()
+            .collectLatest { id ->
+                if (id != null) {
+                    delay(2000L)
+                    if (highlightedMessageIdState.value == id) {
+                        highlightedMessageIdState.value = null
+                    }
+                }
+            }
+    }
+
+    // 滚动监听：记录阅读锚点 + 自动预加载更早 / 更新消息 + 更新未读计数
+    LaunchedEffect(roomId) {
+        var lastLogicKey: DesktopViewportLogicKey? = null
+        var lastProcessedMsgs: List<Message>? = null
+        snapshotFlow {
+            val msgs = messagesState.value
+            val win = windowStateState.value
+            val bOff = bottomOffsetState.value
+            val roomReady = readyRoomIdState.value == roomId
+            val programmatic = isProgrammaticScrollingState.value
+            val jumping = win.isJumping || isNavigatingJumpState.value
+            val visibleItems = listState.layoutInfo.visibleItemsInfo
+            if (msgs.isEmpty() || visibleItems.isEmpty()) {
+                null
+            } else {
+                val newestVis = ChatListScrollMath.computeNewestVisibleChronoIndexFromItems(visibleItems, msgs.size, bOff)
+                val oldestVis = ChatListScrollMath.computeOldestVisibleChronoIndexFromItems(visibleItems, msgs.size, bOff)
+                val atBottom = ChatListScrollMath.computeIsAtBottom(
+                    newestVisibleChronoIndex = newestVis,
+                    firstVisibleLazyIndex = listState.firstVisibleItemIndex,
+                    messageCount = msgs.size,
+                    bottomOffset = bOff,
+                    hasMoreNewer = win.hasMoreNewer,
+                )
+                DesktopViewportTick(
+                    newestVis = newestVis,
+                    oldestVis = oldestVis,
+                    atBottom = atBottom,
+                    firstOffset = listState.firstVisibleItemScrollOffset,
+                    total = msgs.size,
+                    roomReady = roomReady,
+                    isProgrammatic = programmatic,
+                    hasMoreNewer = win.hasMoreNewer,
+                    shouldLoadOlder = ChatListScrollMath.shouldPrefetchOlder(
+                        roomReady = roomReady,
+                        isProgrammaticScrolling = programmatic,
+                        isInitialLoading = win.isInitialLoading,
+                        isLoadingOlder = win.isLoadingOlder,
+                        isJumping = jumping,
+                        hasMoreOlder = win.hasMoreOlder,
+                        olderLoadError = win.olderLoadError,
+                        oldestVisibleChronoIndex = oldestVis,
+                        messageCount = msgs.size,
+                    ),
+                    shouldLoadNewer = ChatListScrollMath.shouldPrefetchNewer(
+                        roomReady = roomReady,
+                        isProgrammaticScrolling = programmatic,
+                        isInitialLoading = win.isInitialLoading,
+                        isLoadingNewer = win.isLoadingNewer,
+                        isJumping = jumping,
+                        hasMoreNewer = win.hasMoreNewer,
+                        newerLoadError = win.newerLoadError,
+                        newestVisibleChronoIndex = newestVis,
+                        messageCount = msgs.size,
+                    ),
+                )
+            }
+        }
+            .distinctUntilChanged()
+            .collect { tick ->
+                val t = tick ?: return@collect
+                val msgs = messagesState.value
+                if (msgs.size != t.total) return@collect
+
+                if (t.roomReady && !t.isProgrammatic && t.newestVis >= 0) {
+                    val anchorMsg = msgs.getOrNull(t.newestVis.coerceIn(0, msgs.lastIndex))
+                    if (anchorMsg != null) {
+                        savedRoomAnchors[roomId] = RoomScrollAnchor(
+                            anchorMessageId = anchorMsg.id,
+                            scrollOffset = t.firstOffset,
+                            wasAtBottom = t.atBottom,
+                        )
+                    }
+                }
+
+                val logicKey = DesktopViewportLogicKey(
+                    newestVis = t.newestVis,
+                    oldestVis = t.oldestVis,
+                    atBottom = t.atBottom,
+                    total = t.total,
+                    roomReady = t.roomReady,
+                    isProgrammatic = t.isProgrammatic,
+                    hasMoreNewer = t.hasMoreNewer,
+                    shouldLoadOlder = t.shouldLoadOlder,
+                    shouldLoadNewer = t.shouldLoadNewer,
+                )
+                if (logicKey == lastLogicKey && lastProcessedMsgs === msgs) {
+                    return@collect
+                }
+                lastLogicKey = logicKey
+                lastProcessedMsgs = msgs
+
+                val beforeUnread = jumpNavigator.unreadBelowCount
+                val hadJump = jumpNavigator.hasJumpBack
+                if (t.newestVis >= 0) {
+                    jumpNavigator.onViewportAdvanced(msgs, t.newestVis)
+                }
+                if (!t.isProgrammatic && t.atBottom && !t.hasMoreNewer && jumpNavigator.hasJumpBack) {
+                    jumpNavigator.clearJumpStack()
+                }
+                if (jumpNavigator.unreadBelowCount != beforeUnread || jumpNavigator.hasJumpBack != hadJump) {
+                    jumpStateVersionState.intValue++
+                }
+                if (t.oldestVis >= 0) {
+                    val wasDismissed = unreadTracker.isDismissed
+                    val prevUnread = unreadTracker.peekRemaining(msgs, t.oldestVis)
+                    val nextUnread = unreadTracker.onViewportUpdated(msgs, t.oldestVis)
+                    if (nextUnread != prevUnread || (!wasDismissed && unreadTracker.isDismissed)) {
+                        unreadTrackerVersionState.intValue++
+                    }
+                    if (t.roomReady && !t.isProgrammatic && !t.hasMoreNewer && nextUnread <= 0 &&
+                        store.roomEntryUnreadByRoom.containsKey(roomId)
+                    ) {
+                        store.dismissRoomUnreadBanner(roomId)
+                    }
+                }
+                if (t.roomReady && !t.isProgrammatic && !isNavigatingJumpState.value && !isJumpingToMentionState.value &&
+                    t.oldestVis >= 0 && t.newestVis >= 0
+                ) {
+                    if (mentionTracker.onViewportUpdated(msgs, t.oldestVis, t.newestVis)) {
+                        mentionTrackerVersionState.intValue++
+                        if (!mentionTracker.hasPending && store.roomEntryMentionByRoom.containsKey(roomId)) {
+                            store.dismissRoomEntryMention(roomId)
                         }
                     }
                 }
-            },
-            onSaveImage = { msg ->
-                menuAnchor = null
-                val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopMessageContextMenu
-                scope.launch {
-                    val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
-                    val file = mediaCache?.downloadAndCache(
-                        cacheKey = key,
-                        roomId = msg.roomId,
-                        messageId = msg.id,
-                        category = MediaCacheCategory.PHOTOS,
-                        url = firstImg.url,
-                        suggestedName = firstImg.name,
-                        mimeType = firstImg.type,
-                    )?.getOrNull()
-                    if (file != null && file.exists()) {
-                        val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                        val rawName = firstImg.name?.takeIf { it.isNotBlank() }
-                        val defaultName = if (rawName != null && rawName.contains('.')) {
-                            rawName
-                        } else {
-                            val ext = detectImageExtension(bytes)
-                            "${rawName ?: "hikaria_${System.currentTimeMillis()}"}.$ext"
+                if (t.shouldLoadOlder) {
+                    store.loadOlderMessages(
+                        roomId = roomId,
+                        viewportNewestChronoIndex = t.newestVis.takeIf { it >= 0 },
+                    )
+                }
+                if (t.shouldLoadNewer) {
+                    store.loadNewerMessages(
+                        roomId = roomId,
+                        viewportOldestChronoIndex = t.oldestVis.takeIf { it >= 0 },
+                    )
+                }
+            }
+    }
+}
+
+@Composable
+private fun ChatMessageListItem(
+    store: AppStore,
+    message: Message,
+    meta: DesktopMessageItemMeta,
+    prevMessage: Message?,
+    nextMessage: Message?,
+    originalReplyMessage: Message?,
+    senderMember: GroupMember?,
+    selfGroupRole: im.yunluo7.hikaria.protocol.GroupRoleRank,
+    isGroup: Boolean,
+    selectionMode: Boolean,
+    highlightedMessageIdState: State<String?>,
+    selectedIdsState: State<Set<String>>,
+    plusOneMessageIdsState: State<Set<String>>,
+    transitionController: MessageEnterTransitionController,
+    onMentionMember: (GroupMember) -> Unit,
+    onFilterBySender: (Long, String) -> Unit,
+    onManageGroupMember: (Long, GroupMember) -> Unit,
+    onCustomMuteMember: (Long, GroupMember) -> Unit,
+    onRepeatMessage: (Message) -> Unit,
+    onToggleSelectById: (String) -> Unit,
+    onEnterSelectionById: (String) -> Unit,
+    onJumpToMessage: (String) -> Unit,
+    onOpenImageViewer: (urls: List<String>, initialIndex: Int) -> Unit,
+    onOpenVideoViewer: (DesktopVideoViewerTarget) -> Unit,
+    onOpenForward: (ForwardCardInfo) -> Unit,
+    onOpenForwardTarget: (Message) -> Unit,
+    onOpenUserProfile: (UserProfileTarget) -> Unit,
+    onOpenContextMenu: (DesktopMessageMenuAnchor) -> Unit,
+    onDoubleClickReply: (Message) -> Unit,
+    onAutoRenewImage: (Message) -> Unit,
+    onAutoRenewReplyImage: (Message) -> Unit,
+    onViewCardSource: (Message) -> Unit,
+    onHandleActionUrl: (Message, String) -> Unit,
+    onReEditRecalled: (Message) -> Unit,
+    onPreviewMessageImage: (Message, MessageFile, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val highlighted by remember(message.id, highlightedMessageIdState) {
+        derivedStateOf { highlightedMessageIdState.value == message.id }
+    }
+    val isSelected by remember(message.id, selectionMode, selectedIdsState) {
+        derivedStateOf { selectionMode && message.id in selectedIdsState.value }
+    }
+    val showPlusOne by remember(message.id, selectionMode, plusOneMessageIdsState) {
+        derivedStateOf { !selectionMode && message.id in plusOneMessageIdsState.value }
+    }
+    val onToggleSelect = remember(message.id, onToggleSelectById) {
+        { onToggleSelectById(message.id) }
+    }
+    val onEnterSelection = remember(message.id, onEnterSelectionById) {
+        { onEnterSelectionById(message.id) }
+    }
+
+    Column(modifier = modifier) {
+        if (meta.showDate && meta.dateLabel.isNotBlank()) {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = meta.dateLabel,
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(liuli.acrylicBase.copy(alpha = if (liuli.hasWallpaper) 0.62f else 0.85f))
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                )
+            }
+        }
+
+        DesktopMessageRow(
+            store = store,
+            message = message,
+            stableKey = meta.stableKey,
+            transitionController = transitionController,
+            originalReplyMessage = originalReplyMessage,
+            senderMember = senderMember,
+            selfGroupRole = selfGroupRole,
+            onMentionMember = onMentionMember,
+            onFilterBySender = onFilterBySender,
+            onManageGroupMember = onManageGroupMember,
+            onCustomMuteMember = onCustomMuteMember,
+            prevMessage = prevMessage,
+            nextMessage = nextMessage,
+            isGroup = isGroup,
+            showDateHeader = meta.showDate,
+            nextShowsDateHeader = meta.nextShowsDate,
+            highlighted = highlighted,
+            selectionMode = selectionMode,
+            isSelected = isSelected,
+            showPlusOne = showPlusOne,
+            onRepeatMessage = onRepeatMessage,
+            onToggleSelect = onToggleSelect,
+            onEnterSelection = onEnterSelection,
+            onJumpToMessage = onJumpToMessage,
+            onOpenImageViewer = onOpenImageViewer,
+            onOpenVideoViewer = onOpenVideoViewer,
+            onOpenForward = onOpenForward,
+            onOpenForwardTarget = onOpenForwardTarget,
+            onOpenUserProfile = onOpenUserProfile,
+            onOpenContextMenu = onOpenContextMenu,
+            onDoubleClickReply = onDoubleClickReply,
+            onAutoRenewImage = onAutoRenewImage,
+            onAutoRenewReplyImage = onAutoRenewReplyImage,
+            onViewCardSource = onViewCardSource,
+            onHandleActionUrl = onHandleActionUrl,
+            onReEditRecalled = onReEditRecalled,
+            onPreviewMessageImage = onPreviewMessageImage,
+        )
+    }
+}
+
+@Composable
+private fun ChatUnreadAndMentionBannersHost(
+    roomId: Long,
+    isGroup: Boolean,
+    store: AppStore,
+    messages: List<Message>,
+    windowState: RoomMessageWindow,
+    unreadTracker: UnreadAboveTracker,
+    mentionTracker: MentionJumpTracker,
+    unreadTrackerVersionState: MutableIntState,
+    mentionTrackerVersionState: MutableIntState,
+    isJumpingToMentionState: State<Boolean>,
+    oldestVisibleChronoIndexState: State<Int>,
+    newestVisibleChronoIndexState: State<Int>,
+    onJumpToMessage: (String) -> Unit,
+    onJumpToNextMention: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val oldestVis = oldestVisibleChronoIndexState.value
+    val newestVis = newestVisibleChronoIndexState.value
+    val isJumpingToMention = isJumpingToMentionState.value
+    val remainingUnread = unreadTrackerVersionState.intValue.let {
+        unreadTracker.peekRemaining(
+            messages,
+            if (oldestVis >= 0) oldestVis else 0,
+        )
+    }
+    val unreadBannerText = unreadTracker.formatBannerText(remainingUnread)
+    val mentionDirection = mentionTrackerVersionState.intValue.let {
+        mentionTracker.resolveDirection(
+            displayedMessages = messages,
+            firstVisibleMessageIndex = oldestVis,
+            lastVisibleMessageIndex = newestVis,
+            hasMoreNewer = windowState.hasMoreNewer,
+        )
+    }
+    val mentionBannerText = if (isGroup) {
+        mentionTracker.formatBannerText(
+            direction = mentionDirection,
+            isLoading = isJumpingToMention,
+        )
+    } else {
+        null
+    }
+    if (unreadBannerText != null || mentionBannerText != null) {
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = modifier,
+        ) {
+            if (unreadBannerText != null) {
+                GlassPanel(
+                    role = GlassPanelRole.CAPSULE,
+                    elevated = true,
+                    shape = ChatBannerShape,
+                    modifier = Modifier.clickable {
+                        unreadTracker.resolveTargetMessageId(messages)?.let { tid ->
+                            onJumpToMessage(tid)
                         }
-                        DesktopPlatform.saveBytesToFile(defaultName, bytes)
-                            .onSuccess { saved -> store.emitLocalToast("已保存至 ${saved.name}") }
+                        unreadTracker.dismiss()
+                        unreadTrackerVersionState.intValue++
+                        store.dismissRoomUnreadBanner(roomId)
+                    },
+                ) {
+                    Text(
+                        text = unreadBannerText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = liuli.brand,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            if (mentionBannerText != null) {
+                val mentionAccentColor = if (mentionTracker.hasAnyDirectMe) {
+                    liuli.mentionAtMeFg
+                } else {
+                    liuli.brand
+                }
+                GlassPanel(
+                    role = GlassPanelRole.CAPSULE,
+                    elevated = true,
+                    shape = ChatBannerShape,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(
+                            start = 12.dp,
+                            end = if (isJumpingToMention) 12.dp else 6.dp,
+                            top = 5.dp,
+                            bottom = 5.dp,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = mentionBannerText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = mentionAccentColor,
+                            modifier = Modifier.clickable(enabled = !isJumpingToMention) {
+                                onJumpToNextMention()
+                            },
+                        )
+                        if (!isJumpingToMention) {
+                            Text(
+                                text = "×",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = liuli.onGlassSecondary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        mentionTracker.dismissAll()
+                                        mentionTrackerVersionState.intValue++
+                                        store.dismissRoomEntryMention(roomId)
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatJumpBottomButtonHost(
+    windowState: RoomMessageWindow,
+    jumpNavigator: ChatJumpNavigator,
+    jumpStateVersionState: MutableIntState,
+    isAtBottomState: State<Boolean>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val isAtBottom = isAtBottomState.value
+    val badgeText = jumpStateVersionState.intValue.let {
+        jumpNavigator.formatBadgeText(windowState.deferredIncomingCount)
+    }
+    if (!isAtBottom || jumpNavigator.hasJumpBack || windowState.hasMoreNewer) {
+        GlassPanel(
+            role = GlassPanelRole.CAPSULE,
+            elevated = true,
+            shape = ChatJumpButtonShape,
+            modifier = modifier.clickable(onClick = onClick),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = when {
+                        jumpNavigator.jumpDepth > 1 -> "↩ 返回 (${jumpNavigator.jumpDepth})"
+                        jumpNavigator.hasJumpBack -> "↩ 返回"
+                        else -> "↓ 回到底部"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = liuli.onGlass,
+                )
+                if (badgeText != null && !badgeText.startsWith("↩")) {
+                    Text(
+                        text = badgeText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = liuli.brand,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatStickerPanelHost(
+    visible: Boolean,
+    messageViewportHeightDpState: MutableFloatState,
+    messageViewportWidthDpState: MutableFloatState,
+    insertSeqState: MutableIntState,
+    insertFaceRequestState: MutableState<Pair<Long, String>?>,
+    backspaceSeqState: MutableIntState,
+    onClose: () -> Unit,
+    stickerPanelContent: @Composable (onInsertFace: (String) -> Unit, onBackspace: () -> Unit, onClose: () -> Unit, maxHeightDp: Float, maxWidthDp: Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val maxStickerPanelHeightDp = computeDesktopMaxEmojiPanelHeightDp(messageViewportHeightDpState.floatValue)
+    val maxStickerPanelWidthDp = computeDesktopMaxEmojiPanelWidthDp(messageViewportWidthDpState.floatValue)
+    val onInsertFace = remember(insertSeqState, insertFaceRequestState) {
+        { faceToken: String ->
+            insertSeqState.intValue += 1
+            insertFaceRequestState.value = insertSeqState.intValue.toLong() to faceToken
+        }
+    }
+    val onBackspace = remember(backspaceSeqState) {
+        { backspaceSeqState.intValue += 1 }
+    }
+    WarmAnimatedDesktopStickerPanelHost(
+        visible = visible,
+        modifier = modifier,
+    ) {
+        stickerPanelContent(
+            onInsertFace,
+            onBackspace,
+            onClose,
+            maxStickerPanelHeightDp,
+            maxStickerPanelWidthDp,
+        )
+    }
+}
+
+@Composable
+private fun ChatSessionSearchBarHost(
+    roomId: Long,
+    showSessionSearch: Boolean,
+    store: AppStore,
+    onJumpToMessage: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    var searchQuery by remember(roomId) { mutableStateOf("") }
+    var searchCursorIdx by remember(roomId) { mutableIntStateOf(0) }
+    AnimatedVisibility(visible = showSessionSearch) {
+        val results = store.remoteSearchResults.orEmpty()
+        SessionSearchBar(
+            query = searchQuery,
+            onQueryChange = { q ->
+                searchQuery = q
+                searchCursorIdx = 0
+                if (q.isNotBlank()) {
+                    store.searchMessagesRemote(roomId, q)
+                } else {
+                    store.clearRemoteSearch()
+                }
+            },
+            results = results,
+            currentIndex = searchCursorIdx,
+            isSearching = store.isSearchingRemote,
+            onStepResult = { delta ->
+                val list = store.remoteSearchResults.orEmpty()
+                if (list.isNotEmpty()) {
+                    val nextIdx = (searchCursorIdx + delta).coerceIn(0, list.lastIndex)
+                    searchCursorIdx = nextIdx
+                    onJumpToMessage(list[nextIdx].id)
+                }
+            },
+            onClose = onClose,
+        )
+    }
+}
+
+@Composable
+private fun ChatVoicePlaybackTopBarHost(
+    roomId: Long,
+    store: AppStore,
+    onJumpToMessage: (String) -> Unit,
+) {
+    val isVisible by remember {
+        derivedStateOf {
+            DesktopVoicePlaybackController.activeMessageId != null && !DesktopVoicePlaybackController.isPreviewMode
+        }
+    }
+    AnimatedVisibility(visible = isVisible) {
+        VoicePlaybackTopBar(
+            senderName = DesktopVoicePlaybackController.activeSenderName,
+            isPlaying = DesktopVoicePlaybackController.isPlaying,
+            currentPositionMs = DesktopVoicePlaybackController.currentPositionMs,
+            durationMs = DesktopVoicePlaybackController.durationMs,
+            progress = DesktopVoicePlaybackController.progress,
+            playbackSpeed = DesktopVoicePlaybackController.playbackSpeed,
+            onTogglePlayPause = {
+                if (DesktopVoicePlaybackController.isPlaying) {
+                    DesktopVoicePlaybackController.pause()
+                } else {
+                    DesktopVoicePlaybackController.resume()
+                }
+            },
+            onCycleSpeed = {
+                val nextSpeed = VoicePlaybackSpeed.fromRate(DesktopVoicePlaybackController.playbackSpeed).next().rate
+                DesktopVoicePlaybackController.setSpeed(nextSpeed)
+                store.setVoicePlaybackSpeed(nextSpeed)
+            },
+            onJumpToMessage = {
+                val targetRoom = DesktopVoicePlaybackController.activeRoomId
+                val targetMsg = DesktopVoicePlaybackController.activeMessageId
+                if (targetRoom != null && targetMsg != null) {
+                    if (targetRoom == roomId) {
+                        onJumpToMessage(targetMsg)
                     } else {
-                        store.emitLocalToast("下载图片失败")
+                        store.openRoomAndJumpToMessage(targetRoom, targetMsg)
                     }
                 }
             },
-            onSaveToLocalStickers = { msg ->
-                menuAnchor = null
-                val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopMessageContextMenu
-                val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
-                val cached = mediaCache?.getCachedFile(key, touchAccess = false)
-                pendingSaveStickerTarget = Triple(firstImg.url, firstImg.name, cached)
-            },
-            onOpenFile = { msg, file ->
-                menuAnchor = null
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                store.downloadAndOpenFile(targetRoomId, msg.id, file) { localFile, _ ->
-                    if (!DesktopPlatform.openFileWithSystem(localFile)) {
-                        DesktopPlatform.openDirectoryInFileManager(localFile)
+            onClose = { DesktopVoicePlaybackController.stop() },
+        )
+    }
+}
+
+@Composable
+private fun ChatRoomCloudProgressHost(
+    roomId: Long,
+    store: AppStore,
+) {
+    val liuli = LocalLiuliPalette.current
+    val activeRoomProgress by remember(store, roomId) {
+        derivedStateOf { store.roomHistoryProgressByRoom[roomId] }
+    }
+    val supportsBridgeProgress by remember(store) {
+        derivedStateOf { store.supportsBridgeHistorySyncProgress }
+    }
+    val isFetchingRoomCloud by remember(store, roomId) {
+        derivedStateOf {
+            val progress = store.roomHistoryProgressByRoom[roomId]
+            if (store.supportsBridgeHistorySyncProgress) {
+                progress?.active == true && progress.fetchedCount > 0
+            } else {
+                roomId in store.fetchingCloudHistoryRoomIds
+            }
+        }
+    }
+    AnimatedVisibility(visible = isFetchingRoomCloud) {
+        val progress = activeRoomProgress
+        val progressText = if (progress != null && progress.pages > 0) {
+            "正在拉取云端历史 · 新增 ${progress.fetchedCount} 条 (第 ${progress.pages} 页)"
+        } else {
+            "正在拉取云端历史…"
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassPanel(
+                role = GlassPanelRole.CAPSULE,
+                elevated = true,
+                shape = ChatCloudPillShape,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MediaLoadingSpinner(
+                        size = 15.dp,
+                        strokeWidth = 2.dp,
+                        showBackdrop = false,
+                        ringColor = liuli.brand,
+                        trackColor = liuli.brand.copy(alpha = 0.2f),
+                    )
+                    Text(
+                        text = progressText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.onGlass,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (supportsBridgeProgress) {
+                        Text(
+                            text = "停止",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = liuli.brand,
+                            modifier = Modifier
+                                .clip(ChatLoadButtonShape)
+                                .clickable { store.stopRoomCloudHistory(roomId) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
                     }
                 }
-            },
-            onSaveFileAs = { msg, file ->
-                menuAnchor = null
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                store.downloadAndOpenFile(targetRoomId, msg.id, file) { localFile, _ ->
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBottomOverlayHost(
+    store: AppStore,
+    room: Room,
+    messagesState: State<List<Message>>,
+    messagesProvider: () -> List<Message>,
+    pendingAttachments: MutableList<PendingAttachmentItem>,
+    selectionModeState: MutableState<Boolean>,
+    selectedIdsState: MutableState<Set<String>>,
+    showStickerPanel: Boolean,
+    onToggleStickerPanel: () -> Unit,
+    insertFaceRequestState: MutableState<Pair<Long, String>?>,
+    backspaceSeqState: MutableIntState,
+    replaceDraftRequestState: MutableState<Pair<Long, String>?>,
+    externalMentionRequest: Pair<Long, GroupMember>?,
+    onConsumeExternalMention: (Long) -> Unit,
+    reEditRequestState: MutableState<Pair<Long, Message>?>,
+    externalDropTextRequest: ComposerTextInsertRequest?,
+    onConsumeExternalDropText: (Long) -> Unit,
+    focusComposerRequest: Long,
+    canAutoFocusComposer: Boolean,
+    pendingScreenshotMessagesState: MutableState<List<Message>?>,
+    pendingDeleteMessagesState: MutableState<List<Message>?>,
+    menuAnchorState: MutableState<DesktopMessageMenuAnchor?>,
+    senderHistoryTargetState: MutableState<Pair<Long, String>?>,
+    viewingCardSourceState: MutableState<String?>,
+    pendingSaveStickerTargetState: MutableState<Triple<String, String?, java.io.File?>?>,
+    onJumpToReply: (String) -> Unit,
+    onHighlightReplyTarget: (String) -> Unit,
+    onOpenForwardTargets: (ForwardTargetRequest) -> Unit,
+    onPreviewImages: (urls: List<String>, initialIndex: Int) -> Unit,
+    onPreviewVideo: (DesktopVideoViewerTarget) -> Unit,
+    transitionController: MessageEnterTransitionController,
+) {
+    val liuli = LocalLiuliPalette.current
+    val selectionMode = selectionModeState.value
+    if (selectionMode) {
+        val selectedIds = selectedIdsState.value
+        GlassPanel(
+            shape = ChatSelectionBarShape,
+            elevated = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "已选择 ${selectedIds.size} 条消息",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = liuli.onGlass,
+                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextButton(
+                        text = "取消",
+                        onClick = {
+                            selectionModeState.value = false
+                            selectedIdsState.value = emptySet()
+                        },
+                    )
+                    TextButton(
+                        text = "生成截图",
+                        enabled = selectedIds.isNotEmpty(),
+                        onClick = {
+                            val chosen = messagesState.value.filter { it.id in selectedIdsState.value }
+                            if (chosen.isNotEmpty()) {
+                                pendingScreenshotMessagesState.value = chosen
+                            }
+                        },
+                    )
+                    TextButton(
+                        text = "转发",
+                        enabled = selectedIds.isNotEmpty(),
+                        onClick = {
+                            val chosen = messagesState.value.filter { it.id in selectedIdsState.value }
+                            if (chosen.isNotEmpty()) {
+                                onOpenForwardTargets(ForwardTargetRequest(chosen, merged = false))
+                            }
+                            selectionModeState.value = false
+                            selectedIdsState.value = emptySet()
+                        },
+                    )
+                    TextButton(
+                        text = "删除",
+                        colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
+                        enabled = selectedIds.isNotEmpty(),
+                        onClick = {
+                            val chosen = messagesState.value.filter { it.id in selectedIdsState.value }
+                            if (chosen.isNotEmpty()) {
+                                pendingDeleteMessagesState.value = chosen
+                            }
+                        },
+                    )
+                    TextButton(
+                        text = "合并转发",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        enabled = selectedIds.isNotEmpty(),
+                        onClick = {
+                            val chosen = messagesState.value.filter { it.id in selectedIdsState.value }
+                            if (chosen.isNotEmpty()) {
+                                onOpenForwardTargets(ForwardTargetRequest(chosen, merged = true))
+                            }
+                            selectionModeState.value = false
+                            selectedIdsState.value = emptySet()
+                        },
+                    )
+                }
+            }
+        }
+    } else {
+        val canAutoFocus by remember(
+            canAutoFocusComposer,
+            selectionModeState,
+            pendingScreenshotMessagesState,
+            pendingDeleteMessagesState,
+            menuAnchorState,
+            senderHistoryTargetState,
+            viewingCardSourceState,
+            pendingSaveStickerTargetState,
+        ) {
+            derivedStateOf {
+                canAutoFocusComposer &&
+                    !selectionModeState.value &&
+                    pendingScreenshotMessagesState.value == null &&
+                    pendingDeleteMessagesState.value == null &&
+                    menuAnchorState.value == null &&
+                    senderHistoryTargetState.value == null &&
+                    viewingCardSourceState.value == null &&
+                    pendingSaveStickerTargetState.value == null
+            }
+        }
+        val onConsumeExternalInsert = remember(insertFaceRequestState) {
+            { seq: Long ->
+                if (insertFaceRequestState.value?.first == seq) {
+                    insertFaceRequestState.value = null
+                }
+            }
+        }
+        val onConsumeExternalBackspace = remember(backspaceSeqState) {
+            { seq: Long ->
+                if (backspaceSeqState.intValue.toLong() == seq) {
+                    backspaceSeqState.intValue = 0
+                }
+            }
+        }
+        val onConsumeExternalReplaceDraft = remember(replaceDraftRequestState) {
+            { seq: Long ->
+                if (replaceDraftRequestState.value?.first == seq) {
+                    replaceDraftRequestState.value = null
+                }
+            }
+        }
+        val onConsumeExternalReEdit = remember(reEditRequestState) {
+            { seq: Long ->
+                if (reEditRequestState.value?.first == seq) {
+                    reEditRequestState.value = null
+                }
+            }
+        }
+        ChatComposer(
+            store = store,
+            room = room,
+            pendingAttachments = pendingAttachments,
+            showStickerPanel = showStickerPanel,
+            onToggleStickerPanel = onToggleStickerPanel,
+            externalInsertRequest = insertFaceRequestState.value,
+            onConsumeExternalInsert = onConsumeExternalInsert,
+            externalBackspaceRequest = backspaceSeqState.intValue.toLong(),
+            onConsumeExternalBackspace = onConsumeExternalBackspace,
+            externalReplaceDraftRequest = replaceDraftRequestState.value,
+            onConsumeExternalReplaceDraft = onConsumeExternalReplaceDraft,
+            externalMentionRequest = externalMentionRequest,
+            onConsumeExternalMention = onConsumeExternalMention,
+            externalReEditRequest = reEditRequestState.value,
+            onConsumeExternalReEdit = onConsumeExternalReEdit,
+            externalDropTextRequest = externalDropTextRequest,
+            onConsumeExternalDropText = onConsumeExternalDropText,
+            externalFocusRequest = focusComposerRequest,
+            canAutoFocus = canAutoFocus,
+            onJumpToReply = onJumpToReply,
+            onHighlightReplyTarget = onHighlightReplyTarget,
+            onPreviewImages = onPreviewImages,
+            onPreviewVideo = onPreviewVideo,
+            transitionController = transitionController,
+            modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp, top = 4.dp),
+            messagesProvider = messagesProvider,
+        )
+    }
+}
+
+@Composable
+private fun ChatMessageContextMenuHost(
+    store: AppStore,
+    roomId: Long,
+    isGroup: Boolean,
+    selfGroupRole: im.yunluo7.hikaria.protocol.GroupRoleRank,
+    groupMembersById: Map<Long, GroupMember>,
+    mediaCache: im.yunluo7.hikaria.data.MediaCacheManager?,
+    scope: kotlinx.coroutines.CoroutineScope,
+    menuAnchorState: MutableState<DesktopMessageMenuAnchor?>,
+    selectionModeState: MutableState<Boolean>,
+    selectedIdsState: MutableState<Set<String>>,
+    pendingDeleteMessagesState: MutableState<List<Message>?>,
+    senderHistoryTargetState: MutableState<Pair<Long, String>?>,
+    viewingCardSourceState: MutableState<String?>,
+    pendingSaveStickerTargetState: MutableState<Triple<String, String?, java.io.File?>?>,
+    onReply: (Message) -> Unit,
+    onMentionMember: (GroupMember) -> Unit,
+    onOpenVideoViewer: (DesktopVideoViewerTarget) -> Unit,
+    onOpenForwardTargets: (ForwardTargetRequest) -> Unit,
+) {
+    val menuAnchor = menuAnchorState.value
+    LaunchedEffect(menuAnchor?.message?.id, roomId, selfGroupRole) {
+        val anchorMsg = menuAnchor?.message
+        if (anchorMsg != null && GroupManagementPolicy.canManageEssence(isGroup, anchorMsg, selfGroupRole)) {
+            store.ensureGroupEssenceIndexLoaded(roomId)
+        }
+    }
+    if (menuAnchor == null) return
+
+    val roomEssenceIndex by remember(store, roomId) {
+        derivedStateOf { store.groupEssenceIndexByRoom[roomId] }
+    }
+    DesktopMessageContextMenu(
+        anchor = menuAnchor,
+        isGroup = isGroup,
+        antiRecallEnabled = store.prefsState.antiRecallEnabled,
+        canSetMessageReaction = store.canSetMessageReaction,
+        recentReactionKeys = store.prefsState.recentReactionKeys,
+        selfRole = selfGroupRole,
+        groupMembersById = groupMembersById,
+        resolveEssenceState = { msg ->
+            GroupManagementPolicy.resolveMessageEssenceState(roomId, msg, roomEssenceIndex)
+        },
+        onDismiss = { menuAnchorState.value = null },
+        onReact = { msg, choice ->
+            menuAnchorState.value = null
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            store.toggleReaction(targetRoomId, msg.id, choice)
+        },
+        onReply = { msg ->
+            menuAnchorState.value = null
+            onReply(msg)
+        },
+        onMention = { msg ->
+            menuAnchorState.value = null
+            onMentionMember(resolveMentionTargetFromMessage(msg, groupMembersById))
+        },
+        onRepeat = { msg ->
+            menuAnchorState.value = null
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            store.repeatMessage(targetRoomId, msg)
+        },
+        onCopy = { _, text ->
+            menuAnchorState.value = null
+            if (DesktopPlatform.copyTextToClipboard(text)) {
+                store.emitLocalToast("已复制消息文本")
+            }
+        },
+        onCopySelectedText = { text ->
+            menuAnchorState.value = null
+            if (DesktopPlatform.copyTextToClipboard(text)) {
+                store.emitLocalToast("已复制选中文本")
+            }
+        },
+        onCopyImage = { msg ->
+            menuAnchorState.value = null
+            val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() }
+            if (firstImg != null) {
+                val isSticker = msg.files.isNotEmpty() &&
+                    msg.files.all { it.isImage && MessageVisualClassifier.isDeclaredSticker(it) }
+                scope.launch {
+                    val bytes = if (firstImg.url.startsWith("file://")) {
+                        withContext(Dispatchers.IO) {
+                            val path = DesktopPlatform.fileUriToPath(firstImg.url)
+                                ?: firstImg.url.removePrefix("file://")
+                            java.io.File(path).takeIf { it.exists() && it.isFile }?.readBytes()
+                        }
+                    } else {
+                        val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
+                        val cached = mediaCache?.getCachedFile(key, touchAccess = true)
+                        val resolved = cached ?: mediaCache?.downloadAndCache(
+                            cacheKey = key,
+                            roomId = msg.roomId,
+                            messageId = msg.id,
+                            category = if (isSticker) MediaCacheCategory.STICKERS else MediaCacheCategory.PHOTOS,
+                            url = firstImg.url,
+                            suggestedName = firstImg.name,
+                            mimeType = firstImg.type,
+                        )?.getOrNull()
+                        if (resolved != null && resolved.exists()) {
+                            withContext(Dispatchers.IO) { resolved.readBytes() }
+                        } else {
+                            null
+                        }
+                    }
+                    val copied = bytes != null && withContext(Dispatchers.IO) {
+                        DesktopPlatform.copyImageToClipboard(bytes)
+                    }
+                    if (copied) {
+                        store.emitLocalToast(if (isSticker) "已复制表情到剪贴板" else "已复制图片到剪贴板")
+                    } else {
+                        store.emitLocalToast(if (isSticker) "复制表情失败" else "复制图片失败")
+                    }
+                }
+            } else {
+                val faceId = (MessageFormatter.parseStandaloneFaceContent(msg.content) as? StandaloneFaceContent.Faces)
+                    ?.faces
+                    ?.singleOrNull()
+                    ?.id
+                if (faceId != null) {
                     scope.launch {
-                        val defaultName = file.name?.takeIf { it.isNotBlank() } ?: localFile.name
+                        val copied = withContext(Dispatchers.IO) {
+                            val bytes = loadBundledQqFaceBytes(faceId) ?: return@withContext false
+                            DesktopPlatform.copyImageToClipboard(bytes)
+                        }
+                        if (copied) {
+                            store.emitLocalToast("已复制表情到剪贴板")
+                        } else {
+                            store.emitLocalToast("复制表情失败")
+                        }
+                    }
+                }
+            }
+        },
+        onSaveImage = { msg ->
+            menuAnchorState.value = null
+            val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopMessageContextMenu
+            scope.launch {
+                val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
+                val file = mediaCache?.downloadAndCache(
+                    cacheKey = key,
+                    roomId = msg.roomId,
+                    messageId = msg.id,
+                    category = MediaCacheCategory.PHOTOS,
+                    url = firstImg.url,
+                    suggestedName = firstImg.name,
+                    mimeType = firstImg.type,
+                )?.getOrNull()
+                if (file != null && file.exists()) {
+                    val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                    val rawName = firstImg.name?.takeIf { it.isNotBlank() }
+                    val defaultName = if (rawName != null && rawName.contains('.')) {
+                        rawName
+                    } else {
+                        val ext = detectImageExtension(bytes)
+                        "${rawName ?: "hikaria_${System.currentTimeMillis()}"}.$ext"
+                    }
+                    DesktopPlatform.saveBytesToFile(defaultName, bytes)
+                        .onSuccess { saved -> store.emitLocalToast("已保存至 ${saved.name}") }
+                } else {
+                    store.emitLocalToast("下载图片失败")
+                }
+            }
+        },
+        onSaveToLocalStickers = { msg ->
+            menuAnchorState.value = null
+            val firstImg = msg.files.firstOrNull { it.isImage && it.url.isNotBlank() } ?: return@DesktopMessageContextMenu
+            val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstImg)
+            val cached = mediaCache?.getCachedFile(key, touchAccess = false)
+            pendingSaveStickerTargetState.value = Triple(firstImg.url, firstImg.name, cached)
+        },
+        onOpenFile = { msg, file ->
+            menuAnchorState.value = null
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            store.downloadAndOpenFile(targetRoomId, msg.id, file) { localFile, _ ->
+                if (!DesktopPlatform.openFileWithSystem(localFile)) {
+                    DesktopPlatform.openDirectoryInFileManager(localFile)
+                }
+            }
+        },
+        onSaveFileAs = { msg, file ->
+            menuAnchorState.value = null
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            store.downloadAndOpenFile(targetRoomId, msg.id, file) { localFile, _ ->
+                scope.launch {
+                    val defaultName = file.name?.takeIf { it.isNotBlank() } ?: localFile.name
+                    withContext(Dispatchers.IO) {
+                        DesktopPlatform.saveFileToDestination(defaultName, localFile)
+                    }.onSuccess { saved ->
+                        store.emitLocalToast("已保存至 ${saved.name}")
+                    }.onFailure { err ->
+                        val m = err.message.orEmpty()
+                        if (!m.contains("取消")) {
+                            store.emitLocalToast("保存文件失败: ${m.ifBlank { "未知错误" }}")
+                        }
+                    }
+                }
+            }
+        },
+        onRevealFileInFolder = { msg, file ->
+            menuAnchorState.value = null
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            val cached = resolveCachedMessageFile(mediaCache, targetRoomId, msg.id, file)
+            if (cached != null && cached.exists()) {
+                DesktopPlatform.openDirectoryInFileManager(cached)
+            } else {
+                store.emitLocalToast("文件尚未缓存到本地")
+            }
+        },
+        onCopyFileName = { file ->
+            menuAnchorState.value = null
+            val fileName = file.name.orEmpty()
+            if (fileName.isNotBlank() && DesktopPlatform.copyTextToClipboard(fileName)) {
+                store.emitLocalToast("已复制文件名")
+            }
+        },
+        onCopyFileLink = { msg, file ->
+            menuAnchorState.value = null
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            store.resolveFileDownloadUrl(targetRoomId, msg.id, file) { resolvedUrl ->
+                if (DesktopPlatform.copyTextToClipboard(resolvedUrl)) {
+                    store.emitLocalToast("已复制文件链接")
+                }
+            }
+        },
+        isFileCached = { msg, file ->
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            resolveCachedMessageFile(mediaCache, targetRoomId, msg.id, file) != null
+        },
+        onPlayVideoInternal = { msg ->
+            menuAnchorState.value = null
+            val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
+            onOpenVideoViewer(DesktopVideoViewerTarget(roomId, msg.id, firstVid))
+        },
+        onPlayVideoExternal = { msg ->
+            menuAnchorState.value = null
+            val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
+            scope.launch {
+                store.resolveAndCacheVideoFile(roomId, msg.id, firstVid)
+                    .onSuccess { localFile ->
+                        if (!DesktopPlatform.openFileWithSystem(localFile)) {
+                            DesktopPlatform.openDirectoryInFileManager(localFile)
+                        }
+                    }
+                    .onFailure { err ->
+                        store.emitLocalToast(err.message ?: "无法打开视频")
+                    }
+            }
+        },
+        onSaveVideo = { msg ->
+            menuAnchorState.value = null
+            val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
+            scope.launch {
+                store.resolveAndCacheVideoFile(roomId, msg.id, firstVid)
+                    .onSuccess { localFile ->
+                        val rawName = firstVid.name?.takeIf { it.isNotBlank() } ?: localFile.name
+                        val defaultName = OutgoingMediaPolicy.ensureVideoFileName(rawName, firstVid.type)
                         withContext(Dispatchers.IO) {
                             DesktopPlatform.saveFileToDestination(defaultName, localFile)
                         }.onSuccess { saved ->
@@ -2160,270 +2964,221 @@ fun WindowScope.ChatPane(
                         }.onFailure { err ->
                             val m = err.message.orEmpty()
                             if (!m.contains("取消")) {
-                                store.emitLocalToast("保存文件失败: ${m.ifBlank { "未知错误" }}")
+                                store.emitLocalToast("保存视频失败: ${m.ifBlank { "未知错误" }}")
                             }
                         }
                     }
-                }
-            },
-            onRevealFileInFolder = { msg, file ->
-                menuAnchor = null
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                val cached = resolveCachedMessageFile(mediaCache, targetRoomId, msg.id, file)
-                if (cached != null && cached.exists()) {
-                    DesktopPlatform.openDirectoryInFileManager(cached)
-                } else {
-                    store.emitLocalToast("文件尚未缓存到本地")
-                }
-            },
-            onCopyFileName = { file ->
-                menuAnchor = null
-                val fileName = file.name.orEmpty()
-                if (fileName.isNotBlank() && DesktopPlatform.copyTextToClipboard(fileName)) {
-                    store.emitLocalToast("已复制文件名")
-                }
-            },
-            onCopyFileLink = { msg, file ->
-                menuAnchor = null
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                store.resolveFileDownloadUrl(targetRoomId, msg.id, file) { resolvedUrl ->
-                    if (DesktopPlatform.copyTextToClipboard(resolvedUrl)) {
-                        store.emitLocalToast("已复制文件链接")
+                    .onFailure { err ->
+                        store.emitLocalToast(err.message ?: "下载视频失败")
                     }
+            }
+        },
+        onRevealVideoInFolder = { msg ->
+            menuAnchorState.value = null
+            val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
+            val key = MediaCacheKey.forMessageFile(roomId, msg.id, firstVid)
+            val cached = mediaCache?.getCachedOriginalFile(key, firstVid.url, touchAccess = false)
+            if (cached != null && cached.exists()) {
+                DesktopPlatform.openDirectoryInFileManager(cached)
+            } else {
+                store.emitLocalToast("视频尚未缓存到本地")
+            }
+        },
+        isVideoCached = { msg ->
+            val firstVid = msg.files.firstOrNull { it.isVideo }
+            if (firstVid == null) {
+                false
+            } else {
+                val key = MediaCacheKey.forMessageFile(roomId, msg.id, firstVid)
+                mediaCache?.getCachedOriginalFile(key, firstVid.url, touchAccess = false)?.exists() == true
+            }
+        },
+        onForward = { msg ->
+            menuAnchorState.value = null
+            onOpenForwardTargets(ForwardTargetRequest(listOf(msg), merged = false))
+        },
+        onMultiSelect = { msg ->
+            menuAnchorState.value = null
+            selectionModeState.value = true
+            val cur = selectedIdsState.value
+            if (msg.id !in cur) {
+                selectedIdsState.value = cur + msg.id
+            }
+        },
+        onFilterBySender = { msg ->
+            menuAnchorState.value = null
+            senderHistoryTargetState.value = msg.senderId to msg.username
+        },
+        onViewCardSource = { msg ->
+            menuAnchorState.value = null
+            viewingCardSourceState.value = msg.code
+        },
+        onRecall = { msg ->
+            menuAnchorState.value = null
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            store.recallMessage(targetRoomId, msg.id)
+        },
+        onDelete = { msg ->
+            menuAnchorState.value = null
+            pendingDeleteMessagesState.value = listOf(msg)
+        },
+        onSetEssence = { msg, isSet ->
+            menuAnchorState.value = null
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            scope.launch {
+                store.setGroupEssence(targetRoomId, msg.id, isSet)
+            }
+        },
+        onRetryPending = { msg ->
+            menuAnchorState.value = null
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            store.retryPendingMessage(targetRoomId, msg.id)
+        },
+        onDeletePending = { msg ->
+            menuAnchorState.value = null
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            store.deletePendingMessage(targetRoomId, msg.id)
+        },
+        onCancelPending = { msg ->
+            menuAnchorState.value = null
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            store.cancelPendingMessage(targetRoomId, msg.id)
+        },
+    )
+}
+
+@Composable
+private fun ChatRoomDialogsHost(
+    store: AppStore,
+    room: Room,
+    roomMessagesById: Map<String, Message>,
+    groupMembersById: Map<Long, GroupMember>,
+    dissolveController: MessageDissolveController,
+    scope: kotlinx.coroutines.CoroutineScope,
+    densityPx: Float,
+    selectionModeState: MutableState<Boolean>,
+    selectedIdsState: MutableState<Set<String>>,
+    senderHistoryTargetState: MutableState<Pair<Long, String>?>,
+    viewingCardSourceState: MutableState<String?>,
+    pendingSaveStickerTargetState: MutableState<Triple<String, String?, java.io.File?>?>,
+    preferPrependOnSaveState: MutableState<Boolean>,
+    pendingScreenshotMessagesState: MutableState<List<Message>?>,
+    pendingDeleteMessagesState: MutableState<List<Message>?>,
+    onJumpToMessage: (String) -> Unit,
+) {
+    senderHistoryTargetState.value?.let { (senderId, senderName) ->
+        DesktopSenderMessagesDialog(
+            roomId = room.roomId,
+            senderId = senderId,
+            senderName = senderName,
+            store = store,
+            onLocateMessage = onJumpToMessage,
+            onDismiss = { senderHistoryTargetState.value = null },
+        )
+    }
+
+    viewingCardSourceState.value?.let { rawCode ->
+        DesktopCardSourceDialog(
+            rawCode = rawCode,
+            onCopy = { text ->
+                if (DesktopPlatform.copyTextToClipboard(text)) {
+                    store.emitLocalToast("已复制卡片源码")
                 }
             },
-            isFileCached = { msg, file ->
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                resolveCachedMessageFile(mediaCache, targetRoomId, msg.id, file) != null
+            onDismiss = { viewingCardSourceState.value = null },
+        )
+    }
+
+    val pendingSaveTarget = pendingSaveStickerTargetState.value
+    LaunchedEffect(pendingSaveTarget != null) {
+        if (pendingSaveTarget != null) {
+            store.refreshLocalStickers()
+        }
+    }
+
+    pendingSaveTarget?.let { (url, fileNameHint, cachedFile) ->
+        DesktopSaveToStickerPackDialog(
+            packs = store.localStickerIndex.packs,
+            resolveStickerFile = { packId, fileName -> store.resolveLocalStickerFile(packId, fileName) },
+            initialPrepend = preferPrependOnSaveState.value,
+            onSaveToPack = { packId, prepend ->
+                preferPrependOnSaveState.value = prepend
+                store.saveRemoteImageToLocalStickers(
+                    url = url,
+                    fileNameHint = fileNameHint,
+                    cachedFile = cachedFile,
+                    targetPackId = packId,
+                    prepend = prepend,
+                )
+                pendingSaveStickerTargetState.value = null
             },
-            onPlayVideoInternal = { msg ->
-                menuAnchor = null
-                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
-                onOpenVideoViewer(DesktopVideoViewerTarget(room.roomId, msg.id, firstVid))
+            onCreateAndSave = { packName, prepend ->
+                preferPrependOnSaveState.value = prepend
+                store.saveRemoteImageToLocalStickers(
+                    url = url,
+                    fileNameHint = fileNameHint,
+                    cachedFile = cachedFile,
+                    newPackName = packName,
+                    prepend = prepend,
+                )
+                pendingSaveStickerTargetState.value = null
             },
-            onPlayVideoExternal = { msg ->
-                menuAnchor = null
-                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
-                scope.launch {
-                    store.resolveAndCacheVideoFile(room.roomId, msg.id, firstVid)
-                        .onSuccess { localFile ->
-                            if (!DesktopPlatform.openFileWithSystem(localFile)) {
-                                DesktopPlatform.openDirectoryInFileManager(localFile)
-                            }
-                        }
-                        .onFailure { err ->
-                            store.emitLocalToast(err.message ?: "无法打开视频")
-                        }
+            onDismiss = { pendingSaveStickerTargetState.value = null },
+        )
+    }
+
+    pendingScreenshotMessagesState.value?.takeIf { it.isNotEmpty() }?.let { chosen ->
+        ChatScreenshotDialog(
+            room = room,
+            messages = chosen,
+            allMessagesById = roomMessagesById,
+            groupMembersById = groupMembersById,
+            store = store,
+            onDismiss = { exported ->
+                pendingScreenshotMessagesState.value = null
+                if (exported) {
+                    selectionModeState.value = false
+                    selectedIdsState.value = emptySet()
                 }
-            },
-            onSaveVideo = { msg ->
-                menuAnchor = null
-                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
-                scope.launch {
-                    store.resolveAndCacheVideoFile(room.roomId, msg.id, firstVid)
-                        .onSuccess { localFile ->
-                            val rawName = firstVid.name?.takeIf { it.isNotBlank() } ?: localFile.name
-                            val defaultName = OutgoingMediaPolicy.ensureVideoFileName(rawName, firstVid.type)
-                            withContext(Dispatchers.IO) {
-                                DesktopPlatform.saveFileToDestination(defaultName, localFile)
-                            }.onSuccess { saved ->
-                                store.emitLocalToast("已保存至 ${saved.name}")
-                            }.onFailure { err ->
-                                val m = err.message.orEmpty()
-                                if (!m.contains("取消")) {
-                                    store.emitLocalToast("保存视频失败: ${m.ifBlank { "未知错误" }}")
-                                }
-                            }
-                        }
-                        .onFailure { err ->
-                            store.emitLocalToast(err.message ?: "下载视频失败")
-                        }
-                }
-            },
-            onRevealVideoInFolder = { msg ->
-                menuAnchor = null
-                val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
-                val key = MediaCacheKey.forMessageFile(room.roomId, msg.id, firstVid)
-                val cached = mediaCache?.getCachedOriginalFile(key, firstVid.url, touchAccess = false)
-                if (cached != null && cached.exists()) {
-                    DesktopPlatform.openDirectoryInFileManager(cached)
-                } else {
-                    store.emitLocalToast("视频尚未缓存到本地")
-                }
-            },
-            isVideoCached = { msg ->
-                val firstVid = msg.files.firstOrNull { it.isVideo }
-                if (firstVid == null) {
-                    false
-                } else {
-                    val key = MediaCacheKey.forMessageFile(room.roomId, msg.id, firstVid)
-                    mediaCache?.getCachedOriginalFile(key, firstVid.url, touchAccess = false)?.exists() == true
-                }
-            },
-            onForward = { msg ->
-                menuAnchor = null
-                onOpenForwardTargets(ForwardTargetRequest(listOf(msg), merged = false))
-            },
-            onMultiSelect = { msg ->
-                menuAnchor = null
-                selectionMode = true
-                if (msg.id !in selectedIds) selectedIds.add(msg.id)
-            },
-            onFilterBySender = { msg ->
-                menuAnchor = null
-                senderHistoryTarget = msg.senderId to msg.username
-            },
-            onViewCardSource = { msg ->
-                menuAnchor = null
-                viewingCardSource = msg.code
-            },
-            onRecall = { msg ->
-                menuAnchor = null
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                store.recallMessage(targetRoomId, msg.id)
-            },
-            onDelete = { msg ->
-                menuAnchor = null
-                pendingDeleteMessages = listOf(msg)
-            },
-            onSetEssence = { msg, isSet ->
-                menuAnchor = null
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                scope.launch {
-                    store.setGroupEssence(targetRoomId, msg.id, isSet)
-                }
-            },
-            onRetryPending = { msg ->
-                menuAnchor = null
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                store.retryPendingMessage(targetRoomId, msg.id)
-            },
-            onDeletePending = { msg ->
-                menuAnchor = null
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                store.deletePendingMessage(targetRoomId, msg.id)
-            },
-            onCancelPending = { msg ->
-                menuAnchor = null
-                val targetRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                store.cancelPendingMessage(targetRoomId, msg.id)
             },
         )
+    }
 
-        senderHistoryTarget?.let { (senderId, senderName) ->
-            DesktopSenderMessagesDialog(
-                roomId = room.roomId,
-                senderId = senderId,
-                senderName = senderName,
-                store = store,
-                onLocateMessage = { jumpToMessage(it) },
-                onDismiss = { senderHistoryTarget = null },
-            )
-        }
-
-        viewingCardSource?.let { rawCode ->
-            DesktopCardSourceDialog(
-                rawCode = rawCode,
-                onCopy = { text ->
-                    if (DesktopPlatform.copyTextToClipboard(text)) {
-                        store.emitLocalToast("已复制卡片源码")
-                    }
-                },
-                onDismiss = { viewingCardSource = null },
-            )
-        }
-
-        LaunchedEffect(pendingSaveStickerTarget != null) {
-            if (pendingSaveStickerTarget != null) {
-                store.refreshLocalStickers()
-            }
-        }
-
-        pendingSaveStickerTarget?.let { (url, fileNameHint, cachedFile) ->
-            DesktopSaveToStickerPackDialog(
-                packs = store.localStickerIndex.packs,
-                resolveStickerFile = store::resolveLocalStickerFile,
-                initialPrepend = preferPrependOnSave,
-                onSaveToPack = { packId, prepend ->
-                    preferPrependOnSave = prepend
-                    store.saveRemoteImageToLocalStickers(
-                        url = url,
-                        fileNameHint = fileNameHint,
-                        cachedFile = cachedFile,
-                        targetPackId = packId,
-                        prepend = prepend,
-                    )
-                    pendingSaveStickerTarget = null
-                },
-                onCreateAndSave = { packName, prepend ->
-                    preferPrependOnSave = prepend
-                    store.saveRemoteImageToLocalStickers(
-                        url = url,
-                        fileNameHint = fileNameHint,
-                        cachedFile = cachedFile,
-                        newPackName = packName,
-                        prepend = prepend,
-                    )
-                    pendingSaveStickerTarget = null
-                },
-                onDismiss = { pendingSaveStickerTarget = null },
-            )
-        }
-
-        pendingScreenshotMessages?.takeIf { it.isNotEmpty() }?.let { chosen ->
-            ChatScreenshotDialog(
-                room = room,
-                messages = chosen,
-                allMessagesById = roomMessagesById,
-                groupMembersById = groupMembersById,
-                store = store,
-                onDismiss = { exported ->
-                    pendingScreenshotMessages = null
-                    if (exported) {
-                        selectionMode = false
-                        selectedIds.clear()
-                    }
-                },
-            )
-        }
-
-        pendingDeleteMessages?.let { targets ->
-            val count = targets.size
-            DesktopModalDialog(
-                title = "删除消息",
-                subtitle = if (count == 1) {
-                    "确定删除这条消息吗？删除后将从本地和服务端记录中彻底移除且无法恢复（不会撤回对方已收到的消息）。"
-                } else {
-                    "确定删除选中的 $count 条消息吗？删除后将从本地和服务端记录中彻底移除且无法恢复（不会撤回对方已收到的消息）。"
-                },
-                onDismiss = { pendingDeleteMessages = null },
-                width = 380.dp,
-                footer = {
-                    TextButton(
-                        text = "取消",
-                        onClick = { pendingDeleteMessages = null },
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    TextButton(
-                        text = "删除",
-                        colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
-                        onClick = {
-                            pendingDeleteMessages = null
-                            selectionMode = false
-                            selectedIds.clear()
-                            val ids = targets.map { it.id }.filter { it.isNotBlank() }.distinct()
-                            val keys = targets.map { store.stableMessageKey(it) }.filter { it.isNotBlank() }.distinct()
-                            val densityPx = density.density
-                            scope.launch {
-                                dissolveController.dissolveAndCommit(keys, densityPx) {
-                                    store.removeMessages(room.roomId, ids)
-                                }
+    pendingDeleteMessagesState.value?.let { targets ->
+        val count = targets.size
+        DesktopModalDialog(
+            title = "删除消息",
+            subtitle = if (count == 1) {
+                "确定删除这条消息吗？删除后将从本地和服务端记录中彻底移除且无法恢复（不会撤回对方已收到的消息）。"
+            } else {
+                "确定删除选中的 $count 条消息吗？删除后将从本地和服务端记录中彻底移除且无法恢复（不会撤回对方已收到的消息）。"
+            },
+            onDismiss = { pendingDeleteMessagesState.value = null },
+            width = 380.dp,
+            footer = {
+                TextButton(
+                    text = "取消",
+                    onClick = { pendingDeleteMessagesState.value = null },
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(
+                    text = "删除",
+                    colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
+                    onClick = {
+                        pendingDeleteMessagesState.value = null
+                        selectionModeState.value = false
+                        selectedIdsState.value = emptySet()
+                        val ids = targets.map { it.id }.filter { it.isNotBlank() }.distinct()
+                        val keys = targets.map { store.stableMessageKey(it) }.filter { it.isNotBlank() }.distinct()
+                        scope.launch {
+                            dissolveController.dissolveAndCommit(keys, densityPx) {
+                                store.removeMessages(room.roomId, ids)
                             }
-                        },
-                    )
-                },
-            ) {}
-        }
+                        }
+                    },
+                )
+            },
+        ) {}
     }
 }
 
@@ -2441,7 +3196,6 @@ private fun WindowScope.TransparentChatHeader(
 ) {
     val liuli = LocalLiuliPalette.current
     val isCustomTitleBar = titleBarMode != WindowTitleBarMode.NATIVE || DesktopPlatform.isMacOs()
-    val pillShape = RoundedCornerShape(24.dp)
     val outerEndPadding = if (titleBarMode == WindowTitleBarMode.PINNED_BUTTONS && !isRightPanelExpanded) 124.dp else 10.dp
 
     Box(
@@ -2451,7 +3205,7 @@ private fun WindowScope.TransparentChatHeader(
     ) {
         GlassPanel(
             role = GlassPanelRole.CAPSULE,
-            shape = pillShape,
+            shape = ChatHeaderPillShape,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(46.dp),
@@ -2478,61 +3232,17 @@ private fun WindowScope.TransparentChatHeader(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (room != null) {
-                        var titleHovered by remember { mutableStateOf(false) }
                         Row(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            HikariaWindowDragArea(
-                                enabled = isCustomTitleBar,
-                                onClick = onOpenRoomProfile,
+                            TransparentChatHeaderTitleButton(
+                                room = room,
+                                isCustomTitleBar = isCustomTitleBar,
+                                onOpenRoomProfile = onOpenRoomProfile,
                                 onRestoreBeforeDrag = onRestoreBeforeDrag,
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(if (titleHovered) liuli.onGlass.copy(alpha = 0.08f) else Color.Transparent)
-                                    .onPointerEvent(PointerEventType.Enter) { titleHovered = true }
-                                    .onPointerEvent(PointerEventType.Exit) { titleHovered = false }
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                                    .padding(start = 2.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    ChatAvatar(
-                                        id = room.roomId,
-                                        name = room.roomName,
-                                        isGroup = room.isGroup,
-                                        size = 34.dp,
-                                        online = room.online,
-                                    )
-                                    Spacer(modifier = Modifier.width(9.dp))
-                                    Column {
-                                        Text(
-                                            text = room.roomName.ifBlank { room.roomId.toString() },
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = liuli.onGlass,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        val sub = if (room.isGroup) {
-                                            if (room.memberCount > 0) "${room.memberCount} 名成员" else "群聊"
-                                        } else {
-                                            when (room.online) {
-                                                true -> "在线"
-                                                false -> "离线"
-                                                null -> "私聊"
-                                            }
-                                        }
-                                        Text(
-                                            text = sub,
-                                            fontSize = 11.sp,
-                                            color = liuli.onGlassSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
                         }
 
                         Row(
@@ -2568,6 +3278,68 @@ private fun WindowScope.TransparentChatHeader(
                         Spacer(modifier = Modifier.weight(1f))
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun WindowScope.TransparentChatHeaderTitleButton(
+    room: Room,
+    isCustomTitleBar: Boolean,
+    onOpenRoomProfile: () -> Unit,
+    onRestoreBeforeDrag: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    var titleHovered by remember { mutableStateOf(false) }
+    HikariaWindowDragArea(
+        enabled = isCustomTitleBar,
+        onClick = onOpenRoomProfile,
+        onRestoreBeforeDrag = onRestoreBeforeDrag,
+        modifier = modifier
+            .clip(ChatHeaderTitleShape)
+            .background(if (titleHovered) liuli.onGlass.copy(alpha = 0.08f) else Color.Transparent)
+            .onPointerEvent(PointerEventType.Enter) { titleHovered = true }
+            .onPointerEvent(PointerEventType.Exit) { titleHovered = false }
+            .pointerHoverIcon(PointerIcon.Hand)
+            .padding(start = 2.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ChatAvatar(
+                id = room.roomId,
+                name = room.roomName,
+                isGroup = room.isGroup,
+                size = 34.dp,
+                online = room.online,
+            )
+            Spacer(modifier = Modifier.width(9.dp))
+            Column {
+                Text(
+                    text = room.roomName.ifBlank { room.roomId.toString() },
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = liuli.onGlass,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val sub = if (room.isGroup) {
+                    if (room.memberCount > 0) "${room.memberCount} 名成员" else "群聊"
+                } else {
+                    when (room.online) {
+                        true -> "在线"
+                        false -> "离线"
+                        null -> "私聊"
+                    }
+                }
+                Text(
+                    text = sub,
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -2622,7 +3394,7 @@ private fun SessionSearchBar(
 ) {
     val liuli = LocalLiuliPalette.current
     GlassPanel(
-        shape = RoundedCornerShape(12.dp),
+        shape = ChatSearchBarShape,
         elevated = true,
         modifier = Modifier
             .fillMaxWidth()
@@ -2735,12 +3507,12 @@ private fun WarmAnimatedDesktopStickerPanelHost(
             withFrameNanos { }
             panelProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 180, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+                animationSpec = StickerPanelEnterSpec,
             )
         } else if (hasMounted) {
             panelProgress.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 130, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f)),
+                animationSpec = StickerPanelExitSpec,
             )
             isInLayout = false
         }
@@ -2759,7 +3531,7 @@ private fun WarmAnimatedDesktopStickerPanelHost(
                             val scale = 0.97f + 0.03f * p
                             scaleX = scale
                             scaleY = scale
-                            transformOrigin = TransformOrigin(0.15f, 1f)
+                            transformOrigin = StickerPanelTransformOrigin
                         }
                         .then(
                             if (visible) {

@@ -21,8 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -320,10 +321,11 @@ class DesktopDragAndDropController {
     var modalBlockingDrop by mutableStateOf(false)
         private set
 
-    private val roomDropTargets = mutableStateMapOf<Long, RoomDropTargetInfo>()
+    private val roomDropTargets = HashMap<Long, RoomDropTargetInfo>()
+    private var roomDropTargetsVersion by mutableIntStateOf(0)
 
-    val hasAnyRoomDropTarget: Boolean
-        get() = roomDropTargets.isNotEmpty()
+    var hasAnyRoomDropTarget by mutableStateOf(false)
+        private set
 
     var externalDragState by mutableStateOf<ExternalDragVisualState?>(null)
 
@@ -331,12 +333,14 @@ class DesktopDragAndDropController {
 
     val canAcceptInAppDrop: Boolean
         get() = !modalBlockingDrop &&
-            ((composerAcceptsDrop && composerDropBoundsInRoot != null) || roomDropTargets.isNotEmpty())
+            ((composerAcceptsDrop && composerDropBoundsInRoot != null) || hasAnyRoomDropTarget)
 
     val hoveredRoomDropTarget: RoomDropTargetInfo?
         get() {
             if (modalBlockingDrop) return null
             val ptr = activeDrag?.pointerInRoot ?: externalDragState?.pointerInRoot ?: return null
+            // Read version only while a drag is active so scrolling rooms while idle causes zero invalidations
+            roomDropTargetsVersion
             return resolveRoomDropTargetAt(ptr)
         }
 
@@ -356,7 +360,11 @@ class DesktopDragAndDropController {
 
     fun registerRoomDropTarget(roomId: Long, roomName: String, boundsInRoot: Rect) {
         if (boundsInRoot.width <= 0f || boundsInRoot.height <= 0f) {
-            roomDropTargets.remove(roomId)
+            unregisterRoomDropTarget(roomId)
+            return
+        }
+        val prev = roomDropTargets[roomId]
+        if (prev != null && prev.roomName == roomName && prev.boundsInRoot == boundsInRoot) {
             return
         }
         roomDropTargets[roomId] = RoomDropTargetInfo(
@@ -364,15 +372,30 @@ class DesktopDragAndDropController {
             roomName = roomName,
             boundsInRoot = boundsInRoot,
         )
+        if (!hasAnyRoomDropTarget) {
+            hasAnyRoomDropTarget = true
+        }
+        if (activeDrag != null || externalDragState != null) {
+            roomDropTargetsVersion += 1
+        }
     }
 
     fun unregisterRoomDropTarget(roomId: Long) {
-        roomDropTargets.remove(roomId)
+        if (roomDropTargets.remove(roomId) == null) return
+        if (roomDropTargets.isEmpty() && hasAnyRoomDropTarget) {
+            hasAnyRoomDropTarget = false
+        }
+        if (activeDrag != null || externalDragState != null) {
+            roomDropTargetsVersion += 1
+        }
     }
 
     fun resolveRoomDropTargetAt(pointerInRoot: Offset): RoomDropTargetInfo? {
         if (modalBlockingDrop) return null
-        return roomDropTargets.values.firstOrNull { it.boundsInRoot.contains(pointerInRoot) }
+        for (target in roomDropTargets.values) {
+            if (target.boundsInRoot.contains(pointerInRoot)) return target
+        }
+        return null
     }
 
     fun beginDrag(payload: DesktopDragPayload, pointerInRoot: Offset): Long? {
@@ -449,13 +472,13 @@ fun Modifier.desktopInAppDraggable(
     if (!enabled || controller == null) {
         return@composed this
     }
-    var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val coordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val currentPayloadProvider by rememberUpdatedState(payloadProvider)
     val currentRequireUnconsumed by rememberUpdatedState(requireUnconsumedMove)
     val touchSlopPx = with(LocalDensity.current) { 8.dp.toPx() }
 
     this
-        .onGloballyPositioned { coords = it }
+        .onGloballyPositioned { coordsRef[0] = it }
         .pointerInput(enabled, key, controller) {
             awaitPointerEventScope {
                 while (true) {
@@ -472,7 +495,7 @@ fun Modifier.desktopInAppDraggable(
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                            val attachedCoords = coords?.takeIf { it.isAttached }
+                            val attachedCoords = coordsRef[0]?.takeIf { it.isAttached }
 
                             if (dragId == null) {
                                 if (!change.pressed) break
@@ -578,7 +601,7 @@ fun Modifier.desktopSelectedTextDraggable(
     if (!enabled || selectionState == null || controller == null) {
         return@composed this
     }
-    var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val coordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val currentSelectionState by rememberUpdatedState(selectionState)
     val currentTextLayoutProvider by rememberUpdatedState(textLayoutProvider)
     val currentFullTextProvider by rememberUpdatedState(fullTextProvider)
@@ -586,7 +609,7 @@ fun Modifier.desktopSelectedTextDraggable(
     val hitTolerancePx = with(LocalDensity.current) { 6.dp.toPx() }
 
     this
-        .onGloballyPositioned { coords = it }
+        .onGloballyPositioned { coordsRef[0] = it }
         .pointerInput(enabled, key, controller, selectionState) {
             awaitPointerEventScope {
                 while (true) {
@@ -620,7 +643,7 @@ fun Modifier.desktopSelectedTextDraggable(
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                            val attachedCoords = coords?.takeIf { it.isAttached }
+                            val attachedCoords = coordsRef[0]?.takeIf { it.isAttached }
 
                             change.consume()
                             if (dragId == null) {
@@ -659,14 +682,26 @@ fun Modifier.desktopSelectedTextDraggable(
         }
 }
 
+private val DragOverlayChipShape = RoundedCornerShape(12.dp)
+private val DragThumbBoxShape = RoundedCornerShape(7.dp)
+private val DragTextBadgeShape = RoundedCornerShape(6.dp)
+private val DragGifBadgeShape = RoundedCornerShape(3.dp)
+
 @Composable
 fun DesktopDragOverlay(
     controller: DesktopDragAndDropController,
     modifier: Modifier = Modifier,
 ) {
-    val drag = controller.activeDrag ?: return
-    val hoveredRoom = controller.hoveredRoomDropTarget
-    val overComposer = controller.isPointerOverComposer
+    val activePayload by remember(controller) {
+        derivedStateOf { controller.activeDrag?.payload }
+    }
+    val payload = activePayload ?: return
+    val hoveredRoom by remember(controller) {
+        derivedStateOf { controller.hoveredRoomDropTarget }
+    }
+    val overComposer by remember(controller) {
+        derivedStateOf { controller.isPointerOverComposer }
+    }
     val isValidTarget = hoveredRoom != null || overComposer
     val liuli = LocalLiuliPalette.current
     val density = LocalDensity.current
@@ -678,29 +713,32 @@ fun DesktopDragOverlay(
         val cursorOffsetX = with(density) { 14.dp.toPx() }
         val cursorOffsetY = with(density) { 14.dp.toPx() }
         val edgePad = with(density) { 8.dp.toPx() }
-        var chipSize by remember { mutableStateOf(IntSize.Zero) }
+        val chipSizeRef = remember { arrayOf(IntSize.Zero) }
 
-        val rawX = drag.pointerInRoot.x + cursorOffsetX
-        val rawY = drag.pointerInRoot.y + cursorOffsetY
-        val maxX = (overlayW - chipSize.width.toFloat() - edgePad).coerceAtLeast(edgePad)
-        val maxY = (overlayH - chipSize.height.toFloat() - edgePad).coerceAtLeast(edgePad)
-        val posX = rawX.coerceIn(edgePad, maxX).roundToInt()
-        val posY = rawY.coerceIn(edgePad, maxY).roundToInt()
-
-        val chipShape = RoundedCornerShape(12.dp)
         val borderColor = if (isValidTarget) liuli.brand else liuli.hairline
         val borderWidth = if (isValidTarget) 1.5.dp else 0.75.dp
-        val payload = drag.payload
-        val kind = resolveDragPreviewKind(payload)
+        val kind = remember(payload) { resolveDragPreviewKind(payload) }
+        val previewLabel = remember(payload) { formatDragPreviewLabel(payload) }
         val isTextLike = payload is DesktopDragPayload.Text || payload is DesktopDragPayload.FaceToken
 
         GlassPanel(
             elevated = true,
-            shape = chipShape,
+            shape = DragOverlayChipShape,
             modifier = Modifier
-                .offset { IntOffset(posX, posY) }
-                .onSizeChanged { chipSize = it }
-                .border(borderWidth, borderColor, chipShape),
+                .offset {
+                    val ptr = controller.activeDrag?.pointerInRoot ?: Offset.Zero
+                    val chipSize = chipSizeRef[0]
+                    val rawX = ptr.x + cursorOffsetX
+                    val rawY = ptr.y + cursorOffsetY
+                    val maxX = (overlayW - chipSize.width.toFloat() - edgePad).coerceAtLeast(edgePad)
+                    val maxY = (overlayH - chipSize.height.toFloat() - edgePad).coerceAtLeast(edgePad)
+                    IntOffset(
+                        rawX.coerceIn(edgePad, maxX).roundToInt(),
+                        rawY.coerceIn(edgePad, maxY).roundToInt(),
+                    )
+                }
+                .onSizeChanged { chipSizeRef[0] = it }
+                .border(borderWidth, borderColor, DragOverlayChipShape),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -714,7 +752,7 @@ fun DesktopDragOverlay(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = formatDragPreviewLabel(payload),
+                        text = previewLabel,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = liuli.onGlass,
@@ -724,7 +762,7 @@ fun DesktopDragOverlay(
                     )
                     Text(
                         text = when {
-                            hoveredRoom != null -> "松开添加到「${hoveredRoom.roomName}」"
+                            hoveredRoom != null -> "松开添加到「${hoveredRoom!!.roomName}」"
                             overComposer && isTextLike -> "松开插入文字"
                             overComposer -> "松开添加到输入框"
                             else -> "拖到输入框或左侧会话松开"
@@ -899,10 +937,11 @@ private fun DragImageThumbBox(
     badgeText: String? = null,
 ) {
     val liuli = LocalLiuliPalette.current
+    val thumbMaxDimPx = with(LocalDensity.current) { 36.dp.roundToPx() }.coerceIn(48, 144)
     Box(
         modifier = Modifier
             .size(36.dp)
-            .clip(RoundedCornerShape(7.dp))
+            .clip(DragThumbBoxShape)
             .background(liuli.onGlass.copy(alpha = 0.08f)),
         contentAlignment = Alignment.Center,
     ) {
@@ -917,7 +956,7 @@ private fun DragImageThumbBox(
                 mimeType = mimeType,
                 contentScale = ContentScale.Crop,
                 animated = false,
-                maxDimensionPx = 144,
+                maxDimensionPx = thumbMaxDimPx,
                 showLoadingSpinner = false,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -931,7 +970,7 @@ private fun DragImageThumbBox(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(2.dp)
-                    .clip(RoundedCornerShape(3.dp))
+                    .clip(DragGifBadgeShape)
                     .background(Color.Black.copy(alpha = 0.65f))
                     .padding(horizontal = 3.dp, vertical = 0.5.dp),
             )

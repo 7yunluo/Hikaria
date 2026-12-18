@@ -138,7 +138,7 @@ class RoomListNotificationTracker {
     }
 
     private fun buildBanner(group: List<NotifiableEntry>, direction: RoomBannerDirection): RoomListNotificationBanner {
-        val target = group.sortedWith(TargetOrder).first()
+        val target = group.minWith(TargetOrder)
         return RoomListNotificationBanner(
             targetEntryKey = target.key,
             targetIndex = target.index,

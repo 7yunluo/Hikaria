@@ -296,11 +296,31 @@ data class WallpaperColorAnalysis(
 object WallpaperSeedExtractor {
     private const val SAMPLE_SIZE = 48
     private const val HUE_BUCKETS = 36
+    private const val MAX_FILE_ANALYSIS_CACHE_ENTRIES = 16
+
+    private data class FileStampKey(
+        val path: String,
+        val length: Long,
+        val lastModified: Long,
+    )
+
+    private val fileAnalysisCache = object : LinkedHashMap<FileStampKey, WallpaperColorAnalysis>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FileStampKey, WallpaperColorAnalysis>?): Boolean =
+            size > MAX_FILE_ANALYSIS_CACHE_ENTRIES
+    }
 
     fun analyzeImageFile(file: File): WallpaperColorAnalysis? {
         if (!file.exists() || !file.isFile) return null
+        val key = FileStampKey(file.absolutePath, file.length(), file.lastModified())
+        synchronized(fileAnalysisCache) {
+            fileAnalysisCache[key]?.let { return it }
+        }
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
-        return analyzeImageBytes(bytes)
+        val analysis = analyzeImageBytes(bytes) ?: return null
+        synchronized(fileAnalysisCache) {
+            fileAnalysisCache[key] = analysis
+        }
+        return analysis
     }
 
     fun analyzeImageBytes(bytes: ByteArray): WallpaperColorAnalysis? {
@@ -392,6 +412,9 @@ object WallpaperSeedExtractor {
     }
 }
 
+private val DarkHoverOverlayColor = Color.White.copy(alpha = 0.08f)
+private val LightHoverOverlayColor = Color.Black.copy(alpha = 0.055f)
+
 @Immutable
 data class LiuliPalette(
     val isDark: Boolean,
@@ -436,7 +459,7 @@ data class LiuliPalette(
     val liquidDispersion: Boolean = true,
 ) {
     val hoverOverlay: Color
-        get() = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
+        get() = if (isDark) DarkHoverOverlayColor else LightHoverOverlayColor
 }
 
 private fun blendArgb(baseArgb: Int, tintArgb: Int, ratio: Float): Int {

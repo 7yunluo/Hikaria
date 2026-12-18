@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +86,12 @@ import top.yukonga.miuix.kmp.icon.extended.Reply
 import top.yukonga.miuix.kmp.icon.extended.Tune
 import kotlin.math.abs
 
+private val RightPanelIslandShape = RoundedCornerShape(14.dp)
+private val RightPanelSummaryCardShape = RoundedCornerShape(12.dp)
+private val RightPanelPillShape = RoundedCornerShape(6.dp)
+private val RightPanelRowShape = RoundedCornerShape(8.dp)
+private val RightPanelBadgeShape = RoundedCornerShape(5.dp)
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun WindowScope.RightSidePanel(
@@ -111,47 +118,30 @@ fun WindowScope.RightSidePanel(
     val liuli = LocalLiuliPalette.current
     val rawUin = abs(room.roomId)
 
-    var memberQuery by remember(room.roomId) { mutableStateOf("") }
     var moreActionsExpanded by remember(room.roomId) { mutableStateOf(false) }
     var showInviteFriendsDialog by remember(room.roomId) { mutableStateOf(false) }
     var addFriendMemberTarget by remember(room.roomId) { mutableStateOf<GroupMember?>(null) }
 
-    LaunchedEffect(room.roomId, room.isGroup, store.isBridgeConnected) {
+    val isBridgeConnected by remember(store) { derivedStateOf { store.isBridgeConnected } }
+    LaunchedEffect(room.roomId, room.isGroup, isBridgeConnected) {
         if (room.isGroup) {
             store.loadGroupMembersIfNeeded(room.roomId)
         }
     }
 
-    val members = if (room.isGroup) {
-        store.groupMembersByRoom[room.roomId].orEmpty()
-    } else {
-        emptyList()
+    val isFetchingCloudHistory by remember(store, room.roomId) {
+        derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
     }
-    val friendRemarks = store.friendRemarksByUserId
-    val sortedFilteredMembers = remember(members, memberQuery, friendRemarks) {
-        GroupMentionPolicy.filterAndSortMembers(
-            members = members,
-            rawQuery = memberQuery,
-            remarkByUserId = friendRemarks,
-        )
+    val effectiveNotifyMode by remember(store) {
+        derivedStateOf { store.effectiveNotificationMode }
     }
-
-    val selfUin = store.selfAccount?.uin ?: 0L
-    val selfRole = remember(members, selfUin) {
-        members.firstOrNull { it.userId == selfUin }?.role?.lowercase().orEmpty()
-    }
-    val canModerate = selfRole == "owner" || selfRole == "admin"
-
-    val sharedGroups = remember(room.roomId, room.isGroup, store.rooms, store.groupMembersByRoom) {
-        if (room.isGroup) emptyList()
-        else store.rooms.filter { r ->
-            r.isGroup && store.groupMembersByRoom[r.roomId]?.any { it.userId == room.roomId } == true
-        }
+    val notifyPriorityThreshold by remember(store) {
+        derivedStateOf { store.prefsState.notifyPriority.coerceIn(1, 5) }
     }
 
     GlassPanel(
         modifier = modifier.fillMaxHeight(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RightPanelIslandShape,
     ) {
         Column(
             modifier = Modifier
@@ -168,132 +158,128 @@ fun WindowScope.RightSidePanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RightPanelSummaryCardShape)
                         .background(liuli.surfaceCard)
-                        .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
+                        .border(1.dp, liuli.hairline, RightPanelSummaryCardShape)
                         .padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                ChatAvatar(
-                    id = room.roomId,
-                    name = room.roomName,
-                    isGroup = room.isGroup,
-                    size = 54.dp,
-                    onClick = {
-                        if (!room.isGroup) {
-                            onOpenUserProfile(
-                                UserProfileTarget(
-                                    userId = room.roomId,
-                                    nameHint = room.roomName,
-                                ),
-                            )
-                        } else {
-                            onOpenGroupProfile(room.roomId)
-                        }
-                    },
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                var summaryNameHovered by remember { mutableStateOf(false) }
-                HikariaWindowDragArea(
-                    enabled = isUndecorated,
-                    onClick = {
-                        if (!room.isGroup) {
-                            onOpenUserProfile(
-                                UserProfileTarget(
-                                    userId = room.roomId,
-                                    nameHint = room.roomName,
-                                ),
-                            )
-                        } else {
-                            onOpenGroupProfile(room.roomId)
-                        }
-                    },
-                    onRestoreBeforeDrag = onRestoreBeforeDrag,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (summaryNameHovered) liuli.onGlass.copy(alpha = 0.08f) else Color.Transparent)
-                        .onPointerEvent(PointerEventType.Enter) { summaryNameHovered = true }
-                        .onPointerEvent(PointerEventType.Exit) { summaryNameHovered = false }
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = room.roomName,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = liuli.onGlass,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    ChatAvatar(
+                        id = room.roomId,
+                        name = room.roomName,
+                        isGroup = room.isGroup,
+                        size = 54.dp,
+                        onClick = {
+                            if (!room.isGroup) {
+                                onOpenUserProfile(
+                                    UserProfileTarget(
+                                        userId = room.roomId,
+                                        nameHint = room.roomName,
+                                    ),
+                                )
+                            } else {
+                                onOpenGroupProfile(room.roomId)
+                            }
+                        },
                     )
-                }
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = if (room.isGroup) "群号 $rawUin · 点击复制" else "QQ $rawUin · 点击复制",
-                    fontSize = 11.sp,
-                    color = liuli.onGlassSecondary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable {
-                            DesktopPlatform.copyTextToClipboard(rawUin.toString())
-                            store.emitLocalToast("已复制号码：$rawUin")
-                        }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    RightPanelSummaryNameButton(
+                        roomName = room.roomName,
+                        isUndecorated = isUndecorated,
+                        onRestoreBeforeDrag = onRestoreBeforeDrag,
+                        onClick = {
+                            if (!room.isGroup) {
+                                onOpenUserProfile(
+                                    UserProfileTarget(
+                                        userId = room.roomId,
+                                        nameHint = room.roomName,
+                                    ),
+                                )
+                            } else {
+                                onOpenGroupProfile(room.roomId)
+                            }
+                        },
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = if (room.isGroup) "群号 $rawUin · 点击复制" else "QQ $rawUin · 点击复制",
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary,
+                        modifier = Modifier
+                            .clip(RightPanelPillShape)
+                            .clickable {
+                                DesktopPlatform.copyTextToClipboard(rawUin.toString())
+                                store.emitLocalToast("已复制号码：$rawUin")
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
             // 快捷操作芯片（常用操作常驻，其余默认折叠并支持展开）
-            val notifyLabel: String
-            val onToggleNotify: () -> Unit
-            if (store.effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
-                notifyLabel = room.effectiveNotifyMode.shortLabel
-                onToggleNotify = {
-                    val next = if (room.effectiveNotifyMode == RoomNotifyMode.NOTIFY) {
-                        RoomNotifyMode.RECEIVE_NO_NOTIFY
-                    } else {
-                        RoomNotifyMode.NOTIFY
-                    }
-                    store.setRoomNotifyMode(room.roomId, next)
-                }
+            val notifyLabel = if (effectiveNotifyMode == NotificationMode.QQ_NATIVE) {
+                room.effectiveNotifyMode.shortLabel
             } else {
-                val threshold = store.prefsState.notifyPriority.coerceIn(1, 5)
-                val muted = room.priority < threshold
-                notifyLabel = "优先级 ${room.priority}"
-                onToggleNotify = {
-                    val nextPriority = if (muted) maxOf(3, threshold) else 1
-                    store.setRoomPriority(room.roomId, nextPriority)
-                }
+                "优先级 ${room.priority}"
             }
-            val actionGroups = buildRightPanelActions(
-                isGroup = room.isGroup,
-                isPinned = room.isPinned,
-                notifyLabel = notifyLabel,
-                onOpenGroupManagement = { onOpenGroupManagement(room.roomId) },
-                onOpenGroupAnnouncements = { onOpenGroupAnnouncements(room.roomId) },
-                onOpenGroupFiles = { onOpenGroupFiles(room.roomId) },
-                onOpenGroupEssence = { onOpenGroupEssence(room.roomId) },
-                onOpenGroupAlbum = { onOpenGroupAlbum(room.roomId) },
-                onOpenGroupHonor = { onOpenGroupHonor(room.roomId) },
-                onOpenGroupActiveData = { onOpenGroupActiveData(room.roomId) },
-                onSendGroupSign = { store.sendGroupSign(room.roomId) },
-                onOpenGroupHomework = {
-                    DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.groupHomework(rawUin).url)
-                    store.emitLocalToast("已在浏览器中打开群作业")
-                },
-                onOpenGroupLuckyWord = {
-                    DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.groupLuckyWord(rawUin).url)
-                    store.emitLocalToast("已在浏览器中打开群幸运字符")
-                },
-                onOpenMediaGallery = { onOpenMediaGallery(room.roomId) },
-                isFetchingCloudHistory = room.roomId in store.fetchingCloudHistoryRoomIds,
-                onFetchCloudHistory = {
-                    store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST)
-                },
-                onTogglePin = { store.togglePinRoom(room.roomId) },
-                onToggleNotify = onToggleNotify,
-            )
+            val actionGroups = remember(
+                room.roomId,
+                room.isGroup,
+                room.isPinned,
+                room.effectiveNotifyMode,
+                room.priority,
+                effectiveNotifyMode,
+                notifyPriorityThreshold,
+                notifyLabel,
+                isFetchingCloudHistory,
+            ) {
+                val onToggleNotify: () -> Unit = if (effectiveNotifyMode == NotificationMode.QQ_NATIVE) {
+                    {
+                        val next = if (room.effectiveNotifyMode == RoomNotifyMode.NOTIFY) {
+                            RoomNotifyMode.RECEIVE_NO_NOTIFY
+                        } else {
+                            RoomNotifyMode.NOTIFY
+                        }
+                        store.setRoomNotifyMode(room.roomId, next)
+                    }
+                } else {
+                    val muted = room.priority < notifyPriorityThreshold
+                    {
+                        val nextPriority = if (muted) maxOf(3, notifyPriorityThreshold) else 1
+                        store.setRoomPriority(room.roomId, nextPriority)
+                    }
+                }
+                buildRightPanelActions(
+                    isGroup = room.isGroup,
+                    isPinned = room.isPinned,
+                    notifyLabel = notifyLabel,
+                    onOpenGroupManagement = { onOpenGroupManagement(room.roomId) },
+                    onOpenGroupAnnouncements = { onOpenGroupAnnouncements(room.roomId) },
+                    onOpenGroupFiles = { onOpenGroupFiles(room.roomId) },
+                    onOpenGroupEssence = { onOpenGroupEssence(room.roomId) },
+                    onOpenGroupAlbum = { onOpenGroupAlbum(room.roomId) },
+                    onOpenGroupHonor = { onOpenGroupHonor(room.roomId) },
+                    onOpenGroupActiveData = { onOpenGroupActiveData(room.roomId) },
+                    onSendGroupSign = { store.sendGroupSign(room.roomId) },
+                    onOpenGroupHomework = {
+                        DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.groupHomework(rawUin).url)
+                        store.emitLocalToast("已在浏览器中打开群作业")
+                    },
+                    onOpenGroupLuckyWord = {
+                        DesktopPlatform.openUrlInBrowser(QqWebAppCatalog.groupLuckyWord(rawUin).url)
+                        store.emitLocalToast("已在浏览器中打开群幸运字符")
+                    },
+                    onOpenMediaGallery = { onOpenMediaGallery(room.roomId) },
+                    isFetchingCloudHistory = isFetchingCloudHistory,
+                    onFetchCloudHistory = {
+                        store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST)
+                    },
+                    onTogglePin = { store.togglePinRoom(room.roomId) },
+                    onToggleNotify = onToggleNotify,
+                )
+            }
 
             RightSidePanelActionSection(
                 actionGroups = actionGroups,
@@ -311,275 +297,23 @@ fun WindowScope.RightSidePanel(
             Spacer(modifier = Modifier.height(8.dp))
 
             if (room.isGroup) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "群成员 (${members.size})",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = liuli.onGlassSecondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "邀请",
-                        fontSize = 11.sp,
-                        color = liuli.brand,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { showInviteFriendsDialog = true }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                    Text(
-                        text = "刷新",
-                        fontSize = 11.sp,
-                        color = liuli.brand,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { store.loadGroupMembersIfNeeded(room.roomId, force = true) }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                DesktopSearchField(
-                    query = memberQuery,
-                    onQueryChange = { memberQuery = it },
-                    placeholder = "搜索成员 / 备注 / QQ",
-                    modifier = Modifier.fillMaxWidth(),
+                RightPanelGroupMembersSection(
+                    store = store,
+                    roomId = room.roomId,
+                    onOpenUserProfile = onOpenUserProfile,
+                    onMentionMember = onMentionMember,
+                    onManageGroupMember = onManageGroupMember,
+                    onCustomMuteMember = onCustomMuteMember,
+                    onOpenInviteFriends = { showInviteFriendsDialog = true },
+                    onAddFriendTarget = { addFriendMemberTarget = it },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-
-                val membersListState = rememberLazyListState()
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                ) {
-                    LazyColumn(
-                        state = membersListState,
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                    items(sortedFilteredMembers, key = { it.userId }) { member ->
-                        val badge = resolveSenderBadge(
-                            member.role,
-                            member.title,
-                            hideCustomTitle = store.prefsState.removeGroupEmotes,
-                        )
-                        val isSelfMember = member.userId == selfUin
-                        val menuItems = buildList {
-                            add(
-                                LiuliContextMenuItem("查看资料", icon = MiuixIcons.ContactsCircle) {
-                                    onOpenUserProfile(
-                                        UserProfileTarget(
-                                            userId = member.userId,
-                                            nameHint = member.displayName,
-                                            sourceGroupId = room.roomId,
-                                            roleHint = member.role,
-                                            titleHint = member.title,
-                                        ),
-                                    )
-                                },
-                            )
-                            add(LiuliContextMenuItem("@${member.displayName}", icon = MiuixIcons.Reply) { onMentionMember(member) })
-                            if (!isSelfMember) {
-                                add(
-                                    LiuliContextMenuItem("发起私聊", icon = MiuixIcons.Messages) {
-                                        store.openPrivateChat(member.userId, member.displayName)
-                                    },
-                                )
-                                val isFriendMember = store.contacts.any { !it.isGroup && it.id == member.userId }
-                                if (!isFriendMember) {
-                                    add(
-                                        LiuliContextMenuItem("添加好友…", icon = MiuixIcons.ContactsCircle) {
-                                            addFriendMemberTarget = member
-                                        },
-                                    )
-                                }
-                                add(LiuliContextMenuItem("拍一拍", icon = MiuixIcons.Favorites) { store.sendPoke(room.roomId, member.userId) })
-                            }
-                            val targetRole = GroupRoleRank.from(member.role)
-                            val selfRank = GroupRoleRank.from(selfRole)
-                            val canManageThisMember = GroupManagementPolicy.canManageAnyMemberAction(
-                                selfRole = selfRank,
-                                selfUin = selfUin,
-                                targetUin = member.userId,
-                                targetRole = targetRole,
-                            )
-                            if (canManageThisMember) {
-                                add(
-                                    LiuliContextMenuItem(
-                                        label = if (isSelfMember) "修改我的群名片/头衔" else "管理成员…",
-                                        icon = MiuixIcons.Tune,
-                                        dividerBefore = true,
-                                    ) {
-                                        onManageGroupMember(room.roomId, member)
-                                    },
-                                )
-                            }
-                            if (GroupManagementPolicy.canMuteMember(selfRank, selfUin, member.userId, targetRole)) {
-                                addAll(
-                                    buildGroupMuteMenuItems(
-                                        isMuted = member.isMuted(),
-                                        dividerBefore = !canManageThisMember,
-                                        onMuteDuration = { sec -> store.banGroupMember(room.roomId, member.userId, sec) },
-                                        onCustomMute = { onCustomMuteMember(room.roomId, member) },
-                                        onUnmute = { store.banGroupMember(room.roomId, member.userId, 0) },
-                                    ),
-                                )
-                            }
-                            if (GroupManagementPolicy.canKickMember(selfRank, selfUin, member.userId, targetRole)) {
-                                add(
-                                    LiuliContextMenuItem(
-                                        label = "移出群聊…",
-                                        icon = MiuixIcons.RemoveContact,
-                                        isDanger = true,
-                                    ) {
-                                        onManageGroupMember(room.roomId, member)
-                                    },
-                                )
-                            }
-                        }
-                        ContextMenuArea(items = { menuItems }) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .combinedClickable(
-                                        onClick = {
-                                            onOpenUserProfile(
-                                                UserProfileTarget(
-                                                    userId = member.userId,
-                                                    nameHint = member.displayName,
-                                                    sourceGroupId = room.roomId,
-                                                    roleHint = member.role,
-                                                    titleHint = member.title,
-                                                ),
-                                            )
-                                        },
-                                        onDoubleClick = {
-                                            if (!isSelfMember) {
-                                                store.openPrivateChat(member.userId, member.displayName)
-                                            }
-                                        },
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                ChatAvatar(
-                                    id = member.userId,
-                                    name = member.displayName,
-                                    isGroup = false,
-                                    size = 26.dp,
-                                )
-                                val memberRemark = friendRemarks[member.userId]
-                                    ?.takeIf { it.isNotBlank() && it != member.displayName }
-                                if (memberRemark != null) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = member.displayName,
-                                            fontSize = 12.sp,
-                                            color = liuli.onGlass,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "备注: $memberRemark",
-                                            fontSize = 10.sp,
-                                            color = liuli.onGlassSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        text = member.displayName,
-                                        fontSize = 12.sp,
-                                        color = liuli.onGlass,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                if (badge != null) {
-                                    val badgeColor = when (badge.kind) {
-                                        SenderBadgeKind.OWNER -> Color(0x33F59E0B)
-                                        SenderBadgeKind.ADMIN -> Color(0x3310B981)
-                                        SenderBadgeKind.TITLE -> Color(0x338B5CF6)
-                                        SenderBadgeKind.ANONYMOUS -> liuli.onGlassSecondary.copy(alpha = 0.22f)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(badgeColor)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    ) {
-                                        Text(
-                                            text = badge.text,
-                                            fontSize = 10.sp,
-                                            color = liuli.onGlass,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    }
-                    DesktopVerticalScrollbarOverlay(listState = membersListState)
-                }
             } else {
-                Text(
-                    text = "共同群聊 (${sharedGroups.size})",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = liuli.onGlassSecondary,
+                RightPanelSharedGroupsSection(
+                    store = store,
+                    targetUserId = room.roomId,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                if (sharedGroups.isEmpty()) {
-                    Text(
-                        text = "暂无已缓存的共同群聊记录",
-                        fontSize = 12.sp,
-                        color = liuli.onGlassSecondary,
-                    )
-                } else {
-                    val sharedGroupsListState = rememberLazyListState()
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                    ) {
-                        LazyColumn(
-                            state = sharedGroupsListState,
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                        items(sharedGroups, key = { it.roomId }) { grp ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { store.openRoom(grp.roomId) }
-                                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                ChatAvatar(id = grp.roomId, name = grp.roomName, isGroup = true, size = 26.dp)
-                                Text(
-                                    text = grp.roomName,
-                                    fontSize = 12.sp,
-                                    color = liuli.onGlass,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                        DesktopVerticalScrollbarOverlay(listState = sharedGroupsListState)
-                    }
-                }
             }
         }
     }
@@ -601,6 +335,418 @@ fun WindowScope.RightSidePanel(
             initialNameHint = member.displayName,
             onDismiss = { addFriendMemberTarget = null },
         )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun WindowScope.RightPanelSummaryNameButton(
+    roomName: String,
+    isUndecorated: Boolean,
+    onRestoreBeforeDrag: () -> Unit,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var summaryNameHovered by remember { mutableStateOf(false) }
+    HikariaWindowDragArea(
+        enabled = isUndecorated,
+        onClick = onClick,
+        onRestoreBeforeDrag = onRestoreBeforeDrag,
+        modifier = Modifier
+            .clip(RightPanelPillShape)
+            .background(if (summaryNameHovered) liuli.onGlass.copy(alpha = 0.08f) else Color.Transparent)
+            .onPointerEvent(PointerEventType.Enter) { summaryNameHovered = true }
+            .onPointerEvent(PointerEventType.Exit) { summaryNameHovered = false }
+            .pointerHoverIcon(PointerIcon.Hand)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = roomName,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = liuli.onGlass,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RightPanelGroupMembersSection(
+    store: AppStore,
+    roomId: Long,
+    onOpenUserProfile: (UserProfileTarget) -> Unit,
+    onMentionMember: (GroupMember) -> Unit,
+    onManageGroupMember: (Long, GroupMember) -> Unit,
+    onCustomMuteMember: (Long, GroupMember) -> Unit,
+    onOpenInviteFriends: () -> Unit,
+    onAddFriendTarget: (GroupMember) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    var memberQuery by remember(roomId) { mutableStateOf("") }
+    val members by remember(store, roomId) {
+        derivedStateOf { store.groupMembersByRoom[roomId].orEmpty() }
+    }
+    val friendRemarks by remember(store) {
+        derivedStateOf { store.friendRemarksByUserId }
+    }
+    val hideCustomTitle by remember(store) {
+        derivedStateOf { store.prefsState.removeGroupEmotes }
+    }
+    val selfUin by remember(store) {
+        derivedStateOf { store.selfAccount?.uin ?: 0L }
+    }
+    val selfRank = remember(members, selfUin) {
+        val role = members.firstOrNull { it.userId == selfUin }?.role?.lowercase().orEmpty()
+        GroupRoleRank.from(role)
+    }
+    val sortedFilteredMembers = remember(members, memberQuery, friendRemarks) {
+        GroupMentionPolicy.filterAndSortMembers(
+            members = members,
+            rawQuery = memberQuery,
+            remarkByUserId = friendRemarks,
+        )
+    }
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "群成员 (${members.size})",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = liuli.onGlassSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "邀请",
+                fontSize = 11.sp,
+                color = liuli.brand,
+                modifier = Modifier
+                    .clip(RightPanelPillShape)
+                    .clickable(onClick = onOpenInviteFriends)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+            Text(
+                text = "刷新",
+                fontSize = 11.sp,
+                color = liuli.brand,
+                modifier = Modifier
+                    .clip(RightPanelPillShape)
+                    .clickable { store.loadGroupMembersIfNeeded(roomId, force = true) }
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        DesktopSearchField(
+            query = memberQuery,
+            onQueryChange = { memberQuery = it },
+            placeholder = "搜索成员 / 备注 / QQ",
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+
+        val membersListState = rememberLazyListState()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) {
+            LazyColumn(
+                state = membersListState,
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items(
+                    items = sortedFilteredMembers,
+                    key = { it.userId },
+                    contentType = { "group_member" },
+                ) { member ->
+                    RightPanelGroupMemberRow(
+                        store = store,
+                        roomId = roomId,
+                        member = member,
+                        memberRemark = friendRemarks[member.userId]?.takeIf { it.isNotBlank() && it != member.displayName },
+                        hideCustomTitle = hideCustomTitle,
+                        selfUin = selfUin,
+                        selfRank = selfRank,
+                        onOpenUserProfile = onOpenUserProfile,
+                        onMentionMember = onMentionMember,
+                        onManageGroupMember = onManageGroupMember,
+                        onCustomMuteMember = onCustomMuteMember,
+                        onAddFriendTarget = onAddFriendTarget,
+                    )
+                }
+            }
+            DesktopVerticalScrollbarOverlay(listState = membersListState)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RightPanelGroupMemberRow(
+    store: AppStore,
+    roomId: Long,
+    member: GroupMember,
+    memberRemark: String?,
+    hideCustomTitle: Boolean,
+    selfUin: Long,
+    selfRank: GroupRoleRank,
+    onOpenUserProfile: (UserProfileTarget) -> Unit,
+    onMentionMember: (GroupMember) -> Unit,
+    onManageGroupMember: (Long, GroupMember) -> Unit,
+    onCustomMuteMember: (Long, GroupMember) -> Unit,
+    onAddFriendTarget: (GroupMember) -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val badge = remember(member.role, member.title, hideCustomTitle) {
+        resolveSenderBadge(
+            member.role,
+            member.title,
+            hideCustomTitle = hideCustomTitle,
+        )
+    }
+    val isSelfMember = member.userId == selfUin
+
+    ContextMenuArea(
+        items = {
+            buildList {
+                add(
+                    LiuliContextMenuItem("查看资料", icon = MiuixIcons.ContactsCircle) {
+                        onOpenUserProfile(
+                            UserProfileTarget(
+                                userId = member.userId,
+                                nameHint = member.displayName,
+                                sourceGroupId = roomId,
+                                roleHint = member.role,
+                                titleHint = member.title,
+                            ),
+                        )
+                    },
+                )
+                add(LiuliContextMenuItem("@${member.displayName}", icon = MiuixIcons.Reply) { onMentionMember(member) })
+                if (!isSelfMember) {
+                    add(
+                        LiuliContextMenuItem("发起私聊", icon = MiuixIcons.Messages) {
+                            store.openPrivateChat(member.userId, member.displayName)
+                        },
+                    )
+                    val isFriendMember = store.contactsById[member.userId]?.let { !it.isGroup } == true
+                    if (!isFriendMember) {
+                        add(
+                            LiuliContextMenuItem("添加好友…", icon = MiuixIcons.ContactsCircle) {
+                                onAddFriendTarget(member)
+                            },
+                        )
+                    }
+                    add(LiuliContextMenuItem("拍一拍", icon = MiuixIcons.Favorites) { store.sendPoke(roomId, member.userId) })
+                }
+                val targetRole = GroupRoleRank.from(member.role)
+                val canManageThisMember = GroupManagementPolicy.canManageAnyMemberAction(
+                    selfRole = selfRank,
+                    selfUin = selfUin,
+                    targetUin = member.userId,
+                    targetRole = targetRole,
+                )
+                if (canManageThisMember) {
+                    add(
+                        LiuliContextMenuItem(
+                            label = if (isSelfMember) "修改我的群名片/头衔" else "管理成员…",
+                            icon = MiuixIcons.Tune,
+                            dividerBefore = true,
+                        ) {
+                            onManageGroupMember(roomId, member)
+                        },
+                    )
+                }
+                if (GroupManagementPolicy.canMuteMember(selfRank, selfUin, member.userId, targetRole)) {
+                    addAll(
+                        buildGroupMuteMenuItems(
+                            isMuted = member.isMuted(),
+                            dividerBefore = !canManageThisMember,
+                            onMuteDuration = { sec -> store.banGroupMember(roomId, member.userId, sec) },
+                            onCustomMute = { onCustomMuteMember(roomId, member) },
+                            onUnmute = { store.banGroupMember(roomId, member.userId, 0) },
+                        ),
+                    )
+                }
+                if (GroupManagementPolicy.canKickMember(selfRank, selfUin, member.userId, targetRole)) {
+                    add(
+                        LiuliContextMenuItem(
+                            label = "移出群聊…",
+                            icon = MiuixIcons.RemoveContact,
+                            isDanger = true,
+                        ) {
+                            onManageGroupMember(roomId, member)
+                        },
+                    )
+                }
+            }
+        },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RightPanelRowShape)
+                .combinedClickable(
+                    onClick = {
+                        onOpenUserProfile(
+                            UserProfileTarget(
+                                userId = member.userId,
+                                nameHint = member.displayName,
+                                sourceGroupId = roomId,
+                                roleHint = member.role,
+                                titleHint = member.title,
+                            ),
+                        )
+                    },
+                    onDoubleClick = {
+                        if (!isSelfMember) {
+                            store.openPrivateChat(member.userId, member.displayName)
+                        }
+                    },
+                )
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ChatAvatar(
+                id = member.userId,
+                name = member.displayName,
+                isGroup = false,
+                size = 26.dp,
+            )
+            if (memberRemark != null) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = member.displayName,
+                        fontSize = 12.sp,
+                        color = liuli.onGlass,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "备注: $memberRemark",
+                        fontSize = 10.sp,
+                        color = liuli.onGlassSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Text(
+                    text = member.displayName,
+                    fontSize = 12.sp,
+                    color = liuli.onGlass,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (badge != null) {
+                val badgeColor = when (badge.kind) {
+                    SenderBadgeKind.OWNER -> Color(0x33F59E0B)
+                    SenderBadgeKind.ADMIN -> Color(0x3310B981)
+                    SenderBadgeKind.TITLE -> Color(0x338B5CF6)
+                    SenderBadgeKind.ANONYMOUS -> liuli.onGlassSecondary.copy(alpha = 0.22f)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RightPanelBadgeShape)
+                        .background(badgeColor)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = badge.text,
+                        fontSize = 10.sp,
+                        color = liuli.onGlass,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RightPanelSharedGroupsSection(
+    store: AppStore,
+    targetUserId: Long,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val sharedGroups by remember(store, targetUserId) {
+        derivedStateOf {
+            val membersMap = store.groupMembersByRoom
+            store.rooms.mapNotNull { r ->
+                if (r.isGroup && membersMap[r.roomId]?.any { it.userId == targetUserId } == true) {
+                    r.roomId to r.roomName
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    Column(modifier = modifier) {
+        Text(
+            text = "共同群聊 (${sharedGroups.size})",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = liuli.onGlassSecondary,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        if (sharedGroups.isEmpty()) {
+            Text(
+                text = "暂无已缓存的共同群聊记录",
+                fontSize = 12.sp,
+                color = liuli.onGlassSecondary,
+            )
+        } else {
+            val sharedGroupsListState = rememberLazyListState()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                LazyColumn(
+                    state = sharedGroupsListState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(
+                        items = sharedGroups,
+                        key = { it.first },
+                        contentType = { "shared_group" },
+                    ) { (grpId, grpName) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RightPanelRowShape)
+                                .clickable { store.openRoom(grpId) }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChatAvatar(id = grpId, name = grpName, isGroup = true, size = 26.dp)
+                            Text(
+                                text = grpName,
+                                fontSize = 12.sp,
+                                color = liuli.onGlass,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                DesktopVerticalScrollbarOverlay(listState = sharedGroupsListState)
+            }
+        }
     }
 }
 
@@ -893,7 +1039,7 @@ private fun MoreActionsToggleRow(
 ) {
     val liuli = LocalLiuliPalette.current
     var hovered by remember { mutableStateOf(false) }
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         label = "moreActionsChevron",
     )
@@ -901,7 +1047,7 @@ private fun MoreActionsToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RightPanelRowShape)
             .background(if (hovered) liuli.hoverOverlay else Color.Transparent)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
@@ -932,7 +1078,7 @@ private fun MoreActionsToggleRow(
                 tint = if (hovered || expanded) liuli.brand else liuli.onGlassSecondary,
                 modifier = Modifier
                     .size(12.dp)
-                    .graphicsLayer { rotationZ = chevronRotation },
+                    .graphicsLayer { rotationZ = chevronRotationState.value },
             )
         }
     }
@@ -947,9 +1093,9 @@ private fun PanelActionChip(
     val liuli = LocalLiuliPalette.current
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RightPanelRowShape)
             .background(liuli.hoverOverlay)
-            .border(1.dp, liuli.hairline, RoundedCornerShape(8.dp))
+            .border(1.dp, liuli.hairline, RightPanelRowShape)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 5.dp),

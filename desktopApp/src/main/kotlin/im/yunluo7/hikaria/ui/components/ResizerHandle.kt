@@ -31,6 +31,11 @@ import androidx.compose.ui.unit.dp
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import java.awt.Cursor
 
+private val ResizerBarShape = RoundedCornerShape(2.dp)
+private val EastResizePointerIcon: PointerIcon by lazy(LazyThreadSafetyMode.NONE) {
+    PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR))
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun ResizerHandle(
@@ -49,7 +54,7 @@ fun ResizerHandle(
         modifier = modifier
             .width(8.dp)
             .fillMaxHeight()
-            .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)))
+            .pointerHoverIcon(EastResizePointerIcon)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
             .pointerInput(Unit) {
@@ -82,7 +87,7 @@ fun ResizerHandle(
                 .width(if (dragging) 3.dp else 2.dp)
                 .fillMaxHeight(0.28f)
                 .padding(vertical = 8.dp)
-                .clip(RoundedCornerShape(2.dp))
+                .clip(ResizerBarShape)
                 .background(barColor),
         )
     }

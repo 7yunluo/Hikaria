@@ -10,9 +10,9 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.HoverInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.padding
@@ -25,7 +25,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,7 +36,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import im.yunluo7.hikaria.ui.theme.LiuliPalette
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 internal const val SCROLLBAR_FADE_IN_MILLIS = 120
@@ -64,47 +66,80 @@ private fun rememberAutoHideScrollbarAlphaState(
     scrollableState: ScrollableState,
     interactionSource: MutableInteractionSource,
 ): State<Float> {
-    val isHovered by interactionSource.collectIsHoveredAsState()
-    val isDragged by interactionSource.collectIsDraggedAsState()
-    val canScroll by remember(adapter) {
+    val canScrollState = remember(adapter) {
         derivedStateOf { adapter.contentSize > adapter.viewportSize + SCROLLBAR_OFFSET_WAKE_THRESHOLD }
     }
-    val keepVisible = shouldKeepDesktopScrollbarVisible(
-        canScroll = canScroll,
-        isScrollInProgress = scrollableState.isScrollInProgress,
-        isHovered = isHovered,
-        isDragged = isDragged,
-    )
     var visible by remember(adapter, scrollableState) { mutableStateOf(false) }
-    var scrollActivityTick by remember(adapter, scrollableState) { mutableLongStateOf(0L) }
 
-    LaunchedEffect(adapter) {
+    LaunchedEffect(adapter, scrollableState, interactionSource) {
+        var hoverCount = 0
+        var dragCount = 0
+        var scrollInProgress = scrollableState.isScrollInProgress
+        var canScrollNow = canScrollState.value
+        var hideJob: Job? = null
+
+        fun scheduleHideIfNeeded() {
+            hideJob?.cancel()
+            hideJob = null
+            if (!canScrollNow) {
+                if (visible) visible = false
+                return
+            }
+            val keep = shouldKeepDesktopScrollbarVisible(
+                canScroll = canScrollNow,
+                isScrollInProgress = scrollInProgress,
+                isHovered = hoverCount > 0,
+                isDragged = dragCount > 0,
+            )
+            if (keep) {
+                if (!visible) visible = true
+            } else if (visible) {
+                hideJob = launch {
+                    delay(SCROLLBAR_HIDE_DELAY_MILLIS)
+                    visible = false
+                }
+            }
+        }
+
+        launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is HoverInteraction.Enter -> hoverCount++
+                    is HoverInteraction.Exit -> hoverCount = (hoverCount - 1).coerceAtLeast(0)
+                    is DragInteraction.Start -> dragCount++
+                    is DragInteraction.Stop, is DragInteraction.Cancel -> dragCount = (dragCount - 1).coerceAtLeast(0)
+                    else -> return@collect
+                }
+                scheduleHideIfNeeded()
+            }
+        }
+
+        launch {
+            snapshotFlow { canScrollState.value to scrollableState.isScrollInProgress }
+                .distinctUntilChanged()
+                .collect { (can, scrolling) ->
+                    canScrollNow = can
+                    scrollInProgress = scrolling
+                    scheduleHideIfNeeded()
+                }
+        }
+
         var lastOffset: Double? = null
         snapshotFlow { adapter.scrollOffset }.collect { offset ->
             val prev = lastOffset
             lastOffset = offset
-            if (prev != null && shouldRevealScrollbarOnOffsetChange(canScroll, prev, offset)) {
-                visible = true
-                scrollActivityTick++
+            if (prev != null && shouldRevealScrollbarOnOffsetChange(canScrollNow, prev, offset)) {
+                if (!visible) visible = true
+                scheduleHideIfNeeded()
             }
         }
     }
 
-    LaunchedEffect(keepVisible, scrollActivityTick, canScroll) {
-        if (!canScroll) {
-            visible = false
-        } else if (keepVisible) {
-            visible = true
-        } else if (visible) {
-            delay(SCROLLBAR_HIDE_DELAY_MILLIS)
-            visible = false
-        }
-    }
-
+    val targetVisible = visible && canScrollState.value
     return animateFloatAsState(
-        targetValue = if (visible && canScroll) 1f else 0f,
+        targetValue = if (targetVisible) 1f else 0f,
         animationSpec = tween(
-            durationMillis = if (visible && canScroll) SCROLLBAR_FADE_IN_MILLIS else SCROLLBAR_FADE_OUT_MILLIS,
+            durationMillis = if (targetVisible) SCROLLBAR_FADE_IN_MILLIS else SCROLLBAR_FADE_OUT_MILLIS,
         ),
         label = "desktopScrollbarAlpha",
     )
@@ -134,6 +169,14 @@ internal fun resolveLiuliScrollbarStyle(
 }
 
 @Composable
+private fun rememberLiuliScrollbarStyle(
+    liuli: LiuliPalette,
+    compact: Boolean,
+): ScrollbarStyle = remember(liuli.onGlassSecondary, liuli.isDark, compact) {
+    resolveLiuliScrollbarStyle(liuli, compact = compact)
+}
+
+@Composable
 internal fun DesktopVerticalScrollbar(
     scrollState: ScrollState,
     modifier: Modifier = Modifier,
@@ -147,7 +190,7 @@ internal fun DesktopVerticalScrollbar(
     VerticalScrollbar(
         adapter = adapter,
         reverseLayout = reverseLayout,
-        style = resolveLiuliScrollbarStyle(liuli, compact = compact),
+        style = rememberLiuliScrollbarStyle(liuli, compact = compact),
         interactionSource = interactionSource,
         modifier = modifier.graphicsLayer { alpha = alphaState.value },
     )
@@ -167,7 +210,7 @@ internal fun DesktopVerticalScrollbar(
     VerticalScrollbar(
         adapter = adapter,
         reverseLayout = reverseLayout,
-        style = resolveLiuliScrollbarStyle(liuli, compact = compact),
+        style = rememberLiuliScrollbarStyle(liuli, compact = compact),
         interactionSource = interactionSource,
         modifier = modifier.graphicsLayer { alpha = alphaState.value },
     )
@@ -187,7 +230,7 @@ internal fun DesktopVerticalScrollbar(
     VerticalScrollbar(
         adapter = adapter,
         reverseLayout = reverseLayout,
-        style = resolveLiuliScrollbarStyle(liuli, compact = compact),
+        style = rememberLiuliScrollbarStyle(liuli, compact = compact),
         interactionSource = interactionSource,
         modifier = modifier.graphicsLayer { alpha = alphaState.value },
     )
@@ -207,7 +250,7 @@ internal fun DesktopHorizontalScrollbar(
     HorizontalScrollbar(
         adapter = adapter,
         reverseLayout = reverseLayout,
-        style = resolveLiuliScrollbarStyle(liuli, compact = compact),
+        style = rememberLiuliScrollbarStyle(liuli, compact = compact),
         interactionSource = interactionSource,
         modifier = modifier.graphicsLayer { alpha = alphaState.value },
     )
@@ -227,7 +270,7 @@ internal fun DesktopHorizontalScrollbar(
     HorizontalScrollbar(
         adapter = adapter,
         reverseLayout = reverseLayout,
-        style = resolveLiuliScrollbarStyle(liuli, compact = compact),
+        style = rememberLiuliScrollbarStyle(liuli, compact = compact),
         interactionSource = interactionSource,
         modifier = modifier.graphicsLayer { alpha = alphaState.value },
     )

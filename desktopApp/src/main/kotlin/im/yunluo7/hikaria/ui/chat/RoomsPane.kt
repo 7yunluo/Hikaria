@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,8 +54,13 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -84,6 +90,7 @@ import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
@@ -129,12 +136,62 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 private val PanelEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+private val RoomsPanelShape = RoundedCornerShape(14.dp)
+private val RoomRowShape = RoundedCornerShape(12.dp)
+private val RoomBadgeShape = RoundedCornerShape(10.dp)
+private val RoomHeaderToolShape = RoundedCornerShape(8.dp)
+private val RoomSelectionBarShape = RoundedCornerShape(2.dp)
+private val RoomConnectionDotShape = RoundedCornerShape(4.dp)
+
+private const val MAX_ROOM_PREVIEW_CACHE_ENTRIES = 512
+
+private data class RoomPreviewCacheKey(
+    val isGroup: Boolean,
+    val username: String,
+    val content: String,
+    val textOptions: ChatTextDisplayOptions,
+)
+
+private val roomPreviewTextCache = object : LinkedHashMap<RoomPreviewCacheKey, String>(128, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RoomPreviewCacheKey, String>?): Boolean =
+        size > MAX_ROOM_PREVIEW_CACHE_ENTRIES
+}
+
+private fun formatRoomPreviewTextCached(
+    isGroup: Boolean,
+    username: String,
+    content: String,
+    textOptions: ChatTextDisplayOptions,
+): String {
+    val key = RoomPreviewCacheKey(isGroup, username, content, textOptions)
+    synchronized(roomPreviewTextCache) {
+        roomPreviewTextCache[key]?.let { return it }
+    }
+    val built = buildString {
+        if (isGroup && username.isNotBlank()) {
+            append(MessageFormatter.localizeLastMessageUsername(username))
+            append(": ")
+        }
+        append(
+            MessageTextPostProcessor.processPlainPreviewText(
+                MessageFormatter.localizePreviewPlaceholders(content),
+                textOptions,
+            ),
+        )
+    }.ifBlank { " " }
+    synchronized(roomPreviewTextCache) {
+        roomPreviewTextCache[key] = built
+    }
+    return built
+}
 
 @Immutable
 private data class DesktopRoomListClockState(
     val is24Hour: Boolean,
     val nowEpochMs: Long,
 )
+
+private const val SYSTEM_CLOCK_FORMAT_REPROBE_INTERVAL_MS = 10L * 60_000L
 
 @Composable
 private fun rememberDesktopRoomListClockState(): DesktopRoomListClockState {
@@ -149,10 +206,11 @@ private fun rememberDesktopRoomListClockState(): DesktopRoomListClockState {
 
     LaunchedEffect(Unit) {
         val initial24Hour = withContext(Dispatchers.IO) { DesktopPlatform.detectSystem24HourFormat() }
+        var lastFormatProbeMs = System.currentTimeMillis()
         if (initial24Hour != clockState.is24Hour) {
             clockState = DesktopRoomListClockState(
                 is24Hour = initial24Hour,
-                nowEpochMs = System.currentTimeMillis(),
+                nowEpochMs = lastFormatProbeMs,
             )
         }
         while (true) {
@@ -164,10 +222,17 @@ private fun rememberDesktopRoomListClockState(): DesktopRoomListClockState {
             delay(minOf(msUntilMidnight, 60_000L))
 
             val refreshedMs = System.currentTimeMillis()
-            val refreshed24Hour = withContext(Dispatchers.IO) { DesktopPlatform.detectSystem24HourFormat() }
             val currentZone = ZoneId.systemDefault()
             val prevDate = Instant.ofEpochMilli(clockState.nowEpochMs).atZone(currentZone).toLocalDate()
             val nextDate = Instant.ofEpochMilli(refreshedMs).atZone(currentZone).toLocalDate()
+            val shouldReprobeFormat = nextDate != prevDate ||
+                (refreshedMs - lastFormatProbeMs) >= SYSTEM_CLOCK_FORMAT_REPROBE_INTERVAL_MS
+            val refreshed24Hour = if (shouldReprobeFormat) {
+                lastFormatProbeMs = refreshedMs
+                withContext(Dispatchers.IO) { DesktopPlatform.detectSystem24HourFormat() }
+            } else {
+                clockState.is24Hour
+            }
             if (refreshed24Hour != clockState.is24Hour || nextDate != prevDate) {
                 clockState = DesktopRoomListClockState(
                     is24Hour = refreshed24Hour,
@@ -198,62 +263,24 @@ fun WindowScope.RoomsPane(
     onRestoreBeforeDrag: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val liuli = LocalLiuliPalette.current
     val clockState = rememberDesktopRoomListClockState()
-    val filteredRooms = store.filteredRooms()
-    val allAssistantRooms = remember(store.rooms) { store.groupAssistantRooms() }
-    val assistantRooms = remember(allAssistantRooms, store.selectedFilter, store.roomQuery) {
-        filterAssistantRoomsForList(allAssistantRooms, store.selectedFilter, store.roomQuery)
+    val allAssistantRooms by remember(store) {
+        derivedStateOf { store.groupAssistantRooms() }
     }
-    val entries = remember(filteredRooms, assistantRooms) {
-        buildRoomListEntries(filteredRooms, assistantRooms)
+    val entries by remember(store) {
+        derivedStateOf {
+            val filteredRooms = store.filteredRooms()
+            val assistantRooms = filterAssistantRoomsForList(
+                allAssistantRooms,
+                store.selectedFilter,
+                store.roomQuery,
+            )
+            buildRoomListEntries(filteredRooms, assistantRooms)
+        }
     }
 
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val visibleIndexRange by remember(listState) {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val items = info.visibleItemsInfo
-            if (items.isEmpty()) {
-                IntRange.EMPTY
-            } else {
-                val vpStart = info.viewportStartOffset
-                val vpEnd = info.viewportEndOffset
-                val mostlyVisible = items.filter { item ->
-                    val top = maxOf(item.offset, vpStart)
-                    val bottom = minOf(item.offset + item.size, vpEnd)
-                    item.size > 0 && (bottom - top) * 3 >= item.size
-                }
-                if (mostlyVisible.isEmpty()) {
-                    items.first().index..items.last().index
-                } else {
-                    mostlyVisible.first().index..mostlyVisible.last().index
-                }
-            }
-        }
-    }
-    val notificationTracker = remember(store.selectedFilter) { RoomListNotificationTracker() }
-    var trackerRevision by remember(store.selectedFilter) { mutableStateOf(0) }
-    LaunchedEffect(entries, store.prefsState, visibleIndexRange, store.roomQuery, notificationTracker) {
-        if (notificationTracker.observe(entries, store.prefsState, visibleIndexRange, store.roomQuery.isNotBlank())) {
-            trackerRevision += 1
-        }
-    }
-    val notificationBanner = remember(
-        entries,
-        store.prefsState,
-        visibleIndexRange,
-        store.roomQuery,
-        trackerRevision,
-        notificationTracker,
-    ) {
-        notificationTracker.resolve(entries, store.prefsState, visibleIndexRange, store.roomQuery.isNotBlank())
-    }
-    var lastRenderedBanner by remember { mutableStateOf<RoomListNotificationBanner?>(null) }
-    LaunchedEffect(notificationBanner) {
-        if (notificationBanner != null) lastRenderedBanner = notificationBanner
-    }
     var highlightedEntryKey by remember { mutableStateOf<String?>(null) }
     var highlightSeq by remember { mutableStateOf(0) }
     LaunchedEffect(highlightSeq) {
@@ -264,7 +291,7 @@ fun WindowScope.RoomsPane(
     }
 
     var remarkTargetRoom by remember { mutableStateOf<Room?>(null) }
-    val assistantProgress by animateFloatAsState(
+    val assistantProgressState = animateFloatAsState(
         targetValue = if (showGroupAssistant) 1f else 0f,
         animationSpec = tween(
             durationMillis = if (showGroupAssistant) 220 else 200,
@@ -272,10 +299,13 @@ fun WindowScope.RoomsPane(
         ),
         label = "desktop_group_assistant_transition",
     )
+    val showAssistantLayer by remember(showGroupAssistant) {
+        derivedStateOf { showGroupAssistant || assistantProgressState.value > 0.001f }
+    }
 
     GlassPanel(
         modifier = modifier.fillMaxHeight(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoomsPanelShape,
     ) {
         Box(
             modifier = Modifier
@@ -286,7 +316,7 @@ fun WindowScope.RoomsPane(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val p = assistantProgress
+                        val p = assistantProgressState.value
                         translationX = -24.dp.toPx() * p
                         alpha = (1f - p * 1.35f).coerceIn(0f, 1f)
                     },
@@ -296,231 +326,114 @@ fun WindowScope.RoomsPane(
                         .fillMaxSize()
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                 ) {
-            // 顶部工具条（无叠玻璃，纯透明容器，空白区支持拖动窗口）
-            HikariaWindowDragArea(
-                enabled = isUndecorated,
-                onDoubleClick = onToggleWindowMaximize,
-                onRestoreBeforeDrag = onRestoreBeforeDrag,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    ContextMenuArea(
-                        items = {
-                            buildAccountContextMenuItems(
-                                registry = accountRegistry,
-                                onSwitchAccount = onSwitchAccount,
-                                onOpenAddAccount = onOpenAddAccount,
-                                onOpenManageAccounts = onOpenManageAccounts,
-                            )
-                        },
-                    ) {
-                        ConnectionBadgeButton(
-                            session = store.sessionState,
-                            selfAccount = store.selfAccount,
-                            activeProfile = accountRegistry.active,
-                            isUndecorated = isUndecorated,
-                            onRestoreBeforeDrag = onRestoreBeforeDrag,
-                            onClick = {
-                                when (store.sessionState) {
-                                    is BridgeSessionState.NeedSetup -> store.openLoginDialog()
-                                    is BridgeSessionState.Connected -> onOpenSelfProfile()
-                                    is BridgeSessionState.Connecting,
-                                    is BridgeSessionState.Authenticating -> {
-                                        if ((store.selfAccount?.uin ?: 0L) > 0L) {
-                                            onOpenSelfProfile()
-                                        } else {
-                                            onOpenBridgeConfig()
-                                        }
-                                    }
-                                    else -> onOpenBridgeConfig()
-                                }
-                            },
-                        )
-                    }
-                }
-                val isSyncingRooms = store.isRefreshingRooms ||
-                    (store.historySyncProgress?.let { it.active && it.syncedMessages > 0 } == true)
-                HeaderToolIcon(
-                    icon = MiuixIcons.Refresh,
-                    contentDescription = if (isSyncingRooms) "正在同步消息…" else "同步消息",
-                    spinning = isSyncingRooms,
-                    onClick = { store.syncRoomsAndHistory() },
-                )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            DesktopSearchField(
-                query = store.roomQuery,
-                onQueryChange = { store.updateRoomQuery(it) },
-                placeholder = "搜索会话",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-            )
-
-            val activeSyncProgress = store.historySyncProgress?.takeIf { it.active && it.syncedMessages > 0 }
-            AnimatedVisibility(
-                visible = activeSyncProgress != null,
-                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-            ) {
-                if (activeSyncProgress != null) {
-                    Column {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        DesktopHistorySyncBanner(progress = activeSyncProgress)
-                    }
-                }
-            }
-
-            if (store.selectedFilter != "全部") {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(liuli.brand.copy(alpha = 0.12f))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "分组：${store.selectedFilter}",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = liuli.brand,
+                    // 顶部工具条（无叠玻璃，纯透明容器，空白区支持拖动窗口）
+                    RoomsHeaderBar(
+                        store = store,
+                        accountRegistry = accountRegistry,
+                        isUndecorated = isUndecorated,
+                        onOpenSelfProfile = onOpenSelfProfile,
+                        onOpenBridgeConfig = onOpenBridgeConfig,
+                        onSwitchAccount = onSwitchAccount,
+                        onOpenAddAccount = onOpenAddAccount,
+                        onOpenManageAccounts = onOpenManageAccounts,
+                        onToggleWindowMaximize = onToggleWindowMaximize,
+                        onRestoreBeforeDrag = onRestoreBeforeDrag,
                     )
-                    Text(
-                        text = "显示全部",
-                        fontSize = 11.sp,
-                        color = liuli.onGlassSecondary,
-                        modifier = Modifier.clickable { store.selectFilter("全部") },
-                    )
-                }
-            }
 
-            AnimatedVisibility(
-                visible = notificationBanner != null,
-                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-            ) {
-                val shownBanner = notificationBanner ?: lastRenderedBanner
-                if (shownBanner != null) {
-                    Column {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        RoomNotificationJumpBanner(
-                            banner = shownBanner,
-                            onJump = {
-                                if (entries.isNotEmpty()) {
-                                    val idx = entries.indexOfFirst { it.key == shownBanner.targetEntryKey }
-                                        .takeIf { it >= 0 } ?: shownBanner.targetIndex
-                                    highlightedEntryKey = shownBanner.targetEntryKey
-                                    highlightSeq += 1
-                                    coroutineScope.launch {
-                                        listState.animateScrollToItem(idx.coerceIn(0, entries.lastIndex))
-                                    }
-                                }
-                            },
-                            onDismiss = {
-                                notificationTracker.dismiss(shownBanner)
-                                trackerRevision += 1
-                            },
-                        )
-                    }
-                }
-            }
+                    Spacer(modifier = Modifier.height(8.dp))
 
-            Spacer(modifier = Modifier.height(6.dp))
+                    RoomsSearchFieldHost(store = store)
 
-            if (entries.isEmpty()) {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = if (store.isInitialCacheLoading) "正在加载缓存…" else "暂无匹配会话",
-                            fontSize = 13.sp,
-                            color = liuli.onGlassSecondary,
-                        )
-                        if (store.sessionState !is BridgeSessionState.Connected) {
-                            TextButton(
-                                text = if (store.sessionState is BridgeSessionState.NeedSetup) "登录 QQ" else "配置 Bridge",
-                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                onClick = {
-                                    if (store.sessionState is BridgeSessionState.NeedSetup) {
-                                        store.openLoginDialog()
-                                    } else {
-                                        onOpenBridgeConfig()
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            } else {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        items(entries, key = { it.key }) { entry ->
-                            when (entry) {
-                                is RoomListEntry.Conversation -> {
-                                    val room = entry.room
-                                    RoomContextMenuRow(
-                                        room = room,
-                                        store = store,
-                                        selected = store.selectedRoomId == room.roomId,
-                                        highlighted = highlightedEntryKey == entry.key,
-                                        acceptDrop = !showGroupAssistant,
-                                        is24Hour = clockState.is24Hour,
-                                        nowEpochMs = clockState.nowEpochMs,
-                                        onSelect = { store.openRoom(room.roomId) },
-                                        onEditRemark = { remarkTargetRoom = room },
-                                        onOpenGroupManager = onOpenGroupManager,
-                                    )
-                                }
+                    RoomsHistorySyncBannerHost(store = store)
 
-                                is RoomListEntry.GroupAssistant -> {
-                                    GroupAssistantEntryRow(
-                                        entry = entry,
-                                        highlighted = highlightedEntryKey == entry.key,
-                                        is24Hour = clockState.is24Hour,
-                                        nowEpochMs = clockState.nowEpochMs,
-                                        onClick = onOpenGroupAssistant,
-                                    )
+                    RoomsActiveFilterChipHost(store = store)
+
+                    RoomsNotificationBannerHost(
+                        store = store,
+                        entries = entries,
+                        listState = listState,
+                        onJumpToEntry = { entryKey, targetIdx ->
+                            if (entries.isNotEmpty()) {
+                                highlightedEntryKey = entryKey
+                                highlightSeq += 1
+                                coroutineScope.launch {
+                                    listState.animateScrollToItem(targetIdx.coerceIn(0, entries.lastIndex))
                                 }
                             }
+                        },
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    if (entries.isEmpty()) {
+                        RoomsEmptyPlaceholder(
+                            store = store,
+                            onOpenBridgeConfig = onOpenBridgeConfig,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    } else {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                items(
+                                    items = entries,
+                                    key = { it.key },
+                                    contentType = { entry ->
+                                        if (entry is RoomListEntry.GroupAssistant) {
+                                            "group_assistant"
+                                        } else {
+                                            "conversation"
+                                        }
+                                    },
+                                ) { entry ->
+                                    when (entry) {
+                                        is RoomListEntry.Conversation -> {
+                                            val room = entry.room
+                                            val onSelectRoom = remember(store, room.roomId) {
+                                                { store.openRoom(room.roomId) }
+                                            }
+                                            val onEditRoomRemark = remember(room) {
+                                                { remarkTargetRoom = room }
+                                            }
+                                            RoomContextMenuRow(
+                                                room = room,
+                                                store = store,
+                                                highlighted = highlightedEntryKey == entry.key,
+                                                acceptDrop = !showGroupAssistant,
+                                                is24Hour = clockState.is24Hour,
+                                                nowEpochMs = clockState.nowEpochMs,
+                                                onSelect = onSelectRoom,
+                                                onEditRemark = onEditRoomRemark,
+                                                onOpenGroupManager = onOpenGroupManager,
+                                            )
+                                        }
+
+                                        is RoomListEntry.GroupAssistant -> {
+                                            GroupAssistantEntryRow(
+                                                entry = entry,
+                                                highlighted = highlightedEntryKey == entry.key,
+                                                is24Hour = clockState.is24Hour,
+                                                nowEpochMs = clockState.nowEpochMs,
+                                                onClick = onOpenGroupAssistant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            DesktopVerticalScrollbarOverlay(listState = listState)
                         }
                     }
-                    DesktopVerticalScrollbarOverlay(listState = listState)
                 }
             }
-        }
-            }
-            if (showGroupAssistant || assistantProgress > 0.001f) {
+            if (showAssistantLayer) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            val p = assistantProgress
+                            val p = assistantProgressState.value
                             translationX = 48.dp.toPx() * (1f - p)
                             alpha = p
                         }
@@ -562,6 +475,278 @@ fun WindowScope.RoomsPane(
     }
 }
 
+@Composable
+private fun WindowScope.RoomsHeaderBar(
+    store: AppStore,
+    accountRegistry: AccountRegistryState,
+    isUndecorated: Boolean,
+    onOpenSelfProfile: () -> Unit,
+    onOpenBridgeConfig: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onOpenAddAccount: () -> Unit,
+    onOpenManageAccounts: () -> Unit,
+    onToggleWindowMaximize: () -> Unit,
+    onRestoreBeforeDrag: () -> Unit,
+) {
+    val isSyncingRooms by remember(store) {
+        derivedStateOf {
+            store.isRefreshingRooms ||
+                (store.historySyncProgress?.let { it.active && it.syncedMessages > 0 } == true)
+        }
+    }
+    HikariaWindowDragArea(
+        enabled = isUndecorated,
+        onDoubleClick = onToggleWindowMaximize,
+        onRestoreBeforeDrag = onRestoreBeforeDrag,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                ContextMenuArea(
+                    items = {
+                        buildAccountContextMenuItems(
+                            registry = accountRegistry,
+                            onSwitchAccount = onSwitchAccount,
+                            onOpenAddAccount = onOpenAddAccount,
+                            onOpenManageAccounts = onOpenManageAccounts,
+                        )
+                    },
+                ) {
+                    ConnectionBadgeButton(
+                        session = store.sessionState,
+                        selfAccount = store.selfAccount,
+                        activeProfile = accountRegistry.active,
+                        isUndecorated = isUndecorated,
+                        onRestoreBeforeDrag = onRestoreBeforeDrag,
+                        onClick = {
+                            when (store.sessionState) {
+                                is BridgeSessionState.NeedSetup -> store.openLoginDialog()
+                                is BridgeSessionState.Connected -> onOpenSelfProfile()
+                                is BridgeSessionState.Connecting,
+                                is BridgeSessionState.Authenticating -> {
+                                    if ((store.selfAccount?.uin ?: 0L) > 0L) {
+                                        onOpenSelfProfile()
+                                    } else {
+                                        onOpenBridgeConfig()
+                                    }
+                                }
+                                else -> onOpenBridgeConfig()
+                            }
+                        },
+                    )
+                }
+            }
+            HeaderToolIcon(
+                icon = MiuixIcons.Refresh,
+                contentDescription = if (isSyncingRooms) "正在同步消息…" else "同步消息",
+                spinning = isSyncingRooms,
+                onClick = { store.syncRoomsAndHistory() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RoomsSearchFieldHost(store: AppStore) {
+    val query = store.roomQuery
+    val onQueryChange = remember(store) { { next: String -> store.updateRoomQuery(next) } }
+    DesktopSearchField(
+        query = query,
+        onQueryChange = onQueryChange,
+        placeholder = "搜索会话",
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+    )
+}
+
+@Composable
+private fun RoomsHistorySyncBannerHost(store: AppStore) {
+    val activeSyncProgress by remember(store) {
+        derivedStateOf { store.historySyncProgress?.takeIf { it.active && it.syncedMessages > 0 } }
+    }
+    AnimatedVisibility(
+        visible = activeSyncProgress != null,
+        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+    ) {
+        val progress = activeSyncProgress
+        if (progress != null) {
+            Column {
+                Spacer(modifier = Modifier.height(6.dp))
+                DesktopHistorySyncBanner(progress = progress)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomsActiveFilterChipHost(store: AppStore) {
+    val selectedFilter = store.selectedFilter
+    if (selectedFilter == "全部") return
+    val liuli = LocalLiuliPalette.current
+    Spacer(modifier = Modifier.height(6.dp))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .clip(RoomBadgeShape)
+            .background(liuli.brand.copy(alpha = 0.12f))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = "分组：$selectedFilter",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = liuli.brand,
+        )
+        Text(
+            text = "显示全部",
+            fontSize = 11.sp,
+            color = liuli.onGlassSecondary,
+            modifier = Modifier.clickable { store.selectFilter("全部") },
+        )
+    }
+}
+
+@Composable
+private fun RoomsNotificationBannerHost(
+    store: AppStore,
+    entries: List<RoomListEntry>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onJumpToEntry: (entryKey: String, targetIndex: Int) -> Unit,
+) {
+    val visibleIndexRange by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val items = info.visibleItemsInfo
+            if (items.isEmpty()) {
+                IntRange.EMPTY
+            } else {
+                val vpStart = info.viewportStartOffset
+                val vpEnd = info.viewportEndOffset
+                var firstMostly = -1
+                var lastMostly = -1
+                for (i in items.indices) {
+                    val item = items[i]
+                    val top = maxOf(item.offset, vpStart)
+                    val bottom = minOf(item.offset + item.size, vpEnd)
+                    if (item.size > 0 && (bottom - top) * 3 >= item.size) {
+                        if (firstMostly < 0) firstMostly = item.index
+                        lastMostly = item.index
+                    }
+                }
+                if (firstMostly < 0) {
+                    items.first().index..items.last().index
+                } else {
+                    firstMostly..lastMostly
+                }
+            }
+        }
+    }
+    val selectedFilter = store.selectedFilter
+    val roomQuery = store.roomQuery
+    val prefsState = store.prefsState
+    val notificationTracker = remember(selectedFilter) { RoomListNotificationTracker() }
+    var trackerRevision by remember(selectedFilter) { mutableStateOf(0) }
+    LaunchedEffect(entries, prefsState, visibleIndexRange, roomQuery, notificationTracker) {
+        if (notificationTracker.observe(entries, prefsState, visibleIndexRange, roomQuery.isNotBlank())) {
+            trackerRevision += 1
+        }
+    }
+    val notificationBanner = remember(
+        entries,
+        prefsState,
+        visibleIndexRange,
+        roomQuery,
+        trackerRevision,
+        notificationTracker,
+    ) {
+        notificationTracker.resolve(entries, prefsState, visibleIndexRange, roomQuery.isNotBlank())
+    }
+    var lastRenderedBanner by remember { mutableStateOf<RoomListNotificationBanner?>(null) }
+    LaunchedEffect(notificationBanner) {
+        if (notificationBanner != null) lastRenderedBanner = notificationBanner
+    }
+
+    AnimatedVisibility(
+        visible = notificationBanner != null,
+        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+    ) {
+        val shownBanner = notificationBanner ?: lastRenderedBanner
+        if (shownBanner != null) {
+            Column {
+                Spacer(modifier = Modifier.height(6.dp))
+                RoomNotificationJumpBanner(
+                    banner = shownBanner,
+                    onJump = {
+                        if (entries.isNotEmpty()) {
+                            val idx = entries.indexOfFirst { it.key == shownBanner.targetEntryKey }
+                                .takeIf { it >= 0 } ?: shownBanner.targetIndex
+                            onJumpToEntry(shownBanner.targetEntryKey, idx)
+                        }
+                    },
+                    onDismiss = {
+                        notificationTracker.dismiss(shownBanner)
+                        trackerRevision += 1
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomsEmptyPlaceholder(
+    store: AppStore,
+    onOpenBridgeConfig: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val isInitialCacheLoading = store.isInitialCacheLoading
+    val sessionState = store.sessionState
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (isInitialCacheLoading) "正在加载缓存…" else "暂无匹配会话",
+                fontSize = 13.sp,
+                color = liuli.onGlassSecondary,
+            )
+            if (sessionState !is BridgeSessionState.Connected) {
+                TextButton(
+                    text = if (sessionState is BridgeSessionState.NeedSetup) "登录 QQ" else "配置 Bridge",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        if (sessionState is BridgeSessionState.NeedSetup) {
+                            store.openLoginDialog()
+                        } else {
+                            onOpenBridgeConfig()
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun WindowScope.ConnectionBadgeButton(
@@ -595,7 +780,7 @@ private fun WindowScope.ConnectionBadgeButton(
         else -> selfAccount?.takeIf { it.uin > 0L }
             ?: activeProfile.takeIf { it.uin > 0L }?.let { OnlineAccountInfo(uin = it.uin, nick = it.displayName) }
     }
-    val badgeShape = if (avatarAccount != null) CircleShape else RoundedCornerShape(10.dp)
+    val badgeShape = if (avatarAccount != null) CircleShape else RoomBadgeShape
     val badgeBg = if (hovered) liuli.brand.copy(alpha = 0.12f) else liuli.onGlass.copy(alpha = 0.06f)
 
     HikariaWindowDragArea(
@@ -637,7 +822,7 @@ private fun WindowScope.ConnectionBadgeButton(
                 Box(
                     modifier = Modifier
                         .size(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoomConnectionDotShape)
                         .background(dotColor),
                 )
             }
@@ -749,9 +934,9 @@ private fun HeaderToolIcon(
 ) {
     val liuli = LocalLiuliPalette.current
     var hovered by remember { mutableStateOf(false) }
-    val spinAngle = if (spinning) {
+    val spinAngleState: State<Float>? = if (spinning) {
         val transition = rememberInfiniteTransition(label = "header_tool_spin")
-        val angle by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
@@ -760,14 +945,13 @@ private fun HeaderToolIcon(
             ),
             label = "header_tool_spin_angle",
         )
-        angle
     } else {
-        0f
+        null
     }
     Box(
         modifier = Modifier
             .size(28.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoomHeaderToolShape)
             .background(if (hovered || spinning) liuli.brand.copy(alpha = 0.12f) else Color.Transparent)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
@@ -780,7 +964,7 @@ private fun HeaderToolIcon(
             tint = if (hovered || spinning) liuli.brand else liuli.onGlassSecondary,
             modifier = Modifier
                 .size(16.dp)
-                .graphicsLayer { rotationZ = spinAngle },
+                .graphicsLayer { rotationZ = spinAngleState?.value ?: 0f },
         )
     }
 }
@@ -789,7 +973,6 @@ private fun HeaderToolIcon(
 private fun RoomContextMenuRow(
     room: Room,
     store: AppStore,
-    selected: Boolean,
     indented: Boolean = false,
     highlighted: Boolean = false,
     acceptDrop: Boolean = true,
@@ -799,110 +982,119 @@ private fun RoomContextMenuRow(
     onEditRemark: () -> Unit,
     onOpenGroupManager: () -> Unit,
 ) {
-    val items = buildList {
-        add(
-            LiuliContextMenuItem(
-                label = if (room.isPinned) "取消置顶" else "置顶会话",
-                icon = if (room.isPinned) MiuixIcons.Unpin else MiuixIcons.Pin,
-            ) { store.togglePinRoom(room.roomId) },
-        )
-        if (room.unreadCount > 0) {
-            add(LiuliContextMenuItem(label = "标为已读", icon = MiuixIcons.Ok) { store.markRoomRead(room.roomId) })
-        } else {
-            add(LiuliContextMenuItem(label = "标为未读", icon = MiuixIcons.Messages) { store.markRoomUnread(room.roomId) })
+    val selected by remember(store, room.roomId) {
+        derivedStateOf { store.selectedRoomId == room.roomId }
+    }
+    val isRoomMuted by remember(store, room.priority, room.notifyMode, room.isGroup) {
+        derivedStateOf {
+            room.isMutedIn(
+                mode = store.effectiveNotificationMode,
+                notifyPriority = store.prefsState.notifyPriority,
+            )
         }
-        add(LiuliContextMenuItem(label = "修改备注名", icon = MiuixIcons.Edit) { onEditRemark() })
-        add(
-            LiuliContextMenuItem(
-                label = if (room.roomId in store.fetchingCloudHistoryRoomIds) "正在拉取历史…" else "拉取云端历史消息",
-                icon = MiuixIcons.Refresh,
-            ) { store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST) },
-        )
-        if (store.effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
-            RoomNotifyMode.optionsFor(room.isGroup).forEachIndexed { idx, mode ->
-                val modeIcon = when (mode) {
-                    RoomNotifyMode.NOTIFY -> MiuixIcons.VolumeUp
-                    RoomNotifyMode.RECEIVE_NO_NOTIFY -> MiuixIcons.VolumeOff
-                    RoomNotifyMode.GROUP_ASSISTANT -> MiuixIcons.Folder
-                    RoomNotifyMode.BLOCK -> MiuixIcons.Blocklist
+    }
+
+    ContextMenuArea(
+        items = {
+            buildList {
+                add(
+                    LiuliContextMenuItem(
+                        label = if (room.isPinned) "取消置顶" else "置顶会话",
+                        icon = if (room.isPinned) MiuixIcons.Unpin else MiuixIcons.Pin,
+                    ) { store.togglePinRoom(room.roomId) },
+                )
+                if (room.unreadCount > 0) {
+                    add(LiuliContextMenuItem(label = "标为已读", icon = MiuixIcons.Ok) { store.markRoomRead(room.roomId) })
+                } else {
+                    add(LiuliContextMenuItem(label = "标为未读", icon = MiuixIcons.Messages) { store.markRoomUnread(room.roomId) })
+                }
+                add(LiuliContextMenuItem(label = "修改备注名", icon = MiuixIcons.Edit) { onEditRemark() })
+                add(
+                    LiuliContextMenuItem(
+                        label = if (room.roomId in store.fetchingCloudHistoryRoomIds) "正在拉取历史…" else "拉取云端历史消息",
+                        icon = MiuixIcons.Refresh,
+                    ) { store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST) },
+                )
+                if (store.effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
+                    RoomNotifyMode.optionsFor(room.isGroup).forEachIndexed { idx, mode ->
+                        val modeIcon = when (mode) {
+                            RoomNotifyMode.NOTIFY -> MiuixIcons.VolumeUp
+                            RoomNotifyMode.RECEIVE_NO_NOTIFY -> MiuixIcons.VolumeOff
+                            RoomNotifyMode.GROUP_ASSISTANT -> MiuixIcons.Folder
+                            RoomNotifyMode.BLOCK -> MiuixIcons.Blocklist
+                        }
+                        add(
+                            LiuliContextMenuItem(
+                                label = mode.label,
+                                icon = modeIcon,
+                                isSelected = room.effectiveNotifyMode == mode,
+                                dividerBefore = idx == 0,
+                            ) { store.setRoomNotifyMode(room.roomId, mode) },
+                        )
+                    }
+                } else {
+                    val priorityChildren = (1..5).map { level ->
+                        LiuliContextMenuItem(
+                            label = level.toString(),
+                            isSelected = room.priority == level,
+                        ) { store.setRoomPriority(room.roomId, level) }
+                    }
+                    add(
+                        LiuliContextMenuItem(
+                            label = "通知优先级",
+                            icon = MiuixIcons.VolumeUp,
+                            dividerBefore = true,
+                            children = priorityChildren,
+                        ),
+                    )
+                }
+                store.chatGroups.forEachIndexed { idx, group ->
+                    val manuallyIncluded = room.roomId in group.rooms
+                    val autoIncluded = group.includeAllPersonal && !room.isGroup
+                    val label = if (manuallyIncluded) {
+                        "移出分组「${group.name}」"
+                    } else {
+                        "加入分组「${group.name}」"
+                    }
+                    add(
+                        LiuliContextMenuItem(
+                            label = label,
+                            icon = MiuixIcons.Folder,
+                            isSelected = manuallyIncluded || autoIncluded,
+                            dividerBefore = idx == 0,
+                        ) {
+                            if (manuallyIncluded || !autoIncluded) {
+                                store.toggleRoomInChatGroup(group.name, room.roomId)
+                            } else {
+                                store.emitLocalToast("「${group.name}」已开启自动包含所有私聊")
+                            }
+                        },
+                    )
                 }
                 add(
                     LiuliContextMenuItem(
-                        label = mode.label,
-                        icon = modeIcon,
-                        isSelected = room.effectiveNotifyMode == mode,
-                        dividerBefore = idx == 0,
-                    ) { store.setRoomNotifyMode(room.roomId, mode) },
+                        label = "管理会话分组",
+                        icon = MiuixIcons.Folder,
+                        dividerBefore = store.chatGroups.isEmpty(),
+                    ) { onOpenGroupManager() },
+                )
+                add(
+                    LiuliContextMenuItem(
+                        label = "忽略此会话",
+                        icon = MiuixIcons.Hide,
+                        dividerBefore = true,
+                    ) { store.ignoreRoom(room.roomId) },
+                )
+                add(
+                    LiuliContextMenuItem(
+                        label = "从列表移除",
+                        icon = MiuixIcons.Delete,
+                        isDanger = true,
+                    ) { store.removeRoom(room.roomId) },
                 )
             }
-        } else {
-            val priorityChildren = (1..5).map { level ->
-                LiuliContextMenuItem(
-                    label = level.toString(),
-                    isSelected = room.priority == level,
-                ) { store.setRoomPriority(room.roomId, level) }
-            }
-            add(
-                LiuliContextMenuItem(
-                    label = "通知优先级",
-                    icon = MiuixIcons.VolumeUp,
-                    dividerBefore = true,
-                    children = priorityChildren,
-                ),
-            )
-        }
-        store.chatGroups.forEachIndexed { idx, group ->
-            val manuallyIncluded = room.roomId in group.rooms
-            val autoIncluded = group.includeAllPersonal && !room.isGroup
-            val label = if (manuallyIncluded) {
-                "移出分组「${group.name}」"
-            } else {
-                "加入分组「${group.name}」"
-            }
-            add(
-                LiuliContextMenuItem(
-                    label = label,
-                    icon = MiuixIcons.Folder,
-                    isSelected = manuallyIncluded || autoIncluded,
-                    dividerBefore = idx == 0,
-                ) {
-                    if (manuallyIncluded || !autoIncluded) {
-                        store.toggleRoomInChatGroup(group.name, room.roomId)
-                    } else {
-                        store.emitLocalToast("「${group.name}」已开启自动包含所有私聊")
-                    }
-                },
-            )
-        }
-        add(
-            LiuliContextMenuItem(
-                label = "管理会话分组",
-                icon = MiuixIcons.Folder,
-                dividerBefore = store.chatGroups.isEmpty(),
-            ) { onOpenGroupManager() },
-        )
-        add(
-            LiuliContextMenuItem(
-                label = "忽略此会话",
-                icon = MiuixIcons.Hide,
-                dividerBefore = true,
-            ) { store.ignoreRoom(room.roomId) },
-        )
-        add(
-            LiuliContextMenuItem(
-                label = "从列表移除",
-                icon = MiuixIcons.Delete,
-                isDanger = true,
-            ) { store.removeRoom(room.roomId) },
-        )
-    }
-
-    val isRoomMuted = room.isMutedIn(
-        mode = store.effectiveNotificationMode,
-        notifyPriority = store.prefsState.notifyPriority,
-    )
-
-    ContextMenuArea(items = { items }) {
+        },
+    ) {
         RoomItemRow(
             room = room,
             selected = selected,
@@ -933,9 +1125,11 @@ private fun RoomItemRow(
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
     val dragController = LocalDesktopDragController.current
-    val isDragTargetHovered = acceptDrop && dragController?.hoveredRoomDropTarget?.roomId == room.roomId
+    val isDragTargetHovered by remember(dragController, room.roomId, acceptDrop) {
+        derivedStateOf { acceptDrop && dragController?.hoveredRoomDropTarget?.roomId == room.roomId }
+    }
     var hovered by remember { mutableStateOf(false) }
-    val highlightAlpha by animateFloatAsState(
+    val highlightAlphaState = animateFloatAsState(
         targetValue = if (highlighted) 1f else 0f,
         animationSpec = tween(durationMillis = if (highlighted) 180 else 550),
         label = "room_row_highlight",
@@ -973,16 +1167,16 @@ private fun RoomItemRow(
                     dragController?.unregisterRoomDropTarget(room.roomId)
                 }
             }
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoomRowShape)
             .background(rowBg)
             .then(
                 if (isDragTargetHovered) {
-                    Modifier.border(2.dp, liuli.brand, RoundedCornerShape(12.dp))
+                    Modifier.border(2.dp, liuli.brand, RoomRowShape)
                 } else {
                     Modifier
                 },
             )
-            .roomRowHighlight(highlightAlpha, liuli.brand, selected)
+            .roomRowHighlightDraw(highlightAlphaState, liuli.brand, selected)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
             .clickable(onClick = onClick)
@@ -994,7 +1188,7 @@ private fun RoomItemRow(
             modifier = Modifier
                 .width(3.dp)
                 .height(18.dp)
-                .clip(RoundedCornerShape(2.dp))
+                .clip(RoomSelectionBarShape)
                 .background(if (selected) liuli.onSelectedContainer else Color.Transparent),
         )
         Spacer(modifier = Modifier.width(6.dp))
@@ -1053,19 +1247,21 @@ private fun RoomItemRow(
                     )
                 }
                 val textOptions = LocalChatTextDisplayOptions.current
-                val previewText = buildString {
-                    if (room.isGroup && room.lastMessage.username.isNotBlank()) {
-                        append("${MessageFormatter.localizeLastMessageUsername(room.lastMessage.username)}: ")
-                    }
-                    append(
-                        MessageTextPostProcessor.processPlainPreviewText(
-                            MessageFormatter.localizePreviewPlaceholders(room.lastMessage.content),
-                            textOptions,
-                        ),
+                val previewText = remember(
+                    room.isGroup,
+                    room.lastMessage.username,
+                    room.lastMessage.content,
+                    textOptions,
+                ) {
+                    formatRoomPreviewTextCached(
+                        isGroup = room.isGroup,
+                        username = room.lastMessage.username,
+                        content = room.lastMessage.content,
+                        textOptions = textOptions,
                     )
                 }
                 Text(
-                    text = previewText.ifBlank { " " },
+                    text = previewText,
                     fontSize = 12.sp,
                     color = secondaryText,
                     maxLines = 1,
@@ -1104,7 +1300,7 @@ private fun RoomItemRow(
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoomBadgeShape)
                         .background(badgeBg)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                     contentAlignment = Alignment.Center,
@@ -1207,16 +1403,25 @@ private fun GroupAssistantPaneContent(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    items(assistantRooms, key = { "assistant_page_${it.roomId}" }) { room ->
+                    items(
+                        items = assistantRooms,
+                        key = { "assistant_page_${it.roomId}" },
+                        contentType = { "assistant_conversation" },
+                    ) { room ->
+                        val onSelectRoom = remember(store, room.roomId) {
+                            { store.openRoom(room.roomId) }
+                        }
+                        val onEditRoomRemark = remember(room) {
+                            { onEditRemark(room) }
+                        }
                         RoomContextMenuRow(
                             room = room,
                             store = store,
-                            selected = store.selectedRoomId == room.roomId,
                             acceptDrop = true,
                             is24Hour = is24Hour,
                             nowEpochMs = nowEpochMs,
-                            onSelect = { store.openRoom(room.roomId) },
-                            onEditRemark = { onEditRemark(room) },
+                            onSelect = onSelectRoom,
+                            onEditRemark = onEditRoomRemark,
                             onOpenGroupManager = onOpenGroupManager,
                         )
                     }
@@ -1239,7 +1444,7 @@ private fun GroupAssistantEntryRow(
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
     var hovered by remember { mutableStateOf(false) }
-    val highlightAlpha by animateFloatAsState(
+    val highlightAlphaState = animateFloatAsState(
         targetValue = if (highlighted) 1f else 0f,
         animationSpec = tween(durationMillis = if (highlighted) 180 else 550),
         label = "assistant_row_highlight",
@@ -1252,9 +1457,9 @@ private fun GroupAssistantEntryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoomRowShape)
             .background(if (hovered) liuli.brand.copy(alpha = 0.08f) else Color.Transparent)
-            .roomRowHighlight(highlightAlpha, liuli.brand, selected = false)
+            .roomRowHighlightDraw(highlightAlphaState, liuli.brand, selected = false)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
             .clickable(onClick = onClick)
@@ -1373,22 +1578,35 @@ private fun GroupAssistantEntryRow(
     }
 }
 
-private fun Modifier.roomRowHighlight(
-    highlightAlpha: Float,
+private fun Modifier.roomRowHighlightDraw(
+    highlightAlphaState: State<Float>,
     brand: Color,
     selected: Boolean,
-): Modifier {
-    if (highlightAlpha <= 0.01f) return this
-    val shape = RoundedCornerShape(12.dp)
-    return this
-        .then(
-            if (selected) {
-                Modifier
-            } else {
-                Modifier.background(brand.copy(alpha = 0.12f * highlightAlpha), shape)
-            },
+): Modifier = this.drawWithContent {
+    val highlightAlpha = highlightAlphaState.value
+    if (highlightAlpha > 0.01f && !selected) {
+        val radiusPx = 12.dp.toPx()
+        drawRoundRect(
+            color = brand.copy(alpha = 0.12f * highlightAlpha),
+            cornerRadius = CornerRadius(radiusPx, radiusPx),
         )
-        .border(1.5.dp, brand.copy(alpha = 0.72f * highlightAlpha), shape)
+    }
+    drawContent()
+    if (highlightAlpha > 0.01f) {
+        val strokePx = 1.5.dp.toPx()
+        val halfStroke = strokePx * 0.5f
+        val radiusPx = (12.dp.toPx() - halfStroke).coerceAtLeast(0f)
+        drawRoundRect(
+            color = brand.copy(alpha = 0.72f * highlightAlpha),
+            topLeft = Offset(halfStroke, halfStroke),
+            size = Size(
+                width = (size.width - strokePx).coerceAtLeast(0f),
+                height = (size.height - strokePx).coerceAtLeast(0f),
+            ),
+            cornerRadius = CornerRadius(radiusPx, radiusPx),
+            style = Stroke(width = strokePx),
+        )
+    }
 }
 
 @OptIn(ExperimentalComposeUiApi::class)

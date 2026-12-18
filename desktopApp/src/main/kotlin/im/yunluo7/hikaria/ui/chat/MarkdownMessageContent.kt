@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -62,6 +64,7 @@ import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.MarkdownBlock
 import im.yunluo7.hikaria.protocol.MarkdownInline
 import im.yunluo7.hikaria.protocol.MarkdownTexNode
@@ -80,6 +83,106 @@ private val MarkdownImageShape = RoundedCornerShape(8.dp)
 private val MarkdownCodeShape = RoundedCornerShape(8.dp)
 private val MarkdownPillShape = RoundedCornerShape(6.dp)
 private val MarkdownTableShape = RoundedCornerShape(8.dp)
+private val MarkdownQuoteBarShape = RoundedCornerShape(2.dp)
+
+private const val MAX_MARKDOWN_BLOCKS_CACHE_ENTRIES = 256
+private const val MAX_MARKDOWN_ANNOTATED_CACHE_ENTRIES = 512
+
+private data class MarkdownBlocksCacheKey(
+    val content: String,
+    val textOptions: ChatTextDisplayOptions,
+)
+
+private data class MarkdownAnnotatedCacheKey(
+    val lines: List<List<MarkdownInline>>,
+    val textColorArgb: ULong,
+    val linkColorArgb: ULong,
+    val baseFontSizeSp: Float,
+    val previewMode: Boolean,
+)
+
+private val markdownBlocksCache = object : LinkedHashMap<MarkdownBlocksCacheKey, List<MarkdownBlock>>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MarkdownBlocksCacheKey, List<MarkdownBlock>>?): Boolean =
+        size > MAX_MARKDOWN_BLOCKS_CACHE_ENTRIES
+}
+
+private val markdownAnnotatedCache = object : LinkedHashMap<MarkdownAnnotatedCacheKey, AnnotatedString>(128, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MarkdownAnnotatedCacheKey, AnnotatedString>?): Boolean =
+        size > MAX_MARKDOWN_ANNOTATED_CACHE_ENTRIES
+}
+
+private fun parseAndProcessMarkdownBlocksCached(
+    content: String,
+    textOptions: ChatTextDisplayOptions,
+): List<MarkdownBlock> {
+    val key = MarkdownBlocksCacheKey(content, textOptions)
+    synchronized(markdownBlocksCache) {
+        markdownBlocksCache[key]?.let { return it }
+    }
+    val parsed = MessageTextPostProcessor.processMarkdownBlocks(MessageMarkdownParser.parse(content), textOptions)
+    synchronized(markdownBlocksCache) {
+        markdownBlocksCache[key] = parsed
+    }
+    return parsed
+}
+
+private fun containsInteractiveLink(inlines: List<MarkdownInline>): Boolean {
+    for (inline in inlines) {
+        when (inline) {
+            is MarkdownInline.Link -> return true
+            is MarkdownInline.Bold -> if (containsInteractiveLink(inline.children)) return true
+            is MarkdownInline.BoldUnderline -> if (containsInteractiveLink(inline.children)) return true
+            is MarkdownInline.Italic -> if (containsInteractiveLink(inline.children)) return true
+            is MarkdownInline.BoldItalic -> if (containsInteractiveLink(inline.children)) return true
+            is MarkdownInline.Strikethrough -> if (containsInteractiveLink(inline.children)) return true
+            else -> Unit
+        }
+    }
+    return false
+}
+
+private fun buildInlineAnnotatedStringCached(
+    lines: List<List<MarkdownInline>>,
+    textColor: Color,
+    linkColor: Color,
+    baseFontSizeSp: Float,
+    previewMode: Boolean,
+    onLinkClick: (String) -> Unit,
+): AnnotatedString {
+    val hasClickableLink = !previewMode && lines.any { containsInteractiveLink(it) }
+    if (hasClickableLink) {
+        return buildInlineAnnotatedString(
+            lines = lines,
+            textColor = textColor,
+            linkColor = linkColor,
+            baseFontSizeSp = baseFontSizeSp,
+            previewMode = false,
+            onLinkClick = onLinkClick,
+        )
+    }
+    val key = MarkdownAnnotatedCacheKey(
+        lines = lines,
+        textColorArgb = textColor.value,
+        linkColorArgb = linkColor.value,
+        baseFontSizeSp = baseFontSizeSp,
+        previewMode = previewMode,
+    )
+    synchronized(markdownAnnotatedCache) {
+        markdownAnnotatedCache[key]?.let { return it }
+    }
+    val built = buildInlineAnnotatedString(
+        lines = lines,
+        textColor = textColor,
+        linkColor = linkColor,
+        baseFontSizeSp = baseFontSizeSp,
+        previewMode = previewMode,
+        onLinkClick = onLinkClick,
+    )
+    synchronized(markdownAnnotatedCache) {
+        markdownAnnotatedCache[key] = built
+    }
+    return built
+}
 
 @Composable
 internal fun MarkdownMessageContent(
@@ -96,7 +199,7 @@ internal fun MarkdownMessageContent(
 ) {
     val textOptions = LocalChatTextDisplayOptions.current
     val blocks = remember(content, textOptions) {
-        MessageTextPostProcessor.processMarkdownBlocks(MessageMarkdownParser.parse(content), textOptions)
+        parseAndProcessMarkdownBlocksCached(content, textOptions)
     }
     val chatFontSizeSp = LocalChatFontSizeSp.current
     val linkColor = if (textColor == MiuixTheme.colorScheme.onPrimary) {
@@ -206,7 +309,7 @@ private fun MarkdownBlockColumn(
                     val fontSize = (baseFontSizeSp * scale).sp
                     val lineHeight = (baseFontSizeSp * scale * 1.32f).sp
                     val annotated = remember(block.inlines, textColor, linkColor, baseFontSizeSp, previewMode) {
-                        buildInlineAnnotatedString(
+                        buildInlineAnnotatedStringCached(
                             lines = listOf(block.inlines),
                             textColor = textColor,
                             linkColor = linkColor,
@@ -249,7 +352,7 @@ private fun MarkdownBlockColumn(
                             modifier = Modifier
                                 .width(3.dp)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(2.dp))
+                                .clip(MarkdownQuoteBarShape)
                                 .background(textColor.copy(alpha = 0.28f)),
                         )
                         Spacer(modifier = Modifier.width(9.dp))
@@ -349,7 +452,7 @@ private fun MarkdownParagraphBlock(
 
                 is ParagraphPart.TextLines -> {
                     val annotated = remember(part.lines, textColor, linkColor, baseFontSizeSp, previewMode) {
-                        buildInlineAnnotatedString(
+                        buildInlineAnnotatedStringCached(
                             lines = part.lines,
                             textColor = textColor,
                             linkColor = linkColor,
@@ -461,19 +564,21 @@ private fun MarkdownImageBlock(
             onLongClick = onLongClick,
         )
 
+    val imageCacheKey = remember(image.url) { MediaCacheKey.forUrl(image.url) }
+    val decodeMaxDimPx = with(LocalDensity.current) { 280.dp.roundToPx() }.coerceIn(256, 960)
     Box(
         modifier = boxModifier,
         contentAlignment = Alignment.Center,
     ) {
         CachedMediaImage(
-            cacheKey = MediaCacheKey.forUrl(image.url),
+            cacheKey = imageCacheKey,
             roomId = 0L,
             messageId = "",
             category = MediaCacheCategory.PHOTOS,
             url = image.url,
             contentDescription = image.alt.ifBlank { "图片" },
             contentScale = if (aspect != null) ContentScale.Crop else ContentScale.Fit,
-            maxDimensionPx = 960,
+            maxDimensionPx = decodeMaxDimPx,
             spinnerSize = 36.dp,
             errorContent = { retry ->
                 Text(
@@ -602,12 +707,13 @@ private fun MarkdownCodeBlock(
         }
         Spacer(modifier = Modifier.height(6.dp))
         val codeScrollState = rememberScrollState()
+        val hasCodeScroll by remember(codeScrollState) { derivedStateOf { codeScrollState.maxValue > 0 } }
         Box(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(codeScrollState)
-                    .padding(bottom = if (codeScrollState.maxValue > 0) 6.dp else 0.dp),
+                    .padding(bottom = if (hasCodeScroll) 6.dp else 0.dp),
             ) {
                 BasicText(
                     text = block.code,
@@ -669,12 +775,13 @@ private fun MarkdownDisplayMathBlock(
             }
         }
         val mathScrollState = rememberScrollState()
+        val hasMathScroll by remember(mathScrollState) { derivedStateOf { mathScrollState.maxValue > 0 } }
         Box(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(mathScrollState)
-                    .padding(top = 2.dp, bottom = if (mathScrollState.maxValue > 0) 6.dp else 2.dp),
+                    .padding(top = 2.dp, bottom = if (hasMathScroll) 6.dp else 2.dp),
             ) {
                 BasicText(
                     text = annotated,
@@ -707,12 +814,13 @@ private fun MarkdownTableBlock(
     val currentOnLinkClick by rememberUpdatedState(onLinkClick)
     val linkClickForwarder: (String) -> Unit = remember { { url -> currentOnLinkClick(url) } }
     val tableScrollState = rememberScrollState()
+    val hasTableScroll by remember(tableScrollState) { derivedStateOf { tableScrollState.maxValue > 0 } }
     Box(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(tableScrollState)
-                .padding(bottom = if (tableScrollState.maxValue > 0) 6.dp else 0.dp),
+                .padding(bottom = if (hasTableScroll) 6.dp else 0.dp),
         ) {
             Column(
             modifier = Modifier
@@ -730,7 +838,7 @@ private fun MarkdownTableBlock(
                         )
                     }
                     val annotated = remember(cell, textColor, linkColor, baseFontSizeSp, previewMode) {
-                        buildInlineAnnotatedString(
+                        buildInlineAnnotatedStringCached(
                             lines = listOf(cell),
                             textColor = textColor,
                             linkColor = linkColor,
@@ -764,7 +872,7 @@ private fun MarkdownTableBlock(
                 Row {
                     row.forEachIndexed { colIdx, cell ->
                         val annotated = remember(cell, textColor, linkColor, baseFontSizeSp, previewMode) {
-                            buildInlineAnnotatedString(
+                            buildInlineAnnotatedStringCached(
                                 lines = listOf(cell),
                                 textColor = textColor,
                                 linkColor = linkColor,

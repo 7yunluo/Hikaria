@@ -40,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -619,11 +621,27 @@ internal fun DesktopMessageContextMenu(
     val expandedChoices = remember(selectedCategory, recentReactionKeys) {
         QqReactionCatalog.choicesForCategory(selectedCategory, recentReactionKeys)
     }
+    val activeReactionKeySet = remember(msg.reactions) {
+        if (msg.reactions.isEmpty()) {
+            emptySet()
+        } else {
+            buildSet(msg.reactions.size) {
+                for (r in msg.reactions) {
+                    if (r.isClicked) add("${r.type}_${r.id}")
+                }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = (0.10f * scrimAlpha.value).coerceIn(0f, 0.10f)))
+            .drawBehind {
+                val a = (0.10f * scrimAlpha.value).coerceIn(0f, 0.10f)
+                if (a > 0f) {
+                    drawRect(Color.Black.copy(alpha = a))
+                }
+            }
             .onPointerEvent(PointerEventType.Press) { ev ->
                 if (shouldDismissMenuOnBackdropPress(anchor != null, ev.changes.any { !it.isConsumed })) {
                     ev.changes.forEach { it.consume() }
@@ -649,7 +667,10 @@ internal fun DesktopMessageContextMenu(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { coords ->
-                    overlayBoundsInRoot = coords.boundsInRoot()
+                    val nextBounds = coords.boundsInRoot()
+                    if (overlayBoundsInRoot != nextBounds) {
+                        overlayBoundsInRoot = nextBounds
+                    }
                 },
         ) {
             val marginPx = with(density) { 8.dp.roundToPx() }
@@ -761,39 +782,17 @@ internal fun DesktopMessageContextMenu(
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    items(expandedChoices, key = { it.key }) { choice ->
-                                        val isActive = msg.reactions.any {
-                                            it.id == choice.id && it.type == choice.type && it.isClicked
-                                        }
-                                        var hovered by remember(choice.key) { mutableStateOf(false) }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .graphicsLayer {
-                                                    val s = if (hovered) 1.14f else 1f
-                                                    scaleX = s
-                                                    scaleY = s
-                                                }
-                                                .clip(CircleShape)
-                                                .background(
-                                                    when {
-                                                        isActive -> liuli.brand.copy(alpha = 0.22f)
-                                                        hovered -> liuli.hoverOverlay
-                                                        else -> Color.Transparent
-                                                    },
-                                                )
-                                                .onPointerEvent(PointerEventType.Enter) { hovered = true }
-                                                .onPointerEvent(PointerEventType.Exit) { hovered = false }
-                                                .clickable { if (anchor != null) onReact(msg, choice) },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            DesktopReactionChoiceContent(
-                                                choice = choice,
-                                                faceSizeDp = 24,
-                                                emojiSizeSp = 19,
-                                                animated = false,
-                                            )
-                                        }
+                                    items(
+                                        items = expandedChoices,
+                                        key = { it.key },
+                                        contentType = { "reaction_cell" },
+                                    ) { choice ->
+                                        val isActive = "${choice.type}_${choice.id}" in activeReactionKeySet
+                                        ReactionGridCell(
+                                            choice = choice,
+                                            isActive = isActive,
+                                            onClick = { if (anchor != null) onReact(msg, choice) },
+                                        )
                                     }
                                 }
                                 DesktopVerticalScrollbarOverlay(gridState = reactionGridState, compact = true)
@@ -830,74 +829,23 @@ internal fun DesktopMessageContextMenu(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             quickChoices.forEachIndexed { idx, choice ->
-                                val isActive = msg.reactions.any {
-                                    it.id == choice.id && it.type == choice.type && it.isClicked
-                                }
-                                var hovered by remember(choice.key) { mutableStateOf(false) }
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .graphicsLayer {
-                                            val ep = emojiScales.getOrNull(idx)?.value?.coerceAtLeast(0f) ?: 1f
-                                            scaleX = ep * if (hovered) 1.15f else 1f
-                                            scaleY = ep * if (hovered) 1.15f else 1f
-                                            alpha = (ep * 1.25f).coerceIn(0f, 1f)
-                                        }
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                isActive -> liuli.brand.copy(alpha = 0.22f)
-                                                hovered -> liuli.hoverOverlay
-                                                else -> Color.Transparent
-                                            },
-                                        )
-                                        .onPointerEvent(PointerEventType.Enter) { hovered = true }
-                                        .onPointerEvent(PointerEventType.Exit) { hovered = false }
-                                        .clickable { if (anchor != null) onReact(msg, choice) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    DesktopReactionChoiceContent(
-                                        choice = choice,
-                                        faceSizeDp = 22,
-                                        emojiSizeSp = 18,
-                                        animated = hovered,
-                                    )
-                                }
-                            }
-                            var expandHovered by remember { mutableStateOf(false) }
-                            val expandScale = emojiScales.lastOrNull()?.value?.coerceAtLeast(0f) ?: 1f
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .graphicsLayer {
-                                        scaleX = expandScale * if (expandHovered) 1.10f else 1f
-                                        scaleY = expandScale * if (expandHovered) 1.10f else 1f
-                                        alpha = (expandScale * 1.25f).coerceIn(0f, 1f)
-                                    }
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (expandHovered) {
-                                            liuli.onGlass.copy(alpha = 0.16f)
-                                        } else {
-                                            liuli.onGlass.copy(alpha = 0.09f)
-                                        },
-                                    )
-                                    .onPointerEvent(PointerEventType.Enter) { expandHovered = true }
-                                    .onPointerEvent(PointerEventType.Exit) { expandHovered = false }
-                                    .clickable {
-                                        if (anchor != null) {
-                                            selectedCategory = ReactionPickerCategory.ALL
-                                            reactionExpanded = true
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                DesktopChevronIcon(
-                                    pointUp = false,
-                                    tint = liuli.onGlassSecondary,
-                                    modifier = Modifier.size(15.dp),
+                                val isActive = "${choice.type}_${choice.id}" in activeReactionKeySet
+                                QuickReactionButton(
+                                    choice = choice,
+                                    isActive = isActive,
+                                    scaleAnim = emojiScales.getOrNull(idx),
+                                    onClick = { if (anchor != null) onReact(msg, choice) },
                                 )
                             }
+                            QuickReactionExpandButton(
+                                scaleAnim = emojiScales.lastOrNull(),
+                                onClick = {
+                                    if (anchor != null) {
+                                        selectedCategory = ReactionPickerCategory.ALL
+                                        reactionExpanded = true
+                                    }
+                                },
+                            )
                         }
                     }
 
@@ -1390,36 +1338,159 @@ private fun DesktopReactionChoiceContent(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun ReactionGridCell(
+    choice: ReactionChoice,
+    isActive: Boolean,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember(choice.key) { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .graphicsLayer {
+                val s = if (hovered) 1.14f else 1f
+                scaleX = s
+                scaleY = s
+            }
+            .clip(CircleShape)
+            .background(
+                when {
+                    isActive -> liuli.brand.copy(alpha = 0.22f)
+                    hovered -> liuli.hoverOverlay
+                    else -> Color.Transparent
+                },
+            )
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        DesktopReactionChoiceContent(
+            choice = choice,
+            faceSizeDp = 24,
+            emojiSizeSp = 19,
+            animated = false,
+        )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun QuickReactionButton(
+    choice: ReactionChoice,
+    isActive: Boolean,
+    scaleAnim: Animatable<Float, *>?,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember(choice.key) { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .graphicsLayer {
+                val ep = scaleAnim?.value?.coerceAtLeast(0f) ?: 1f
+                scaleX = ep * if (hovered) 1.15f else 1f
+                scaleY = ep * if (hovered) 1.15f else 1f
+                alpha = (ep * 1.25f).coerceIn(0f, 1f)
+            }
+            .clip(CircleShape)
+            .background(
+                when {
+                    isActive -> liuli.brand.copy(alpha = 0.22f)
+                    hovered -> liuli.hoverOverlay
+                    else -> Color.Transparent
+                },
+            )
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        DesktopReactionChoiceContent(
+            choice = choice,
+            faceSizeDp = 22,
+            emojiSizeSp = 18,
+            animated = hovered,
+        )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun QuickReactionExpandButton(
+    scaleAnim: Animatable<Float, *>?,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var expandHovered by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .graphicsLayer {
+                val expandScale = scaleAnim?.value?.coerceAtLeast(0f) ?: 1f
+                scaleX = expandScale * if (expandHovered) 1.10f else 1f
+                scaleY = expandScale * if (expandHovered) 1.10f else 1f
+                alpha = (expandScale * 1.25f).coerceIn(0f, 1f)
+            }
+            .clip(CircleShape)
+            .background(
+                if (expandHovered) {
+                    liuli.onGlass.copy(alpha = 0.16f)
+                } else {
+                    liuli.onGlass.copy(alpha = 0.09f)
+                },
+            )
+            .onPointerEvent(PointerEventType.Enter) { expandHovered = true }
+            .onPointerEvent(PointerEventType.Exit) { expandHovered = false }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        DesktopChevronIcon(
+            pointUp = false,
+            tint = liuli.onGlassSecondary,
+            modifier = Modifier.size(15.dp),
+        )
+    }
+}
+
 @Composable
 private fun DesktopChevronIcon(
     pointUp: Boolean,
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val path = Path().apply {
-            if (pointUp) {
-                moveTo(0.22f * w, 0.62f * h)
-                lineTo(0.50f * w, 0.34f * h)
-                lineTo(0.78f * w, 0.62f * h)
-            } else {
-                moveTo(0.22f * w, 0.38f * h)
-                lineTo(0.50f * w, 0.66f * h)
-                lineTo(0.78f * w, 0.38f * h)
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val path = Path().apply {
+                if (pointUp) {
+                    moveTo(0.22f * w, 0.62f * h)
+                    lineTo(0.50f * w, 0.34f * h)
+                    lineTo(0.78f * w, 0.62f * h)
+                } else {
+                    moveTo(0.22f * w, 0.38f * h)
+                    lineTo(0.50f * w, 0.66f * h)
+                    lineTo(0.78f * w, 0.38f * h)
+                }
             }
-        }
-        drawPath(
-            path = path,
-            color = tint,
-            style = Stroke(
+            val stroke = Stroke(
                 width = 1.9.dp.toPx(),
                 cap = StrokeCap.Round,
                 join = StrokeJoin.Round,
-            ),
-        )
-    }
+            )
+            onDrawBehind {
+                drawPath(
+                    path = path,
+                    color = tint,
+                    style = stroke,
+                )
+            }
+        },
+    )
 }
 
 @Composable

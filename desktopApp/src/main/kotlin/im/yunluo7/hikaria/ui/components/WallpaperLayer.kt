@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
@@ -71,14 +72,13 @@ fun WallpaperLayer(
         when (wallpaper.type) {
             ChatWallpaperType.DEFAULT -> {
                 val tint = MiuixTheme.colorScheme.primary.copy(alpha = if (liuli.isDark) 0.08f else 0.06f)
+                val radialBrush = remember(tint, baseColor) {
+                    Brush.radialGradient(colors = listOf(tint, baseColor))
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(tint, baseColor),
-                            ),
-                        ),
+                        .background(radialBrush),
                 )
             }
 
@@ -90,10 +90,13 @@ fun WallpaperLayer(
             ChatWallpaperType.GRADIENT -> {
                 val c1 = if (wallpaper.primaryColor != 0) Color(wallpaper.primaryColor) else baseColor
                 val c2 = if (wallpaper.secondaryColor != 0) Color(wallpaper.secondaryColor) else c1
+                val linearBrush = remember(c1, c2) {
+                    Brush.linearGradient(colors = listOf(c1, c2))
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Brush.linearGradient(colors = listOf(c1, c2))),
+                        .background(linearBrush),
                 )
             }
 

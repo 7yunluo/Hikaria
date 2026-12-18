@@ -321,6 +321,9 @@ fun HikariaDesktopTheme(
     val desktopTextStyles = remember(customFontFamily) {
         desktopMiuixTextStyles(customFontFamily)
     }
+    val scrollbarStyle = remember(liuliPalette.onGlassSecondary, liuliPalette.isDark) {
+        resolveLiuliScrollbarStyle(liuliPalette)
+    }
 
     CompositionLocalProvider(LocalDensity provides scaledDensity) {
         MiuixTheme(
@@ -341,7 +344,7 @@ fun HikariaDesktopTheme(
                 LocalEffectiveSeedArgb provides effectiveSeed,
                 LocalLiuliFontFamily provides customFontFamily,
                 LocalContextMenuRepresentation provides LiuliContextMenuRepresentation,
-                LocalScrollbarStyle provides resolveLiuliScrollbarStyle(liuliPalette),
+                LocalScrollbarStyle provides scrollbarStyle,
             ) {
                 content()
             }
