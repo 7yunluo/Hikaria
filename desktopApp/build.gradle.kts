@@ -13,6 +13,10 @@ kotlin {
     jvmToolchain(25)
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_compiler_config.conf"))
+}
+
 sourceSets["main"].resources.srcDir(rootProject.file("shared/assets"))
 
 val jdk25Metadata = javaToolchains.launcherFor {
