@@ -31,6 +31,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -64,6 +65,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -1132,46 +1134,7 @@ fun InAppImagePickerSheet(
                                         }
                                     },
                             ) {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(verticalColumnCount),
-                                    state = verticalGridState,
-                                    contentPadding = PaddingValues(
-                                        start = gridSpacing,
-                                        top = gridSpacing,
-                                        end = gridSpacing,
-                                        bottom = bottomBarHeightDp + gridSpacing,
-                                    ),
-                                    horizontalArrangement = Arrangement.spacedBy(gridSpacing),
-                                    verticalArrangement = Arrangement.spacedBy(gridSpacing),
-                                    modifier = Modifier.fillMaxSize(),
-                                ) {
-                                    if (takePhotoHandler != null) {
-                                        item(key = "camera_tile", contentType = "camera_tile") {
-                                            CameraGridTile(
-                                                onClick = takePhotoHandler,
-                                                columnCount = verticalColumnCount,
-                                                modifier = Modifier.aspectRatio(1f),
-                                            )
-                                        }
-                                    }
-
-                                    items(
-                                        items = visibleImages,
-                                        key = { it.uriString },
-                                        contentType = { if (it.isVideo) "gallery_video" else "gallery_image" },
-                                    ) { image ->
-                                        val selectionNumber = selectedIndexByKey[image.uriString]
-                                        GalleryImageTile(
-                                            image = image,
-                                            selectionNumber = selectionNumber,
-                                            columnCount = verticalColumnCount,
-                                            modifier = Modifier.aspectRatio(1f),
-                                            onSelectKey = onToggleSelectKey,
-                                        )
-                                    }
-                                }
-
-                                GalleryFastScrollbarOverlay(
+                                GalleryFastScrollContainer(
                                     gridState = verticalGridState,
                                     mediaItems = visibleImages,
                                     columnCount = verticalColumnCount,
@@ -1179,7 +1142,46 @@ fun InAppImagePickerSheet(
                                     bottomInsetDp = bottomBarHeightDp,
                                     isPinching = isPinching,
                                     modifier = Modifier.fillMaxSize(),
-                                )
+                                ) {
+                                    LazyVerticalGrid(
+                                        columns = GridCells.Fixed(verticalColumnCount),
+                                        state = verticalGridState,
+                                        contentPadding = PaddingValues(
+                                            start = gridSpacing,
+                                            top = gridSpacing,
+                                            end = gridSpacing,
+                                            bottom = bottomBarHeightDp + gridSpacing,
+                                        ),
+                                        horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                                        verticalArrangement = Arrangement.spacedBy(gridSpacing),
+                                        modifier = Modifier.fillMaxSize(),
+                                    ) {
+                                        if (takePhotoHandler != null) {
+                                            item(key = "camera_tile", contentType = "camera_tile") {
+                                                CameraGridTile(
+                                                    onClick = takePhotoHandler,
+                                                    columnCount = verticalColumnCount,
+                                                    modifier = Modifier.aspectRatio(1f),
+                                                )
+                                            }
+                                        }
+
+                                        items(
+                                            items = visibleImages,
+                                            key = { it.uriString },
+                                            contentType = { if (it.isVideo) "gallery_video" else "gallery_image" },
+                                        ) { image ->
+                                            val selectionNumber = selectedIndexByKey[image.uriString]
+                                            GalleryImageTile(
+                                                image = image,
+                                                selectionNumber = selectionNumber,
+                                                columnCount = verticalColumnCount,
+                                                modifier = Modifier.aspectRatio(1f),
+                                                onSelectKey = onToggleSelectKey,
+                                            )
+                                        }
+                                    }
+                                }
 
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = showZoomPill,
@@ -1865,8 +1867,16 @@ private data class GalleryScrollbarMetrics(
     val totalGridItems: Int,
 )
 
+private data class GalleryThumbLayout(
+    val trackTopPx: Float,
+    val trackBottomPx: Float,
+    val trackLengthPx: Float,
+    val thumbTopPx: Float,
+    val thumbLengthPx: Float,
+)
+
 @Composable
-private fun GalleryFastScrollbarOverlay(
+private fun GalleryFastScrollContainer(
     gridState: LazyGridState,
     mediaItems: List<LocalGalleryImage>,
     columnCount: Int,
@@ -1874,18 +1884,16 @@ private fun GalleryFastScrollbarOverlay(
     bottomInsetDp: Dp,
     isPinching: Boolean,
     modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
     val touchSlopPx = LocalViewConfiguration.current.touchSlop
     val scope = rememberCoroutineScope()
-    val isDark = LocalChatColors.current.isDark
-    val primaryColor = MiuixTheme.colorScheme.primary
     val cameraItemCount = if (hasCameraTile) 1 else 0
 
-    var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    var bubbleSize by remember { mutableStateOf(IntSize.Zero) }
-    var isDraggingThumb by remember { mutableStateOf(false) }
-    var dragProgress by remember { mutableFloatStateOf(0f) }
+    val containerSizeState = remember { mutableStateOf(IntSize.Zero) }
+    val isDraggingState = remember { mutableStateOf(false) }
+    val dragProgressState = remember { mutableFloatStateOf(0f) }
 
     val overlayAlpha = remember(gridState) { Animatable(0f) }
     val rowMaxSizes = remember(gridState) { SparseIntArray() }
@@ -1895,24 +1903,14 @@ private fun GalleryFastScrollbarOverlay(
     val minThumbLengthPx = with(density) { 44.dp.toPx() }
     val touchWidthPx = with(density) { 40.dp.toPx() }
     val thumbHitExtraPx = with(density) { 16.dp.toPx() }
-    val estimatedBubbleHeightPx = with(density) { 28.dp.toPx() }
 
-    val thumbWidthDp by animateDpAsState(
-        targetValue = if (isDraggingThumb) 7.dp else 5.dp,
-        animationSpec = tween(durationMillis = 120),
-        label = "gallery_scrollbar_width",
-    )
-    val bubbleEndMarginDp by animateDpAsState(
-        targetValue = if (isDraggingThumb) 24.dp else 16.dp,
-        animationSpec = tween(durationMillis = 120),
-        label = "gallery_date_pill_end",
-    )
-
+    val latestTopInsetPx = rememberUpdatedState(topInsetPx)
+    val latestBottomPaddingPx = rememberUpdatedState(bottomPaddingPx)
+    val latestMinThumbLengthPx = rememberUpdatedState(minThumbLengthPx)
     val latestMediaItems = rememberUpdatedState(mediaItems)
     val latestColumnCount = rememberUpdatedState(columnCount)
+    val latestCameraItemCount = rememberUpdatedState(cameraItemCount)
     val latestIsPinching = rememberUpdatedState(isPinching)
-    val latestIsDragging = rememberUpdatedState(isDraggingThumb)
-    val latestContainerWidth = rememberUpdatedState(containerSize.width.toFloat())
 
     val metricsState = remember(gridState) {
         derivedStateOf {
@@ -1993,7 +1991,7 @@ private fun GalleryFastScrollbarOverlay(
             val metrics = metricsState.value
             val hasMedia = latestMediaItems.value.isNotEmpty()
             val pinching = latestIsPinching.value
-            val dragging = latestIsDragging.value
+            val dragging = isDraggingState.value
             if (!metrics.canScroll || !hasMedia || pinching) {
                 GALLERY_SCROLLBAR_STATE_HIDDEN
             } else if (gridState.isScrollInProgress || dragging) {
@@ -2046,47 +2044,59 @@ private fun GalleryFastScrollbarOverlay(
         }
     }
 
-    val trackTopPx = topInsetPx
-    val trackBottomPx = (containerSize.height.toFloat() - bottomPaddingPx).coerceAtLeast(trackTopPx)
-    val trackLengthPx = (trackBottomPx - trackTopPx).coerceAtLeast(0f)
-
-    val thumbGeometryState = remember(trackTopPx, trackLengthPx, minThumbLengthPx) {
+    val thumbLayoutState = remember(gridState) {
         derivedStateOf {
             val metrics = metricsState.value
-            val effectiveProgress = if (isDraggingThumb) dragProgress else metrics.scrollProgress
+            val trackTopPx = latestTopInsetPx.value
+            val trackBottomPx = (containerSizeState.value.height.toFloat() - latestBottomPaddingPx.value)
+                .coerceAtLeast(trackTopPx)
+            val trackLengthPx = (trackBottomPx - trackTopPx).coerceAtLeast(0f)
+            val minLenPx = latestMinThumbLengthPx.value
+            val effectiveProgress = if (isDraggingState.value) dragProgressState.floatValue else metrics.scrollProgress
             val rawThumbLen = if (metrics.contentHeightPx > 0f) {
                 trackLengthPx * (metrics.viewportHeightPx / metrics.contentHeightPx)
             } else {
-                minThumbLengthPx
+                minLenPx
             }
-            val thumbLengthPx = rawThumbLen.coerceIn(minThumbLengthPx.coerceAtMost(trackLengthPx), trackLengthPx)
+            val thumbLengthPx = rawThumbLen.coerceIn(minLenPx.coerceAtMost(trackLengthPx), trackLengthPx)
             val availableTravelPx = (trackLengthPx - thumbLengthPx).coerceAtLeast(0f)
             val thumbTopPx = trackTopPx + availableTravelPx * effectiveProgress.coerceIn(0f, 1f)
-            thumbTopPx to thumbLengthPx
+            GalleryThumbLayout(
+                trackTopPx = trackTopPx,
+                trackBottomPx = trackBottomPx,
+                trackLengthPx = trackLengthPx,
+                thumbTopPx = thumbTopPx,
+                thumbLengthPx = thumbLengthPx,
+            )
         }
     }
 
-    val activeDateLabelState = remember(gridState, mediaItems, cameraItemCount, trackTopPx, trackLengthPx, minThumbLengthPx) {
+    val activeDateLabelState = remember(gridState) {
         derivedStateOf {
-            if (mediaItems.isEmpty() || !metricsState.value.canScroll) {
+            val items = latestMediaItems.value
+            val camCount = latestCameraItemCount.value
+            val metrics = metricsState.value
+            if (items.isEmpty() || !metrics.canScroll) {
                 return@derivedStateOf ""
             }
-            val mediaIdx = if (isDraggingThumb) {
-                (dragProgress.coerceIn(0f, 1f) * (mediaItems.size - 1)).roundToInt().coerceIn(0, mediaItems.size - 1)
+            val mediaIdx = if (isDraggingState.value) {
+                (dragProgressState.floatValue.coerceIn(0f, 1f) * (items.size - 1))
+                    .roundToInt()
+                    .coerceIn(0, items.size - 1)
             } else if (!gridState.canScrollBackward) {
                 0
             } else if (!gridState.canScrollForward) {
-                mediaItems.size - 1
+                items.size - 1
             } else {
-                val (thumbTopPx, thumbLengthPx) = thumbGeometryState.value
-                val thumbCenterYPx = thumbTopPx + thumbLengthPx * 0.5f
+                val layout = thumbLayoutState.value
+                val thumbCenterYPx = layout.thumbTopPx + layout.thumbLengthPx * 0.5f
                 val visibleItems = gridState.layoutInfo.visibleItemsInfo
                 var bestIdx = -1
                 var bestDistance = Float.POSITIVE_INFINITY
                 for (i in visibleItems.indices) {
                     val item = visibleItems[i]
-                    val candidateIdx = item.index - cameraItemCount
-                    if (candidateIdx !in mediaItems.indices) continue
+                    val candidateIdx = item.index - camCount
+                    if (candidateIdx !in items.indices) continue
                     val itemTop = item.offset.y.toFloat()
                     val itemBottom = (item.offset.y + item.size.height.coerceAtLeast(0)).toFloat()
                     val distance = when {
@@ -2102,41 +2112,36 @@ private fun GalleryFastScrollbarOverlay(
                 if (bestIdx >= 0) {
                     bestIdx
                 } else {
-                    (metricsState.value.scrollProgress.coerceIn(0f, 1f) * (mediaItems.size - 1))
+                    (metrics.scrollProgress.coerceIn(0f, 1f) * (items.size - 1))
                         .roundToInt()
-                        .coerceIn(0, mediaItems.size - 1)
+                        .coerceIn(0, items.size - 1)
                 }
             }
-            formatGalleryDateLabel(mediaItems[mediaIdx].effectiveDateSec)
+            formatGalleryDateLabel(items[mediaIdx].effectiveDateSec)
         }
     }
 
-    val latestTrackTop = rememberUpdatedState(trackTopPx)
-    val latestTrackBottom = rememberUpdatedState(trackBottomPx)
-    val latestThumbGeometry = rememberUpdatedState(thumbGeometryState.value)
-
+    // Wrap content in the gesture ancestor so non-thumb touches always hit-test into LazyVerticalGrid.
     Box(
         modifier = modifier
             .onSizeChanged { size ->
-                if (containerSize != size) {
-                    containerSize = size
+                if (containerSizeState.value != size) {
+                    containerSizeState.value = size
                 }
             }
             .pointerInput(gridState, touchSlopPx, touchWidthPx, thumbHitExtraPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val trackTop = latestTrackTop.value
-                    val trackBottom = latestTrackBottom.value
-                    val (thumbTop, thumbLength) = latestThumbGeometry.value
+                    val initialLayout = thumbLayoutState.value
                     val inAlpha = overlayAlpha.value > 0.05f
                     val canDrag = inAlpha &&
                         !latestIsPinching.value &&
                         metricsState.value.canScroll &&
                         latestMediaItems.value.isNotEmpty() &&
-                        trackBottom > trackTop
-                    val inRightZone = down.position.x >= latestContainerWidth.value - touchWidthPx
-                    val inThumbZone = down.position.y >= (thumbTop - thumbHitExtraPx) &&
-                        down.position.y <= (thumbTop + thumbLength + thumbHitExtraPx)
+                        initialLayout.trackBottomPx > initialLayout.trackTopPx
+                    val inRightZone = down.position.x >= containerSizeState.value.width.toFloat() - touchWidthPx
+                    val inThumbZone = down.position.y >= (initialLayout.thumbTopPx - thumbHitExtraPx) &&
+                        down.position.y <= (initialLayout.thumbTopPx + initialLayout.thumbLengthPx + thumbHitExtraPx)
                     if (!canDrag || !inRightZone || !inThumbZone) {
                         return@awaitEachGesture
                     }
@@ -2167,23 +2172,26 @@ private fun GalleryFastScrollbarOverlay(
                                 }
                                 if (abs(dy) > touchSlopPx * 0.35f && abs(dy) >= abs(dx)) {
                                     locked = true
-                                    isDraggingThumb = true
-                                    val thumbCenter = thumbTop + thumbLength * 0.5f
+                                    isDraggingState.value = true
+                                    val thumbCenter = initialLayout.thumbTopPx + initialLayout.thumbLengthPx * 0.5f
                                     grabOffsetPx = (down.position.y - thumbCenter)
-                                        .coerceIn(-thumbLength * 0.5f, thumbLength * 0.5f)
+                                        .coerceIn(-initialLayout.thumbLengthPx * 0.5f, initialLayout.thumbLengthPx * 0.5f)
                                 }
                             }
                             if (locked) {
                                 change.consume()
-                                val currentTop = latestTrackTop.value
-                                val currentBottom = latestTrackBottom.value
-                                val currentThumbLength = latestThumbGeometry.value.second
-                                val availableTravel = (currentBottom - currentTop - currentThumbLength)
-                                    .coerceAtLeast(1f)
+                                val currentLayout = thumbLayoutState.value
+                                val availableTravel = (
+                                    currentLayout.trackBottomPx -
+                                        currentLayout.trackTopPx -
+                                        currentLayout.thumbLengthPx
+                                    ).coerceAtLeast(1f)
                                 val nextCenter = change.position.y - grabOffsetPx
-                                val nextProgress = ((nextCenter - currentThumbLength * 0.5f - currentTop) / availableTravel)
-                                    .coerceIn(0f, 1f)
-                                dragProgress = nextProgress
+                                val nextProgress = (
+                                    (nextCenter - currentLayout.thumbLengthPx * 0.5f - currentLayout.trackTopPx) /
+                                        availableTravel
+                                    ).coerceIn(0f, 1f)
+                                dragProgressState.floatValue = nextProgress
                                 val metrics = metricsState.value
                                 val target = computeGalleryFastScrollTarget(
                                     progress = nextProgress,
@@ -2200,88 +2208,126 @@ private fun GalleryFastScrollbarOverlay(
                         }
                     } finally {
                         if (locked) {
-                            isDraggingThumb = false
+                            isDraggingState.value = false
                         }
                     }
                 }
             },
     ) {
-        val visible = overlayAlpha.value > 0.005f && metricsState.value.canScroll && mediaItems.isNotEmpty()
-        if (visible && trackLengthPx > 0f) {
-            val (thumbTopPx, thumbLengthPx) = thumbGeometryState.value
-            val thumbHeightDp = with(density) { thumbLengthPx.toDp() }
-            val thumbCenterYPx = thumbTopPx + thumbLengthPx * 0.5f
-            val dateLabel = activeDateLabelState.value
-            val thumbColor = when {
-                isDraggingThumb -> primaryColor
-                isDark -> Color.White.copy(alpha = 0.72f)
-                else -> Color.Black.copy(alpha = 0.48f)
-            }
-            val thumbBorderColor = when {
-                isDraggingThumb -> Color.White.copy(alpha = 0.35f)
-                isDark -> Color.Black.copy(alpha = 0.25f)
-                else -> Color.White.copy(alpha = 0.45f)
-            }
+        content()
+        GalleryFastScrollbarVisuals(
+            overlayAlpha = overlayAlpha,
+            metricsState = metricsState,
+            thumbLayoutState = thumbLayoutState,
+            activeDateLabelState = activeDateLabelState,
+            isDraggingState = isDraggingState,
+            hasMedia = mediaItems.isNotEmpty(),
+        )
+    }
+}
 
-            if (dateLabel.isNotEmpty()) {
-                val effectiveBubbleHeightPx = if (bubbleSize.height > 0) {
-                    bubbleSize.height.toFloat()
-                } else {
-                    estimatedBubbleHeightPx
-                }
-                val maxBubbleTopPx = (trackBottomPx - effectiveBubbleHeightPx).coerceAtLeast(trackTopPx)
-                val bubbleTopPx = (thumbCenterYPx - effectiveBubbleHeightPx * 0.5f)
-                    .coerceIn(trackTopPx, maxBubbleTopPx)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(end = bubbleEndMarginDp)
-                        .offset { IntOffset(0, bubbleTopPx.roundToInt()) }
-                        .onSizeChanged { size ->
-                            if (bubbleSize != size) {
-                                bubbleSize = size
-                            }
-                        }
-                        .graphicsLayer { alpha = overlayAlpha.value }
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .border(
-                            width = 0.5.dp,
-                            color = Color.White.copy(alpha = 0.16f),
-                            shape = CircleShape,
-                        )
-                        .padding(horizontal = 11.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = dateLabel,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
+@Composable
+private fun BoxScope.GalleryFastScrollbarVisuals(
+    overlayAlpha: Animatable<Float, *>,
+    metricsState: State<GalleryScrollbarMetrics>,
+    thumbLayoutState: State<GalleryThumbLayout>,
+    activeDateLabelState: State<String>,
+    isDraggingState: State<Boolean>,
+    hasMedia: Boolean,
+) {
+    val visible = overlayAlpha.value > 0.005f && metricsState.value.canScroll && hasMedia
+    if (!visible) return
+    val layout = thumbLayoutState.value
+    if (layout.trackLengthPx <= 0f) return
 
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 3.dp)
-                    .offset { IntOffset(0, thumbTopPx.roundToInt()) }
-                    .width(thumbWidthDp)
-                    .height(thumbHeightDp)
-                    .graphicsLayer { alpha = overlayAlpha.value }
-                    .clip(CircleShape)
-                    .background(thumbColor)
-                    .border(
-                        width = 0.5.dp,
-                        color = thumbBorderColor,
-                        shape = CircleShape,
-                    ),
+    val density = LocalDensity.current
+    val isDark = LocalChatColors.current.isDark
+    val primaryColor = MiuixTheme.colorScheme.primary
+    val isDraggingThumb = isDraggingState.value
+    var bubbleSize by remember { mutableStateOf(IntSize.Zero) }
+    val estimatedBubbleHeightPx = with(density) { 28.dp.toPx() }
+    val thumbWidthDp by animateDpAsState(
+        targetValue = if (isDraggingThumb) 7.dp else 5.dp,
+        animationSpec = tween(durationMillis = 120),
+        label = "gallery_scrollbar_width",
+    )
+    val bubbleEndMarginDp by animateDpAsState(
+        targetValue = if (isDraggingThumb) 24.dp else 16.dp,
+        animationSpec = tween(durationMillis = 120),
+        label = "gallery_date_pill_end",
+    )
+
+    val thumbHeightDp = with(density) { layout.thumbLengthPx.toDp() }
+    val thumbCenterYPx = layout.thumbTopPx + layout.thumbLengthPx * 0.5f
+    val dateLabel = activeDateLabelState.value
+    val thumbColor = when {
+        isDraggingThumb -> primaryColor
+        isDark -> Color.White.copy(alpha = 0.72f)
+        else -> Color.Black.copy(alpha = 0.48f)
+    }
+    val thumbBorderColor = when {
+        isDraggingThumb -> Color.White.copy(alpha = 0.35f)
+        isDark -> Color.Black.copy(alpha = 0.25f)
+        else -> Color.White.copy(alpha = 0.45f)
+    }
+
+    if (dateLabel.isNotEmpty()) {
+        val effectiveBubbleHeightPx = if (bubbleSize.height > 0) {
+            bubbleSize.height.toFloat()
+        } else {
+            estimatedBubbleHeightPx
+        }
+        val maxBubbleTopPx = (layout.trackBottomPx - effectiveBubbleHeightPx).coerceAtLeast(layout.trackTopPx)
+        val bubbleTopPx = (thumbCenterYPx - effectiveBubbleHeightPx * 0.5f)
+            .coerceIn(layout.trackTopPx, maxBubbleTopPx)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = bubbleEndMarginDp)
+                .offset { IntOffset(0, bubbleTopPx.roundToInt()) }
+                .onSizeChanged { size ->
+                    if (bubbleSize != size) {
+                        bubbleSize = size
+                    }
+                }
+                .graphicsLayer { alpha = overlayAlpha.value }
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.78f))
+                .border(
+                    width = 0.5.dp,
+                    color = Color.White.copy(alpha = 0.16f),
+                    shape = CircleShape,
+                )
+                .padding(horizontal = 11.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = dateLabel,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
+
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(end = 3.dp)
+            .offset { IntOffset(0, layout.thumbTopPx.roundToInt()) }
+            .width(thumbWidthDp)
+            .height(thumbHeightDp)
+            .graphicsLayer { alpha = overlayAlpha.value }
+            .clip(CircleShape)
+            .background(thumbColor)
+            .border(
+                width = 0.5.dp,
+                color = thumbBorderColor,
+                shape = CircleShape,
+            ),
+    )
 }
 
 private fun LocalGalleryImage.toPendingPreviewItem(): PendingMediaPreviewItem {
