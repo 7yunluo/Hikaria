@@ -17,6 +17,8 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.window.WindowScope
+import im.yunluo7.hikaria.platform.WindowsNativeTray
+import im.yunluo7.hikaria.platform.WindowsWindowIntegration
 import java.awt.Frame
 import java.awt.MouseInfo
 import java.awt.Point
@@ -43,6 +45,11 @@ internal fun shouldTriggerWindowDragClick(
             releaseY == null ||
             (releaseX in 0f..width.toFloat() && releaseY in 0f..height.toFloat())
         )
+
+internal fun shouldUseNativeWindowsDrag(
+    isWindowsOs: Boolean,
+    isTouch: Boolean,
+): Boolean = isWindowsOs && !isTouch
 
 internal fun isWindowTitleBarDoubleClick(
     prevTimeMs: Long,
@@ -183,6 +190,12 @@ fun WindowScope.HikariaWindowDragArea(
                             )
                             downScreen = curScreen
                             window.setLocation(winStart.x, winStart.y)
+                        }
+                        if (shouldUseNativeWindowsDrag(WindowsNativeTray.isWindowsOs(), isTouch) &&
+                            WindowsWindowIntegration.beginNativeWindowDrag(window)
+                        ) {
+                            event.changes.forEach { it.consume() }
+                            break
                         }
                     }
 

@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
@@ -64,6 +65,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalPlatformPrefetchScheduler
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.text.font.FontWeight
@@ -102,6 +104,7 @@ import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.platform.DesktopDisplayScale
 import im.yunluo7.hikaria.platform.DesktopNotificationService
+import im.yunluo7.hikaria.platform.DesktopPrefetchScheduler
 import im.yunluo7.hikaria.platform.DesktopVideoEngine
 import im.yunluo7.hikaria.platform.DetectedDisplayScale
 import im.yunluo7.hikaria.platform.DisplayMonitorHint
@@ -157,6 +160,8 @@ import im.yunluo7.hikaria.ui.components.LeftNavPinnedIsland
 import im.yunluo7.hikaria.ui.components.ResizerHandle
 import im.yunluo7.hikaria.ui.components.RightSidePanel
 import im.yunluo7.hikaria.ui.components.WallpaperLayer
+import im.yunluo7.hikaria.ui.components.rememberDecodedWallpaperImageBitmap
+import im.yunluo7.hikaria.ui.components.rememberStaticPanelWallpaperSnapshot
 import im.yunluo7.hikaria.ui.components.WindowControlsOverlay
 import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
 import im.yunluo7.hikaria.ui.dialogs.AddAccountDialog
@@ -182,10 +187,14 @@ import im.yunluo7.hikaria.ui.dialogs.GroupMemberManageDialog
 import im.yunluo7.hikaria.ui.dialogs.SETTINGS_TAB_ACCOUNTS
 import im.yunluo7.hikaria.ui.dialogs.SettingsDialog
 import im.yunluo7.hikaria.ui.dialogs.UserProfileDialog
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantLayerBackdrop
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.LayoutCoordinates
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalPreBlurredPanelSnapshot
 import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalWindowLiveResizing
+import im.yunluo7.hikaria.ui.liquid.rememberSinglePassLayerBackdrop
 import im.yunluo7.hikaria.ui.media.DesktopImageLoaderHolder
 import im.yunluo7.hikaria.ui.media.LocalDesktopImageLoader
 import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
@@ -208,7 +217,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import java.awt.Color as AwtColor
 import java.awt.Dimension
 import java.awt.Frame
 import java.awt.SystemTray
@@ -1406,20 +1415,17 @@ fun main() {
                 }
             }
 
+            val latestBackdropAwtColorRef = remember(window) { java.util.concurrent.atomic.AtomicReference<AwtColor?>(null) }
+            var isWindowLiveResizing by remember(window) { mutableStateOf(false) }
+
             DisposableEffect(window) {
                 awtWindowRef = window
                 LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
                 DesktopTouchBridge.attachToWindow(window)
                 DesktopInputFocusBridge.attachToWindow(window)
                 WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
-                SwingUtilities.invokeLater {
-                    LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
-                    DesktopTouchBridge.attachToWindow(window)
-                    DesktopInputFocusBridge.attachToWindow(window)
-                    WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
-                }
-                window.minimumSize = Dimension(820, 560)
                 fun syncMonitorHint() {
+                    WindowsWindowIntegration.syncWindowMetrics(window)
                     val gc = window.graphicsConfiguration ?: return
                     val bounds = gc.bounds
                     val awtScaleX = gc.defaultTransform.scaleX.toFloat().takeIf { it.isFinite() && it > 0f } ?: 1f
@@ -1433,6 +1439,35 @@ fun main() {
                         activeMonitorHint = nextHint
                     }
                 }
+                fun wireWindowsResizeHooks() {
+                    WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
+                    WindowsWindowIntegration.setSizeMoveCallbacks(
+                        window = window,
+                        onLiveResizeChanged = { resizing -> isWindowLiveResizing = resizing },
+                        onSizeMoveFinished = {
+                            syncMonitorHint()
+                            WindowsWindowIntegration.applyWindowCornerRegion(
+                                window = window,
+                                roundedCorners = latestApplyRounding,
+                            )
+                        },
+                    )
+                    if (isWindowsOs && isUndecorated && WindowsWindowIntegration.isNativeFramelessResizeActive(window)) {
+                        window.undecoratedResizerThickness = 0.dp
+                    }
+                    latestBackdropAwtColorRef.get()?.let { color ->
+                        WindowsWindowIntegration.syncWindowBackground(window, color)
+                    }
+                }
+                wireWindowsResizeHooks()
+                SwingUtilities.invokeLater {
+                    LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
+                    DesktopTouchBridge.attachToWindow(window)
+                    DesktopInputFocusBridge.attachToWindow(window)
+                    wireWindowsResizeHooks()
+                }
+                window.minimumSize = Dimension(820, 560)
+                WindowsWindowIntegration.syncWindowMetrics(window)
                 syncMonitorHint()
 
                 val gcListener = PropertyChangeListener {
@@ -1441,8 +1476,16 @@ fun main() {
                 window.addPropertyChangeListener("graphicsConfiguration", gcListener)
 
                 val componentListener = object : ComponentAdapter() {
-                    override fun componentMoved(e: ComponentEvent?) = syncMonitorHint()
+                    override fun componentMoved(e: ComponentEvent?) {
+                        if (!WindowsWindowIntegration.isInNativeSizeMove(window)) {
+                            syncMonitorHint()
+                        }
+                    }
+
                     override fun componentResized(e: ComponentEvent?) {
+                        if (WindowsWindowIntegration.isInNativeSizeMove(window)) {
+                            return
+                        }
                         syncMonitorHint()
                         WindowsWindowIntegration.applyWindowCornerRegion(
                             window = window,
@@ -1476,6 +1519,23 @@ fun main() {
                 val windowListener = object : WindowAdapter() {
                     override fun windowOpened(e: WindowEvent?) {
                         WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
+                        WindowsWindowIntegration.setSizeMoveCallbacks(
+                            window = window,
+                            onLiveResizeChanged = { resizing -> isWindowLiveResizing = resizing },
+                            onSizeMoveFinished = {
+                                syncMonitorHint()
+                                WindowsWindowIntegration.applyWindowCornerRegion(
+                                    window = window,
+                                    roundedCorners = latestApplyRounding,
+                                )
+                            },
+                        )
+                        if (isWindowsOs && isUndecorated && WindowsWindowIntegration.isNativeFramelessResizeActive(window)) {
+                            window.undecoratedResizerThickness = 0.dp
+                        }
+                        latestBackdropAwtColorRef.get()?.let { color ->
+                            WindowsWindowIntegration.syncWindowBackground(window, color)
+                        }
                         val focused = window.isFocused || window.isActive
                         isWindowFocused = focused
                         (storeRef ?: store).setAppInForeground(focused)
@@ -1565,11 +1625,51 @@ fun main() {
             ) {
                 val liuli = LocalLiuliPalette.current
                 val isLiquidMaterial = liuli.materialStyle == GlassMaterialStyle.LIQUID
-                val rootBackdrop = if (!isLiquidMaterial) rememberLayerBackdrop() else null
-                val liquidRootBackdrop = if (isLiquidMaterial) rememberKyantLayerBackdrop() else null
+                val sharedRootBackdrop = if (chromePrefs.liquidGlassEnabled) {
+                    rememberSinglePassLayerBackdrop()
+                } else {
+                    null
+                }
+                val rootBackdrop = if (!isLiquidMaterial) sharedRootBackdrop else null
+                val liquidRootBackdrop = if (isLiquidMaterial) sharedRootBackdrop else null
+                val wallpaperCoordsRef = remember { java.util.concurrent.atomic.AtomicReference<LayoutCoordinates?>(null) }
+                val decodedWallpaperBitmap = rememberDecodedWallpaperImageBitmap(activeWallpaper)
+                val staticPanelSnapshot = rememberStaticPanelWallpaperSnapshot(
+                    wallpaper = activeWallpaper,
+                    imageBitmap = decodedWallpaperBitmap,
+                    liuli = liuli,
+                    rootCoordsProvider = { wallpaperCoordsRef.get() },
+                )
+                val windowBackdropAwtColor = remember(
+                    liuli.isDark,
+                    liuli.acrylicBase,
+                    activeWallpaper.type,
+                    activeWallpaper.primaryColor,
+                ) {
+                    val usePrimary = activeWallpaper.type == im.yunluo7.hikaria.data.ChatWallpaperType.SOLID ||
+                        activeWallpaper.type == im.yunluo7.hikaria.data.ChatWallpaperType.GRADIENT
+                    val rgb = im.yunluo7.hikaria.platform.resolveWindowBackdropRgb(
+                        isSolidOrGradient = usePrimary,
+                        primaryColorArgb = activeWallpaper.primaryColor,
+                        fallbackRgb = liuli.acrylicBase.toArgb(),
+                    )
+                    AwtColor((rgb shr 16) and 0xFF, (rgb shr 8) and 0xFF, rgb and 0xFF)
+                }
 
-                LaunchedEffect(window, liuli.isDark, applyWindowRounding, chromePrefs.titleBarMode, chromePrefs.themeMode) {
+                LaunchedEffect(
+                    window,
+                    liuli.isDark,
+                    windowBackdropAwtColor,
+                    applyWindowRounding,
+                    chromePrefs.titleBarMode,
+                    chromePrefs.themeMode,
+                ) {
+                    latestBackdropAwtColorRef.set(windowBackdropAwtColor)
                     WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
+                    if (isWindowsOs && isUndecorated && WindowsWindowIntegration.isNativeFramelessResizeActive(window)) {
+                        window.undecoratedResizerThickness = 0.dp
+                    }
+                    WindowsWindowIntegration.syncWindowBackground(window, windowBackdropAwtColor)
                     WindowsWindowIntegration.applyWindowAppearance(
                         window = window,
                         isDark = liuli.isDark,
@@ -1599,12 +1699,21 @@ fun main() {
                             )
                     }
                 }
+                @OptIn(InternalComposeUiApi::class)
+                val desktopPrefetchScheduler = remember(window) { DesktopPrefetchScheduler() }
+                DisposableEffect(desktopPrefetchScheduler) {
+                    onDispose { desktopPrefetchScheduler.dispose() }
+                }
 
+                @OptIn(InternalComposeUiApi::class)
                 CompositionLocalProvider(
                     LocalHostAwtWindow provides window,
                     LocalWindowInfo provides effectiveWindowInfo,
+                    LocalPlatformPrefetchScheduler provides desktopPrefetchScheduler,
                     LocalRootBackdrop provides rootBackdrop,
                     LocalLiquidRootBackdrop provides liquidRootBackdrop,
+                    LocalPreBlurredPanelSnapshot provides staticPanelSnapshot,
+                    LocalWindowLiveResizing provides isWindowLiveResizing,
                     LocalMediaCache provides store.mediaCache,
                     LocalDesktopImageLoader provides imageLoader,
                     LocalLoadOriginalImagesByDefault provides chromePrefs.loadOriginalImagesByDefault,
@@ -1747,11 +1856,12 @@ fun main() {
                                 }
                             },
                     ) {
-                        // 底层唯一壁纸采样层
+                        // 底层唯一壁纸采样层（单趟录制 + 静态内容复用）
                         WallpaperLayer(
                             wallpaper = activeWallpaper,
-                            rootBackdrop = rootBackdrop,
-                            liquidRootBackdrop = liquidRootBackdrop,
+                            singlePassBackdrop = sharedRootBackdrop,
+                            preDecodedImageBitmap = decodedWallpaperBitmap,
+                            onRootCoordinatesChanged = { wallpaperCoordsRef.set(it) },
                             modifier = Modifier.fillMaxSize(),
                         )
 

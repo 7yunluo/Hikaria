@@ -9,7 +9,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -53,8 +52,6 @@ private fun cachedAvatarPalette(id: Long, isDark: Boolean): Pair<Color, Color> {
 }
 
 val LocalForceDefaultAvatar = compositionLocalOf { false }
-
-private val EmptyAvatarPlaceholder: @Composable BoxScope.() -> Unit = {}
 
 private fun resolveAvatarDecodeMaxPx(targetPx: Int): Int = when {
     targetPx <= 64 -> 64
@@ -123,13 +120,6 @@ fun ChatAvatar(
                 .then(clickModifier),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = initial,
-                fontSize = (size.value * 0.42f).sp,
-                fontWeight = FontWeight.SemiBold,
-                color = fgColor,
-                maxLines = 1,
-            )
             if (cleanUrl.isNotEmpty()) {
                 val targetPx = with(LocalDensity.current) { size.roundToPx() }
                 val decodeMaxDimPx = resolveAvatarDecodeMaxPx(targetPx)
@@ -147,7 +137,23 @@ fun ChatAvatar(
                     maxDimensionPx = decodeMaxDimPx,
                     showLoadingSpinner = false,
                     modifier = Modifier.fillMaxSize(),
-                    placeholder = EmptyAvatarPlaceholder,
+                    placeholder = {
+                        Text(
+                            text = initial,
+                            fontSize = (size.value * 0.42f).sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fgColor,
+                            maxLines = 1,
+                        )
+                    },
+                )
+            } else {
+                Text(
+                    text = initial,
+                    fontSize = (size.value * 0.42f).sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fgColor,
+                    maxLines = 1,
                 )
             }
         }

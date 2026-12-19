@@ -21,7 +21,7 @@ enum class WindowsRenderBackend(
     AUTO(
         id = "auto",
         label = "自动（推荐）",
-        hint = "虚拟屏或多显卡自动用 OpenGL，否则用 D3D12",
+        hint = "活跃虚拟屏或多显卡自动用 OpenGL，否则用 D3D12",
     ),
     OPENGL(
         id = "opengl",
@@ -115,6 +115,8 @@ object WindowsSkikoRenderGuard {
     internal const val PREF_KEY_WINDOWS_RENDER_BACKEND = "windows_render_backend"
     internal const val PROP_SKIKO_RENDER_API = "skiko.renderApi"
     internal const val PROP_SKIKO_VSYNC_ENABLED = "skiko.vsync.enabled"
+    internal const val PROP_SKIKO_GPU_RESOURCE_CACHE_LIMIT = "skiko.gpu.resourceCacheLimit"
+    internal const val DEFAULT_WINDOWS_GPU_RESOURCE_CACHE_LIMIT = "256M"
     internal const val ENV_SKIKO_RENDER_API = "SKIKO_RENDER_API"
     internal const val ENV_SKIKO_VSYNC_ENABLED = "SKIKO_VSYNC_ENABLED"
 
@@ -168,7 +170,20 @@ object WindowsSkikoRenderGuard {
         )
         resolved.renderApi?.let { System.setProperty(PROP_SKIKO_RENDER_API, it) }
         resolved.vsyncEnabled?.let { System.setProperty(PROP_SKIKO_VSYNC_ENABLED, it.toString()) }
+        resolveDefaultGpuResourceCacheLimit(
+            existingProp = System.getProperty(PROP_SKIKO_GPU_RESOURCE_CACHE_LIMIT),
+            renderApi = resolved.renderApi,
+        )?.let { System.setProperty(PROP_SKIKO_GPU_RESOURCE_CACHE_LIMIT, it) }
         lastResolvedConfig = resolved
+    }
+
+    internal fun resolveDefaultGpuResourceCacheLimit(
+        existingProp: String?,
+        renderApi: String?,
+    ): String? {
+        if (!existingProp.isNullOrBlank()) return null
+        if (renderApi == "SOFTWARE_FAST" || renderApi == "SOFTWARE_COMPAT") return null
+        return DEFAULT_WINDOWS_GPU_RESOURCE_CACHE_LIMIT
     }
 
     internal fun readPreferredBackend(globalPrefsFile: File): WindowsRenderBackend {
@@ -191,12 +206,7 @@ object WindowsSkikoRenderGuard {
             it.attachedToDesktop && isVirtualDisplayAdapterName(it.adapterName)
         }
         if (attachedVirtual != null) {
-            return "检测到 ${attachedVirtual.adapterName}"
-        }
-
-        val installedVirtual = adapters.firstOrNull { isVirtualDisplayAdapterName(it.adapterName) }
-        if (installedVirtual != null) {
-            return "检测到 ${installedVirtual.adapterName}"
+            return "检测到活跃虚拟显示器 ${attachedVirtual.adapterName}"
         }
 
         val distinctAttachedAdapters = adapters

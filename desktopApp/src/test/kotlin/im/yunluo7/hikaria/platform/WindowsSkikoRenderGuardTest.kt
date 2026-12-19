@@ -24,7 +24,7 @@ class WindowsSkikoRenderGuardTest {
     }
 
     @Test
-    fun autoModeSwitchesToOpenGlWhenVirtualDisplayAttachedOrInstalled() {
+    fun autoModeSwitchesToOpenGlOnlyWhenVirtualDisplayIsAttached() {
         val attachedVirtual = listOf(
             WindowsDisplayAdapterInfo("""\\.\DISPLAY1""", "AMD Radeon(TM) 880M Graphics", attachedToDesktop = true),
             WindowsDisplayAdapterInfo("""\\.\DISPLAY16""", "PICO Virtual Display", attachedToDesktop = true),
@@ -45,9 +45,31 @@ class WindowsSkikoRenderGuardTest {
             preferred = WindowsRenderBackend.AUTO,
             adapters = detachedVirtual,
         )
-        assertEquals("OPENGL", resolvedDetached.renderApi)
+        assertNull(resolvedDetached.renderApi)
         assertNull(resolvedDetached.vsyncEnabled)
-        assertTrue(resolvedDetached.reason.contains("GameViewer Virtual Display Adapter"))
+        assertTrue(resolvedDetached.effectiveBackendLabel.contains("Direct3D 12"))
+    }
+
+    @Test
+    fun gpuResourceCacheLimitDefaultsTo256MForHardwareBackends() {
+        assertEquals(
+            WindowsSkikoRenderGuard.DEFAULT_WINDOWS_GPU_RESOURCE_CACHE_LIMIT,
+            WindowsSkikoRenderGuard.resolveDefaultGpuResourceCacheLimit(existingProp = null, renderApi = null),
+        )
+        assertEquals(
+            WindowsSkikoRenderGuard.DEFAULT_WINDOWS_GPU_RESOURCE_CACHE_LIMIT,
+            WindowsSkikoRenderGuard.resolveDefaultGpuResourceCacheLimit(existingProp = "  ", renderApi = "DIRECT3D"),
+        )
+        assertEquals(
+            WindowsSkikoRenderGuard.DEFAULT_WINDOWS_GPU_RESOURCE_CACHE_LIMIT,
+            WindowsSkikoRenderGuard.resolveDefaultGpuResourceCacheLimit(existingProp = null, renderApi = "OPENGL"),
+        )
+        assertNull(
+            WindowsSkikoRenderGuard.resolveDefaultGpuResourceCacheLimit(existingProp = "512M", renderApi = null),
+        )
+        assertNull(
+            WindowsSkikoRenderGuard.resolveDefaultGpuResourceCacheLimit(existingProp = null, renderApi = "SOFTWARE_FAST"),
+        )
     }
 
     @Test

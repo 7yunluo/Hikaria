@@ -76,12 +76,40 @@ private fun rememberAutoHideScrollbarAlphaState(
         var dragCount = 0
         var scrollInProgress = scrollableState.isScrollInProgress
         var canScrollNow = canScrollState.value
+        var lastActivityNanos = 0L
         var hideJob: Job? = null
 
-        fun scheduleHideIfNeeded() {
-            hideJob?.cancel()
-            hideJob = null
+        fun ensureHideTimerRunning() {
+            if (hideJob?.isActive == true) return
+            hideJob = launch {
+                while (true) {
+                    if (!canScrollNow) {
+                        if (visible) visible = false
+                        break
+                    }
+                    val keep = shouldKeepDesktopScrollbarVisible(
+                        canScroll = canScrollNow,
+                        isScrollInProgress = scrollInProgress,
+                        isHovered = hoverCount > 0,
+                        isDragged = dragCount > 0,
+                    )
+                    if (keep) break
+                    val elapsedMs = ((System.nanoTime() - lastActivityNanos).coerceAtLeast(0L)) / 1_000_000L
+                    val remaining = SCROLLBAR_HIDE_DELAY_MILLIS - elapsedMs
+                    if (remaining <= 0L) {
+                        if (visible) visible = false
+                        break
+                    }
+                    delay(remaining)
+                }
+                hideJob = null
+            }
+        }
+
+        fun updateVisibilityState() {
             if (!canScrollNow) {
+                hideJob?.cancel()
+                hideJob = null
                 if (visible) visible = false
                 return
             }
@@ -92,12 +120,12 @@ private fun rememberAutoHideScrollbarAlphaState(
                 isDragged = dragCount > 0,
             )
             if (keep) {
+                hideJob?.cancel()
+                hideJob = null
                 if (!visible) visible = true
             } else if (visible) {
-                hideJob = launch {
-                    delay(SCROLLBAR_HIDE_DELAY_MILLIS)
-                    visible = false
-                }
+                lastActivityNanos = System.nanoTime()
+                ensureHideTimerRunning()
             }
         }
 
@@ -110,7 +138,7 @@ private fun rememberAutoHideScrollbarAlphaState(
                     is DragInteraction.Stop, is DragInteraction.Cancel -> dragCount = (dragCount - 1).coerceAtLeast(0)
                     else -> return@collect
                 }
-                scheduleHideIfNeeded()
+                updateVisibilityState()
             }
         }
 
@@ -120,7 +148,7 @@ private fun rememberAutoHideScrollbarAlphaState(
                 .collect { (can, scrolling) ->
                     canScrollNow = can
                     scrollInProgress = scrolling
-                    scheduleHideIfNeeded()
+                    updateVisibilityState()
                 }
         }
 
@@ -129,8 +157,11 @@ private fun rememberAutoHideScrollbarAlphaState(
             val prev = lastOffset
             lastOffset = offset
             if (prev != null && shouldRevealScrollbarOnOffsetChange(canScrollNow, prev, offset)) {
+                lastActivityNanos = System.nanoTime()
                 if (!visible) visible = true
-                scheduleHideIfNeeded()
+                if (!shouldKeepDesktopScrollbarVisible(canScrollNow, scrollInProgress, hoverCount > 0, dragCount > 0)) {
+                    ensureHideTimerRunning()
+                }
             }
         }
     }

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -28,15 +27,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.skiaCanvas
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onLayoutRectChanged
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
+import im.yunluo7.hikaria.ui.chat.LocalChatScrollMotion
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import org.jetbrains.skia.skottie.Animation
 import top.yukonga.miuix.kmp.basic.Text
 import java.util.zip.GZIPInputStream
 
@@ -71,23 +69,19 @@ fun DesktopAnimatedEmojiView(
     replayToken: Int = 0,
 ) {
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val scrollMotion = LocalChatScrollMotion.current
     var isVisibleOnScreen by remember { mutableStateOf(true) }
     val poolKey = remember(codepoint) { "aemoji:$codepoint" }
-    var animEntry by remember(poolKey) { mutableStateOf<Pair<String, Animation>?>(null) }
-    val ownedHolder = remember(poolKey) { arrayOfNulls<Animation>(1) }
+    val lease = remember(poolKey) {
+        SkottiePoolLease(poolKey, SkottieAnimationPool.tryAcquireCached(poolKey))
+    }
+    var active by remember(poolKey, lease) { mutableStateOf(lease.animation) }
     val currentTimeSec = remember(codepoint, replayToken) { mutableFloatStateOf(0f) }
 
-    DisposableEffect(poolKey) {
-        onDispose {
-            ownedHolder[0]?.let {
-                ownedHolder[0] = null
-                SkottieAnimationPool.release(poolKey, it)
-            }
-        }
-    }
-
-    LaunchedEffect(poolKey) {
-        animEntry = null
+    LaunchedEffect(poolKey, lease, scrollMotion) {
+        if (lease.animation != null) return@LaunchedEffect
+        scrollMotion?.awaitSettled()
+        if (!isActive) return@LaunchedEffect
         val built = SkottieAnimationPool.acquire(poolKey) {
             loadBundledAnimatedEmojiJsonBytes(codepoint)
         }
@@ -95,21 +89,29 @@ fun DesktopAnimatedEmojiView(
             if (built != null) SkottieAnimationPool.release(poolKey, built)
             return@LaunchedEffect
         }
-        ownedHolder[0] = built
-        animEntry = built?.let { poolKey to it }
+        if (built != null && lease.adopt(built)) {
+            active = built
+        }
     }
 
-    val active = animEntry?.second
     val shouldPlay = active != null && windowFocused && isVisibleOnScreen
 
-    LaunchedEffect(active, replayToken, shouldPlay) {
+    LaunchedEffect(active, replayToken, shouldPlay, scrollMotion) {
         val animation = active ?: return@LaunchedEffect
         if (!shouldPlay) return@LaunchedEffect
         val dur = animation.duration.coerceAtLeast(0.016f)
         val fps = animation.fPS
-        val resumeOffsetSec = currentTimeSec.floatValue
-        val startNs = withFrameNanos { it }
+        var resumeOffsetSec = currentTimeSec.floatValue
+        if (scrollMotion?.isScrollingNow == true) {
+            scrollMotion.awaitSettled()
+        }
+        var startNs = withFrameNanos { it }
         while (isActive) {
+            if (scrollMotion?.isScrollingNow == true) {
+                scrollMotion.awaitSettled()
+                resumeOffsetSec = currentTimeSec.floatValue
+                startNs = withFrameNanos { it }
+            }
             val frameNs = withFrameNanos { it }
             val elapsedSec = resumeOffsetSec + ((frameNs - startNs).coerceAtLeast(0L)) / 1_000_000_000f
             val quantized = quantizeSkottieTimeSec(elapsedSec, dur, fps)
@@ -119,15 +121,16 @@ fun DesktopAnimatedEmojiView(
         }
     }
 
-    if (active != null) {
+    val currentActive = active
+    if (currentActive != null) {
         Canvas(
-            modifier = modifier.onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    val b = coords.boundsInWindow()
-                    val visible = b.width > 0.5f && b.height > 0.5f
-                    if (isVisibleOnScreen != visible) {
-                        isVisibleOnScreen = visible
-                    }
+            modifier = modifier.onLayoutRectChanged(
+                throttleMillis = 120L,
+                debounceMillis = 120L,
+            ) { bounds ->
+                val visible = bounds.fractionVisibleInWindow() > 0f
+                if (isVisibleOnScreen != visible) {
+                    isVisibleOnScreen = visible
                 }
             },
         ) {
@@ -135,7 +138,7 @@ fun DesktopAnimatedEmojiView(
             val t = currentTimeSec.floatValue
             drawIntoCanvas { composeCanvas ->
                 renderSkottieAspectFit(
-                    animation = active,
+                    animation = currentActive,
                     skiaCanvas = composeCanvas.skiaCanvas,
                     dstWidth = size.width,
                     dstHeight = size.height,

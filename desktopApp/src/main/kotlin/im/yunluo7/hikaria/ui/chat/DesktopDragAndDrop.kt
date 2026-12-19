@@ -26,26 +26,31 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.requireDensity
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
@@ -462,73 +467,167 @@ class DesktopDragAndDropController {
 
 val LocalDesktopDragController = staticCompositionLocalOf<DesktopDragAndDropController?> { null }
 
+private class DesktopInAppDraggableNode(
+    var enabled: Boolean,
+    var dragKey: Any?,
+    var requireUnconsumedMove: Boolean,
+    var payloadProvider: () -> DesktopDragPayload?,
+) : Modifier.Node(),
+    PointerInputModifierNode,
+    LayoutAwareModifierNode,
+    CompositionLocalConsumerModifierNode {
+
+    private var layoutCoords: LayoutCoordinates? = null
+    private var trackingPointerId: PointerId? = null
+    private var startPos: Offset = Offset.Zero
+    private var activeDragId: Long? = null
+    private var activeController: DesktopDragAndDropController? = null
+
+    fun resetTracking(cancelActive: Boolean) {
+        if (cancelActive) {
+            val id = activeDragId
+            val ctrl = activeController
+            if (id != null && ctrl != null) {
+                ctrl.cancelDrag(id)
+            }
+        }
+        trackingPointerId = null
+        activeDragId = null
+        activeController = null
+    }
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        layoutCoords = coordinates
+    }
+
+    override fun onCancelPointerInput() {
+        resetTracking(cancelActive = true)
+    }
+
+    override fun onDetach() {
+        resetTracking(cancelActive = true)
+        layoutCoords = null
+    }
+
+    override fun onPointerEvent(
+        pointerEvent: PointerEvent,
+        pass: PointerEventPass,
+        bounds: IntSize,
+    ) {
+        if (pass != PointerEventPass.Initial) return
+        if (!enabled) {
+            if (trackingPointerId != null || activeDragId != null) {
+                resetTracking(cancelActive = true)
+            }
+            return
+        }
+        val controller = activeController ?: currentValueOf(LocalDesktopDragController) ?: return
+
+        val trackedId = trackingPointerId
+        if (trackedId == null) {
+            if (pointerEvent.type != PointerEventType.Press) return
+            if (!pointerEvent.buttons.isPrimaryPressed || pointerEvent.buttons.isSecondaryPressed) return
+            val down = pointerEvent.changes.firstOrNull { it.pressed && !it.previousPressed } ?: return
+            if (!controller.canAcceptInAppDrop) return
+            trackingPointerId = down.id
+            startPos = down.position
+            activeController = controller
+            activeDragId = null
+            return
+        }
+
+        val change = pointerEvent.changes.firstOrNull { it.id == trackedId }
+        if (change == null) {
+            resetTracking(cancelActive = true)
+            return
+        }
+        val attachedCoords = layoutCoords?.takeIf { it.isAttached }
+        val dragId = activeDragId
+        if (dragId == null) {
+            if (!change.pressed) {
+                resetTracking(cancelActive = false)
+                return
+            }
+            if (requireUnconsumedMove && change.isConsumed) {
+                resetTracking(cancelActive = false)
+                return
+            }
+            if (!controller.canAcceptInAppDrop) {
+                resetTracking(cancelActive = false)
+                return
+            }
+            val touchSlopPx = requireDensity().run { 8.dp.toPx() }
+            if (isDragThresholdReached(startPos, change.position, touchSlopPx)) {
+                val payload = payloadProvider()
+                if (payload == null) {
+                    resetTracking(cancelActive = false)
+                    return
+                }
+                val rootPos = attachedCoords?.localToRoot(change.position) ?: change.position
+                val startedId = controller.beginDrag(payload, rootPos)
+                if (startedId == null) {
+                    resetTracking(cancelActive = false)
+                    return
+                }
+                activeDragId = startedId
+                change.consume()
+            }
+        } else {
+            change.consume()
+            if (!change.pressed || pointerEvent.type == PointerEventType.Release) {
+                controller.finishDrag(dragId)
+                resetTracking(cancelActive = false)
+            } else {
+                val rootPos = attachedCoords?.localToRoot(change.position) ?: change.position
+                controller.updateDrag(dragId, rootPos)
+            }
+        }
+    }
+}
+
+private data class DesktopInAppDraggableElement(
+    val enabled: Boolean,
+    val dragKey: Any?,
+    val requireUnconsumedMove: Boolean,
+    val payloadProvider: () -> DesktopDragPayload?,
+) : ModifierNodeElement<DesktopInAppDraggableNode>() {
+    override fun create(): DesktopInAppDraggableNode = DesktopInAppDraggableNode(
+        enabled = enabled,
+        dragKey = dragKey,
+        requireUnconsumedMove = requireUnconsumedMove,
+        payloadProvider = payloadProvider,
+    )
+
+    override fun update(node: DesktopInAppDraggableNode) {
+        if (!enabled || node.dragKey != dragKey) {
+            node.resetTracking(cancelActive = true)
+        }
+        node.enabled = enabled
+        node.dragKey = dragKey
+        node.requireUnconsumedMove = requireUnconsumedMove
+        node.payloadProvider = payloadProvider
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "desktopInAppDraggable"
+    }
+}
+
 fun Modifier.desktopInAppDraggable(
     enabled: Boolean,
     key: Any? = Unit,
     requireUnconsumedMove: Boolean = true,
     payloadProvider: () -> DesktopDragPayload?,
-): Modifier = composed {
-    val controller = LocalDesktopDragController.current
-    if (!enabled || controller == null) {
-        return@composed this
-    }
-    val coordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val currentPayloadProvider by rememberUpdatedState(payloadProvider)
-    val currentRequireUnconsumed by rememberUpdatedState(requireUnconsumedMove)
-    val touchSlopPx = with(LocalDensity.current) { 8.dp.toPx() }
-
-    this
-        .onGloballyPositioned { coordsRef[0] = it }
-        .pointerInput(enabled, key, controller) {
-            awaitPointerEventScope {
-                while (true) {
-                    val downEvent = awaitPointerEvent(PointerEventPass.Initial)
-                    if (downEvent.type != PointerEventType.Press) continue
-                    if (!downEvent.buttons.isPrimaryPressed || downEvent.buttons.isSecondaryPressed) continue
-                    val down = downEvent.changes.firstOrNull { it.pressed && !it.previousPressed } ?: continue
-                    if (!controller.canAcceptInAppDrop) continue
-
-                    val pointerId = down.id
-                    val startPos = down.position
-                    var dragId: Long? = null
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                            val attachedCoords = coordsRef[0]?.takeIf { it.isAttached }
-
-                            if (dragId == null) {
-                                if (!change.pressed) break
-                                if (currentRequireUnconsumed && change.isConsumed) break
-                                if (!controller.canAcceptInAppDrop) break
-                                if (isDragThresholdReached(startPos, change.position, touchSlopPx)) {
-                                    val payload = currentPayloadProvider() ?: break
-                                    val rootPos = attachedCoords?.localToRoot(change.position) ?: change.position
-                                    val startedId = controller.beginDrag(payload, rootPos) ?: break
-                                    dragId = startedId
-                                    change.consume()
-                                }
-                            } else {
-                                change.consume()
-                                if (!change.pressed || event.type == PointerEventType.Release) {
-                                    controller.finishDrag(dragId)
-                                    dragId = null
-                                    break
-                                } else {
-                                    val rootPos = attachedCoords?.localToRoot(change.position) ?: change.position
-                                    controller.updateDrag(dragId, rootPos)
-                                }
-                            }
-                        }
-                    } finally {
-                        val activeId = dragId
-                        if (activeId != null) {
-                            controller.cancelDrag(activeId)
-                        }
-                    }
-                }
-            }
-        }
+): Modifier {
+    if (!enabled) return this
+    return this.then(
+        DesktopInAppDraggableElement(
+            enabled = true,
+            dragKey = key,
+            requireUnconsumedMove = requireUnconsumedMove,
+            payloadProvider = payloadProvider,
+        ),
+    )
 }
 
 private fun isLocalOffsetInSelectedText(
@@ -590,96 +689,196 @@ private fun isLocalOffsetInSelectedText(
     return false
 }
 
+private class DesktopSelectedTextDraggableNode(
+    var enabled: Boolean,
+    var dragKey: Any?,
+    var selectionState: SelectionState?,
+    var textLayoutProvider: () -> TextLayoutResult?,
+    var fullTextProvider: () -> String?,
+) : Modifier.Node(),
+    PointerInputModifierNode,
+    LayoutAwareModifierNode,
+    CompositionLocalConsumerModifierNode {
+
+    private var layoutCoords: LayoutCoordinates? = null
+    private var trackingPointerId: PointerId? = null
+    private var startPos: Offset = Offset.Zero
+    private var pendingSelectedText: String? = null
+    private var activeDragId: Long? = null
+    private var activeController: DesktopDragAndDropController? = null
+
+    fun resetTracking(cancelActive: Boolean) {
+        if (cancelActive) {
+            val id = activeDragId
+            val ctrl = activeController
+            if (id != null && ctrl != null) {
+                ctrl.cancelDrag(id)
+            }
+        }
+        trackingPointerId = null
+        pendingSelectedText = null
+        activeDragId = null
+        activeController = null
+    }
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        layoutCoords = coordinates
+    }
+
+    override fun onCancelPointerInput() {
+        resetTracking(cancelActive = true)
+    }
+
+    override fun onDetach() {
+        resetTracking(cancelActive = true)
+        layoutCoords = null
+    }
+
+    override fun onPointerEvent(
+        pointerEvent: PointerEvent,
+        pass: PointerEventPass,
+        bounds: IntSize,
+    ) {
+        if (pass != PointerEventPass.Initial) return
+        val selState = selectionState
+        if (!enabled || selState == null) {
+            if (trackingPointerId != null || activeDragId != null) {
+                resetTracking(cancelActive = true)
+            }
+            return
+        }
+        val controller = activeController ?: currentValueOf(LocalDesktopDragController) ?: return
+
+        val trackedId = trackingPointerId
+        if (trackedId == null) {
+            if (pointerEvent.type != PointerEventType.Press) return
+            if (!pointerEvent.buttons.isPrimaryPressed || pointerEvent.buttons.isSecondaryPressed) return
+            val down = pointerEvent.changes.firstOrNull { it.pressed && !it.previousPressed } ?: return
+            if (down.isConsumed) return
+            if (!controller.canAcceptInAppDrop) return
+
+            val selectedText = extractSelectedText(
+                selState.selectedTexts.map { it.text },
+            ) ?: return
+
+            val hitTolerancePx = requireDensity().run { 6.dp.toPx() }
+            val hit = isLocalOffsetInSelectedText(
+                localOffset = down.position,
+                textLayout = textLayoutProvider(),
+                fullText = fullTextProvider(),
+                selectedText = selectedText,
+                tolerancePx = hitTolerancePx,
+                nodeSize = bounds,
+            )
+            if (!hit) return
+
+            // Intercept before SelectionContainer so dragging selected text does not reset the selection
+            down.consume()
+            trackingPointerId = down.id
+            startPos = down.position
+            pendingSelectedText = selectedText
+            activeController = controller
+            activeDragId = null
+            return
+        }
+
+        val change = pointerEvent.changes.firstOrNull { it.id == trackedId }
+        if (change == null) {
+            resetTracking(cancelActive = true)
+            return
+        }
+        val attachedCoords = layoutCoords?.takeIf { it.isAttached }
+        change.consume()
+
+        val dragId = activeDragId
+        if (dragId == null) {
+            if (!change.pressed || pointerEvent.type == PointerEventType.Release) {
+                selState.clear()
+                resetTracking(cancelActive = false)
+                return
+            }
+            if (!controller.canAcceptInAppDrop) {
+                resetTracking(cancelActive = false)
+                return
+            }
+            val touchSlopPx = requireDensity().run { 8.dp.toPx() }
+            if (isDragThresholdReached(startPos, change.position, touchSlopPx)) {
+                val text = pendingSelectedText
+                if (text == null) {
+                    resetTracking(cancelActive = false)
+                    return
+                }
+                val rootPos = attachedCoords?.localToRoot(change.position) ?: change.position
+                val startedId = controller.beginDrag(
+                    payload = DesktopDragPayload.Text(text = text),
+                    pointerInRoot = rootPos,
+                )
+                if (startedId == null) {
+                    resetTracking(cancelActive = false)
+                    return
+                }
+                activeDragId = startedId
+            }
+        } else {
+            if (!change.pressed || pointerEvent.type == PointerEventType.Release) {
+                controller.finishDrag(dragId)
+                resetTracking(cancelActive = false)
+            } else {
+                val rootPos = attachedCoords?.localToRoot(change.position) ?: change.position
+                controller.updateDrag(dragId, rootPos)
+            }
+        }
+    }
+}
+
+private data class DesktopSelectedTextDraggableElement(
+    val enabled: Boolean,
+    val dragKey: Any?,
+    val selectionState: SelectionState?,
+    val textLayoutProvider: () -> TextLayoutResult?,
+    val fullTextProvider: () -> String?,
+) : ModifierNodeElement<DesktopSelectedTextDraggableNode>() {
+    override fun create(): DesktopSelectedTextDraggableNode = DesktopSelectedTextDraggableNode(
+        enabled = enabled,
+        dragKey = dragKey,
+        selectionState = selectionState,
+        textLayoutProvider = textLayoutProvider,
+        fullTextProvider = fullTextProvider,
+    )
+
+    override fun update(node: DesktopSelectedTextDraggableNode) {
+        if (!enabled || node.dragKey != dragKey || node.selectionState !== selectionState) {
+            node.resetTracking(cancelActive = true)
+        }
+        node.enabled = enabled
+        node.dragKey = dragKey
+        node.selectionState = selectionState
+        node.textLayoutProvider = textLayoutProvider
+        node.fullTextProvider = fullTextProvider
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "desktopSelectedTextDraggable"
+    }
+}
+
 fun Modifier.desktopSelectedTextDraggable(
     enabled: Boolean,
     key: Any? = Unit,
     selectionState: SelectionState?,
     textLayoutProvider: () -> TextLayoutResult? = { null },
     fullTextProvider: () -> String? = { null },
-): Modifier = composed {
-    val controller = LocalDesktopDragController.current
-    if (!enabled || selectionState == null || controller == null) {
-        return@composed this
-    }
-    val coordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val currentSelectionState by rememberUpdatedState(selectionState)
-    val currentTextLayoutProvider by rememberUpdatedState(textLayoutProvider)
-    val currentFullTextProvider by rememberUpdatedState(fullTextProvider)
-    val touchSlopPx = with(LocalDensity.current) { 8.dp.toPx() }
-    val hitTolerancePx = with(LocalDensity.current) { 6.dp.toPx() }
-
-    this
-        .onGloballyPositioned { coordsRef[0] = it }
-        .pointerInput(enabled, key, controller, selectionState) {
-            awaitPointerEventScope {
-                while (true) {
-                    val downEvent = awaitPointerEvent(PointerEventPass.Initial)
-                    if (downEvent.type != PointerEventType.Press) continue
-                    if (!downEvent.buttons.isPrimaryPressed || downEvent.buttons.isSecondaryPressed) continue
-                    val down = downEvent.changes.firstOrNull { it.pressed && !it.previousPressed } ?: continue
-                    if (down.isConsumed) continue
-                    if (!controller.canAcceptInAppDrop) continue
-
-                    val selectedText = extractSelectedText(
-                        currentSelectionState.selectedTexts.map { it.text },
-                    ) ?: continue
-
-                    val hit = isLocalOffsetInSelectedText(
-                        localOffset = down.position,
-                        textLayout = currentTextLayoutProvider(),
-                        fullText = currentFullTextProvider(),
-                        selectedText = selectedText,
-                        tolerancePx = hitTolerancePx,
-                        nodeSize = size,
-                    )
-                    if (!hit) continue
-
-                    // Intercept before SelectionContainer so dragging selected text does not reset the selection
-                    down.consume()
-                    val pointerId = down.id
-                    val startPos = down.position
-                    var dragId: Long? = null
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                            val attachedCoords = coordsRef[0]?.takeIf { it.isAttached }
-
-                            change.consume()
-                            if (dragId == null) {
-                                if (!change.pressed || event.type == PointerEventType.Release) {
-                                    currentSelectionState.clear()
-                                    break
-                                }
-                                if (!controller.canAcceptInAppDrop) break
-                                if (isDragThresholdReached(startPos, change.position, touchSlopPx)) {
-                                    val rootPos = attachedCoords?.localToRoot(change.position) ?: change.position
-                                    val startedId = controller.beginDrag(
-                                        payload = DesktopDragPayload.Text(text = selectedText),
-                                        pointerInRoot = rootPos,
-                                    ) ?: break
-                                    dragId = startedId
-                                }
-                            } else {
-                                if (!change.pressed || event.type == PointerEventType.Release) {
-                                    controller.finishDrag(dragId)
-                                    dragId = null
-                                    break
-                                } else {
-                                    val rootPos = attachedCoords?.localToRoot(change.position) ?: change.position
-                                    controller.updateDrag(dragId, rootPos)
-                                }
-                            }
-                        }
-                    } finally {
-                        val activeId = dragId
-                        if (activeId != null) {
-                            controller.cancelDrag(activeId)
-                        }
-                    }
-                }
-            }
-        }
+): Modifier {
+    if (!enabled || selectionState == null) return this
+    return this.then(
+        DesktopSelectedTextDraggableElement(
+            enabled = true,
+            dragKey = key,
+            selectionState = selectionState,
+            textLayoutProvider = textLayoutProvider,
+            fullTextProvider = fullTextProvider,
+        ),
+    )
 }
 
 private val DragOverlayChipShape = RoundedCornerShape(12.dp)

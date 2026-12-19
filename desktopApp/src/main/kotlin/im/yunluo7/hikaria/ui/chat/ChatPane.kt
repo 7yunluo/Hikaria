@@ -10,7 +10,7 @@ import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
 import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -129,9 +130,7 @@ import im.yunluo7.hikaria.ui.dialogs.DesktopSaveToStickerPackDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSenderMessagesDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardTargetRequest
 import com.kyant.backdrop.Backdrop as KyantBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop as rememberKyantCombinedBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantLayerBackdrop
 import im.yunluo7.hikaria.ui.liquid.CombinedBackdrop
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
@@ -140,9 +139,10 @@ import im.yunluo7.hikaria.ui.liquid.LocalLiquidBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
 import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeBlurOverlay
-import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeFadeMask
-import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeFadeAndBackdrop
 import im.yunluo7.hikaria.ui.liquid.liquidChatMessageEdgeBlurOverlay
+import im.yunluo7.hikaria.ui.liquid.rememberSinglePassLayerBackdrop
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.detectImageExtension
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBytes
@@ -163,8 +163,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.Backdrop
-import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.Search
@@ -201,7 +199,6 @@ private data class DesktopViewportTick(
     val newestVis: Int,
     val oldestVis: Int,
     val atBottom: Boolean,
-    val firstOffset: Int,
     val total: Int,
     val roomReady: Boolean,
     val isProgrammatic: Boolean,
@@ -210,17 +207,27 @@ private data class DesktopViewportTick(
     val shouldLoadNewer: Boolean,
 )
 
-private data class DesktopViewportLogicKey(
-    val newestVis: Int,
-    val oldestVis: Int,
-    val atBottom: Boolean,
-    val total: Int,
-    val roomReady: Boolean,
-    val isProgrammatic: Boolean,
-    val hasMoreNewer: Boolean,
-    val shouldLoadOlder: Boolean,
-    val shouldLoadNewer: Boolean,
-)
+private data class FloatingDateSnapshot(
+    val label: String,
+    val epochDay: Long?,
+) {
+    companion object {
+        val EMPTY = FloatingDateSnapshot("", null)
+    }
+}
+
+private fun packScrollSample(
+    firstVisibleIndex: Int,
+    firstVisibleOffset: Int,
+    isScrollInProgress: Boolean,
+    extraFlag: Boolean = false,
+): Long {
+    val idxBits = (firstVisibleIndex.toLong() and 0x3FFFFFFFL) shl 32
+    val offBits = (firstVisibleOffset.toLong() and 0x3FFFFFFFL) shl 2
+    val scrollBit = if (isScrollInProgress) 1L else 0L
+    val flagBit = if (extraFlag) 2L else 0L
+    return idxBits or offBits or scrollBit or flagBit
+}
 
 private class ChatRoomScrollRefs {
     var activeScrollJob: Job? = null
@@ -243,6 +250,7 @@ private data class DesktopMessageItemMeta(
     val nextShowsDate: Boolean,
     val dateLabel: String,
     val dayKey: Long = Long.MIN_VALUE,
+    val dayLabel: String = "",
 )
 
 private fun resolveMessageContentType(msg: Message): String = when {
@@ -280,8 +288,12 @@ private fun buildDesktopMessageItemMetas(
             prevLabel != currLabel
         }
         showDates[i] = showDate
-        if (showDate && labels[i] == null) {
-            labels[i] = MessageDayLabelFormatter.formatLabel(msg)
+        if (labels[i] == null) {
+            labels[i] = if (!showDate && i > 0 && labels[i - 1] != null) {
+                labels[i - 1]
+            } else {
+                MessageDayLabelFormatter.formatLabel(msg)
+            }
         }
     }
     return List(size) { i ->
@@ -291,14 +303,16 @@ private fun buildDesktopMessageItemMetas(
         val listKey = stableKey.ifBlank { "${msg.time}_${msg.senderId}_$revIdx" }
         val showDate = showDates[i]
         val nextShowsDate = i + 1 < size && showDates[i + 1]
+        val resolvedDayLabel = labels[i].orEmpty()
         DesktopMessageItemMeta(
             stableKey = stableKey,
             listKey = listKey,
             contentType = resolveMessageContentType(msg),
             showDate = showDate,
             nextShowsDate = nextShowsDate,
-            dateLabel = if (showDate) labels[i].orEmpty() else "",
+            dateLabel = if (showDate) resolvedDayLabel else "",
             dayKey = dayKeys[i],
+            dayLabel = resolvedDayLabel,
         )
     }
 }
@@ -484,6 +498,9 @@ fun WindowScope.ChatPane(
     val selfUin = remember(store) {
         derivedStateOf { store.selfAccount?.uin ?: 0L }
     }.value
+    val rowRenderPrefs = remember(store) {
+        derivedStateOf { DesktopChatRowRenderPrefs.fromStore(store) }
+    }.value
     val groupMembersById = remember(room.isGroup, groupMembers) {
         if (room.isGroup) {
             groupMembers.orEmpty().associateBy { it.userId }
@@ -498,7 +515,15 @@ fun WindowScope.ChatPane(
             im.yunluo7.hikaria.protocol.GroupRoleRank.MEMBER
         }
     }
-    val listState = remember(room.roomId) { LazyListState() }
+    @OptIn(ExperimentalFoundationApi::class)
+    val listState = remember(room.roomId) {
+        LazyListState(
+            cacheWindow = LazyLayoutCacheWindow(
+                aheadFraction = 0.55f,
+                behindFraction = 0.40f,
+            ),
+        )
+    }
     val jumpNavigator = remember(room.roomId) { ChatJumpNavigator() }
     val unreadTracker = remember(room.roomId) { UnreadAboveTracker() }
     val mentionTracker = remember(room.roomId) { MentionJumpTracker() }
@@ -534,7 +559,9 @@ fun WindowScope.ChatPane(
     val preferPrependOnSaveState = remember { mutableStateOf(true) }
 
     val messagesState = rememberUpdatedState(messages)
+    val messageItemMetasState = rememberUpdatedState(messageItemMetas)
     val windowStateState = rememberUpdatedState(windowState)
+    val scrollMotionState = remember(room.roomId) { ChatScrollMotionState() }
 
     fun computeDesktopBottomOffset(win: RoomMessageWindow): Int =
         1 + if (win.hasMoreNewer || win.isLoadingNewer || win.newerLoadError != null) 1 else 0
@@ -664,6 +691,7 @@ fun WindowScope.ChatPane(
         listState = listState,
         savedRoomAnchors = savedRoomAnchors,
         scrollRefs = scrollRefs,
+        scrollMotionState = scrollMotionState,
         jumpNavigator = jumpNavigator,
         unreadTracker = unreadTracker,
         mentionTracker = mentionTracker,
@@ -1045,8 +1073,7 @@ fun WindowScope.ChatPane(
     val isLiquidMaterial = liuli.materialStyle == GlassMaterialStyle.LIQUID
     val useFrostedGlass = LocalLiquidGlass.current && !isLiquidMaterial && rootBackdrop != null
     val useLiquidGlass = LocalLiquidGlass.current && isLiquidMaterial && liquidRootBackdrop != null
-    val chatContentBackdrop = if (useFrostedGlass) rememberLayerBackdrop() else null
-    val liquidChatContentBackdrop = if (useLiquidGlass) rememberKyantLayerBackdrop() else null
+    val chatContentBackdrop = if (useFrostedGlass || useLiquidGlass) rememberSinglePassLayerBackdrop() else null
     val chatOverlayBackdrop: Backdrop? = remember(rootBackdrop, chatContentBackdrop, useFrostedGlass) {
         if (useFrostedGlass && chatContentBackdrop != null) {
             CombinedBackdrop(rootBackdrop, chatContentBackdrop)
@@ -1055,9 +1082,9 @@ fun WindowScope.ChatPane(
         }
     }
     val liquidChatOverlayBackdrop: KyantBackdrop? = if (
-        useLiquidGlass && liquidChatContentBackdrop != null
+        useLiquidGlass && chatContentBackdrop != null
     ) {
-        rememberKyantCombinedBackdrop(liquidRootBackdrop, liquidChatContentBackdrop)
+        rememberKyantCombinedBackdrop(liquidRootBackdrop, chatContentBackdrop)
     } else {
         liquidRootBackdrop
     }
@@ -1065,7 +1092,7 @@ fun WindowScope.ChatPane(
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .onGloballyPositioned {
+            .onPlaced {
                 transitionController.containerCoords = it
                 dissolveController.updateContainerCoords(it)
             },
@@ -1094,22 +1121,16 @@ fun WindowScope.ChatPane(
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            // 第一层：全铺滚动消息列表（外层对屏幕显示应用消息边缘淡出，内层由 chatContentBackdrop 捕获完整清晰消息供浮层采样）
+            // 第一层：全铺滚动消息列表（单趟录制完整清晰消息到 chatContentBackdrop，并以分带紧边界 saveLayer 执行边缘淡出）
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .chatMessageEdgeFadeMask(
+                    .chatMessageEdgeFadeAndBackdrop(
                         topFadeHeight = topFadeHeightDp,
                         bottomFadeHeight = bottomFadeHeightDp,
+                        backdrop = chatContentBackdrop,
                     )
-                    .then(
-                        when {
-                            useFrostedGlass && chatContentBackdrop != null -> Modifier.layerBackdrop(chatContentBackdrop)
-                            useLiquidGlass && liquidChatContentBackdrop != null -> Modifier.kyantLayerBackdrop(liquidChatContentBackdrop)
-                            else -> Modifier
-                        },
-                    )
-                    .onGloballyPositioned {
+                    .onPlaced {
                         transitionController.updateListTop(it)
                         dissolveController.updateListTop(it)
                     }
@@ -1125,6 +1146,9 @@ fun WindowScope.ChatPane(
                         }
                     },
             ) {
+                CompositionLocalProvider(
+                    LocalChatScrollMotion provides scrollMotionState,
+                ) {
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -1186,6 +1210,7 @@ fun WindowScope.ChatPane(
 
                         ChatMessageListItem(
                             store = store,
+                            rowRenderPrefs = rowRenderPrefs,
                             message = msg,
                             meta = meta,
                             prevMessage = prev,
@@ -1308,6 +1333,7 @@ fun WindowScope.ChatPane(
                         }
                     }
                 }
+                }
             } // 结束消息列表 .layerBackdrop(chatContentBackdrop) 容器
 
             // 第二层：仅对消息内容本身在顶/底边缘叠加模糊过渡（空白壁纸透明，无矩形边界）
@@ -1332,14 +1358,14 @@ fun WindowScope.ChatPane(
                             fromTop = false,
                         ),
                 )
-            } else if (useLiquidGlass && liquidChatContentBackdrop != null) {
+            } else if (useLiquidGlass && chatContentBackdrop != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .height(topFadeHeightDp)
                         .liquidChatMessageEdgeBlurOverlay(
-                            contentBackdrop = liquidChatContentBackdrop,
+                            contentBackdrop = chatContentBackdrop,
                             fromTop = true,
                         ),
                 )
@@ -1349,7 +1375,7 @@ fun WindowScope.ChatPane(
                         .fillMaxWidth()
                         .height(bottomFadeHeightDp)
                         .liquidChatMessageEdgeBlurOverlay(
-                            contentBackdrop = liquidChatContentBackdrop,
+                            contentBackdrop = chatContentBackdrop,
                             fromTop = false,
                         ),
                 )
@@ -1375,7 +1401,7 @@ fun WindowScope.ChatPane(
                 DesktopChatFloatingDateOverlay(
                     roomId = room.roomId,
                     listState = listState,
-                    messagesState = messagesState,
+                    messageItemMetasState = messageItemMetasState,
                     bottomOffsetState = bottomOffsetState,
                     readyRoomIdState = readyRoomIdState,
                     isProgrammaticScrollingState = isProgrammaticScrollingState,
@@ -1619,6 +1645,7 @@ private fun ChatRoomEffectsHost(
     listState: LazyListState,
     savedRoomAnchors: HashMap<Long, RoomScrollAnchor>,
     scrollRefs: ChatRoomScrollRefs,
+    scrollMotionState: ChatScrollMotionState,
     jumpNavigator: ChatJumpNavigator,
     unreadTracker: UnreadAboveTracker,
     mentionTracker: MentionJumpTracker,
@@ -1917,35 +1944,87 @@ private fun ChatRoomEffectsHost(
             }
     }
 
-    // 滚动监听：记录阅读锚点 + 自动预加载更早 / 更新消息 + 更新未读计数
+    fun saveCurrentRoomAnchor() {
+        if (readyRoomIdState.value != roomId || isProgrammaticScrollingState.value) return
+        val msgs = messagesState.value
+        if (msgs.isEmpty()) return
+        val newestVis = newestVisibleChronoIndexState.value
+        if (newestVis < 0) return
+        val anchorMsg = msgs.getOrNull(newestVis.coerceIn(0, msgs.lastIndex)) ?: return
+        savedRoomAnchors[roomId] = RoomScrollAnchor(
+            anchorMessageId = anchorMsg.id,
+            scrollOffset = listState.firstVisibleItemScrollOffset,
+            wasAtBottom = isAtBottomState.value,
+        )
+    }
+
+    DisposableEffect(roomId, scrollMotionState) {
+        onDispose {
+            saveCurrentRoomAnchor()
+            scrollMotionState.reset()
+        }
+    }
+
+    // 零重组滚动活跃状态追踪（供动态表情/GIF/视频抽帧让步，并在滚动静置时保存精确像素锚点）
+    LaunchedEffect(roomId, listState, scrollMotionState) {
+        launch {
+            var settledInit = false
+            var lastPackedPos = -1L
+            snapshotFlow {
+                packScrollSample(
+                    firstVisibleIndex = listState.firstVisibleItemIndex,
+                    firstVisibleOffset = listState.firstVisibleItemScrollOffset,
+                    isScrollInProgress = listState.isScrollInProgress,
+                )
+            }
+                .distinctUntilChanged()
+                .collect { packed ->
+                    val scrolling = (packed and 1L) != 0L
+                    val posOnly = packed ushr 2
+                    scrollMotionState.onScrollInProgressChanged(scrolling)
+                    if (settledInit && posOnly != lastPackedPos) {
+                        scrollMotionState.onScrollActivity()
+                    }
+                    settledInit = true
+                    lastPackedPos = posOnly
+                }
+        }
+        var wasScrolling = false
+        scrollMotionState.isScrollingFlow.collect { scrolling ->
+            if (scrolling) {
+                wasScrolling = true
+                while (true) {
+                    val remaining = scrollMotionState.checkAndComputeRemainingSettleMs()
+                    if (remaining <= 0L) break
+                    delay(remaining)
+                }
+            } else if (wasScrolling) {
+                wasScrolling = false
+                saveCurrentRoomAnchor()
+            }
+        }
+    }
+
+    // 滚动监听：记录阅读锚点 + 自动预加载更早 / 更新消息 + 更新未读计数（仅在可见消息索引变化时触发，不随像素滚动唤醒）
     LaunchedEffect(roomId) {
-        var lastLogicKey: DesktopViewportLogicKey? = null
+        var lastTick: DesktopViewportTick? = null
         var lastProcessedMsgs: List<Message>? = null
         snapshotFlow {
             val msgs = messagesState.value
             val win = windowStateState.value
-            val bOff = bottomOffsetState.value
             val roomReady = readyRoomIdState.value == roomId
             val programmatic = isProgrammaticScrollingState.value
             val jumping = win.isJumping || isNavigatingJumpState.value
-            val visibleItems = listState.layoutInfo.visibleItemsInfo
-            if (msgs.isEmpty() || visibleItems.isEmpty()) {
+            val newestVis = newestVisibleChronoIndexState.value
+            val oldestVis = oldestVisibleChronoIndexState.value
+            if (msgs.isEmpty() || (newestVis < 0 && oldestVis < 0)) {
                 null
             } else {
-                val newestVis = ChatListScrollMath.computeNewestVisibleChronoIndexFromItems(visibleItems, msgs.size, bOff)
-                val oldestVis = ChatListScrollMath.computeOldestVisibleChronoIndexFromItems(visibleItems, msgs.size, bOff)
-                val atBottom = ChatListScrollMath.computeIsAtBottom(
-                    newestVisibleChronoIndex = newestVis,
-                    firstVisibleLazyIndex = listState.firstVisibleItemIndex,
-                    messageCount = msgs.size,
-                    bottomOffset = bOff,
-                    hasMoreNewer = win.hasMoreNewer,
-                )
+                val atBottom = isAtBottomState.value
                 DesktopViewportTick(
                     newestVis = newestVis,
                     oldestVis = oldestVis,
                     atBottom = atBottom,
-                    firstOffset = listState.firstVisibleItemScrollOffset,
                     total = msgs.size,
                     roomReady = roomReady,
                     isProgrammatic = programmatic,
@@ -1986,27 +2065,16 @@ private fun ChatRoomEffectsHost(
                     if (anchorMsg != null) {
                         savedRoomAnchors[roomId] = RoomScrollAnchor(
                             anchorMessageId = anchorMsg.id,
-                            scrollOffset = t.firstOffset,
+                            scrollOffset = listState.firstVisibleItemScrollOffset,
                             wasAtBottom = t.atBottom,
                         )
                     }
                 }
 
-                val logicKey = DesktopViewportLogicKey(
-                    newestVis = t.newestVis,
-                    oldestVis = t.oldestVis,
-                    atBottom = t.atBottom,
-                    total = t.total,
-                    roomReady = t.roomReady,
-                    isProgrammatic = t.isProgrammatic,
-                    hasMoreNewer = t.hasMoreNewer,
-                    shouldLoadOlder = t.shouldLoadOlder,
-                    shouldLoadNewer = t.shouldLoadNewer,
-                )
-                if (logicKey == lastLogicKey && lastProcessedMsgs === msgs) {
+                if (t == lastTick && lastProcessedMsgs === msgs) {
                     return@collect
                 }
-                lastLogicKey = logicKey
+                lastTick = t
                 lastProcessedMsgs = msgs
 
                 val beforeUnread = jumpNavigator.unreadBelowCount
@@ -2062,6 +2130,7 @@ private fun ChatRoomEffectsHost(
 @Composable
 private fun ChatMessageListItem(
     store: AppStore,
+    rowRenderPrefs: DesktopChatRowRenderPrefs,
     message: Message,
     meta: DesktopMessageItemMeta,
     prevMessage: Message?,
@@ -2129,6 +2198,7 @@ private fun ChatMessageListItem(
 
         DesktopMessageRow(
             store = store,
+            rowPrefs = rowRenderPrefs,
             message = message,
             stableKey = meta.stableKey,
             transitionController = transitionController,
@@ -3564,7 +3634,7 @@ private fun DesktopInlineDateDivider(
 private fun DesktopChatFloatingDateOverlay(
     roomId: Long,
     listState: LazyListState,
-    messagesState: State<List<Message>>,
+    messageItemMetasState: State<List<DesktopMessageItemMeta>>,
     bottomOffsetState: State<Int>,
     readyRoomIdState: State<Long?>,
     isProgrammaticScrollingState: State<Boolean>,
@@ -3575,85 +3645,112 @@ private fun DesktopChatFloatingDateOverlay(
 ) {
     if (!enabled) return
     val liuli = LocalLiuliPalette.current
-    val currentFloatingInfo by remember(roomId, listState) {
+    val currentFloatingInfoState = remember(roomId, listState) {
         derivedStateOf {
-            val msgs = messagesState.value
-            if (msgs.isEmpty()) {
-                "" to null
+            val metas = messageItemMetasState.value
+            if (metas.isEmpty()) {
+                FloatingDateSnapshot.EMPTY
             } else {
                 val topVis = ChatListScrollMath.computeTopVisibleChronoIndexFromLayout(
                     layoutInfo = listState.layoutInfo,
-                    messageCount = msgs.size,
+                    messageCount = metas.size,
                     bottomOffset = bottomOffsetState.value,
                 )
-                val msg = msgs.getOrNull(topVis)
-                val label = msg?.let { MessageDayLabelFormatter.formatLabel(it) }.orEmpty()
-                val epochDay = msg?.let { MessageDayLabelFormatter.dayKey(it) }?.takeIf { it != Long.MIN_VALUE }
-                label to epochDay
+                val meta = metas.getOrNull(topVis)
+                if (meta == null || meta.dayLabel.isBlank()) {
+                    FloatingDateSnapshot.EMPTY
+                } else {
+                    FloatingDateSnapshot(
+                        label = meta.dayLabel,
+                        epochDay = meta.dayKey.takeIf { it != Long.MIN_VALUE },
+                    )
+                }
             }
         }
     }
-    val currentLabel = currentFloatingInfo.first
-    val currentEpochDay = currentFloatingInfo.second
+    val currentFloatingInfo = currentFloatingInfoState.value
+    val currentLabel = currentFloatingInfo.label
+    val currentEpochDay = currentFloatingInfo.epochDay
 
     var floatingVisible by remember(roomId) { mutableStateOf(false) }
     var isHovered by remember(roomId) { mutableStateOf(false) }
-    var activitySeq by remember(roomId) { mutableIntStateOf(0) }
-    val jumpPulseSeq = jumpPulseSeqState.intValue
-    var lastHandledJumpSeq by remember(roomId) { mutableIntStateOf(jumpPulseSeq) }
 
-    // Detect both drag/fling scrolling and discrete mouse-wheel scroll position changes.
+    // 统一在单个 LaunchedEffect 中监听滚动、跳转脉冲与自动隐藏：
+    // 滚动期间不写 activitySeq、不取消重建协程、不在组合期读取 isScrollInProgress，实现同日滚动零重组。
     LaunchedEffect(roomId, listState, enabled) {
-        var settledReady = false
-        var lastIndex = -1
-        var lastOffset = -1
-        snapshotFlow {
-            val ready = readyRoomIdState.value == roomId
-            val programmatic = isProgrammaticScrollingState.value
-            val scrolling = listState.isScrollInProgress
-            val idx = listState.firstVisibleItemIndex
-            val off = listState.firstVisibleItemScrollOffset
-            val dateText = currentFloatingInfo.first
-            Triple(ready && !programmatic, scrolling to dateText, idx to off)
+        var lastActivityNanos = 0L
+        var lastHandledJumpSeq = jumpPulseSeqState.intValue
+
+        launch {
+            var settledReady = false
+            var lastPackedPos = -1L
+            snapshotFlow {
+                val userReady = readyRoomIdState.value == roomId && !isProgrammaticScrollingState.value
+                packScrollSample(
+                    firstVisibleIndex = listState.firstVisibleItemIndex,
+                    firstVisibleOffset = listState.firstVisibleItemScrollOffset,
+                    isScrollInProgress = listState.isScrollInProgress,
+                    extraFlag = userReady,
+                )
+            }
+                .distinctUntilChanged()
+                .collect { packed ->
+                    val userReady = (packed and 2L) != 0L
+                    val scrolling = (packed and 1L) != 0L
+                    val posOnly = packed ushr 2
+                    if (!userReady || currentFloatingInfoState.value.label.isBlank()) {
+                        settledReady = false
+                        lastPackedPos = posOnly
+                        return@collect
+                    }
+                    val moved = settledReady && posOnly != lastPackedPos
+                    settledReady = true
+                    lastPackedPos = posOnly
+                    if (scrolling || moved) {
+                        lastActivityNanos = System.nanoTime()
+                        if (!floatingVisible) {
+                            floatingVisible = true
+                        }
+                    }
+                }
         }
+
+        launch {
+            snapshotFlow { jumpPulseSeqState.intValue }
+                .distinctUntilChanged()
+                .collect { seq ->
+                    if (seq > lastHandledJumpSeq) {
+                        lastHandledJumpSeq = seq
+                        if (currentFloatingInfoState.value.label.isNotBlank()) {
+                            lastActivityNanos = System.nanoTime()
+                            if (!floatingVisible) {
+                                floatingVisible = true
+                            }
+                        }
+                    }
+                }
+        }
+
+        snapshotFlow { floatingVisible to isHovered }
             .distinctUntilChanged()
-            .collect { (userReady, scrollAndDate, pos) ->
-                val (scrolling, dateText) = scrollAndDate
-                if (!userReady || dateText.isBlank()) {
-                    settledReady = false
-                    lastIndex = pos.first
-                    lastOffset = pos.second
-                    return@collect
-                }
-                val moved = settledReady && (pos.first != lastIndex || pos.second != lastOffset)
-                settledReady = true
-                lastIndex = pos.first
-                lastOffset = pos.second
-                if (scrolling || moved) {
-                    floatingVisible = true
-                    activitySeq++
+            .collectLatest { (vis, hovered) ->
+                if (!vis || hovered) return@collectLatest
+                while (true) {
+                    if (listState.isScrollInProgress) {
+                        delay(150L)
+                        continue
+                    }
+                    val elapsedMs = ((System.nanoTime() - lastActivityNanos).coerceAtLeast(0L)) / 1_000_000L
+                    val remaining = 1400L - elapsedMs
+                    if (remaining <= 0L) {
+                        if (!isHovered && !listState.isScrollInProgress) {
+                            floatingVisible = false
+                        }
+                        break
+                    }
+                    delay(remaining)
                 }
             }
-    }
-
-    LaunchedEffect(roomId, jumpPulseSeq, enabled) {
-        if (enabled && jumpPulseSeq > lastHandledJumpSeq) {
-            lastHandledJumpSeq = jumpPulseSeq
-            if (currentFloatingInfo.first.isNotBlank()) {
-                floatingVisible = true
-                activitySeq++
-            }
-        }
-    }
-
-    // Auto-hide after scroll settles unless the pointer is hovering over the floating pill.
-    val isScrolling = listState.isScrollInProgress
-    LaunchedEffect(roomId, floatingVisible, isHovered, isScrolling, activitySeq, enabled) {
-        if (!floatingVisible || isHovered || isScrolling) return@LaunchedEffect
-        delay(1400L)
-        if (!isHovered && !listState.isScrollInProgress) {
-            floatingVisible = false
-        }
     }
 
     AnimatedVisibility(

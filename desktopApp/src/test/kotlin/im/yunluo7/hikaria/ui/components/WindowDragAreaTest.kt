@@ -101,4 +101,12 @@ class WindowDragAreaTest {
             ),
         )
     }
+
+    @Test
+    fun `native windows drag is enabled only for non-touch pointers on windows`() {
+        assertTrue(shouldUseNativeWindowsDrag(isWindowsOs = true, isTouch = false))
+        assertFalse(shouldUseNativeWindowsDrag(isWindowsOs = true, isTouch = true))
+        assertFalse(shouldUseNativeWindowsDrag(isWindowsOs = false, isTouch = false))
+        assertFalse(shouldUseNativeWindowsDrag(isWindowsOs = false, isTouch = true))
+    }
 }

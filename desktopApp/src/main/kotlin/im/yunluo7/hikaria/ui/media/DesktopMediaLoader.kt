@@ -34,8 +34,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onLayoutRectChanged
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -62,6 +61,7 @@ import im.yunluo7.hikaria.data.readBoundedBytesOrThrow
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVideoPosterResult
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
+import im.yunluo7.hikaria.ui.chat.LocalChatScrollMotion
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -528,6 +528,7 @@ fun BundledQqFace(
     modifier: Modifier = Modifier,
 ) {
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val scrollMotion = LocalChatScrollMotion.current
     var isVisibleOnScreen by remember { mutableStateOf(true) }
     var staticBmp by remember(faceId) { mutableStateOf(peekBundledQqFaceBitmap(faceId)) }
     var animFrames by remember(faceId, animated) {
@@ -540,8 +541,9 @@ fun BundledQqFace(
         }
     }
 
-    LaunchedEffect(faceId, animated) {
+    LaunchedEffect(faceId, animated, scrollMotion) {
         if (!animated || animFrames != null || faceId in bundledStaticOnlyFaceIds) return@LaunchedEffect
+        scrollMotion?.awaitSettled()
         val decoded = loadBundledQqFaceAnimationAsync(faceId)
         if (decoded != null) {
             animFrames = decoded
@@ -556,12 +558,18 @@ fun BundledQqFace(
         val frameIdxState = remember(activeAnim) { mutableIntStateOf(0) }
         val painter = remember(activeAnim) { AnimatedFramesPainter(activeAnim.frames, frameIdxState) }
         val shouldPlay = windowFocused && isVisibleOnScreen
-        LaunchedEffect(activeAnim, shouldPlay) {
+        LaunchedEffect(activeAnim, shouldPlay, scrollMotion) {
             if (!shouldPlay) return@LaunchedEffect
             while (isActive) {
+                if (scrollMotion?.isScrollingNow == true) {
+                    scrollMotion.awaitSettled()
+                }
                 val dur = activeAnim.durationsMs.getOrElse(frameIdxState.intValue) { 60L }
                 val nowMs = System.nanoTime() / 1_000_000L
                 delay(computeAlignedFrameDelayMs(dur, nowMs))
+                if (scrollMotion?.isScrollingNow == true) {
+                    scrollMotion.awaitSettled()
+                }
                 frameIdxState.intValue = (frameIdxState.intValue + 1) % activeAnim.frames.size
             }
         }
@@ -569,13 +577,13 @@ fun BundledQqFace(
             painter = painter,
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
-            modifier = modifier.onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    val b = coords.boundsInWindow()
-                    val visible = b.width > 0.5f && b.height > 0.5f
-                    if (isVisibleOnScreen != visible) {
-                        isVisibleOnScreen = visible
-                    }
+            modifier = modifier.onLayoutRectChanged(
+                throttleMillis = 120L,
+                debounceMillis = 120L,
+            ) { bounds ->
+                val visible = bounds.fractionVisibleInWindow() > 0f
+                if (isVisibleOnScreen != visible) {
+                    isVisibleOnScreen = visible
                 }
             },
         )
@@ -1271,6 +1279,7 @@ fun CachedMediaImage(
     val mediaCache = LocalMediaCache.current
     val imageLoader = LocalDesktopImageLoader.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val scrollMotion = LocalChatScrollMotion.current
     val currentOnError by rememberUpdatedState(onError)
     val effectiveUseThumb = remember(preferThumbnail, url, category, mimeType, suggestedName) {
         preferThumbnail && QqImageUrlPolicy.shouldUseThumbnail(
@@ -1444,6 +1453,38 @@ fun CachedMediaImage(
                         return@LaunchedEffect
                     }
                 }
+                if (scrollMotion?.isScrollingNow == true) {
+                    // 滚动期间先以轻量静态首帧即时显示，避免在高速滚过大量动图时塞满多帧解码队列
+                    if (decodedStaticKey != sKey) {
+                        val quickStatic = staticBitmapCache.get(sKey) ?: staticDecodeFlights.execute(sKey) {
+                            staticBitmapCache.get(sKey)?.let { return@execute it }
+                            val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@execute null
+                            decodeStaticOrFirstFrame(bytes, maxDimensionPx)?.also { decodedStatic ->
+                                staticBitmapCache.put(sKey, decodedStatic)
+                                if (!decodedStatic.isAnimated) {
+                                    staticOnlyFileCache.put(stampKey, true)
+                                }
+                            }
+                        }
+                        if (quickStatic != null) {
+                            staticImage = quickStatic
+                            decodedStaticKey = sKey
+                            if (!quickStatic.isAnimated) {
+                                return@LaunchedEffect
+                            }
+                        }
+                    }
+                    scrollMotion.awaitSettled()
+                    if (!isActive || staticOnlyFileCache.get(stampKey) == true) {
+                        return@LaunchedEffect
+                    }
+                    animatedFramesCache.get(aKey)?.let { cachedAfterSettle ->
+                        seedStaticFromAnimIfEligible(cachedAfterSettle)
+                        animFrames = cachedAfterSettle
+                        decodedAnimKey = aKey
+                        return@LaunchedEffect
+                    }
+                }
                 val decoded = animDecodeFlights.execute("$aKey|$sKey") {
                     animatedFramesCache.get(aKey)?.let { return@execute it to null }
                     if (staticOnlyFileCache.get(stampKey) == true) {
@@ -1541,12 +1582,18 @@ fun CachedMediaImage(
         val painter = remember(activeAnim) { AnimatedFramesPainter(activeAnim.frames, frameIdxState) }
         var isVisibleOnScreen by remember { mutableStateOf(true) }
         val shouldPlay = animated && windowFocused && isVisibleOnScreen && activeAnim.frames.size > 1
-        LaunchedEffect(activeAnim, shouldPlay) {
+        LaunchedEffect(activeAnim, shouldPlay, scrollMotion) {
             if (!shouldPlay) return@LaunchedEffect
             while (isActive) {
+                if (scrollMotion?.isScrollingNow == true) {
+                    scrollMotion.awaitSettled()
+                }
                 val dur = activeAnim.durationsMs.getOrElse(frameIdxState.intValue) { 100L }
                 val nowMs = System.nanoTime() / 1_000_000L
                 delay(computeAlignedFrameDelayMs(dur, nowMs))
+                if (scrollMotion?.isScrollingNow == true) {
+                    scrollMotion.awaitSettled()
+                }
                 frameIdxState.intValue = (frameIdxState.intValue + 1) % activeAnim.frames.size
             }
         }
@@ -1554,13 +1601,13 @@ fun CachedMediaImage(
             painter = painter,
             contentDescription = contentDescription,
             contentScale = contentScale,
-            modifier = modifier.onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    val b = coords.boundsInWindow()
-                    val visible = b.width > 0.5f && b.height > 0.5f
-                    if (isVisibleOnScreen != visible) {
-                        isVisibleOnScreen = visible
-                    }
+            modifier = modifier.onLayoutRectChanged(
+                throttleMillis = 120L,
+                debounceMillis = 120L,
+            ) { bounds ->
+                val visible = bounds.fractionVisibleInWindow() > 0f
+                if (isVisibleOnScreen != visible) {
+                    isVisibleOnScreen = visible
                 }
             },
         )

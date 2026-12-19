@@ -26,6 +26,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
@@ -40,8 +44,12 @@ import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.liquid.LocalBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalLiquidBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalPreBlurredPanelSnapshot
 import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalWindowLiveResizing
+import im.yunluo7.hikaria.ui.liquid.StaticPanelWallpaperSnapshot
 import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeBlurOverlay
+import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeFadeMask
 import im.yunluo7.hikaria.ui.liquid.liquidChatMessageEdgeBlurOverlay
 import im.yunluo7.hikaria.ui.liquid.liuliBackdropBlur
 import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
@@ -50,11 +58,13 @@ import im.yunluo7.hikaria.ui.theme.LiuliGlassSettings
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import im.yunluo7.hikaria.ui.theme.ThemeMode
 import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Surface
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import java.util.concurrent.atomic.AtomicReference
 
 class GlassMaterialRenderTest {
 
@@ -89,6 +99,57 @@ class GlassMaterialRenderTest {
         assertTrue("Expected non-empty liquid light PNG, got ${liquidLightPng.size}", liquidLightPng.size > 1000)
     }
 
+    @Test
+    fun rendersStaticPanelSnapshotAndLiveResizeScenesHeadlessly() {
+        val snapshotPng = renderStaticSnapshotSceneBytes(liveResizing = false)
+        assertTrue("Expected non-empty static-snapshot PNG, got ${snapshotPng.size}", snapshotPng.size > 1000)
+
+        val liveResizePng = renderStaticSnapshotSceneBytes(liveResizing = true)
+        assertTrue("Expected non-empty live-resize PNG, got ${liveResizePng.size}", liveResizePng.size > 1000)
+    }
+
+    private fun renderStaticSnapshotSceneBytes(liveResizing: Boolean): ByteArray {
+        val wallpaper = ChatWallpaper(
+            type = ChatWallpaperType.GRADIENT,
+            primaryColor = 0xFF1F3B73.toInt(),
+            secondaryColor = 0xFFE06D53.toInt(),
+        )
+        val glassSettings = LiuliGlassSettings(
+            materialStyle = GlassMaterialStyle.LIQUID,
+            bubbleClear = true,
+        )
+        val bakedBitmap: ImageBitmap = Surface.makeRasterN32Premul(320, 200).use { surface ->
+            surface.canvas.clear(0xFF2B4570.toInt())
+            surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
+        }
+        val scene = ImageComposeScene(
+            width = 900,
+            height = 600,
+            density = Density(1f),
+        ) {
+            HikariaDesktopTheme(
+                themeMode = ThemeMode.DARK,
+                liquidGlassEnabled = true,
+                wallpaper = wallpaper,
+                glassSettings = glassSettings,
+            ) {
+                StaticSnapshotGlassRenderFixture(
+                    bakedBitmap = bakedBitmap,
+                    liveResizing = liveResizing,
+                )
+            }
+        }
+        return try {
+            scene.render(0L)
+            val surface = scene.render(16_000_000L)
+            val encoded = surface.encodeToData(EncodedImageFormat.PNG)
+                ?: error("Failed to encode static-snapshot GlassMaterialRenderTest PNG")
+            encoded.bytes
+        } finally {
+            scene.close()
+        }
+    }
+
     private fun renderSceneBytes(
         glassSettings: LiuliGlassSettings,
         themeMode: ThemeMode,
@@ -120,6 +181,100 @@ class GlassMaterialRenderTest {
             encoded.bytes
         } finally {
             scene.close()
+        }
+    }
+}
+
+@Composable
+private fun StaticSnapshotGlassRenderFixture(
+    bakedBitmap: ImageBitmap,
+    liveResizing: Boolean,
+) {
+    val liuli = LocalLiuliPalette.current
+    val liquidRoot = rememberKyantLayerBackdrop()
+    val liquidChat = rememberKyantLayerBackdrop()
+    val liquidCombined = rememberKyantCombinedBackdrop(liquidRoot, liquidChat)
+    val rootCoordsRef = androidx.compose.runtime.remember { AtomicReference<LayoutCoordinates?>(null) }
+    val staticSnapshot = androidx.compose.runtime.remember(bakedBitmap) {
+        StaticPanelWallpaperSnapshot(
+            bitmap = bakedBitmap,
+            fitCover = true,
+            rootCoordsProvider = { rootCoordsRef.get() },
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalLiquidRootBackdrop provides liquidRoot,
+        LocalPreBlurredPanelSnapshot provides staticSnapshot,
+        LocalWindowLiveResizing provides liveResizing,
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { if (it.isAttached) rootCoordsRef.set(it) }
+                    .kyantLayerBackdrop(liquidRoot)
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(Color(0xFF0E1B3D), Color(0xFF6B2D5C), Color(0xFFE06D53)),
+                        ),
+                    ),
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(Color(0xFF4CC9F0), radius = 140.dp.toPx(), center = Offset(240f, 220f))
+                    drawCircle(Color(0xFFF72585), radius = 140.dp.toPx(), center = Offset(620f, 380f))
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .chatMessageEdgeFadeMask(
+                        topFadeHeight = 48.dp,
+                        bottomFadeHeight = 48.dp,
+                    )
+                    .kyantLayerBackdrop(liquidChat)
+                    .padding(32.dp),
+            ) {
+                Text("Chat content", color = liuli.onOtherBubble)
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .liquidChatMessageEdgeBlurOverlay(contentBackdrop = liquidChat, fromTop = true),
+            )
+
+            // 静态侧栏：不覆盖 LocalLiquidBackdrop，走直接贴图快路径
+            GlassPanel(
+                role = GlassPanelRole.PANEL,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.align(Alignment.CenterStart).padding(12.dp).width(160.dp).height(260.dp),
+            ) {
+                Text("Static Panel", color = liuli.onGlass, modifier = Modifier.align(Alignment.Center))
+            }
+
+            CompositionLocalProvider(
+                LocalLiquidBackdrop provides liquidCombined,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassPanel(
+                        role = GlassPanelRole.CAPSULE,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.width(180.dp).height(46.dp),
+                    ) {
+                        Text("Capsule", color = liuli.onGlass, modifier = Modifier.align(Alignment.Center))
+                    }
+                }
+            }
         }
     }
 }

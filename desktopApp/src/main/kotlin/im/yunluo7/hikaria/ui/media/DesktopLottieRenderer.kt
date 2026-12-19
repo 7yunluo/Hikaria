@@ -11,8 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,13 +26,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.skiaCanvas
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onLayoutRectChanged
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
+import im.yunluo7.hikaria.ui.chat.LocalChatScrollMotion
 import kotlinx.coroutines.isActive
 import org.jetbrains.skia.Data
 import org.jetbrains.skia.Rect
@@ -194,6 +194,48 @@ internal object SkottieAnimationPool {
     }
 }
 
+/**
+ * 绑定 Compose 组合生命周期（含被丢弃的预取组合）的 Skottie 引用租约：
+ * 允许在 `remember` 中同步命中池内已解析的 [Animation] 消除首帧闪烁，同时保证无论离开组合还是组合被取消都能严格归还引用计数。
+ */
+internal class SkottiePoolLease(
+    val key: String,
+    initialAnimation: Animation? = null,
+) : RememberObserver {
+    var animation: Animation? = initialAnimation
+        private set
+    private var released = false
+
+    fun adopt(anim: Animation): Boolean {
+        if (released) {
+            SkottieAnimationPool.release(key, anim)
+            return false
+        }
+        val prev = animation
+        if (prev != null && prev !== anim) {
+            SkottieAnimationPool.release(key, prev)
+        }
+        animation = anim
+        return true
+    }
+
+    override fun onRemembered() = Unit
+
+    override fun onForgotten() = releaseNow()
+
+    override fun onAbandoned() = releaseNow()
+
+    private fun releaseNow() {
+        if (released) return
+        released = true
+        val anim = animation
+        animation = null
+        if (anim != null) {
+            SkottieAnimationPool.release(key, anim)
+        }
+    }
+}
+
 internal fun quantizeSkottieTimeSec(elapsedSec: Float, durationSec: Float, fps: Float): Float {
     val safeDur = durationSec.coerceAtLeast(0.016f)
     val wrapped = elapsedSec.coerceAtLeast(0f) % safeDur
@@ -295,84 +337,85 @@ fun DesktopSuperEmojiView(
     replayEnabled: Boolean = true,
 ) {
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val scrollMotion = LocalChatScrollMotion.current
     var isVisibleOnScreen by remember { mutableStateOf(true) }
     val paths = remember(faceId, resultId) {
         QqFaceCatalog.resolveSuperEmojiLottiePaths(faceId, resultId)
     }
-    var primaryEntry by remember(faceId, resultId) { mutableStateOf<Pair<String, Animation>?>(null) }
-    var resultEntry by remember(faceId, resultId) { mutableStateOf<Pair<String, Animation>?>(null) }
-    val ownedEntries = remember(faceId, resultId) { arrayOfNulls<Pair<String, Animation>>(2) }
+    val primaryKey = remember(paths) { paths?.let { "super:${it.primaryAssetPath}" } }
+    val resultKey = remember(paths) { paths?.resultAssetPath?.let { "super:$it" } }
+    val primaryLease = remember(primaryKey) {
+        primaryKey?.let { key -> SkottiePoolLease(key, SkottieAnimationPool.tryAcquireCached(key)) }
+    }
+    val resultLease = remember(resultKey) {
+        resultKey?.let { key -> SkottiePoolLease(key, SkottieAnimationPool.tryAcquireCached(key)) }
+    }
+    var primaryAnim by remember(primaryKey, primaryLease) { mutableStateOf(primaryLease?.animation) }
+    var resultAnim by remember(resultKey, resultLease) { mutableStateOf(resultLease?.animation) }
     var replayToken by remember(faceId, resultId) { mutableIntStateOf(0) }
     var stage by remember(faceId, resultId, replayToken) { mutableIntStateOf(0) }
     val currentTimeSec = remember(faceId, resultId, replayToken) { mutableFloatStateOf(0f) }
     var finishedTwoStage by remember(faceId, resultId, replayToken) { mutableStateOf(false) }
 
-    DisposableEffect(faceId, resultId) {
-        onDispose {
-            ownedEntries[0]?.let {
-                ownedEntries[0] = null
-                SkottieAnimationPool.release(it.first, it.second)
-            }
-            ownedEntries[1]?.let {
-                ownedEntries[1] = null
-                SkottieAnimationPool.release(it.first, it.second)
-            }
-        }
-    }
+    LaunchedEffect(faceId, resultId, paths, primaryLease, resultLease, scrollMotion) {
+        if (paths == null || primaryKey == null || primaryLease == null) return@LaunchedEffect
+        val needPrimary = primaryLease.animation == null
+        val needResult = resultKey != null && resultLease != null && resultLease.animation == null
+        if (!needPrimary && !needResult) return@LaunchedEffect
 
-    LaunchedEffect(faceId, resultId, paths) {
-        primaryEntry = null
-        resultEntry = null
-        if (paths == null) return@LaunchedEffect
-        val primaryKey = "super:${paths.primaryAssetPath}"
-        val fallbackPrimaryPath = QqFaceCatalog.resolveSuperEmojiLottiePaths(faceId, null)?.primaryAssetPath
-        val builtPrimary = SkottieAnimationPool.acquire(primaryKey) {
-            loadBundledLottieJsonBytes(paths.primaryAssetPath)
-                ?: fallbackPrimaryPath?.let(::loadBundledLottieJsonBytes)
+        scrollMotion?.awaitSettled()
+        if (!isActive) return@LaunchedEffect
+
+        if (needPrimary) {
+            val fallbackPrimaryPath = QqFaceCatalog.resolveSuperEmojiLottiePaths(faceId, null)?.primaryAssetPath
+            val builtPrimary = SkottieAnimationPool.acquire(primaryKey) {
+                loadBundledLottieJsonBytes(paths.primaryAssetPath)
+                    ?: fallbackPrimaryPath?.let(::loadBundledLottieJsonBytes)
+            }
+            if (!isActive) {
+                if (builtPrimary != null) SkottieAnimationPool.release(primaryKey, builtPrimary)
+                return@LaunchedEffect
+            }
+            if (builtPrimary != null && primaryLease.adopt(builtPrimary)) {
+                primaryAnim = builtPrimary
+            }
         }
-        if (!isActive) {
-            if (builtPrimary != null) SkottieAnimationPool.release(primaryKey, builtPrimary)
-            return@LaunchedEffect
-        }
-        val primaryPair = builtPrimary?.let { primaryKey to it }
-        ownedEntries[0] = primaryPair
+
         val resultAssetPath = paths.resultAssetPath
-        val resultKey = resultAssetPath?.let { "super:$it" }
-        val builtResult = if (resultAssetPath != null && resultKey != null) {
-            SkottieAnimationPool.acquire(resultKey) {
+        if (needResult && resultAssetPath != null) {
+            val builtResult = SkottieAnimationPool.acquire(resultKey) {
                 loadBundledLottieJsonBytes(resultAssetPath)
             }
-        } else {
-            null
-        }
-        if (!isActive) {
-            if (builtResult != null && resultKey != null) SkottieAnimationPool.release(resultKey, builtResult)
-            ownedEntries[0]?.let {
-                ownedEntries[0] = null
-                SkottieAnimationPool.release(it.first, it.second)
+            if (!isActive) {
+                if (builtResult != null) SkottieAnimationPool.release(resultKey, builtResult)
+                return@LaunchedEffect
             }
-            return@LaunchedEffect
+            if (builtResult != null && resultLease.adopt(builtResult)) {
+                resultAnim = builtResult
+            }
         }
-        val resultPair = if (builtResult != null && resultKey != null) resultKey to builtResult else null
-        ownedEntries[1] = resultPair
-        primaryEntry = primaryPair
-        resultEntry = resultPair
     }
 
-    val primaryAnim = primaryEntry?.second
-    val resultAnim = resultEntry?.second
     val shouldPlay = windowFocused && isVisibleOnScreen && !finishedTwoStage
 
-    LaunchedEffect(primaryAnim, resultAnim, replayToken, shouldPlay) {
+    LaunchedEffect(primaryAnim, resultAnim, replayToken, shouldPlay, scrollMotion) {
         val first = primaryAnim ?: return@LaunchedEffect
         if (!shouldPlay) return@LaunchedEffect
         val second = resultAnim
         if (second == null) {
             val dur = first.duration.coerceAtLeast(0.016f)
             val fps = first.fPS
-            val resumeOffsetSec = currentTimeSec.floatValue
-            val startNs = withFrameNanos { it }
+            var resumeOffsetSec = currentTimeSec.floatValue
+            if (scrollMotion?.isScrollingNow == true) {
+                scrollMotion.awaitSettled()
+            }
+            var startNs = withFrameNanos { it }
             while (isActive) {
+                if (scrollMotion?.isScrollingNow == true) {
+                    scrollMotion.awaitSettled()
+                    resumeOffsetSec = currentTimeSec.floatValue
+                    startNs = withFrameNanos { it }
+                }
                 val frameNs = withFrameNanos { it }
                 val elapsedSec = resumeOffsetSec + ((frameNs - startNs).coerceAtLeast(0L)) / 1_000_000_000f
                 val quantized = quantizeSkottieTimeSec(elapsedSec, dur, fps)
@@ -384,9 +427,17 @@ fun DesktopSuperEmojiView(
             if (stage == 0) {
                 val firstDur = first.duration.coerceAtLeast(0.016f)
                 val firstFps = first.fPS
-                val resumeFirstSec = currentTimeSec.floatValue
-                val startFirstNs = withFrameNanos { it }
+                var resumeFirstSec = currentTimeSec.floatValue
+                if (scrollMotion?.isScrollingNow == true) {
+                    scrollMotion.awaitSettled()
+                }
+                var startFirstNs = withFrameNanos { it }
                 while (isActive) {
+                    if (scrollMotion?.isScrollingNow == true) {
+                        scrollMotion.awaitSettled()
+                        resumeFirstSec = currentTimeSec.floatValue
+                        startFirstNs = withFrameNanos { it }
+                    }
                     val frameNs = withFrameNanos { it }
                     val elapsedSec = resumeFirstSec + ((frameNs - startFirstNs).coerceAtLeast(0L)) / 1_000_000_000f
                     val quantized = quantizeSkottieClampedTimeSec(elapsedSec, firstDur, firstFps)
@@ -404,9 +455,17 @@ fun DesktopSuperEmojiView(
             }
             val secondDur = second.duration.coerceAtLeast(0.016f)
             val secondFps = second.fPS
-            val resumeSecondSec = currentTimeSec.floatValue
-            val startSecondNs = withFrameNanos { it }
+            var resumeSecondSec = currentTimeSec.floatValue
+            if (scrollMotion?.isScrollingNow == true) {
+                scrollMotion.awaitSettled()
+            }
+            var startSecondNs = withFrameNanos { it }
             while (isActive) {
+                if (scrollMotion?.isScrollingNow == true) {
+                    scrollMotion.awaitSettled()
+                    resumeSecondSec = currentTimeSec.floatValue
+                    startSecondNs = withFrameNanos { it }
+                }
                 val frameNs = withFrameNanos { it }
                 val elapsedSec = resumeSecondSec + ((frameNs - startSecondNs).coerceAtLeast(0L)) / 1_000_000_000f
                 val quantized = quantizeSkottieClampedTimeSec(elapsedSec, secondDur, secondFps)
@@ -429,13 +488,13 @@ fun DesktopSuperEmojiView(
 
     Box(
         modifier = modifier
-            .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    val b = coords.boundsInWindow()
-                    val visible = b.width > 0.5f && b.height > 0.5f
-                    if (isVisibleOnScreen != visible) {
-                        isVisibleOnScreen = visible
-                    }
+            .onLayoutRectChanged(
+                throttleMillis = 120L,
+                debounceMillis = 120L,
+            ) { bounds ->
+                val visible = bounds.fractionVisibleInWindow() > 0f
+                if (isVisibleOnScreen != visible) {
+                    isVisibleOnScreen = visible
                 }
             }
             .clickable(enabled = replayEnabled && primaryAnim != null) {

@@ -44,7 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -211,7 +211,7 @@ internal fun MarkdownMessageContent(
     if (selectable && !previewMode) {
         val baseModifier = modifier.then(
             if (onSelectionContainerPositioned != null) {
-                Modifier.onGloballyPositioned(onSelectionContainerPositioned)
+                Modifier.onPlaced(onSelectionContainerPositioned)
             } else {
                 Modifier
             },

@@ -75,14 +75,16 @@ object ChatListScrollMath {
         bottomOffset: Int,
     ): Int {
         if (messageCount <= 0 || visibleItems.isEmpty()) return -1
-        var maxChrono = -1
+        // LazyListLayoutInfo.visibleItemsInfo 按 index 严格升序排列：
+        // 首个落入消息区间的项即为最小 lazyIndex，对应最大 chronoIndex（最新可见消息），均摊 O(1)。
+        val maxIdx = bottomOffset + messageCount
         for (i in visibleItems.indices) {
-            val chrono = lazyToChronoIndex(visibleItems[i].index, messageCount, bottomOffset)
-            if (chrono != null && chrono > maxChrono) {
-                maxChrono = chrono
+            val idx = visibleItems[i].index
+            if (idx in bottomOffset until maxIdx) {
+                return messageCount - 1 - (idx - bottomOffset)
             }
         }
-        return maxChrono
+        return -1
     }
 
     internal fun computeOldestVisibleChronoIndexFromItems(
@@ -91,14 +93,15 @@ object ChatListScrollMath {
         bottomOffset: Int,
     ): Int {
         if (messageCount <= 0 || visibleItems.isEmpty()) return -1
-        var minChrono = Int.MAX_VALUE
-        for (i in visibleItems.indices) {
-            val chrono = lazyToChronoIndex(visibleItems[i].index, messageCount, bottomOffset)
-            if (chrono != null && chrono < minChrono) {
-                minChrono = chrono
+        // 反向扫描首个落入消息区间的项即为最大 lazyIndex，对应最小 chronoIndex（最早可见消息），均摊 O(1)。
+        val maxIdx = bottomOffset + messageCount
+        for (i in visibleItems.lastIndex downTo 0) {
+            val idx = visibleItems[i].index
+            if (idx in bottomOffset until maxIdx) {
+                return messageCount - 1 - (idx - bottomOffset)
             }
         }
-        return if (minChrono == Int.MAX_VALUE) -1 else minChrono
+        return -1
     }
 
     /**

@@ -80,8 +80,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.graphics.graphicsLayer
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
 import im.yunluo7.hikaria.ui.animation.isFreshOutgoingMessage
@@ -332,6 +334,103 @@ private fun BubbleContentWithInlineTimestamp(
     val hasHeader = headerContent != null
     val hasReply = replyContent != null
     val hasAttachments = attachmentsContent != null
+    val measurePolicy = remember(
+        hasHeader,
+        hasReply,
+        hasAttachments,
+        inlineGapPx,
+        wrapGapPx,
+        baselineOffsetPx,
+        layoutRef,
+    ) {
+        MeasurePolicy { measurables, constraints ->
+            var cursor = 0
+            val headerMeasurable = if (hasHeader) measurables[cursor++] else null
+            val replyMeasurable = if (hasReply) measurables[cursor++] else null
+            val attachmentsMeasurable = if (hasAttachments) measurables[cursor++] else null
+            val textMeasurable = measurables[cursor++]
+            val timeMeasurable = measurables[cursor]
+
+            val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+            val headerPlaceable = headerMeasurable?.measure(looseConstraints)
+            val attachmentsPlaceable = attachmentsMeasurable?.measure(looseConstraints)
+            val textPlaceable = textMeasurable.measure(looseConstraints)
+            val timePlaceable = timeMeasurable.measure(looseConstraints)
+
+            val textLayout = layoutRef[0]
+            val lineCount = textLayout?.lineCount ?: 1
+            val lastLine = (lineCount - 1).coerceAtLeast(0)
+            val lastLineWidth = if (textLayout != null && lineCount > 0) {
+                ceil(textLayout.getLineRight(lastLine) - textLayout.getLineLeft(lastLine)).toInt()
+            } else {
+                textPlaceable.width
+            }
+            val lastLineTop = if (textLayout != null && lineCount > 0) {
+                textLayout.getLineTop(lastLine).roundToInt()
+            } else {
+                0
+            }
+            val lastLineBottom = if (textLayout != null && lineCount > 0) {
+                ceil(textLayout.getLineBottom(lastLine)).toInt()
+            } else {
+                textPlaceable.height
+            }
+
+            val spec = computeInlineTimestampLayout(
+                textWidth = textPlaceable.width,
+                textHeight = textPlaceable.height,
+                lineCount = lineCount,
+                lastLineWidth = lastLineWidth,
+                lastLineTop = lastLineTop,
+                lastLineBottom = lastLineBottom,
+                timeWidth = timePlaceable.width,
+                timeHeight = timePlaceable.height,
+                maxWidth = constraints.maxWidth,
+                inlineGapPx = inlineGapPx,
+                wrapGapPx = wrapGapPx,
+                baselineOffsetPx = baselineOffsetPx,
+            )
+
+            val headerW = headerPlaceable?.width ?: 0
+            val attachmentsW = attachmentsPlaceable?.width ?: 0
+            val replyNaturalW = replyMeasurable?.maxIntrinsicWidth(constraints.maxHeight)
+                ?.coerceAtMost(constraints.maxWidth) ?: 0
+            val finalWidth = computeBubbleStretchedWidth(
+                baseWidth = maxOf(headerW, attachmentsW, spec.width),
+                replyNaturalWidth = replyNaturalW,
+                minWidth = constraints.minWidth,
+                maxWidth = constraints.maxWidth,
+            )
+            val replyPlaceable = replyMeasurable?.measure(
+                constraints.copy(minWidth = finalWidth, maxWidth = finalWidth, minHeight = 0),
+            )
+
+            val headerH = headerPlaceable?.height ?: 0
+            val replyH = replyPlaceable?.height ?: 0
+            val attachmentsH = attachmentsPlaceable?.height ?: 0
+            val aboveH = headerH + replyH + attachmentsH
+            val finalHeight = (aboveH + spec.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+            val timeX = (finalWidth - timePlaceable.width).coerceAtLeast(0)
+
+            layout(finalWidth, finalHeight) {
+                var y = 0
+                headerPlaceable?.let {
+                    it.placeRelative(0, y)
+                    y += it.height
+                }
+                replyPlaceable?.let {
+                    it.placeRelative(0, y)
+                    y += it.height
+                }
+                attachmentsPlaceable?.let {
+                    it.placeRelative(0, y)
+                    y += it.height
+                }
+                textPlaceable.placeRelative(0, aboveH)
+                timePlaceable.placeRelative(timeX, aboveH + spec.timeY)
+            }
+        }
+    }
 
     Layout(
         content = {
@@ -348,93 +447,8 @@ private fun BubbleContentWithInlineTimestamp(
             timestampContent()
         },
         modifier = modifier,
-    ) { measurables, constraints ->
-        var cursor = 0
-        val headerMeasurable = if (hasHeader) measurables[cursor++] else null
-        val replyMeasurable = if (hasReply) measurables[cursor++] else null
-        val attachmentsMeasurable = if (hasAttachments) measurables[cursor++] else null
-        val textMeasurable = measurables[cursor++]
-        val timeMeasurable = measurables[cursor]
-
-        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
-        val headerPlaceable = headerMeasurable?.measure(looseConstraints)
-        val attachmentsPlaceable = attachmentsMeasurable?.measure(looseConstraints)
-        val textPlaceable = textMeasurable.measure(looseConstraints)
-        val timePlaceable = timeMeasurable.measure(looseConstraints)
-
-        val textLayout = layoutRef[0]
-        val lineCount = textLayout?.lineCount ?: 1
-        val lastLine = (lineCount - 1).coerceAtLeast(0)
-        val lastLineWidth = if (textLayout != null && lineCount > 0) {
-            ceil(textLayout.getLineRight(lastLine) - textLayout.getLineLeft(lastLine)).toInt()
-        } else {
-            textPlaceable.width
-        }
-        val lastLineTop = if (textLayout != null && lineCount > 0) {
-            textLayout.getLineTop(lastLine).roundToInt()
-        } else {
-            0
-        }
-        val lastLineBottom = if (textLayout != null && lineCount > 0) {
-            ceil(textLayout.getLineBottom(lastLine)).toInt()
-        } else {
-            textPlaceable.height
-        }
-
-        val spec = computeInlineTimestampLayout(
-            textWidth = textPlaceable.width,
-            textHeight = textPlaceable.height,
-            lineCount = lineCount,
-            lastLineWidth = lastLineWidth,
-            lastLineTop = lastLineTop,
-            lastLineBottom = lastLineBottom,
-            timeWidth = timePlaceable.width,
-            timeHeight = timePlaceable.height,
-            maxWidth = constraints.maxWidth,
-            inlineGapPx = inlineGapPx,
-            wrapGapPx = wrapGapPx,
-            baselineOffsetPx = baselineOffsetPx,
-        )
-
-        val headerW = headerPlaceable?.width ?: 0
-        val attachmentsW = attachmentsPlaceable?.width ?: 0
-        val replyNaturalW = replyMeasurable?.maxIntrinsicWidth(constraints.maxHeight)
-            ?.coerceAtMost(constraints.maxWidth) ?: 0
-        val finalWidth = computeBubbleStretchedWidth(
-            baseWidth = maxOf(headerW, attachmentsW, spec.width),
-            replyNaturalWidth = replyNaturalW,
-            minWidth = constraints.minWidth,
-            maxWidth = constraints.maxWidth,
-        )
-        val replyPlaceable = replyMeasurable?.measure(
-            constraints.copy(minWidth = finalWidth, maxWidth = finalWidth, minHeight = 0),
-        )
-
-        val headerH = headerPlaceable?.height ?: 0
-        val replyH = replyPlaceable?.height ?: 0
-        val attachmentsH = attachmentsPlaceable?.height ?: 0
-        val aboveH = headerH + replyH + attachmentsH
-        val finalHeight = (aboveH + spec.height).coerceIn(constraints.minHeight, constraints.maxHeight)
-        val timeX = (finalWidth - timePlaceable.width).coerceAtLeast(0)
-
-        layout(finalWidth, finalHeight) {
-            var y = 0
-            headerPlaceable?.let {
-                it.placeRelative(0, y)
-                y += it.height
-            }
-            replyPlaceable?.let {
-                it.placeRelative(0, y)
-                y += it.height
-            }
-            attachmentsPlaceable?.let {
-                it.placeRelative(0, y)
-                y += it.height
-            }
-            textPlaceable.placeRelative(0, aboveH)
-            timePlaceable.placeRelative(timeX, aboveH + spec.timeY)
-        }
-    }
+        measurePolicy = measurePolicy,
+    )
 }
 
 @Composable
@@ -451,6 +465,62 @@ private fun BubbleStackedContentLayout(
     val hasReply = replyContent != null
     val hasBody = bodyContent != null
     val hasTimestamp = timestampContent != null
+    val measurePolicy = remember(hasHeader, hasReply, hasBody, hasTimestamp, timeGapPx) {
+        MeasurePolicy { measurables, constraints ->
+            var cursor = 0
+            val headerMeasurable = if (hasHeader) measurables[cursor++] else null
+            val replyMeasurable = if (hasReply) measurables[cursor++] else null
+            val bodyMeasurable = if (hasBody) measurables[cursor++] else null
+            val timeMeasurable = if (hasTimestamp) measurables[cursor] else null
+
+            val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+            val headerPlaceable = headerMeasurable?.measure(looseConstraints)
+            val bodyPlaceable = bodyMeasurable?.measure(looseConstraints)
+            val timePlaceable = timeMeasurable?.measure(looseConstraints)
+
+            val headerW = headerPlaceable?.width ?: 0
+            val bodyW = bodyPlaceable?.width ?: 0
+            val timeW = timePlaceable?.width ?: 0
+            val replyNaturalW = replyMeasurable?.maxIntrinsicWidth(constraints.maxHeight)
+                ?.coerceAtMost(constraints.maxWidth) ?: 0
+            val finalWidth = computeBubbleStretchedWidth(
+                baseWidth = maxOf(headerW, bodyW, timeW),
+                replyNaturalWidth = replyNaturalW,
+                minWidth = constraints.minWidth,
+                maxWidth = constraints.maxWidth,
+            )
+            val replyPlaceable = replyMeasurable?.measure(
+                constraints.copy(minWidth = finalWidth, maxWidth = finalWidth, minHeight = 0),
+            )
+
+            val headerH = headerPlaceable?.height ?: 0
+            val replyH = replyPlaceable?.height ?: 0
+            val bodyH = bodyPlaceable?.height ?: 0
+            val timeSectionH = if (timePlaceable != null) timeGapPx + timePlaceable.height else 0
+            val finalHeight = (headerH + replyH + bodyH + timeSectionH)
+                .coerceIn(constraints.minHeight, constraints.maxHeight)
+
+            layout(finalWidth, finalHeight) {
+                var y = 0
+                headerPlaceable?.let {
+                    it.placeRelative(0, y)
+                    y += it.height
+                }
+                replyPlaceable?.let {
+                    it.placeRelative(0, y)
+                    y += it.height
+                }
+                bodyPlaceable?.let {
+                    it.placeRelative(0, y)
+                    y += it.height
+                }
+                timePlaceable?.let {
+                    val timeX = (finalWidth - it.width).coerceAtLeast(0)
+                    it.placeRelative(timeX, y + timeGapPx)
+                }
+            }
+        }
+    }
 
     Layout(
         content = {
@@ -468,60 +538,8 @@ private fun BubbleStackedContentLayout(
             }
         },
         modifier = modifier,
-    ) { measurables, constraints ->
-        var cursor = 0
-        val headerMeasurable = if (hasHeader) measurables[cursor++] else null
-        val replyMeasurable = if (hasReply) measurables[cursor++] else null
-        val bodyMeasurable = if (hasBody) measurables[cursor++] else null
-        val timeMeasurable = if (hasTimestamp) measurables[cursor] else null
-
-        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
-        val headerPlaceable = headerMeasurable?.measure(looseConstraints)
-        val bodyPlaceable = bodyMeasurable?.measure(looseConstraints)
-        val timePlaceable = timeMeasurable?.measure(looseConstraints)
-
-        val headerW = headerPlaceable?.width ?: 0
-        val bodyW = bodyPlaceable?.width ?: 0
-        val timeW = timePlaceable?.width ?: 0
-        val replyNaturalW = replyMeasurable?.maxIntrinsicWidth(constraints.maxHeight)
-            ?.coerceAtMost(constraints.maxWidth) ?: 0
-        val finalWidth = computeBubbleStretchedWidth(
-            baseWidth = maxOf(headerW, bodyW, timeW),
-            replyNaturalWidth = replyNaturalW,
-            minWidth = constraints.minWidth,
-            maxWidth = constraints.maxWidth,
-        )
-        val replyPlaceable = replyMeasurable?.measure(
-            constraints.copy(minWidth = finalWidth, maxWidth = finalWidth, minHeight = 0),
-        )
-
-        val headerH = headerPlaceable?.height ?: 0
-        val replyH = replyPlaceable?.height ?: 0
-        val bodyH = bodyPlaceable?.height ?: 0
-        val timeSectionH = if (timePlaceable != null) timeGapPx + timePlaceable.height else 0
-        val finalHeight = (headerH + replyH + bodyH + timeSectionH)
-            .coerceIn(constraints.minHeight, constraints.maxHeight)
-
-        layout(finalWidth, finalHeight) {
-            var y = 0
-            headerPlaceable?.let {
-                it.placeRelative(0, y)
-                y += it.height
-            }
-            replyPlaceable?.let {
-                it.placeRelative(0, y)
-                y += it.height
-            }
-            bodyPlaceable?.let {
-                it.placeRelative(0, y)
-                y += it.height
-            }
-            timePlaceable?.let {
-                val timeX = (finalWidth - it.width).coerceAtLeast(0)
-                it.placeRelative(timeX, y + timeGapPx)
-            }
-        }
-    }
+        measurePolicy = measurePolicy,
+    )
 }
 
 private fun Modifier.dashedOutlineBorder(
@@ -552,6 +570,46 @@ private fun Modifier.dashedOutlineBorder(
                 style = stroke,
             )
         }
+    }
+}
+
+/**
+ * 纯矢量气泡表面与边框绘制器，替代 `Modifier.clip(bubbleShape).background(...).border(..., bubbleShape)`。
+ *
+ * `ChatBubbleShape` 返回 `Outline.Generic(Path)`，标准 `Modifier.border` 会进入 `drawGenericBorder` 慢路径：
+ * 每个气泡都会在 CPU 侧分配全尺寸 `Alpha8` `ImageBitmap`、执行 `PathOperation.Difference` 并上传 GPU 纹理。
+ * 本修饰符缓存 `Outline` 并直接执行矢量填充与描边：
+ * - [clipContent] = true 时通过外层裁剪 + `2x` 宽度矢量描边实现精确内描边；
+ * - [clipContent] = false（纯文本气泡）直接矢量填充 + 细线描边，连非矩形 `clipPath` 抗锯齿蒙版也一并省去。
+ */
+internal fun Modifier.chatBubbleSurface(
+    shape: Shape,
+    backgroundColor: Color,
+    borderColor: Color?,
+    borderWidth: Dp,
+    clipContent: Boolean,
+): Modifier {
+    val drawSurface = drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val hasBorder = borderColor != null && borderColor.alpha > 0f && borderWidth > 0.dp
+        val borderPx = if (hasBorder) borderWidth.toPx().coerceAtLeast(1f) else 0f
+        val stroke = if (hasBorder) {
+            Stroke(width = if (clipContent) borderPx * 2f else borderPx)
+        } else {
+            null
+        }
+        onDrawWithContent {
+            drawOutline(outline = outline, color = backgroundColor)
+            drawContent()
+            if (stroke != null && borderColor != null) {
+                drawOutline(outline = outline, color = borderColor, style = stroke)
+            }
+        }
+    }
+    return if (clipContent) {
+        this.clip(shape).then(drawSurface)
+    } else {
+        this.then(drawSurface)
     }
 }
 
@@ -670,6 +728,99 @@ internal class RowMediaVisualState(
     }
 }
 
+private val EmptyRowMediaVisualState = RowMediaVisualState(0L, "", emptyList())
+
+/**
+ * 聊天消息行渲染所需的不可变配置快照：在 ChatPane 外层通过 derivedStateOf 统一推导一次，
+ * 避免每条可见消息行直接订阅完整的 `store.prefsState` / `store.selfAccount` / `store.cacheRevision`。
+ */
+@Immutable
+data class DesktopChatRowRenderPrefs(
+    val antiRecallEnabled: Boolean,
+    val removeGroupEmotes: Boolean,
+    val showSelfAvatarInChat: Boolean,
+    val markdownEnabled: Boolean,
+    val selfBubbleSurface: Boolean,
+    val otherBubbleSurface: Boolean,
+    val bubbleClear: Boolean,
+    val senderNameColorMode: SenderNameColorMode,
+    val selfUin: Long,
+    val selfNick: String,
+    val cacheRevision: Int,
+) {
+    companion object {
+        fun fromStore(store: AppStore): DesktopChatRowRenderPrefs {
+            val prefs = store.prefsState
+            val selfAccount = store.selfAccount
+            return DesktopChatRowRenderPrefs(
+                antiRecallEnabled = prefs.antiRecallEnabled,
+                removeGroupEmotes = prefs.removeGroupEmotes,
+                showSelfAvatarInChat = prefs.showSelfAvatarInChat,
+                markdownEnabled = prefs.markdownEnabled,
+                selfBubbleSurface = prefs.colorRoles.selfBubble == SelfBubbleChoice.SURFACE,
+                otherBubbleSurface = prefs.colorRoles.otherBubble == OtherBubbleChoice.SURFACE,
+                bubbleClear = prefs.glassSettings.bubbleClear,
+                senderNameColorMode = prefs.senderNameColorMode,
+                selfUin = selfAccount?.uin ?: 0L,
+                selfNick = selfAccount?.nick.orEmpty(),
+                cacheRevision = store.cacheRevision,
+            )
+        }
+    }
+}
+
+/**
+ * 非快照坐标容器：仅供右键命中查询读取，不参与组合，彻底消除滚动帧上的快照写入与 onGloballyPositioned 回调风暴。
+ */
+private class RowLayoutCoordsHolder {
+    var rowCoords: LayoutCoordinates? = null
+    var bubbleCoords: LayoutCoordinates? = null
+    var avatarCoords: LayoutCoordinates? = null
+    var selectableTextCoords: LayoutCoordinates? = null
+    var fileCardCoordsByIndex: HashMap<Int, LayoutCoordinates>? = null
+
+    fun putFileCardCoords(index: Int, coords: LayoutCoordinates) {
+        val map = fileCardCoordsByIndex ?: HashMap<Int, LayoutCoordinates>(2).also { fileCardCoordsByIndex = it }
+        map[index] = coords
+    }
+}
+
+private data class RichSegmentCacheKey(
+    val body: String,
+    val textOptions: im.yunluo7.hikaria.protocol.ChatTextDisplayOptions,
+    val animatedEmojiEnabled: Boolean,
+)
+
+private object RichTextSegmentLruCache {
+    private const val MAX_ENTRIES = 512
+    private val map = object : LinkedHashMap<RichSegmentCacheKey, List<FormattedSegment>>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RichSegmentCacheKey, List<FormattedSegment>>?): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    fun getOrCompute(
+        displayBody: String,
+        textOptions: im.yunluo7.hikaria.protocol.ChatTextDisplayOptions,
+        animatedEmojiEnabled: Boolean,
+    ): List<FormattedSegment> {
+        val key = RichSegmentCacheKey(displayBody, textOptions, animatedEmojiEnabled)
+        synchronized(map) {
+            map[key]?.let { return it }
+        }
+        val computed = MessageTextPostProcessor.processRichSegments(
+            MessageFormatter.tokenizeRichText(
+                content = displayBody,
+                tokenizeUnicodeEmoji = animatedEmojiEnabled,
+            ),
+            textOptions,
+        )
+        synchronized(map) {
+            map[key] = computed
+        }
+        return computed
+    }
+}
+
 internal enum class DesktopAvatarMenuAction {
     VIEW_PROFILE,
     MENTION,
@@ -769,12 +920,14 @@ fun DesktopMessageRow(
     onRepeatMessage: ((Message) -> Unit)? = null,
     stableKey: String = message.id,
     transitionController: MessageEnterTransitionController? = null,
+    rowPrefs: DesktopChatRowRenderPrefs? = null,
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
-    val selfUin = store.selfAccount?.uin ?: 0L
-    val selfNick = store.selfAccount?.nick.orEmpty()
-    val antiRecallEnabled = store.prefsState.antiRecallEnabled
+    val effectiveRowPrefs = rowPrefs ?: DesktopChatRowRenderPrefs.fromStore(store)
+    val selfUin = effectiveRowPrefs.selfUin
+    val selfNick = effectiveRowPrefs.selfNick
+    val antiRecallEnabled = effectiveRowPrefs.antiRecallEnabled
     val showAsRecalledBubble = shouldRenderAsRecalledBubble(message, antiRecallEnabled)
     val canReEditRecalled = remember(
         message.id,
@@ -789,7 +942,7 @@ fun DesktopMessageRow(
     }
 
     if (message.system || (message.deleted && !showAsRecalledBubble)) {
-        var pillCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
+        val pillCoordsRef = remember(message.id) { arrayOfNulls<LayoutCoordinates>(1) }
         val sysSelectionMode by rememberUpdatedState(selectionMode)
         val sysOnOpenContextMenu by rememberUpdatedState(onOpenContextMenu)
         Row(
@@ -817,11 +970,11 @@ fun DesktopMessageRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
-                    .onGloballyPositioned { pillCoords = it }
+                    .onPlaced { pillCoordsRef[0] = it }
                     .onPointerEvent(PointerEventType.Press) { event ->
                         if (event.buttons.isSecondaryPressed && !sysSelectionMode) {
                             event.changes.forEach { it.consume() }
-                            val coords = pillCoords?.takeIf { it.isAttached }
+                            val coords = pillCoordsRef[0]?.takeIf { it.isAttached }
                             val boundsInRoot = coords?.boundsInRoot() ?: Rect.Zero
                             val localPos = event.changes.firstOrNull()?.position ?: Offset.Zero
                             val pointerInRoot = coords?.localToRoot(localPos) ?: boundsInRoot.center
@@ -861,8 +1014,12 @@ fun DesktopMessageRow(
         return
     }
 
-    val mediaVisualState = remember(message.roomId, message.id, message.files) {
-        RowMediaVisualState(message.roomId, message.id, message.files)
+    val mediaVisualState = if (message.files.isEmpty()) {
+        EmptyRowMediaVisualState
+    } else {
+        remember(message.roomId, message.id, message.files) {
+            RowMediaVisualState(message.roomId, message.id, message.files)
+        }
     }
 
     val sanitizedContent = remember(message.id, message.content, message.deleted, message.recallInfo) {
@@ -913,12 +1070,21 @@ fun DesktopMessageRow(
         )
     }
 
-    val highlightAlpha = remember { Animatable(if (highlighted) 1f else 0f) }
-    LaunchedEffect(highlighted) {
-        val target = if (highlighted) 1f else 0f
-        if (highlightAlpha.value != target) {
-            highlightAlpha.animateTo(target)
+    var highlightEverActivated by remember(message.id) { mutableStateOf(highlighted) }
+    if (highlighted && !highlightEverActivated) {
+        highlightEverActivated = true
+    }
+    val highlightAlpha = if (highlightEverActivated) {
+        remember(message.id) { Animatable(if (highlighted) 1f else 0f) }.also { anim ->
+            LaunchedEffect(highlighted) {
+                val target = if (highlighted) 1f else 0f
+                if (anim.value != target) {
+                    anim.animateTo(target)
+                }
+            }
         }
+    } else {
+        null
     }
     val highlightBaseColor = liuli.brand.copy(alpha = 0.22f)
 
@@ -930,7 +1096,7 @@ fun DesktopMessageRow(
             message.username.ifBlank { message.senderId.toString() }
         }
     }
-    val hideCustomTitle = store.prefsState.removeGroupEmotes
+    val hideCustomTitle = effectiveRowPrefs.removeGroupEmotes
     val senderBadge = remember(message.role, message.title, senderMember?.role, senderMember?.title, hideCustomTitle) {
         resolveSenderBadge(
             role = message.role ?: senderMember?.role,
@@ -940,46 +1106,57 @@ fun DesktopMessageRow(
     }
 
     val allImageUrls = remember(message.files) {
-        message.files.filter { it.isImage && it.url.isNotBlank() }.map { it.url }
+        if (message.files.isEmpty()) {
+            emptyList()
+        } else {
+            message.files.mapNotNull { if (it.isImage && it.url.isNotBlank()) it.url else null }
+        }
     }
     val imageUrlIndexMap = remember(message.files, allImageUrls) {
-        val map = HashMap<Int, Int>()
-        var urlCursor = 0
-        message.files.forEachIndexed { idx, file ->
-            if (file.isImage && file.url.isNotBlank()) {
-                map[idx] = urlCursor
-                urlCursor++
+        if (allImageUrls.isEmpty()) {
+            emptyMap()
+        } else {
+            val map = HashMap<Int, Int>(allImageUrls.size)
+            var urlCursor = 0
+            message.files.forEachIndexed { idx, file ->
+                if (file.isImage && file.url.isNotBlank()) {
+                    map[idx] = urlCursor
+                    urlCursor++
+                }
             }
+            map
         }
-        map
     }
 
     val topSpacing = if (grouping.isTopNear) 2.dp else 8.dp
-    val showSelfAvatarInChat = store.prefsState.showSelfAvatarInChat
+    val showSelfAvatarInChat = effectiveRowPrefs.showSelfAvatarInChat
     val showLeftAvatarSlot = (isGroup || showSelfAvatarInChat) && !message.isSelf
     val showLeftAvatar = showLeftAvatarSlot && !grouping.isBottomNear
     val showRightAvatar = message.isSelf && showSelfAvatarInChat
     val showRightAvatarImage = showRightAvatar && !grouping.isBottomNear
     val showSenderHeader = isGroup && !message.isSelf && !grouping.isTopNear
+    val useMarkdown = message.isMarkdown && effectiveRowPrefs.markdownEnabled
     val senderHeader = if (showSenderHeader) {
         BubbleSenderHeader(
             name = resolvedSenderName,
             senderId = message.senderId,
             badge = senderBadge,
-            isMarkdown = message.isMarkdown && store.prefsState.markdownEnabled,
+            isMarkdown = useMarkdown,
         )
     } else {
         null
     }
 
-    var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var bubbleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var avatarCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var selectableTextCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
-    val fileCardCoordsByIndex = remember(message.id) { mutableStateMapOf<Int, LayoutCoordinates>() }
-    val useMarkdown = message.isMarkdown && store.prefsState.markdownEnabled
-    val textSelectionState = remember(message.id, visualMode, useMarkdown, selectionMode) { SelectionState() }
-    val rowInteractionSource = remember { MutableInteractionSource() }
+    val coordsHolder = remember(message.id) { RowLayoutCoordsHolder() }
+    val needsTextSelection = !selectionMode &&
+        displayBody.isNotBlank() &&
+        (visualMode == MessageVisualMode.STANDARD_BUBBLE || visualMode == MessageVisualMode.MEDIA_WITH_CAPTION)
+    val textSelectionState = if (needsTextSelection) {
+        remember(message.id, visualMode, useMarkdown) { SelectionState() }
+    } else {
+        null
+    }
+    val rowInteractionSource = if (selectionMode) remember { MutableInteractionSource() } else null
     val canDoubleClickReply = canDoubleClickReplyMessage(selectionMode, message)
     val currentMessage by rememberUpdatedState(message)
     val currentOnDoubleClickReply by rememberUpdatedState(onDoubleClickReply)
@@ -1102,54 +1279,61 @@ fun DesktopMessageRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .onGloballyPositioned { rowCoords = it }
-            .drawBehind {
-                val a = highlightAlpha.value
-                if (a > 0.001f) {
-                    val r = 10.dp.toPx()
-                    drawRoundRect(
-                        color = highlightBaseColor.copy(alpha = highlightBaseColor.alpha * a),
-                        cornerRadius = CornerRadius(r, r),
-                    )
-                }
-            }
+            .onPlaced { coordsHolder.rowCoords = it }
+            .then(
+                if (highlightAlpha != null) {
+                    Modifier.drawBehind {
+                        val a = highlightAlpha.value
+                        if (a > 0.001f) {
+                            val r = 10.dp.toPx()
+                            drawRoundRect(
+                                color = highlightBaseColor.copy(alpha = highlightBaseColor.alpha * a),
+                                cornerRadius = CornerRadius(r, r),
+                            )
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
                 if (event.buttons.isSecondaryPressed) {
                     val change = event.changes.firstOrNull() ?: return@onPointerEvent
                     if (change.isConsumed) return@onPointerEvent
-                    val pointerInRoot = rowCoords?.localToRoot(change.position) ?: change.position
+                    val pointerInRoot = coordsHolder.rowCoords?.takeIf { it.isAttached }?.localToRoot(change.position) ?: change.position
                     val hitAvatar = currentCanOpenAvatarMenu &&
-                        avatarCoords?.takeIf { it.isAttached }?.boundsInRoot()?.contains(pointerInRoot) == true
+                        coordsHolder.avatarCoords?.takeIf { it.isAttached }?.boundsInRoot()?.contains(pointerInRoot) == true
                     if (hitAvatar) return@onPointerEvent
                     change.consume()
-                    val hitAttachmentFile = fileCardCoordsByIndex.entries
-                        .firstOrNull { (_, coords) ->
+                    val hitAttachmentFile = coordsHolder.fileCardCoordsByIndex?.entries
+                        ?.firstOrNull { (_, coords) ->
                             coords.isAttached && coords.boundsInRoot().contains(pointerInRoot)
                         }
                         ?.key
                         ?.let { currentMessage.files.getOrNull(it) }
-                    val bubbleBoundsInRoot = bubbleCoords?.takeIf { it.isAttached }?.boundsInRoot()
+                    val bubbleBoundsInRoot = coordsHolder.bubbleCoords?.takeIf { it.isAttached }?.boundsInRoot()
                     val boundsInRoot = bubbleBoundsInRoot
-                        ?: rowCoords?.takeIf { it.isAttached }?.boundsInRoot()
+                        ?: coordsHolder.rowCoords?.takeIf { it.isAttached }?.boundsInRoot()
                         ?: Rect(
                             pointerInRoot,
                             Size.Zero,
                         )
-                    val selectedText = if (!currentSelectionMode) {
-                        extractSelectedText(currentTextSelectionState.selectedTexts.map { it.text })
+                    val selState = currentTextSelectionState
+                    val selectedText = if (!currentSelectionMode && selState != null) {
+                        extractSelectedText(selState.selectedTexts.map { it.text })
                     } else {
                         null
                     }
                     val hitSelectableText = selectedText != null && isPointerInSelectableText(
                         pointerInRoot = pointerInRoot,
-                        textBoundsInRoot = selectableTextCoords?.takeIf { it.isAttached }?.boundsInRoot(),
+                        textBoundsInRoot = coordsHolder.selectableTextCoords?.takeIf { it.isAttached }?.boundsInRoot(),
                         bubbleBoundsInRoot = bubbleBoundsInRoot,
                         tolerancePx = textHitTolerancePx,
                     )
-                    if (hitAttachmentFile == null && selectedText != null && hitSelectableText) {
+                    if (hitAttachmentFile == null && selectedText != null && selState != null && hitSelectableText) {
                         val canSelectAll = !isEntireSelectableTextSelected(
                             selectedText = selectedText,
-                            selectableTexts = currentTextSelectionState.getSelectableTexts().map { it.text },
+                            selectableTexts = selState.getSelectableTexts().map { it.text },
                         )
                         currentOnOpenContextMenu(
                             DesktopMessageMenuAnchor(
@@ -1158,12 +1342,12 @@ fun DesktopMessageRow(
                                 pointerInRoot = pointerInRoot,
                                 selectedText = selectedText,
                                 canSelectAllText = canSelectAll,
-                                onSelectAllText = { currentTextSelectionState.selectAll() },
+                                onSelectAllText = { selState.selectAll() },
                             ),
                         )
                     } else {
                         if (selectedText != null) {
-                            currentTextSelectionState.clear()
+                            selState?.clear()
                         }
                         currentOnOpenContextMenu(
                             DesktopMessageMenuAnchor(
@@ -1178,7 +1362,7 @@ fun DesktopMessageRow(
             }
             .then(
                 when {
-                    selectionMode -> Modifier.clickable(
+                    selectionMode && rowInteractionSource != null -> Modifier.clickable(
                         interactionSource = rowInteractionSource,
                         indication = null,
                         onClick = onToggleSelect,
@@ -1249,7 +1433,7 @@ fun DesktopMessageRow(
                                 }
                             }
                         },
-                        modifier = Modifier.onGloballyPositioned { avatarCoords = it },
+                        modifier = Modifier.onPlaced { coordsHolder.avatarCoords = it },
                     )
                 }
             } else {
@@ -1324,17 +1508,23 @@ fun DesktopMessageRow(
                             Modifier
                         },
                     )
-                    .onGloballyPositioned { coords ->
-                        bubbleCoords = coords
+                    .onPlaced { coordsHolder.bubbleCoords = it }
+                    .then(
                         if (isTrackingGeometry) {
-                            transitionController.relativeRectOf(coords)?.let {
-                                transitionController.reportTargetBubble(stableKey, it, grouping)
+                            Modifier.onGloballyPositioned { coords ->
+                                coordsHolder.bubbleCoords = coords
+                                transitionController.relativeRectOf(coords)?.let {
+                                    transitionController.reportTargetBubble(stableKey, it, grouping)
+                                }
                             }
-                        }
-                    },
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 DesktopMessageVisualContent(
                     store = store,
+                    rowPrefs = effectiveRowPrefs,
                     message = message,
                     visualMode = visualMode,
                     grouping = grouping,
@@ -1367,8 +1557,8 @@ fun DesktopMessageRow(
                     onOpenVideoViewer = onOpenVideoViewer,
                     onRetryPending = { store.retryPendingMessage(message.roomId, message.id) },
                     textSelectionState = textSelectionState,
-                    onSelectionContainerPositioned = { selectableTextCoords = it },
-                    onFileCardPositioned = { idx, coords -> fileCardCoordsByIndex[idx] = coords },
+                    onSelectionContainerPositioned = { coordsHolder.selectableTextCoords = it },
+                    onFileCardPositioned = { idx, coords -> coordsHolder.putFileCardCoords(idx, coords) },
                     onTextPositioned = if (isTrackingGeometry) {
                         { coords ->
                             transitionController.relativeRectOf(coords)?.let {
@@ -1517,7 +1707,7 @@ fun DesktopMessageRow(
                                 }
                             }
                         },
-                        modifier = Modifier.onGloballyPositioned { avatarCoords = it },
+                        modifier = Modifier.onPlaced { coordsHolder.avatarCoords = it },
                     )
                 }
             } else {
@@ -1595,6 +1785,7 @@ private fun SelectionCheckCircle(
 @Composable
 private fun DesktopMessageVisualContent(
     store: AppStore,
+    rowPrefs: DesktopChatRowRenderPrefs,
     message: Message,
     visualMode: MessageVisualMode,
     grouping: MessageBubbleGrouping,
@@ -1655,17 +1846,17 @@ private fun DesktopMessageVisualContent(
     val isSending = message.isSelf && message.sendStatus == SendStatus.SENDING
     val linkColor = if (message.isSelf) liuli.selfBubbleLink else liuli.otherBubbleLink
     val recallBorderColor = chatColors.mentionAccent.copy(alpha = if (liuli.isDark) 0.78f else 0.72f)
-    val isSurfaceBubble = (!message.isSelf && store.prefsState.colorRoles.otherBubble == OtherBubbleChoice.SURFACE) ||
-        (message.isSelf && store.prefsState.colorRoles.selfBubble == SelfBubbleChoice.SURFACE) ||
-        store.prefsState.glassSettings.bubbleClear
+    val isSurfaceBubble = (!message.isSelf && rowPrefs.otherBubbleSurface) ||
+        (message.isSelf && rowPrefs.selfBubbleSurface) ||
+        rowPrefs.bubbleClear
     val subtleHairlineColor = when {
         isHighlighted || isRecalled -> null
         isSurfaceBubble -> liuli.hairline
         !liuli.isDark -> Color.Black.copy(alpha = 0.06f)
         else -> null
     }
-    val senderNameColorMode = store.prefsState.senderNameColorMode
-    val cacheRevision = store.cacheRevision
+    val senderNameColorMode = rowPrefs.senderNameColorMode
+    val cacheRevision = rowPrefs.cacheRevision
     val bubbleSelectionColors = remember(message.isSelf, isSurfaceBubble, bubbleFg, liuli.brand) {
         val accent = if (message.isSelf && !isSurfaceBubble) bubbleFg else liuli.brand
         TextSelectionColors(
@@ -2084,6 +2275,12 @@ private fun DesktopMessageVisualContent(
 
         MessageVisualMode.MEDIA_WITH_CAPTION -> {
             val canDragMedia = !selectionMode && !message.deleted
+            val captionBorderColor = when {
+                isHighlighted -> liuli.brand
+                subtleHairlineColor != null -> subtleHairlineColor
+                else -> null
+            }
+            val captionBorderWidth = if (isHighlighted) 1.5.dp else 0.6.dp
             Box(
                 modifier = Modifier
                     .then(
@@ -2094,20 +2291,68 @@ private fun DesktopMessageVisualContent(
                         },
                     )
                     .liuliBackdropBlur(shape = bubbleShape, enabled = liuli.bubbleClear)
-                    .clip(bubbleShape)
-                    .background(effectiveBubbleBg)
-                    .then(
-                        when {
-                            isHighlighted -> Modifier.border(1.5.dp, liuli.brand, bubbleShape)
-                            subtleHairlineColor != null -> Modifier.border(0.6.dp, subtleHairlineColor, bubbleShape)
-                            else -> Modifier
-                        },
+                    .chatBubbleSurface(
+                        shape = bubbleShape,
+                        backgroundColor = effectiveBubbleBg,
+                        borderColor = captionBorderColor,
+                        borderWidth = captionBorderWidth,
+                        clipContent = true,
                     ),
             ) {
                 val hasHeader = senderHeader != null
                 val hasReply = resolvedReplyTo != null
+                val mediaCaptionMeasurePolicy = remember(hasHeader, hasReply) {
+                    MeasurePolicy { measurables, constraints ->
+                        var cursor = 0
+                        val headerMeasurable = if (hasHeader) measurables[cursor++] else null
+                        val replyMeasurable = if (hasReply) measurables[cursor++] else null
+                        val mediaMeasurable = measurables[cursor++]
+                        val captionMeasurable = measurables[cursor]
+
+                        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+                        val headerPlaceable = headerMeasurable?.measure(looseConstraints)
+                        val mediaPlaceable = mediaMeasurable.measure(looseConstraints)
+
+                        val headerW = headerPlaceable?.width ?: 0
+                        val mediaW = mediaPlaceable.width
+                        val replyNaturalW = replyMeasurable?.maxIntrinsicWidth(constraints.maxHeight)
+                            ?.coerceAtMost(constraints.maxWidth) ?: 0
+                        val captionMinWidth = maxOf(headerW, replyNaturalW, mediaW).coerceIn(0, constraints.maxWidth)
+                        val captionPlaceable = captionMeasurable.measure(
+                            constraints.copy(minWidth = captionMinWidth, minHeight = 0),
+                        )
+                        val totalWidth = computeBubbleStretchedWidth(
+                            baseWidth = maxOf(headerW, mediaW, captionPlaceable.width),
+                            replyNaturalWidth = replyNaturalW,
+                            minWidth = constraints.minWidth,
+                            maxWidth = constraints.maxWidth,
+                        )
+                        val replyPlaceable = replyMeasurable?.measure(
+                            constraints.copy(minWidth = totalWidth, maxWidth = totalWidth, minHeight = 0),
+                        )
+                        val headerH = headerPlaceable?.height ?: 0
+                        val replyH = replyPlaceable?.height ?: 0
+                        val totalHeight = (headerH + replyH + mediaPlaceable.height + captionPlaceable.height)
+                            .coerceIn(constraints.minHeight, constraints.maxHeight)
+                        layout(totalWidth, totalHeight) {
+                            var y = 0
+                            headerPlaceable?.let {
+                                it.placeRelative(0, y)
+                                y += it.height
+                            }
+                            replyPlaceable?.let {
+                                it.placeRelative(0, y)
+                                y += it.height
+                            }
+                            mediaPlaceable.placeRelative(0, y)
+                            y += mediaPlaceable.height
+                            captionPlaceable.placeRelative(0, y)
+                        }
+                    }
+                }
                 Layout(
                     modifier = Modifier.padding(start = tailInsetStart, end = tailInsetEnd),
+                    measurePolicy = mediaCaptionMeasurePolicy,
                     content = {
                         if (senderHeader != null) {
                             InlineBubbleSenderHeader(
@@ -2264,53 +2509,7 @@ private fun DesktopMessageVisualContent(
                             )
                         }
                     },
-                ) { measurables, constraints ->
-                    var cursor = 0
-                    val headerMeasurable = if (hasHeader) measurables[cursor++] else null
-                    val replyMeasurable = if (hasReply) measurables[cursor++] else null
-                    val mediaMeasurable = measurables[cursor++]
-                    val captionMeasurable = measurables[cursor]
-
-                    val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
-                    val headerPlaceable = headerMeasurable?.measure(looseConstraints)
-                    val mediaPlaceable = mediaMeasurable.measure(looseConstraints)
-
-                    val headerW = headerPlaceable?.width ?: 0
-                    val mediaW = mediaPlaceable.width
-                    val replyNaturalW = replyMeasurable?.maxIntrinsicWidth(constraints.maxHeight)
-                        ?.coerceAtMost(constraints.maxWidth) ?: 0
-                    val captionMinWidth = maxOf(headerW, replyNaturalW, mediaW).coerceIn(0, constraints.maxWidth)
-                    val captionPlaceable = captionMeasurable.measure(
-                        constraints.copy(minWidth = captionMinWidth, minHeight = 0),
-                    )
-                    val totalWidth = computeBubbleStretchedWidth(
-                        baseWidth = maxOf(headerW, mediaW, captionPlaceable.width),
-                        replyNaturalWidth = replyNaturalW,
-                        minWidth = constraints.minWidth,
-                        maxWidth = constraints.maxWidth,
-                    )
-                    val replyPlaceable = replyMeasurable?.measure(
-                        constraints.copy(minWidth = totalWidth, maxWidth = totalWidth, minHeight = 0),
-                    )
-                    val headerH = headerPlaceable?.height ?: 0
-                    val replyH = replyPlaceable?.height ?: 0
-                    val totalHeight = (headerH + replyH + mediaPlaceable.height + captionPlaceable.height)
-                        .coerceIn(constraints.minHeight, constraints.maxHeight)
-                    layout(totalWidth, totalHeight) {
-                        var y = 0
-                        headerPlaceable?.let {
-                            it.placeRelative(0, y)
-                            y += it.height
-                        }
-                        replyPlaceable?.let {
-                            it.placeRelative(0, y)
-                            y += it.height
-                        }
-                        mediaPlaceable.placeRelative(0, y)
-                        y += mediaPlaceable.height
-                        captionPlaceable.placeRelative(0, y)
-                    }
-                }
+                )
             }
         }
 
@@ -2321,18 +2520,22 @@ private fun DesktopMessageVisualContent(
                 !isRedundantVideoCaption &&
                 (richCard == null || !MessageFormatter.isRedundantCardContent(displayBody, richCard, message.code))
             val indexedVisibleFiles = remember(message.files, richCard) {
-                val visible = MessageFormatter.filterRedundantCardFiles(message.files, richCard)
-                if (visible.size == message.files.size) {
-                    message.files.mapIndexed { idx, file -> idx to file }
+                if (message.files.isEmpty()) {
+                    emptyList()
                 } else {
-                    val visibleSet = visible.toSet()
-                    message.files.mapIndexedNotNull { idx, file ->
-                        if (file in visibleSet) idx to file else null
+                    val visible = MessageFormatter.filterRedundantCardFiles(message.files, richCard)
+                    if (visible.size == message.files.size) {
+                        message.files.mapIndexed { idx, file -> idx to file }
+                    } else {
+                        val visibleSet = visible.toSet()
+                        message.files.mapIndexedNotNull { idx, file ->
+                            if (file in visibleSet) idx to file else null
+                        }
                     }
                 }
             }
             val hasVisibleButtons = message.buttonRows.isNotEmpty() && !message.deleted
-            val useMarkdown = message.isMarkdown && store.prefsState.markdownEnabled
+            val useMarkdown = message.isMarkdown && rowPrefs.markdownEnabled
             val useInlineTimestamp = showTextBody && !useMarkdown && !hasVisibleButtons
             val isPureVoiceMessage = !showTextBody &&
                 indexedVisibleFiles.size == 1 &&
@@ -2478,7 +2681,7 @@ private fun DesktopMessageVisualContent(
                                     .padding(bottom = bottomGap)
                                     .then(
                                         if (onFileCardPositioned != null) {
-                                            Modifier.onGloballyPositioned { coords ->
+                                            Modifier.onPlaced { coords ->
                                                 onFileCardPositioned(idx, coords)
                                             }
                                         } else {
@@ -2521,6 +2724,17 @@ private fun DesktopMessageVisualContent(
                 null
             }
 
+            val bubbleBorderColor = when {
+                isHighlighted -> liuli.brand
+                subtleHairlineColor != null -> subtleHairlineColor
+                else -> null
+            }
+            val bubbleBorderWidth = if (isHighlighted) 1.5.dp else 0.6.dp
+            val needsBubbleClip = liuli.bubbleClear ||
+                isHighlighted ||
+                hasAttachmentsContent ||
+                resolvedReplyTo != null ||
+                hasVisibleButtons
             Column(
                 modifier = Modifier
                     .then(
@@ -2531,14 +2745,12 @@ private fun DesktopMessageVisualContent(
                         },
                     )
                     .liuliBackdropBlur(shape = bubbleShape, enabled = liuli.bubbleClear)
-                    .clip(bubbleShape)
-                    .background(effectiveBubbleBg)
-                    .then(
-                        when {
-                            isHighlighted -> Modifier.border(1.5.dp, liuli.brand, bubbleShape)
-                            subtleHairlineColor != null -> Modifier.border(0.6.dp, subtleHairlineColor, bubbleShape)
-                            else -> Modifier
-                        },
+                    .chatBubbleSurface(
+                        shape = bubbleShape,
+                        backgroundColor = effectiveBubbleBg,
+                        borderColor = bubbleBorderColor,
+                        borderWidth = bubbleBorderWidth,
+                        clipContent = needsBubbleClip,
                     )
                     .padding(
                         start = if (message.isSelf) 11.dp else 17.dp,
@@ -3047,14 +3259,78 @@ internal fun DesktopRichMessageText(
     val textOptions = LocalChatTextDisplayOptions.current
     val animatedEmojiEnabled = LocalAnimatedEmojiEnabled.current
     val segments = remember(displayBody, textOptions, animatedEmojiEnabled) {
-        MessageTextPostProcessor.processRichSegments(
-            MessageFormatter.tokenizeRichText(
-                content = displayBody,
-                tokenizeUnicodeEmoji = animatedEmojiEnabled,
-            ),
-            textOptions,
+        RichTextSegmentLruCache.getOrCompute(displayBody, textOptions, animatedEmojiEnabled)
+    }
+    val plainTextOnly: String? = remember(segments) {
+        when {
+            segments.isEmpty() -> ""
+            segments.size == 1 && segments[0] is FormattedSegment.Plain -> (segments[0] as FormattedSegment.Plain).text
+            else -> null
+        }
+    }
+    val textStyle = remember(textColor, chatFontSizeSp, fontFamily) {
+        TextStyle(
+            color = textColor,
+            fontSize = chatFontSizeSp.sp,
+            lineHeight = (chatFontSizeSp * 1.4f).sp,
+            fontFamily = fontFamily,
         )
     }
+
+    if (plainTextOnly != null) {
+        // 纯文本快速路径：走 BasicText(String) 的 TextStringSimpleNode，避免 AnnotatedString / InlineContent / MultiParagraph 开销
+        if (selectionMode) {
+            BasicText(
+                text = plainTextOnly,
+                style = textStyle,
+                onTextLayout = onTextLayout,
+            )
+        } else {
+            val lastTextLayoutRef = remember(plainTextOnly) { arrayOfNulls<TextLayoutResult>(1) }
+            CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                val baseModifier = if (onSelectionContainerPositioned != null) {
+                    Modifier.onPlaced(onSelectionContainerPositioned)
+                } else {
+                    Modifier
+                }
+                val containerModifier = baseModifier.desktopSelectedTextDraggable(
+                    enabled = selectionState != null,
+                    key = plainTextOnly,
+                    selectionState = selectionState,
+                    textLayoutProvider = { lastTextLayoutRef[0] },
+                    fullTextProvider = { plainTextOnly },
+                )
+                if (selectionState != null) {
+                    SelectionContainer(
+                        state = selectionState,
+                        modifier = containerModifier,
+                    ) {
+                        BasicText(
+                            text = plainTextOnly,
+                            style = textStyle,
+                            onTextLayout = {
+                                lastTextLayoutRef[0] = it
+                                onTextLayout(it)
+                            },
+                        )
+                    }
+                } else {
+                    SelectionContainer(modifier = containerModifier) {
+                        BasicText(
+                            text = plainTextOnly,
+                            style = textStyle,
+                            onTextLayout = {
+                                lastTextLayoutRef[0] = it
+                                onTextLayout(it)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
     val currentOnMentionClick by rememberUpdatedState(onOpenUserProfile)
     val (annotated, inlineContent) = remember(
         segments,
@@ -3092,14 +3368,6 @@ internal fun DesktopRichMessageText(
             },
         )
     }
-    val textStyle = remember(textColor, chatFontSizeSp, fontFamily) {
-        TextStyle(
-            color = textColor,
-            fontSize = chatFontSizeSp.sp,
-            lineHeight = (chatFontSizeSp * 1.4f).sp,
-            fontFamily = fontFamily,
-        )
-    }
     if (selectionMode) {
         BasicText(
             text = annotated,
@@ -3108,18 +3376,18 @@ internal fun DesktopRichMessageText(
             onTextLayout = onTextLayout,
         )
     } else {
-        var lastTextLayout by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
+        val lastTextLayoutRef = remember(annotated) { arrayOfNulls<TextLayoutResult>(1) }
         CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
             val baseModifier = if (onSelectionContainerPositioned != null) {
-                Modifier.onGloballyPositioned(onSelectionContainerPositioned)
+                Modifier.onPlaced(onSelectionContainerPositioned)
             } else {
                 Modifier
             }
             val containerModifier = baseModifier.desktopSelectedTextDraggable(
-                enabled = !selectionMode && selectionState != null,
+                enabled = selectionState != null,
                 key = annotated.text,
                 selectionState = selectionState,
-                textLayoutProvider = { lastTextLayout },
+                textLayoutProvider = { lastTextLayoutRef[0] },
                 fullTextProvider = { annotated.text },
             )
             if (selectionState != null) {
@@ -3132,7 +3400,7 @@ internal fun DesktopRichMessageText(
                         inlineContent = inlineContent,
                         style = textStyle,
                         onTextLayout = {
-                            lastTextLayout = it
+                            lastTextLayoutRef[0] = it
                             onTextLayout(it)
                         },
                     )
@@ -3144,7 +3412,7 @@ internal fun DesktopRichMessageText(
                         inlineContent = inlineContent,
                         style = textStyle,
                         onTextLayout = {
-                            lastTextLayout = it
+                            lastTextLayoutRef[0] = it
                             onTextLayout(it)
                         },
                     )
@@ -3922,6 +4190,7 @@ private fun VoiceAudioBar(
 ) {
     val liuli = LocalLiuliPalette.current
     val scope = rememberCoroutineScope()
+    val scrollMotion = LocalChatScrollMotion.current
     val cacheKey = remember(message.roomId, message.id, file) {
         MediaCacheKey.forMessageFile(message.roomId, message.id, file)
     }
@@ -3930,7 +4199,7 @@ private fun VoiceAudioBar(
         VoiceMetadataCache.get(cacheKey, file.url)
     }
 
-    LaunchedEffect(cacheKey, file.url) {
+    LaunchedEffect(cacheKey, file.url, scrollMotion) {
         val cleanUrl = file.url.trim()
         if (cleanUrl.isBlank() || cleanUrl.equals("decoding", ignoreCase = true)) return@LaunchedEffect
         val existing = VoiceMetadataCache.get(cacheKey, cleanUrl)
@@ -3940,6 +4209,7 @@ private fun VoiceAudioBar(
         val fileSize = file.size
         val sizeLimitOk = fileSize == null || fileSize <= 3L * 1024L * 1024L
         if (!sizeLimitOk) return@LaunchedEffect
+        scrollMotion?.awaitSettled()
         withContext(Dispatchers.IO) {
             val localFile = store.ensureVoiceFileCached(message.roomId, message.id, file)
             if (localFile != null && localFile.exists()) {
@@ -4017,6 +4287,7 @@ private fun DesktopChatVideoTile(
 ) {
     val scope = rememberCoroutineScope()
     val mediaCache = LocalMediaCache.current
+    val scrollMotion = LocalChatScrollMotion.current
     val cacheRevision = store.cacheRevision
     val cacheKey = remember(message.roomId, message.id, file.fid, file.order, file.url) {
         MediaCacheKey.forMessageFile(message.roomId, message.id, file)
@@ -4027,17 +4298,21 @@ private fun DesktopChatVideoTile(
         mutableStateOf(desktopVideoPosterUiCache.get(posterUiKey))
     }
 
-    LaunchedEffect(posterUiKey, cacheRevision) {
+    LaunchedEffect(posterUiKey, cacheRevision, scrollMotion) {
         if (poster == null) {
-            val loaded = withContext(mediaFileIoDispatcher) {
+            val cachedPoster = withContext(mediaFileIoDispatcher) {
                 DesktopVideoPosterManager.peekCachedPoster(mediaCache, message.roomId, message.id, file)
-            } ?: DesktopVideoPosterManager.loadOrExtractPoster(
-                mediaCache = mediaCache,
-                roomId = message.roomId,
-                messageId = message.id,
-                file = file,
-                resolveUrl = { store.resolveVideoPlaybackUrl(message.roomId, message.id, file) },
-            )
+            }
+            val loaded = cachedPoster ?: run {
+                scrollMotion?.awaitSettled()
+                DesktopVideoPosterManager.loadOrExtractPoster(
+                    mediaCache = mediaCache,
+                    roomId = message.roomId,
+                    messageId = message.id,
+                    file = file,
+                    resolveUrl = { store.resolveVideoPlaybackUrl(message.roomId, message.id, file) },
+                )
+            }
             if (loaded != null) {
                 desktopVideoPosterUiCache.put(posterUiKey, loaded)
                 poster = loaded
