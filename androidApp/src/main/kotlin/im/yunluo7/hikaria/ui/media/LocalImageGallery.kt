@@ -5,20 +5,23 @@ package im.yunluo7.hikaria.ui.media
 
 import android.Manifest
 import android.content.ContentResolver
-import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
+import im.yunluo7.hikaria.protocol.ChatDateFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import java.time.ZoneId
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 enum class PickerMediaType {
@@ -29,6 +32,7 @@ enum class PickerMediaType {
 
 const val MIN_GALLERY_COLUMNS = 4
 const val MAX_GALLERY_COLUMNS = 32
+const val INITIAL_GALLERY_BATCH_LIMIT = 240
 
 enum class GalleryAccessLevel {
     FULL,
@@ -56,12 +60,22 @@ data class LocalGalleryImage(
     val height: Int,
     val durationMs: Long = 0L,
     val isVideo: Boolean = false,
+    val dateModifiedSec: Long = 0L,
+    val dateTakenMs: Long = 0L,
+    val relativePath: String = "",
 ) {
     @Transient
     private var cachedUri: Uri? = null
 
     val uri: Uri
         get() = cachedUri ?: Uri.parse(uriString).also { cachedUri = it }
+
+    val effectiveDateSec: Long
+        get() = resolveGalleryTimestampSec(
+            dateModifiedSec = dateModifiedSec,
+            dateTakenMs = dateTakenMs,
+            dateAddedSec = dateAddedSec,
+        )
 }
 
 @Immutable
@@ -71,6 +85,7 @@ data class LocalImageAlbum(
     val count: Int,
     val coverUriString: String?,
     val coverIsVideo: Boolean = false,
+    val relativePath: String = "",
 ) {
     @Transient
     private var cachedCoverUri: Uri? = null
@@ -80,6 +95,134 @@ data class LocalImageAlbum(
             val raw = coverUriString ?: return null
             return cachedCoverUri ?: Uri.parse(raw).also { cachedCoverUri = it }
         }
+}
+
+@Immutable
+data class LocalGallerySnapshot(
+    val allMedia: List<LocalGalleryImage> = emptyList(),
+    val albums: List<LocalImageAlbum> = emptyList(),
+    val mediaByBucket: Map<Long, List<LocalGalleryImage>> = emptyMap(),
+    val mediaByKey: Map<String, LocalGalleryImage> = emptyMap(),
+)
+
+data class GalleryVisibleGridItemBounds(
+    val gridIndex: Int,
+    val topPx: Int,
+    val heightPx: Int,
+)
+
+data class GalleryFastScrollTarget(
+    val gridIndex: Int,
+    val scrollOffsetPx: Int,
+)
+
+fun normalizeEpochSeconds(raw: Long): Long {
+    if (raw <= 0L) return 0L
+    return if (raw > 100_000_000_000L) raw / 1000L else raw
+}
+
+fun resolveGalleryTimestampSec(
+    dateModifiedSec: Long,
+    dateTakenMs: Long,
+    dateAddedSec: Long,
+): Long {
+    val modified = normalizeEpochSeconds(dateModifiedSec)
+    if (modified > 0L) return modified
+    val taken = normalizeEpochSeconds(dateTakenMs)
+    if (taken > 0L) return taken
+    return normalizeEpochSeconds(dateAddedSec)
+}
+
+fun normalizeGalleryRelativePath(raw: String?): String =
+    raw.orEmpty().trim().trim('/')
+
+fun resolveGalleryBucketName(
+    bucketDisplayName: String?,
+    relativePath: String?,
+): String {
+    val trimmedDisplay = bucketDisplayName.orEmpty().trim()
+    if (trimmedDisplay.isNotEmpty()) return trimmedDisplay
+    val normalizedPath = normalizeGalleryRelativePath(relativePath)
+    val lastSegment = normalizedPath.substringAfterLast('/').trim()
+    return if (lastSegment.isNotEmpty()) lastSegment else "其他相册"
+}
+
+fun formatGalleryDateLabel(
+    timestampSec: Long,
+    nowMs: Long = System.currentTimeMillis(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
+    val sec = normalizeEpochSeconds(timestampSec)
+    if (sec <= 0L) return ""
+    return ChatDateFormatter.formatChatDayLabel(
+        timeMs = sec * 1000L,
+        nowMs = nowMs,
+        zoneId = zoneId,
+    )
+}
+
+fun resolveGalleryScrollIndicatorMediaIndex(
+    visibleItems: List<GalleryVisibleGridItemBounds>,
+    thumbCenterYPx: Float,
+    cameraItemCount: Int,
+    mediaCount: Int,
+    scrollProgress: Float,
+    canScrollBackward: Boolean = true,
+    canScrollForward: Boolean = true,
+): Int {
+    if (mediaCount <= 0) return -1
+    if (!canScrollBackward) return 0
+    if (!canScrollForward) return mediaCount - 1
+
+    var bestMediaIdx = -1
+    var bestDistance = Float.POSITIVE_INFINITY
+    for (i in visibleItems.indices) {
+        val item = visibleItems[i]
+        val mediaIdx = item.gridIndex - cameraItemCount
+        if (mediaIdx !in 0 until mediaCount) continue
+        val itemTop = item.topPx.toFloat()
+        val itemBottom = (item.topPx + item.heightPx.coerceAtLeast(0)).toFloat()
+        val distance = when {
+            thumbCenterYPx < itemTop -> itemTop - thumbCenterYPx
+            thumbCenterYPx > itemBottom -> thumbCenterYPx - itemBottom
+            else -> 0f
+        }
+        if (distance < bestDistance || (distance == bestDistance && (bestMediaIdx < 0 || mediaIdx < bestMediaIdx))) {
+            bestDistance = distance
+            bestMediaIdx = mediaIdx
+        }
+    }
+    if (bestMediaIdx >= 0) return bestMediaIdx
+    return (scrollProgress.coerceIn(0f, 1f) * (mediaCount - 1)).roundToInt().coerceIn(0, mediaCount - 1)
+}
+
+fun computeGalleryFastScrollTarget(
+    progress: Float,
+    totalGridItems: Int,
+    columns: Int,
+    viewportHeightPx: Float,
+    avgRowHeightPx: Float,
+): GalleryFastScrollTarget {
+    if (totalGridItems <= 1) return GalleryFastScrollTarget(gridIndex = 0, scrollOffsetPx = 0)
+    val safeCols = columns.coerceAtLeast(1)
+    val totalRows = (totalGridItems + safeCols - 1) / safeCols
+    val safeProgress = progress.coerceIn(0f, 1f)
+    if (avgRowHeightPx > 1f && viewportHeightPx > 0f) {
+        val visibleRows = (viewportHeightPx / avgRowHeightPx).coerceAtLeast(1f)
+        val scrollableRows = (totalRows - visibleRows).coerceAtLeast(0f)
+        val exactRow = safeProgress * scrollableRows
+        val row = floor(exactRow).toInt().coerceIn(0, (totalRows - 1).coerceAtLeast(0))
+        val offsetPx = ((exactRow - row) * avgRowHeightPx).roundToInt().coerceAtLeast(0)
+        return GalleryFastScrollTarget(
+            gridIndex = (row * safeCols).coerceIn(0, totalGridItems - 1),
+            scrollOffsetPx = offsetPx,
+        )
+    }
+    val row = (safeProgress * (totalRows - 1).coerceAtLeast(0)).roundToInt()
+    return GalleryFastScrollTarget(
+        gridIndex = (row * safeCols).coerceIn(0, totalGridItems - 1),
+        scrollOffsetPx = 0,
+    )
 }
 
 fun requiredGalleryPermissions(mediaType: PickerMediaType = PickerMediaType.ALL): Array<String> {
@@ -184,7 +327,7 @@ fun checkGalleryAccessLevel(
 
 private object GalleryMediaDescComparator : Comparator<LocalGalleryImage> {
     override fun compare(a: LocalGalleryImage, b: LocalGalleryImage): Int {
-        val dateCmp = b.dateAddedSec.compareTo(a.dateAddedSec)
+        val dateCmp = b.effectiveDateSec.compareTo(a.effectiveDateSec)
         if (dateCmp != 0) return dateCmp
         val idCmp = b.id.compareTo(a.id)
         if (idCmp != 0) return idCmp
@@ -202,27 +345,33 @@ private fun isSortedGalleryDesc(list: List<LocalGalleryImage>): Boolean {
 fun mergeGalleryMedia(
     images: List<LocalGalleryImage>,
     videos: List<LocalGalleryImage>,
-    limit: Int = 1000,
+    limit: Int? = null,
 ): List<LocalGalleryImage> {
-    val safeLimit = limit.coerceAtLeast(0)
+    val safeLimit = limit?.coerceAtLeast(0)
     if (safeLimit == 0) return emptyList()
     if (images.isEmpty() && videos.isEmpty()) return emptyList()
 
     if (isSortedGalleryDesc(images) && isSortedGalleryDesc(videos)) {
-        if (videos.isEmpty()) return if (images.size <= safeLimit) images else images.subList(0, safeLimit).toList()
-        if (images.isEmpty()) return if (videos.size <= safeLimit) videos else videos.subList(0, safeLimit).toList()
-        val out = ArrayList<LocalGalleryImage>(minOf(images.size + videos.size, safeLimit))
+        if (videos.isEmpty()) {
+            return if (safeLimit == null || images.size <= safeLimit) images else images.subList(0, safeLimit).toList()
+        }
+        if (images.isEmpty()) {
+            return if (safeLimit == null || videos.size <= safeLimit) videos else videos.subList(0, safeLimit).toList()
+        }
+        val total = images.size + videos.size
+        val targetCap = safeLimit ?: total
+        val out = ArrayList<LocalGalleryImage>(minOf(total, targetCap))
         var i = 0
         var j = 0
-        while (out.size < safeLimit && i < images.size && j < videos.size) {
+        while (out.size < targetCap && i < images.size && j < videos.size) {
             if (GalleryMediaDescComparator.compare(images[i], videos[j]) <= 0) {
                 out.add(images[i++])
             } else {
                 out.add(videos[j++])
             }
         }
-        while (out.size < safeLimit && i < images.size) out.add(images[i++])
-        while (out.size < safeLimit && j < videos.size) out.add(videos[j++])
+        while (out.size < targetCap && i < images.size) out.add(images[i++])
+        while (out.size < targetCap && j < videos.size) out.add(videos[j++])
         return out
     }
 
@@ -231,12 +380,12 @@ fun mergeGalleryMedia(
         addAll(videos)
     }
     combined.sortWith(GalleryMediaDescComparator)
-    return if (combined.size <= safeLimit) combined else combined.subList(0, safeLimit).toList()
+    return if (safeLimit == null || combined.size <= safeLimit) combined else combined.subList(0, safeLimit).toList()
 }
 
 suspend fun loadLocalGalleryAllMedia(
     context: Context,
-    limit: Int = 1000,
+    limit: Int? = null,
 ): List<LocalGalleryImage> = coroutineScope {
     val imagesDeferred = async { loadLocalGalleryImages(context, limit) }
     val videosDeferred = async { loadLocalGalleryVideos(context, limit) }
@@ -246,7 +395,7 @@ suspend fun loadLocalGalleryAllMedia(
 suspend fun loadLocalGalleryMedia(
     context: Context,
     mediaType: PickerMediaType,
-    limit: Int = 1000,
+    limit: Int? = null,
 ): List<LocalGalleryImage> = when (mediaType) {
     PickerMediaType.ALL -> loadLocalGalleryAllMedia(context, limit)
     PickerMediaType.IMAGES -> loadLocalGalleryImages(context, limit)
@@ -255,8 +404,10 @@ suspend fun loadLocalGalleryMedia(
 
 suspend fun loadLocalGalleryImages(
     context: Context,
-    limit: Int = 1000,
+    limit: Int? = null,
 ): List<LocalGalleryImage> = withContext(Dispatchers.IO) {
+    val safeLimit = limit?.coerceAtLeast(0)
+    if (safeLimit == 0) return@withContext emptyList()
     val projection = arrayOf(
         MediaStore.Images.Media._ID,
         MediaStore.Images.Media.DISPLAY_NAME,
@@ -265,47 +416,75 @@ suspend fun loadLocalGalleryImages(
         MediaStore.Images.Media.BUCKET_ID,
         MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
         MediaStore.Images.Media.DATE_ADDED,
+        MediaStore.Images.Media.DATE_MODIFIED,
+        MediaStore.Images.Media.DATE_TAKEN,
+        MediaStore.Images.Media.RELATIVE_PATH,
         MediaStore.Images.Media.WIDTH,
         MediaStore.Images.Media.HEIGHT,
     )
-    val selection = "${MediaStore.Images.Media.SIZE} > 0 AND ${MediaStore.Images.Media.IS_PENDING} = 0"
-    val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
-    val result = ArrayList<LocalGalleryImage>(limit.coerceAtMost(256))
+    val selection = "(${MediaStore.MediaColumns.SIZE} IS NULL OR ${MediaStore.MediaColumns.SIZE} > 0) AND (${MediaStore.MediaColumns.IS_PENDING} IS NULL OR ${MediaStore.MediaColumns.IS_PENDING} = 0)"
+    val sortOrder = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+    val baseUriPrefix = "${MediaStore.Images.Media.EXTERNAL_CONTENT_URI}/"
+    var result = ArrayList<LocalGalleryImage>()
 
     runCatching {
-        val cursor = queryMediaStoreBounded(
+        val cursor = queryMediaStore(
             resolver = context.contentResolver,
             uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             projection = projection,
             selection = selection,
             sortOrder = sortOrder,
-            limit = limit,
+            limit = safeLimit,
         )
-        cursor?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
-            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
-            val bucketIdCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
-            val bucketNameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-            val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
-            val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
+        cursor?.use { c ->
+            val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val nameCol = c.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+            val sizeCol = c.getColumnIndex(MediaStore.Images.Media.SIZE)
+            val mimeCol = c.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
+            val bucketIdCol = c.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
+            val bucketNameCol = c.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+            val dateAddedCol = c.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+            val dateModifiedCol = c.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
+            val dateTakenCol = c.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
+            val relativePathCol = c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+            val widthCol = c.getColumnIndex(MediaStore.Images.Media.WIDTH)
+            val heightCol = c.getColumnIndex(MediaStore.Images.Media.HEIGHT)
 
-            while (cursor.moveToNext() && result.size < limit) {
-                val id = cursor.getLong(idCol)
-                val uriString = ContentUris.withAppendedId(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    id,
-                ).toString()
-                val displayName = cursor.getString(nameCol).orEmpty().ifBlank { "image_$id.jpg" }
-                val sizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L)
-                val mimeType = cursor.getString(mimeCol).orEmpty().ifBlank { "image/jpeg" }
-                val bucketId = cursor.getLong(bucketIdCol)
-                val bucketName = cursor.getString(bucketNameCol).orEmpty().ifBlank { "其他相册" }
-                val dateAddedSec = cursor.getLong(dateCol).coerceAtLeast(0L)
-                val width = cursor.getInt(widthCol).coerceAtLeast(0)
-                val height = cursor.getInt(heightCol).coerceAtLeast(0)
+            val expectedCount = c.count.coerceAtLeast(0)
+            result = ArrayList(if (safeLimit != null) minOf(expectedCount, safeLimit) else expectedCount)
+            val bucketNameCache = HashMap<Long, String>()
+            val bucketPathCache = HashMap<Long, String>()
+
+            while (c.moveToNext() && (safeLimit == null || result.size < safeLimit)) {
+                val id = c.getLong(idCol)
+                val uriString = "$baseUriPrefix$id"
+                val displayName = if (nameCol >= 0) c.getString(nameCol).orEmpty().ifBlank { "image_$id.jpg" } else "image_$id.jpg"
+                val sizeBytes = if (sizeCol >= 0) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                val mimeType = if (mimeCol >= 0) c.getString(mimeCol).orEmpty().ifBlank { "image/jpeg" } else "image/jpeg"
+                val bucketId = if (bucketIdCol >= 0) c.getLong(bucketIdCol) else 0L
+                val relativePath = bucketPathCache[bucketId] ?: run {
+                    val rawPath = if (relativePathCol >= 0) c.getString(relativePathCol) else null
+                    val normalized = normalizeGalleryRelativePath(rawPath)
+                    if (normalized.isNotEmpty()) {
+                        bucketPathCache[bucketId] = normalized
+                    }
+                    normalized
+                }
+                val bucketName = bucketNameCache[bucketId] ?: run {
+                    val rawName = if (bucketNameCol >= 0) c.getString(bucketNameCol) else null
+                    val resolved = resolveGalleryBucketName(rawName, relativePath)
+                    if (rawName != null && rawName.isNotBlank()) {
+                        bucketNameCache[bucketId] = resolved
+                    } else if (relativePath.isNotEmpty()) {
+                        bucketNameCache[bucketId] = resolved
+                    }
+                    resolved
+                }
+                val dateAddedSec = if (dateAddedCol >= 0) c.getLong(dateAddedCol).coerceAtLeast(0L) else 0L
+                val dateModifiedSec = if (dateModifiedCol >= 0) c.getLong(dateModifiedCol).coerceAtLeast(0L) else 0L
+                val dateTakenMs = if (dateTakenCol >= 0) c.getLong(dateTakenCol).coerceAtLeast(0L) else 0L
+                val width = if (widthCol >= 0) c.getInt(widthCol).coerceAtLeast(0) else 0
+                val height = if (heightCol >= 0) c.getInt(heightCol).coerceAtLeast(0) else 0
 
                 result.add(
                     LocalGalleryImage(
@@ -319,18 +498,26 @@ suspend fun loadLocalGalleryImages(
                         dateAddedSec = dateAddedSec,
                         width = width,
                         height = height,
+                        dateModifiedSec = dateModifiedSec,
+                        dateTakenMs = dateTakenMs,
+                        relativePath = relativePath,
                     ),
                 )
             }
         }
+    }
+    if (!isSortedGalleryDesc(result)) {
+        result.sortWith(GalleryMediaDescComparator)
     }
     result
 }
 
 suspend fun loadLocalGalleryVideos(
     context: Context,
-    limit: Int = 1000,
+    limit: Int? = null,
 ): List<LocalGalleryImage> = withContext(Dispatchers.IO) {
+    val safeLimit = limit?.coerceAtLeast(0)
+    if (safeLimit == 0) return@withContext emptyList()
     val projection = arrayOf(
         MediaStore.Video.Media._ID,
         MediaStore.Video.Media.DISPLAY_NAME,
@@ -339,50 +526,78 @@ suspend fun loadLocalGalleryVideos(
         MediaStore.Video.Media.BUCKET_ID,
         MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
         MediaStore.Video.Media.DATE_ADDED,
+        MediaStore.Video.Media.DATE_MODIFIED,
+        MediaStore.Video.Media.DATE_TAKEN,
+        MediaStore.Video.Media.RELATIVE_PATH,
         MediaStore.Video.Media.WIDTH,
         MediaStore.Video.Media.HEIGHT,
         MediaStore.Video.Media.DURATION,
     )
-    val selection = "${MediaStore.Video.Media.SIZE} > 0 AND ${MediaStore.Video.Media.IS_PENDING} = 0"
-    val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC, ${MediaStore.Video.Media._ID} DESC"
-    val result = ArrayList<LocalGalleryImage>(limit.coerceAtMost(256))
+    val selection = "(${MediaStore.MediaColumns.SIZE} IS NULL OR ${MediaStore.MediaColumns.SIZE} > 0) AND (${MediaStore.MediaColumns.IS_PENDING} IS NULL OR ${MediaStore.MediaColumns.IS_PENDING} = 0)"
+    val sortOrder = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+    val baseUriPrefix = "${MediaStore.Video.Media.EXTERNAL_CONTENT_URI}/"
+    var result = ArrayList<LocalGalleryImage>()
 
     runCatching {
-        val cursor = queryMediaStoreBounded(
+        val cursor = queryMediaStore(
             resolver = context.contentResolver,
             uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             projection = projection,
             selection = selection,
             sortOrder = sortOrder,
-            limit = limit,
+            limit = safeLimit,
         )
-        cursor?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
-            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
-            val bucketIdCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_ID)
-            val bucketNameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
-            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
-            val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
-            val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
-            val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+        cursor?.use { c ->
+            val idCol = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+            val nameCol = c.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
+            val sizeCol = c.getColumnIndex(MediaStore.Video.Media.SIZE)
+            val mimeCol = c.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
+            val bucketIdCol = c.getColumnIndex(MediaStore.Video.Media.BUCKET_ID)
+            val bucketNameCol = c.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+            val dateAddedCol = c.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
+            val dateModifiedCol = c.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
+            val dateTakenCol = c.getColumnIndex(MediaStore.Video.Media.DATE_TAKEN)
+            val relativePathCol = c.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+            val widthCol = c.getColumnIndex(MediaStore.Video.Media.WIDTH)
+            val heightCol = c.getColumnIndex(MediaStore.Video.Media.HEIGHT)
+            val durationCol = c.getColumnIndex(MediaStore.Video.Media.DURATION)
 
-            while (cursor.moveToNext() && result.size < limit) {
-                val id = cursor.getLong(idCol)
-                val uriString = ContentUris.withAppendedId(
-                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                    id,
-                ).toString()
-                val displayName = cursor.getString(nameCol).orEmpty().ifBlank { "video_$id.mp4" }
-                val sizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L)
-                val mimeType = cursor.getString(mimeCol).orEmpty().ifBlank { "video/mp4" }
-                val bucketId = cursor.getLong(bucketIdCol)
-                val bucketName = cursor.getString(bucketNameCol).orEmpty().ifBlank { "其他相册" }
-                val dateAddedSec = cursor.getLong(dateCol).coerceAtLeast(0L)
-                val width = cursor.getInt(widthCol).coerceAtLeast(0)
-                val height = cursor.getInt(heightCol).coerceAtLeast(0)
-                val durationMs = cursor.getLong(durationCol).coerceAtLeast(0L)
+            val expectedCount = c.count.coerceAtLeast(0)
+            result = ArrayList(if (safeLimit != null) minOf(expectedCount, safeLimit) else expectedCount)
+            val bucketNameCache = HashMap<Long, String>()
+            val bucketPathCache = HashMap<Long, String>()
+
+            while (c.moveToNext() && (safeLimit == null || result.size < safeLimit)) {
+                val id = c.getLong(idCol)
+                val uriString = "$baseUriPrefix$id"
+                val displayName = if (nameCol >= 0) c.getString(nameCol).orEmpty().ifBlank { "video_$id.mp4" } else "video_$id.mp4"
+                val sizeBytes = if (sizeCol >= 0) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                val mimeType = if (mimeCol >= 0) c.getString(mimeCol).orEmpty().ifBlank { "video/mp4" } else "video/mp4"
+                val bucketId = if (bucketIdCol >= 0) c.getLong(bucketIdCol) else 0L
+                val relativePath = bucketPathCache[bucketId] ?: run {
+                    val rawPath = if (relativePathCol >= 0) c.getString(relativePathCol) else null
+                    val normalized = normalizeGalleryRelativePath(rawPath)
+                    if (normalized.isNotEmpty()) {
+                        bucketPathCache[bucketId] = normalized
+                    }
+                    normalized
+                }
+                val bucketName = bucketNameCache[bucketId] ?: run {
+                    val rawName = if (bucketNameCol >= 0) c.getString(bucketNameCol) else null
+                    val resolved = resolveGalleryBucketName(rawName, relativePath)
+                    if (rawName != null && rawName.isNotBlank()) {
+                        bucketNameCache[bucketId] = resolved
+                    } else if (relativePath.isNotEmpty()) {
+                        bucketNameCache[bucketId] = resolved
+                    }
+                    resolved
+                }
+                val dateAddedSec = if (dateAddedCol >= 0) c.getLong(dateAddedCol).coerceAtLeast(0L) else 0L
+                val dateModifiedSec = if (dateModifiedCol >= 0) c.getLong(dateModifiedCol).coerceAtLeast(0L) else 0L
+                val dateTakenMs = if (dateTakenCol >= 0) c.getLong(dateTakenCol).coerceAtLeast(0L) else 0L
+                val width = if (widthCol >= 0) c.getInt(widthCol).coerceAtLeast(0) else 0
+                val height = if (heightCol >= 0) c.getInt(heightCol).coerceAtLeast(0) else 0
+                val durationMs = if (durationCol >= 0) c.getLong(durationCol).coerceAtLeast(0L) else 0L
 
                 result.add(
                     LocalGalleryImage(
@@ -398,28 +613,35 @@ suspend fun loadLocalGalleryVideos(
                         height = height,
                         durationMs = durationMs,
                         isVideo = true,
+                        dateModifiedSec = dateModifiedSec,
+                        dateTakenMs = dateTakenMs,
+                        relativePath = relativePath,
                     ),
                 )
             }
         }
     }
+    if (!isSortedGalleryDesc(result)) {
+        result.sortWith(GalleryMediaDescComparator)
+    }
     result
 }
 
-private fun queryMediaStoreBounded(
+private fun queryMediaStore(
     resolver: ContentResolver,
     uri: Uri,
     projection: Array<String>,
     selection: String,
     sortOrder: String,
-    limit: Int,
-): android.database.Cursor? {
-    val safeLimit = limit.coerceAtLeast(1)
+    limit: Int? = null,
+): Cursor? {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val queryArgs = Bundle().apply {
             putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
             putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, sortOrder)
-            putInt(ContentResolver.QUERY_ARG_LIMIT, safeLimit)
+            if (limit != null) {
+                putInt(ContentResolver.QUERY_ARG_LIMIT, limit.coerceAtLeast(1))
+            }
         }
         runCatching {
             resolver.query(uri, projection, queryArgs, null)
@@ -449,16 +671,12 @@ fun buildAlbumsFromImages(
         )
     }
 
-    val allAlbum = LocalImageAlbum(
-        bucketId = null,
-        name = allAlbumName,
-        count = images.size,
-        coverUriString = images.first().uriString,
-        coverIsVideo = images.first().isVideo,
-    )
-
+    var newestOverall = images.first()
     val buckets = LinkedHashMap<Long, BucketAccumulator>(16)
     for (image in images) {
+        if (GalleryMediaDescComparator.compare(image, newestOverall) < 0) {
+            newestOverall = image
+        }
         val existing = buckets[image.bucketId]
         if (existing == null) {
             buckets[image.bucketId] = BucketAccumulator(
@@ -468,15 +686,24 @@ fun buildAlbumsFromImages(
             )
         } else {
             existing.count += 1
-            if (image.dateAddedSec > existing.newest.dateAddedSec) {
+            if (GalleryMediaDescComparator.compare(image, existing.newest) < 0) {
                 existing.newest = image
             }
         }
     }
 
+    val allAlbum = LocalImageAlbum(
+        bucketId = null,
+        name = allAlbumName,
+        count = images.size,
+        coverUriString = newestOverall.uriString,
+        coverIsVideo = newestOverall.isVideo,
+        relativePath = "",
+    )
+
     val sortedBuckets = ArrayList<BucketAccumulator>(buckets.size).apply {
         addAll(buckets.values)
-        sortByDescending { it.newest.dateAddedSec }
+        sortWith { a, b -> GalleryMediaDescComparator.compare(a.newest, b.newest) }
     }
 
     val albums = ArrayList<LocalImageAlbum>(sortedBuckets.size + 1)
@@ -486,14 +713,42 @@ fun buildAlbumsFromImages(
         albums.add(
             LocalImageAlbum(
                 bucketId = acc.bucketId,
-                name = newest.bucketName.ifBlank { "其他相册" },
+                name = resolveGalleryBucketName(newest.bucketName, newest.relativePath),
                 count = acc.count,
                 coverUriString = newest.uriString,
                 coverIsVideo = newest.isVideo,
+                relativePath = newest.relativePath,
             ),
         )
     }
     return albums
+}
+
+fun buildGallerySnapshot(
+    images: List<LocalGalleryImage>,
+    allAlbumName: String = "全部照片",
+): LocalGallerySnapshot {
+    if (images.isEmpty()) {
+        return LocalGallerySnapshot(
+            allMedia = emptyList(),
+            albums = buildAlbumsFromImages(emptyList(), allAlbumName = allAlbumName),
+            mediaByBucket = emptyMap(),
+            mediaByKey = emptyMap(),
+        )
+    }
+    val albums = buildAlbumsFromImages(images, allAlbumName = allAlbumName)
+    val mediaByBucket = LinkedHashMap<Long, MutableList<LocalGalleryImage>>()
+    val mediaByKey = HashMap<String, LocalGalleryImage>(images.size * 2)
+    for (image in images) {
+        mediaByBucket.getOrPut(image.bucketId) { ArrayList() }.add(image)
+        mediaByKey[image.uriString] = image
+    }
+    return LocalGallerySnapshot(
+        allMedia = images,
+        albums = albums,
+        mediaByBucket = mediaByBucket,
+        mediaByKey = mediaByKey,
+    )
 }
 
 fun filterImagesByAlbum(

@@ -6,6 +6,7 @@ package im.yunluo7.hikaria.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.util.SparseIntArray
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,6 +54,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -71,6 +73,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -103,6 +106,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
@@ -123,18 +127,22 @@ import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.GalleryAccessLevel
+import im.yunluo7.hikaria.ui.media.INITIAL_GALLERY_BATCH_LIMIT
 import im.yunluo7.hikaria.ui.media.LocalGalleryImage
+import im.yunluo7.hikaria.ui.media.LocalGallerySnapshot
 import im.yunluo7.hikaria.ui.media.LocalVideoThumbnail
 import im.yunluo7.hikaria.ui.media.MIN_GALLERY_COLUMNS
 import im.yunluo7.hikaria.ui.media.PickerMediaType
 import im.yunluo7.hikaria.ui.media.PickerSheetDetent
 import im.yunluo7.hikaria.ui.media.SwipeUpSendDefaults
 import im.yunluo7.hikaria.ui.media.buildAlbumsFromImages
+import im.yunluo7.hikaria.ui.media.buildGallerySnapshot
 import im.yunluo7.hikaria.ui.media.checkGalleryAccessLevel
+import im.yunluo7.hikaria.ui.media.computeGalleryFastScrollTarget
 import im.yunluo7.hikaria.ui.media.computePickerVisibleContentHeightPx
 import im.yunluo7.hikaria.ui.media.computePinchedColumnCount
 import im.yunluo7.hikaria.ui.media.computeSwipeUpLiftOffsetPx
-import im.yunluo7.hikaria.ui.media.filterImagesByAlbum
+import im.yunluo7.hikaria.ui.media.formatGalleryDateLabel
 import im.yunluo7.hikaria.ui.media.formatVideoDuration
 import im.yunluo7.hikaria.ui.media.loadLocalGalleryMedia
 import im.yunluo7.hikaria.ui.media.requiredGalleryPermissions
@@ -145,8 +153,11 @@ import im.yunluo7.hikaria.ui.media.shouldTriggerSwipeUpSend
 import im.yunluo7.hikaria.ui.media.toggleMediaSelection
 import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -158,6 +169,7 @@ import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.Ok
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private val PickerSheetMaxCornerShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
@@ -215,7 +227,13 @@ fun InAppImagePickerSheet(
     var hasRequestedPermission by remember(mediaType) { mutableStateOf(false) }
     var reloadTrigger by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(false) }
-    var allImages by remember { mutableStateOf<List<LocalGalleryImage>>(emptyList()) }
+    var gallerySnapshot by remember(allAlbumName) {
+        mutableStateOf(
+            LocalGallerySnapshot(
+                albums = buildAlbumsFromImages(emptyList(), allAlbumName = allAlbumName),
+            ),
+        )
+    }
     var selectedBucketId by remember { mutableStateOf<Long?>(null) }
     var showAlbumSelector by remember { mutableStateOf(false) }
     val initialBySourceKey = remember(initialSelectedItems) {
@@ -232,16 +250,15 @@ fun InAppImagePickerSheet(
     }
     var isDismissing by remember { mutableStateOf(false) }
 
-    val albums = remember(allImages, allAlbumName) {
-        buildAlbumsFromImages(allImages, allAlbumName = allAlbumName)
-    }
+    val allImages = gallerySnapshot.allMedia
+    val albums = gallerySnapshot.albums
     val currentAlbum = remember(albums, selectedBucketId) {
         albums.firstOrNull { it.bucketId == selectedBucketId } ?: albums.first()
     }
-    val visibleImages = remember(allImages, selectedBucketId) {
-        filterImagesByAlbum(allImages, selectedBucketId)
+    val visibleImages = remember(gallerySnapshot, currentAlbum.bucketId) {
+        currentAlbum.bucketId?.let { gallerySnapshot.mediaByBucket[it].orEmpty() } ?: gallerySnapshot.allMedia
     }
-    val imagesByKey = remember(allImages) { allImages.associateBy { it.uriString } }
+    val imagesByKey = gallerySnapshot.mediaByKey
     val selectedIndexByKey = remember(selectedKeys) {
         HashMap<String, Int>(selectedKeys.size * 2).apply {
             selectedKeys.forEachIndexed { idx, key -> put(key, idx + 1) }
@@ -293,16 +310,33 @@ fun InAppImagePickerSheet(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(accessLevel, reloadTrigger, mediaType) {
+    LaunchedEffect(accessLevel, reloadTrigger, mediaType, allAlbumName) {
         if (accessLevel != GalleryAccessLevel.DENIED) {
-            isLoading = true
-            val loaded = loadLocalGalleryMedia(context, mediaType)
-            allImages = loaded
-            val validKeys = loaded.map { it.uriString }.toHashSet()
-            selectedKeys = selectedKeys.filter { it in validKeys || it in initialBySourceKey }
+            isLoading = gallerySnapshot.allMedia.isEmpty()
+            if (gallerySnapshot.allMedia.isEmpty()) {
+                val initialLoaded = loadLocalGalleryMedia(context, mediaType, limit = INITIAL_GALLERY_BATCH_LIMIT)
+                val initialSnap = withContext(Dispatchers.Default) {
+                    buildGallerySnapshot(initialLoaded, allAlbumName = allAlbumName)
+                }
+                gallerySnapshot = initialSnap
+                isLoading = false
+                if (initialLoaded.size < INITIAL_GALLERY_BATCH_LIMIT) {
+                    selectedKeys = selectedKeys.filter { it in initialSnap.mediaByKey || it in initialBySourceKey }
+                    return@LaunchedEffect
+                }
+            }
+            val fullLoaded = loadLocalGalleryMedia(context, mediaType, limit = null)
+            val fullSnap = withContext(Dispatchers.Default) {
+                buildGallerySnapshot(fullLoaded, allAlbumName = allAlbumName)
+            }
+            gallerySnapshot = fullSnap
+            selectedKeys = selectedKeys.filter { it in fullSnap.mediaByKey || it in initialBySourceKey }
             isLoading = false
         } else {
-            allImages = emptyList()
+            gallerySnapshot = LocalGallerySnapshot(
+                albums = buildAlbumsFromImages(emptyList(), allAlbumName = allAlbumName),
+            )
+            isLoading = false
         }
     }
 
@@ -1109,9 +1143,7 @@ fun InAppImagePickerSheet(
                                     ),
                                     horizontalArrangement = Arrangement.spacedBy(gridSpacing),
                                     verticalArrangement = Arrangement.spacedBy(gridSpacing),
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScrollbar(verticalGridState),
+                                    modifier = Modifier.fillMaxSize(),
                                 ) {
                                     if (takePhotoHandler != null) {
                                         item(key = "camera_tile", contentType = "camera_tile") {
@@ -1138,6 +1170,16 @@ fun InAppImagePickerSheet(
                                         )
                                     }
                                 }
+
+                                GalleryFastScrollbarOverlay(
+                                    gridState = verticalGridState,
+                                    mediaItems = visibleImages,
+                                    columnCount = verticalColumnCount,
+                                    hasCameraTile = takePhotoHandler != null,
+                                    bottomInsetDp = bottomBarHeightDp,
+                                    isPinching = isPinching,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
 
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = showZoomPill,
@@ -1248,10 +1290,17 @@ fun InAppImagePickerSheet(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        val albumSubtitle = if (album.relativePath.isNotBlank()) {
+                                            "${album.count} $albumCountUnit · ${album.relativePath}"
+                                        } else {
+                                            "${album.count} $albumCountUnit"
+                                        }
                                         Text(
-                                            text = "${album.count} $albumCountUnit",
+                                            text = albumSubtitle,
                                             fontSize = 12.sp,
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     if (isSelected) {
@@ -1798,6 +1847,439 @@ private fun GalleryImageTile(
                     )
                 }
             }
+        }
+    }
+}
+
+private const val GALLERY_SCROLLBAR_STATE_HIDDEN = -1L
+private const val GALLERY_SCROLLBAR_STATE_ACTIVE = -2L
+private const val GALLERY_SCROLLBAR_HIDE_DELAY_MS = 1100L
+
+private data class GalleryScrollbarMetrics(
+    val canScroll: Boolean,
+    val scrollProgress: Float,
+    val viewportHeightPx: Float,
+    val contentViewportHeightPx: Float,
+    val contentHeightPx: Float,
+    val avgRowHeightPx: Float,
+    val totalGridItems: Int,
+)
+
+@Composable
+private fun GalleryFastScrollbarOverlay(
+    gridState: LazyGridState,
+    mediaItems: List<LocalGalleryImage>,
+    columnCount: Int,
+    hasCameraTile: Boolean,
+    bottomInsetDp: Dp,
+    isPinching: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val touchSlopPx = LocalViewConfiguration.current.touchSlop
+    val scope = rememberCoroutineScope()
+    val isDark = LocalChatColors.current.isDark
+    val primaryColor = MiuixTheme.colorScheme.primary
+    val cameraItemCount = if (hasCameraTile) 1 else 0
+
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var bubbleSize by remember { mutableStateOf(IntSize.Zero) }
+    var isDraggingThumb by remember { mutableStateOf(false) }
+    var dragProgress by remember { mutableFloatStateOf(0f) }
+
+    val overlayAlpha = remember(gridState) { Animatable(0f) }
+    val rowMaxSizes = remember(gridState) { SparseIntArray() }
+
+    val topInsetPx = with(density) { 8.dp.toPx() }
+    val bottomPaddingPx = with(density) { (bottomInsetDp + 12.dp).toPx() }
+    val minThumbLengthPx = with(density) { 44.dp.toPx() }
+    val touchWidthPx = with(density) { 40.dp.toPx() }
+    val thumbHitExtraPx = with(density) { 16.dp.toPx() }
+    val estimatedBubbleHeightPx = with(density) { 28.dp.toPx() }
+
+    val thumbWidthDp by animateDpAsState(
+        targetValue = if (isDraggingThumb) 7.dp else 5.dp,
+        animationSpec = tween(durationMillis = 120),
+        label = "gallery_scrollbar_width",
+    )
+    val bubbleEndMarginDp by animateDpAsState(
+        targetValue = if (isDraggingThumb) 24.dp else 16.dp,
+        animationSpec = tween(durationMillis = 120),
+        label = "gallery_date_pill_end",
+    )
+
+    val latestMediaItems = rememberUpdatedState(mediaItems)
+    val latestColumnCount = rememberUpdatedState(columnCount)
+    val latestIsPinching = rememberUpdatedState(isPinching)
+    val latestIsDragging = rememberUpdatedState(isDraggingThumb)
+    val latestContainerWidth = rememberUpdatedState(containerSize.width.toFloat())
+
+    val metricsState = remember(gridState) {
+        derivedStateOf {
+            val activeColumns = latestColumnCount.value
+            val info = gridState.layoutInfo
+            val visibleItems = info.visibleItemsInfo
+            val totalItems = info.totalItemsCount
+            val viewportHeight = info.viewportSize.height.toFloat()
+            val contentViewportHeight = (info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding)
+                .coerceAtLeast(0)
+                .toFloat()
+            val canScroll = (gridState.canScrollForward || gridState.canScrollBackward) &&
+                totalItems > 0 &&
+                visibleItems.isNotEmpty() &&
+                viewportHeight > 0f
+            if (!canScroll) {
+                return@derivedStateOf GalleryScrollbarMetrics(
+                    canScroll = false,
+                    scrollProgress = 0f,
+                    viewportHeightPx = viewportHeight,
+                    contentViewportHeightPx = contentViewportHeight,
+                    contentHeightPx = viewportHeight,
+                    avgRowHeightPx = 0f,
+                    totalGridItems = totalItems,
+                )
+            }
+            rowMaxSizes.clear()
+            for (i in visibleItems.indices) {
+                val item = visibleItems[i]
+                val row = item.row
+                val h = item.size.height
+                val existingIdx = rowMaxSizes.indexOfKey(row)
+                if (existingIdx < 0) {
+                    rowMaxSizes.put(row, h)
+                } else if (h > rowMaxSizes.valueAt(existingIdx)) {
+                    rowMaxSizes.setValueAt(existingIdx, h)
+                }
+            }
+            var sumRowHeights = 0
+            val distinctRows = rowMaxSizes.size()
+            for (i in 0 until distinctRows) {
+                sumRowHeights += rowMaxSizes.valueAt(i)
+            }
+            val spacing = info.mainAxisItemSpacing
+            val avgRowStep = if (distinctRows > 0) {
+                (sumRowHeights.toFloat() / distinctRows) + spacing
+            } else {
+                0f
+            }
+            val safeCols = activeColumns.coerceAtLeast(1)
+            val totalRows = ceil(totalItems.toFloat() / safeCols).toInt()
+            val firstRow = gridState.firstVisibleItemIndex / safeCols
+            val contentHeight = if (avgRowStep > 0f) {
+                (totalRows * avgRowStep - spacing + info.beforeContentPadding + info.afterContentPadding)
+                    .coerceAtLeast(viewportHeight + 1f)
+            } else {
+                viewportHeight + 1f
+            }
+            val maxScroll = (contentHeight - viewportHeight).coerceAtLeast(1f)
+            val scrollOffset = (firstRow * avgRowStep + gridState.firstVisibleItemScrollOffset)
+                .coerceIn(0f, maxScroll)
+            GalleryScrollbarMetrics(
+                canScroll = true,
+                scrollProgress = (scrollOffset / maxScroll).coerceIn(0f, 1f),
+                viewportHeightPx = viewportHeight,
+                contentViewportHeightPx = contentViewportHeight,
+                contentHeightPx = contentHeight,
+                avgRowHeightPx = avgRowStep,
+                totalGridItems = totalItems,
+            )
+        }
+    }
+
+    LaunchedEffect(gridState) {
+        var lastKey: Long? = null
+        var hideJob: Job? = null
+        snapshotFlow {
+            val metrics = metricsState.value
+            val hasMedia = latestMediaItems.value.isNotEmpty()
+            val pinching = latestIsPinching.value
+            val dragging = latestIsDragging.value
+            if (!metrics.canScroll || !hasMedia || pinching) {
+                GALLERY_SCROLLBAR_STATE_HIDDEN
+            } else if (gridState.isScrollInProgress || dragging) {
+                GALLERY_SCROLLBAR_STATE_ACTIVE
+            } else {
+                val packed = (gridState.firstVisibleItemIndex.toLong() shl 32) xor
+                    (gridState.firstVisibleItemScrollOffset.toLong() and 0xffffffffL)
+                packed and Long.MAX_VALUE
+            }
+        }.collect { token ->
+            when (token) {
+                GALLERY_SCROLLBAR_STATE_HIDDEN -> {
+                    hideJob?.cancel()
+                    hideJob = null
+                    if (overlayAlpha.targetValue != 0f) {
+                        launch {
+                            overlayAlpha.animateTo(0f, tween(durationMillis = 200))
+                        }
+                    }
+                }
+
+                GALLERY_SCROLLBAR_STATE_ACTIVE -> {
+                    hideJob?.cancel()
+                    hideJob = null
+                    if (overlayAlpha.targetValue != 1f) {
+                        launch {
+                            overlayAlpha.animateTo(1f, tween(durationMillis = 100))
+                        }
+                    }
+                }
+
+                else -> {
+                    val prev = lastKey
+                    lastKey = token
+                    val moved = prev != null && prev != token
+                    if (moved && overlayAlpha.targetValue != 1f) {
+                        launch {
+                            overlayAlpha.animateTo(1f, tween(durationMillis = 100))
+                        }
+                    }
+                    if (moved || overlayAlpha.value > 0.005f || overlayAlpha.targetValue > 0.005f) {
+                        hideJob?.cancel()
+                        hideJob = launch {
+                            delay(GALLERY_SCROLLBAR_HIDE_DELAY_MS)
+                            overlayAlpha.animateTo(0f, tween(durationMillis = 300))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val trackTopPx = topInsetPx
+    val trackBottomPx = (containerSize.height.toFloat() - bottomPaddingPx).coerceAtLeast(trackTopPx)
+    val trackLengthPx = (trackBottomPx - trackTopPx).coerceAtLeast(0f)
+
+    val thumbGeometryState = remember(trackTopPx, trackLengthPx, minThumbLengthPx) {
+        derivedStateOf {
+            val metrics = metricsState.value
+            val effectiveProgress = if (isDraggingThumb) dragProgress else metrics.scrollProgress
+            val rawThumbLen = if (metrics.contentHeightPx > 0f) {
+                trackLengthPx * (metrics.viewportHeightPx / metrics.contentHeightPx)
+            } else {
+                minThumbLengthPx
+            }
+            val thumbLengthPx = rawThumbLen.coerceIn(minThumbLengthPx.coerceAtMost(trackLengthPx), trackLengthPx)
+            val availableTravelPx = (trackLengthPx - thumbLengthPx).coerceAtLeast(0f)
+            val thumbTopPx = trackTopPx + availableTravelPx * effectiveProgress.coerceIn(0f, 1f)
+            thumbTopPx to thumbLengthPx
+        }
+    }
+
+    val activeDateLabelState = remember(gridState, mediaItems, cameraItemCount, trackTopPx, trackLengthPx, minThumbLengthPx) {
+        derivedStateOf {
+            if (mediaItems.isEmpty() || !metricsState.value.canScroll) {
+                return@derivedStateOf ""
+            }
+            val mediaIdx = if (isDraggingThumb) {
+                (dragProgress.coerceIn(0f, 1f) * (mediaItems.size - 1)).roundToInt().coerceIn(0, mediaItems.size - 1)
+            } else if (!gridState.canScrollBackward) {
+                0
+            } else if (!gridState.canScrollForward) {
+                mediaItems.size - 1
+            } else {
+                val (thumbTopPx, thumbLengthPx) = thumbGeometryState.value
+                val thumbCenterYPx = thumbTopPx + thumbLengthPx * 0.5f
+                val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                var bestIdx = -1
+                var bestDistance = Float.POSITIVE_INFINITY
+                for (i in visibleItems.indices) {
+                    val item = visibleItems[i]
+                    val candidateIdx = item.index - cameraItemCount
+                    if (candidateIdx !in mediaItems.indices) continue
+                    val itemTop = item.offset.y.toFloat()
+                    val itemBottom = (item.offset.y + item.size.height.coerceAtLeast(0)).toFloat()
+                    val distance = when {
+                        thumbCenterYPx < itemTop -> itemTop - thumbCenterYPx
+                        thumbCenterYPx > itemBottom -> thumbCenterYPx - itemBottom
+                        else -> 0f
+                    }
+                    if (distance < bestDistance || (distance == bestDistance && (bestIdx < 0 || candidateIdx < bestIdx))) {
+                        bestDistance = distance
+                        bestIdx = candidateIdx
+                    }
+                }
+                if (bestIdx >= 0) {
+                    bestIdx
+                } else {
+                    (metricsState.value.scrollProgress.coerceIn(0f, 1f) * (mediaItems.size - 1))
+                        .roundToInt()
+                        .coerceIn(0, mediaItems.size - 1)
+                }
+            }
+            formatGalleryDateLabel(mediaItems[mediaIdx].effectiveDateSec)
+        }
+    }
+
+    val latestTrackTop = rememberUpdatedState(trackTopPx)
+    val latestTrackBottom = rememberUpdatedState(trackBottomPx)
+    val latestThumbGeometry = rememberUpdatedState(thumbGeometryState.value)
+
+    Box(
+        modifier = modifier
+            .onSizeChanged { size ->
+                if (containerSize != size) {
+                    containerSize = size
+                }
+            }
+            .pointerInput(gridState, touchSlopPx, touchWidthPx, thumbHitExtraPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val trackTop = latestTrackTop.value
+                    val trackBottom = latestTrackBottom.value
+                    val (thumbTop, thumbLength) = latestThumbGeometry.value
+                    val inAlpha = overlayAlpha.value > 0.05f
+                    val canDrag = inAlpha &&
+                        !latestIsPinching.value &&
+                        metricsState.value.canScroll &&
+                        latestMediaItems.value.isNotEmpty() &&
+                        trackBottom > trackTop
+                    val inRightZone = down.position.x >= latestContainerWidth.value - touchWidthPx
+                    val inThumbZone = down.position.y >= (thumbTop - thumbHitExtraPx) &&
+                        down.position.y <= (thumbTop + thumbLength + thumbHitExtraPx)
+                    if (!canDrag || !inRightZone || !inThumbZone) {
+                        return@awaitEachGesture
+                    }
+
+                    var locked = false
+                    var grabOffsetPx = 0f
+                    var scrollJob: Job? = null
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.count { it.pressed } > 1) {
+                                break
+                            }
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            if (!change.pressed) {
+                                if (locked) {
+                                    change.consume()
+                                }
+                                break
+                            }
+                            val dx = change.position.x - down.position.x
+                            val dy = change.position.y - down.position.y
+                            if (!locked) {
+                                if (abs(dx) > touchSlopPx && abs(dx) > abs(dy)) {
+                                    break
+                                }
+                                if (abs(dy) > touchSlopPx * 0.35f && abs(dy) >= abs(dx)) {
+                                    locked = true
+                                    isDraggingThumb = true
+                                    val thumbCenter = thumbTop + thumbLength * 0.5f
+                                    grabOffsetPx = (down.position.y - thumbCenter)
+                                        .coerceIn(-thumbLength * 0.5f, thumbLength * 0.5f)
+                                }
+                            }
+                            if (locked) {
+                                change.consume()
+                                val currentTop = latestTrackTop.value
+                                val currentBottom = latestTrackBottom.value
+                                val currentThumbLength = latestThumbGeometry.value.second
+                                val availableTravel = (currentBottom - currentTop - currentThumbLength)
+                                    .coerceAtLeast(1f)
+                                val nextCenter = change.position.y - grabOffsetPx
+                                val nextProgress = ((nextCenter - currentThumbLength * 0.5f - currentTop) / availableTravel)
+                                    .coerceIn(0f, 1f)
+                                dragProgress = nextProgress
+                                val metrics = metricsState.value
+                                val target = computeGalleryFastScrollTarget(
+                                    progress = nextProgress,
+                                    totalGridItems = metrics.totalGridItems,
+                                    columns = latestColumnCount.value,
+                                    viewportHeightPx = metrics.contentViewportHeightPx,
+                                    avgRowHeightPx = metrics.avgRowHeightPx,
+                                )
+                                scrollJob?.cancel()
+                                scrollJob = scope.launch {
+                                    gridState.scrollToItem(target.gridIndex, target.scrollOffsetPx)
+                                }
+                            }
+                        }
+                    } finally {
+                        if (locked) {
+                            isDraggingThumb = false
+                        }
+                    }
+                }
+            },
+    ) {
+        val visible = overlayAlpha.value > 0.005f && metricsState.value.canScroll && mediaItems.isNotEmpty()
+        if (visible && trackLengthPx > 0f) {
+            val (thumbTopPx, thumbLengthPx) = thumbGeometryState.value
+            val thumbHeightDp = with(density) { thumbLengthPx.toDp() }
+            val thumbCenterYPx = thumbTopPx + thumbLengthPx * 0.5f
+            val dateLabel = activeDateLabelState.value
+            val thumbColor = when {
+                isDraggingThumb -> primaryColor
+                isDark -> Color.White.copy(alpha = 0.72f)
+                else -> Color.Black.copy(alpha = 0.48f)
+            }
+            val thumbBorderColor = when {
+                isDraggingThumb -> Color.White.copy(alpha = 0.35f)
+                isDark -> Color.Black.copy(alpha = 0.25f)
+                else -> Color.White.copy(alpha = 0.45f)
+            }
+
+            if (dateLabel.isNotEmpty()) {
+                val effectiveBubbleHeightPx = if (bubbleSize.height > 0) {
+                    bubbleSize.height.toFloat()
+                } else {
+                    estimatedBubbleHeightPx
+                }
+                val maxBubbleTopPx = (trackBottomPx - effectiveBubbleHeightPx).coerceAtLeast(trackTopPx)
+                val bubbleTopPx = (thumbCenterYPx - effectiveBubbleHeightPx * 0.5f)
+                    .coerceIn(trackTopPx, maxBubbleTopPx)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = bubbleEndMarginDp)
+                        .offset { IntOffset(0, bubbleTopPx.roundToInt()) }
+                        .onSizeChanged { size ->
+                            if (bubbleSize != size) {
+                                bubbleSize = size
+                            }
+                        }
+                        .graphicsLayer { alpha = overlayAlpha.value }
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .border(
+                            width = 0.5.dp,
+                            color = Color.White.copy(alpha = 0.16f),
+                            shape = CircleShape,
+                        )
+                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = dateLabel,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 3.dp)
+                    .offset { IntOffset(0, thumbTopPx.roundToInt()) }
+                    .width(thumbWidthDp)
+                    .height(thumbHeightDp)
+                    .graphicsLayer { alpha = overlayAlpha.value }
+                    .clip(CircleShape)
+                    .background(thumbColor)
+                    .border(
+                        width = 0.5.dp,
+                        color = thumbBorderColor,
+                        shape = CircleShape,
+                    ),
+            )
         }
     }
 }
