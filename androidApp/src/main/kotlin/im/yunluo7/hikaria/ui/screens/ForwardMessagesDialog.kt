@@ -70,6 +70,7 @@ import im.yunluo7.hikaria.ui.components.computeMessageGrouping
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.AndroidAudioDecoder
 import im.yunluo7.hikaria.ui.media.VoicePlayerController
+import im.yunluo7.hikaria.ui.media.saveFileToDownloads
 import im.yunluo7.hikaria.ui.media.saveImageUrlToGallery
 import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
@@ -716,6 +717,26 @@ fun ForwardMessagesDialog(
                                 res.getOrElse { it.message ?: "保存图片失败" },
                                 Toast.LENGTH_SHORT,
                             ).show()
+                        }
+                    }
+                },
+                onSaveFileToDownloads = { targetMsg ->
+                    menuAnchor = null
+                    targetMsg.files.firstOrNull { !it.isImage }?.let { targetFile ->
+                        store.downloadAndOpenFile(targetMsg.roomId, targetMsg.id, targetFile) { localFile, mimeType ->
+                            scope.launch {
+                                val result = saveFileToDownloads(
+                                    context = context,
+                                    file = localFile,
+                                    suggestedName = targetFile.name,
+                                    mimeType = mimeType,
+                                )
+                                Toast.makeText(
+                                    context,
+                                    result.getOrElse { it.message ?: "保存文件失败" },
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
                         }
                     }
                 },

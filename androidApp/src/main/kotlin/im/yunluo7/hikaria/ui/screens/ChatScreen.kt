@@ -282,6 +282,7 @@ import im.yunluo7.hikaria.ui.media.PickerMediaType
 import im.yunluo7.hikaria.ui.media.VoicePlayerController
 import im.yunluo7.hikaria.ui.media.VoiceRecorderController
 import im.yunluo7.hikaria.ui.media.formatVideoDuration
+import im.yunluo7.hikaria.ui.media.saveFileToDownloads
 import im.yunluo7.hikaria.ui.media.saveImageUrlToGallery
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
@@ -3816,6 +3817,23 @@ fun ChatScreen(
             onRequestSaveToSticker = { targetMsg, targetFile ->
                 pendingSaveToStickerTarget = targetMsg to targetFile
             },
+            onRequestSaveToDownloads = { targetMsg, targetFile ->
+                store.downloadAndOpenFile(targetMsg.roomId, targetMsg.id, targetFile) { localFile, mimeType ->
+                    scope.launch {
+                        val result = saveFileToDownloads(
+                            context = context,
+                            file = localFile,
+                            suggestedName = targetFile.name,
+                            mimeType = mimeType,
+                        )
+                        Toast.makeText(
+                            context,
+                            result.getOrElse { it.message ?: "保存文件失败" },
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
             onRequestForward = { msg -> forwardMessage = msg },
             onEnterMultiSelect = { msg ->
                 multiSelectMode = true
@@ -5520,6 +5538,7 @@ private fun ChatContextMenusHost(
     scope: kotlinx.coroutines.CoroutineScope,
     onTriggerReply: (Message) -> Unit,
     onRequestSaveToSticker: (Message, MessageFile) -> Unit,
+    onRequestSaveToDownloads: (Message, MessageFile) -> Unit,
     onRequestForward: (Message) -> Unit,
     onEnterMultiSelect: (Message) -> Unit,
     onFilterBySender: (Long, String) -> Unit,
@@ -5612,6 +5631,12 @@ private fun ChatContextMenusHost(
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
+            }
+        },
+        onSaveFileToDownloads = { targetMsg ->
+            menuAnchorState.value = null
+            targetMsg.files.firstOrNull { !it.isImage }?.let { targetFile ->
+                onRequestSaveToDownloads(targetMsg, targetFile)
             }
         },
         onSaveToLocalStickers = { targetMsg ->

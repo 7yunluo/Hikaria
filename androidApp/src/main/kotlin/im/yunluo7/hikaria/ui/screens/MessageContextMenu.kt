@@ -192,6 +192,7 @@ internal fun MessageContextMenu(
     onRepeat: (Message) -> Unit,
     onCopy: (Message, String) -> Unit,
     onSaveImage: (Message) -> Unit,
+    onSaveFileToDownloads: (Message) -> Unit,
     onSaveToLocalStickers: ((Message) -> Unit)? = null,
     onForward: (Message) -> Unit,
     onMultiSelect: (Message) -> Unit,
@@ -315,6 +316,9 @@ internal fun MessageContextMenu(
     val hasCopyableText = copyText.isNotEmpty()
     val canSaveImage = remember(msg.id, msg.files) {
         msg.files.any { it.isImage && it.url.isNotBlank() }
+    }
+    val canSaveFileToDownloads = remember(msg.id, msg.files) {
+        msg.files.any { !it.isImage }
     }
     val isStickerMessage = remember(msg.id, msg.files) {
         msg.files.isNotEmpty() && msg.files.all { it.isImage && MessageVisualClassifier.isDeclaredSticker(it) }
@@ -683,6 +687,13 @@ internal fun MessageContextMenu(
                                         onClick = { if (anchor != null) onSaveToLocalStickers(msg) },
                                     )
                                 }
+                            }
+                            if (canSaveFileToDownloads) {
+                                MessageMenuRow(
+                                    icon = MiuixIcons.Download,
+                                    label = "保存到下载文件夹",
+                                    onClick = { if (anchor != null) onSaveFileToDownloads(msg) },
+                                )
                             }
                             if (!msg.deleted) {
                                 MessageMenuRow(

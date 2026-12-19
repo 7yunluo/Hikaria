@@ -27,6 +27,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.webkit.MimeTypeMap
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -1321,6 +1322,52 @@ suspend fun saveImageUrlToGallery(
         values.put(MediaStore.Images.Media.IS_PENDING, 0)
         resolver.update(uri, values, null, null)
         "已保存到相册 Pictures/Hikaria/$fileName"
+    }
+}
+
+suspend fun saveFileToDownloads(
+    context: Context,
+    file: File,
+    suggestedName: String? = null,
+    mimeType: String? = null,
+): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+        require(file.exists() && file.isFile && file.length() > 0L) { "文件缓存不存在" }
+        val extension = file.extension
+            .filter { it.isLetterOrDigit() }
+            .lowercase(Locale.US)
+            .takeIf { it.isNotBlank() }
+        val displayName = suggestedName
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+            ?: "hikaria_${System.currentTimeMillis()}${extension?.let { ".${it}" }.orEmpty()}"
+        val effectiveMimeType = mimeType
+            ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: extension?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
+            ?: "application/octet-stream"
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+            put(MediaStore.Downloads.MIME_TYPE, effectiveMimeType)
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val resolver = context.applicationContext.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("无法创建下载文件记录")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            } ?: error("无法写入下载文件")
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (error: Throwable) {
+            resolver.delete(uri, null, null)
+            throw error
+        }
+        "已保存到下载文件夹/$displayName"
     }
 }
 
