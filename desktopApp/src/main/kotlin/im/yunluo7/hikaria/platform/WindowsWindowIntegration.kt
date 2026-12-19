@@ -3,6 +3,8 @@
 
 package im.yunluo7.hikaria.platform
 
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.awt.ComposeWindow
 import com.sun.jna.CallbackReference
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -41,6 +43,9 @@ private const val DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 private const val DWMWA_WINDOW_CORNER_PREFERENCE = 33
 private const val DWMWCP_DEFAULT = 0
 private const val DWMWCP_ROUND = 2
+
+private const val WM_SIZE = 0x0005
+private const val SIZE_MINIMIZED = 1L
 
 internal const val WM_ERASEBKGND = 0x0014
 private const val WM_GETMINMAXINFO = 0x0024
@@ -256,6 +261,7 @@ private class TopLevelWindowHookEntry(
     @Volatile var nativeResizeEnabled: Boolean = false,
     @Volatile var inSizeMove: Boolean = false,
     @Volatile var isLiveResizing: Boolean = false,
+    @Volatile var resizeCanvas: HWND? = null,
     @Volatile var pendingNativeDragRelease: Boolean = false,
     @Volatile var cachedScaleX: Double = 1.0,
     @Volatile var cachedScaleY: Double = 1.0,
@@ -356,6 +362,7 @@ object WindowsWindowIntegration {
     private val appliedCornerStates = ConcurrentHashMap<Long, AppliedCornerState>()
     private val topLevelHooks = ConcurrentHashMap<Long, TopLevelWindowHookEntry>()
     private val childCanvasHooks = ConcurrentHashMap<Long, ChildCanvasHookEntry>()
+    private val pendingResizeRenders = ConcurrentHashMap.newKeySet<Long>()
     private val retiredTopLevelHooks = ConcurrentHashMap.newKeySet<TopLevelWindowHookEntry>()
     private val retiredChildCanvasHooks = ConcurrentHashMap.newKeySet<ChildCanvasHookEntry>()
 
@@ -731,6 +738,7 @@ object WindowsWindowIntegration {
     }
 
     private fun attachChildCanvasHooks(window: Window, parentEntry: TopLevelWindowHookEntry) {
+        val primaryLayer = WindowsImeBridge.findPrimarySkiaLayer(window)
         val canvases = ArrayList<Canvas>(4)
         collectCanvases(window, canvases)
         for (canvas in canvases) {
@@ -738,7 +746,11 @@ object WindowsWindowIntegration {
             val ptr = runCatching { Native.getComponentPointer(canvas) }.getOrNull() ?: continue
             val childHwndValue = Pointer.nativeValue(ptr)
             if (childHwndValue == 0L || childHwndValue == parentEntry.hwndValue) continue
-            attachChildCanvasHook(HWND(ptr), childHwndValue, parentEntry)
+            val childHwnd = HWND(ptr)
+            attachChildCanvasHook(childHwnd, childHwndValue, parentEntry)
+            if (canvas === primaryLayer?.canvas && User32.INSTANCE.GetParent(childHwnd) == parentEntry.hwnd) {
+                parentEntry.resizeCanvas = childHwnd
+            }
         }
     }
 
@@ -752,6 +764,54 @@ object WindowsWindowIntegration {
                 collectCanvases(child, out)
             }
         }
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun requestResizeRender(entry: TopLevelWindowHookEntry) {
+        val window = entry.windowRef.get() ?: return
+        if (!pendingResizeRenders.add(entry.hwndValue)) return
+        SwingUtilities.invokeLater {
+            pendingResizeRenders.remove(entry.hwndValue)
+            if (entry.detached || !window.isDisplayable) return@invokeLater
+            runCatching {
+                val transform = window.graphicsConfiguration?.defaultTransform
+                val scaleX = transform?.scaleX?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+                val scaleY = transform?.scaleY?.takeIf { it.isFinite() && it > 0.0 } ?: scaleX
+                val client = RECT()
+                val clientWidth = LazyWin32WindowApi.instance.GetClientRect(entry.hwnd, client)
+                    .takeIf { it }?.let { client.right }
+                val clientHeight = LazyWin32WindowApi.instance.GetClientRect(entry.hwnd, client)
+                    .takeIf { it }?.let { client.bottom }
+                val logicalWidth = clientWidth?.let { (it / scaleX).roundToInt() }
+                val logicalHeight = clientHeight?.let { (it / scaleY).roundToInt() }
+                val content = (window as? JFrame)?.contentPane
+                if (logicalWidth != null && logicalHeight != null && logicalWidth > 0 && logicalHeight > 0 && content != null) {
+                    content.setBounds(0, 0, logicalWidth, logicalHeight)
+                    content.components.forEach { child ->
+                        if (child.x == 0 && child.y == 0) {
+                            child.setBounds(0, 0, logicalWidth, logicalHeight)
+                        }
+                    }
+                }
+                window.validate()
+                content?.doLayout()
+                WindowsImeBridge.findPrimarySkiaLayer(window)?.let { layer ->
+                    layer.doLayout()
+                    layer.needRender(true)
+                }
+                (window as? ComposeWindow)?.renderImmediately()
+            }
+        }
+    }
+
+    private fun resizeNativeCanvas(entry: TopLevelWindowHookEntry) {
+        val canvas = entry.resizeCanvas ?: return
+        val rect = RECT()
+        val api = LazyWin32WindowApi.instance
+        if (!api.GetClientRect(entry.hwnd, rect) || rect.right <= 0 || rect.bottom <= 0) return
+        val flags = SWP_NOMOVE or SWP_NOZORDER or SWP_NOACTIVATE
+        if (!api.SetWindowPos(canvas, null, 0, 0, rect.right, rect.bottom, flags)) return
+        requestResizeRender(entry)
     }
 
     private fun attachChildCanvasHook(
@@ -805,6 +865,12 @@ object WindowsWindowIntegration {
         }
 
         when (uMsg) {
+            WM_SIZE -> {
+                if (wParam.toLong() != SIZE_MINIMIZED) {
+                    runCatching { resizeNativeCanvas(entry) }
+                }
+            }
+
             WM_ERASEBKGND -> {
                 val filled = runCatching { fillBackgroundWithEntryBrush(entry, hwnd, wParam) }.getOrDefault(false)
                 if (filled) return LRESULT(1)
@@ -1066,6 +1132,7 @@ object WindowsWindowIntegration {
 
     private fun detachTopLevelHook(entry: TopLevelWindowHookEntry, destroying: Boolean = false) {
         entry.detached = true
+        pendingResizeRenders.remove(entry.hwndValue)
         entry.onLiveResizeChanged = null
         entry.onSizeMoveFinished = null
         topLevelHooks.remove(entry.hwndValue, entry)
@@ -1099,6 +1166,9 @@ object WindowsWindowIntegration {
 
     private fun detachChildCanvasHook(entry: ChildCanvasHookEntry, destroying: Boolean = false) {
         entry.detached = true
+        if (entry.parentEntry.resizeCanvas == entry.hwnd) {
+            entry.parentEntry.resizeCanvas = null
+        }
         childCanvasHooks.remove(entry.hwndValue, entry)
         entry.parentEntry.childCanvasHwnds.remove(entry.hwndValue)
         val orig = entry.originalWndProc
