@@ -1079,7 +1079,7 @@ object BridgeJsonMapper {
         put("files", filesArr)
     }
 
-    fun buildLoginPayload(form: BridgeLoginForm): JSONObject = JSONObject().apply {
+    fun buildLoginPayload(form: BridgeLoginForm, forceRefreshQr: Boolean = false): JSONObject = JSONObject().apply {
         val numericUin = form.username.trim().toLongOrNull()
         val rawPassword = form.password
         val hashedPassword = when {
@@ -1095,6 +1095,9 @@ object BridgeJsonMapper {
         put("storageType", form.storageType)
         put("mdbConnStr", form.mdbConnStr)
         put("useNT", form.useNT)
+        if (forceRefreshQr) {
+            put("forceRefreshQr", true)
+        }
         form.signAPIAddress?.let { put("signAPIAddress", it) }
         form.signAPIKey?.let { put("signAPIKey", it) }
         form.forceAlgoT544?.let { put("forceAlgoT544", it) }

@@ -22,6 +22,10 @@ class BridgeHealthClientTest {
         assertEquals("http://10.0.0.2:6789", BridgeHealthClient.normalizeServerUrl("10.0.0.2:6789/"))
         assertEquals("http://10.0.0.2:6789", BridgeHealthClient.normalizeServerUrl("http://10.0.0.2:6789/ping"))
         assertEquals("https://bridge.example.com", BridgeHealthClient.normalizeServerUrl("https://bridge.example.com///"))
+        assertEquals("http://127.0.0.1:6789", BridgeHealthClient.normalizeServerUrl("ws://127.0.0.1:6789/socket.io/"))
+        assertEquals("https://bridge.example.com/sub", BridgeHealthClient.normalizeServerUrl("wss://bridge.example.com/sub/socket.io/"))
+        assertEquals("https://bridge.example.com/sub", BridgeHealthClient.normalizeServerUrl("https://bridge.example.com/sub/ping/"))
+        assertEquals("http://[::1]:6789/bridge", BridgeHealthClient.normalizeServerUrl("http://[::1]:6789/bridge/"))
     }
 
     @Test

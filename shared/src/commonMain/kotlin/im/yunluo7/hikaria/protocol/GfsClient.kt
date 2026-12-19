@@ -8,6 +8,7 @@ import im.yunluo7.hikaria.model.GfsEntry
 import io.socket.client.Ack
 import io.socket.client.IO
 import io.socket.client.Socket
+import io.socket.engineio.client.transports.Polling
 import io.socket.engineio.client.transports.WebSocket
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,10 +39,16 @@ class GfsClient {
             return Result.failure(IllegalArgumentException("GFS Token 为空"))
         }
 
+        val endpoint = BridgeClient.resolveSocketEndpoint(normalized)
+            ?: return Result.failure(IllegalArgumentException("Bridge 服务器地址无效"))
+
         baseUrl = normalized
         val activeHttp = if (BridgeHealthClient.isLocalAddress(normalized)) localHttpClient else defaultHttpClient
         val options = IO.Options().apply {
-            transports = arrayOf(WebSocket.NAME)
+            path = endpoint.socketPath
+            transports = arrayOf(Polling.NAME, WebSocket.NAME)
+            upgrade = true
+            rememberUpgrade = true
             forceNew = true
             reconnection = false
             timeout = 12_000L
@@ -49,7 +56,7 @@ class GfsClient {
             webSocketFactory = activeHttp
         }
 
-        val s = runCatching { IO.socket(normalized, options) }.getOrElse { err ->
+        val s = runCatching { IO.socket(endpoint.origin, options) }.getOrElse { err ->
             return Result.failure(IllegalArgumentException("Bridge 服务器地址无效", err))
         }
         socket = s
@@ -90,7 +97,7 @@ class GfsClient {
                     finish(Result.failure(IllegalStateException("群文件鉴权失败")))
                 }
                 onConnectError = io.socket.emitter.Emitter.Listener { args ->
-                    val reason = args.firstOrNull()?.toString() ?: "无法连接群文件服务"
+                    val reason = BridgeClient.formatConnectError(args.firstOrNull())
                     finish(Result.failure(IllegalStateException(reason)))
                 }
                 onDisconnect = io.socket.emitter.Emitter.Listener {

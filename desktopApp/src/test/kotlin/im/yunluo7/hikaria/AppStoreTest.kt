@@ -13,6 +13,8 @@ import im.yunluo7.hikaria.data.DraftSyncUpdateEvent
 import im.yunluo7.hikaria.data.mergeUserProfile
 import im.yunluo7.hikaria.data.shouldShowServerNotice
 import im.yunluo7.hikaria.model.AtMention
+import im.yunluo7.hikaria.model.BridgeLoginForm
+import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.HistorySyncProgress
@@ -49,6 +51,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -2488,6 +2491,34 @@ class AppStoreTest {
         } finally {
             store.close()
             tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bridgeLoginDisconnectedErrorAndPrivateKeyNormalizationWork() {
+        val store = createSeededStore()
+        try {
+            store.submitBridgeLogin(BridgeLoginForm(username = "12345678", password = ""))
+            val setupState = store.activeLoginDialogState
+            assertNotNull(setupState)
+            assertFalse(setupState!!.isSubmitting)
+            assertEquals("Bridge 未连接，请先连接服务器", setupState.errorMessage)
+
+            val extState = BridgeSessionState.NeedSetup(disableIdLogin = true)
+            assertTrue(extState.disableIdLogin)
+            assertFalse(BridgeSessionState.NeedSetup().disableIdLogin)
+
+            store.submitBridgeLogin(BridgeLoginForm(username = "", password = ""))
+            val afterEmpty = store.activeLoginDialogState
+            assertNotNull(afterEmpty)
+            assertFalse(afterEmpty!!.isSubmitting)
+            assertEquals("Bridge 未连接，请先连接服务器", afterEmpty.errorMessage)
+
+            val rawKey = "  0X${"A".repeat(32)}\n${"b".repeat(32)}  "
+            store.updateBridgePrivateKey(rawKey, autoConnect = false)
+            assertEquals("a".repeat(32) + "b".repeat(32), store.prefsState.bridgeConfig.privateKey)
+        } finally {
+            store.close()
         }
     }
 }

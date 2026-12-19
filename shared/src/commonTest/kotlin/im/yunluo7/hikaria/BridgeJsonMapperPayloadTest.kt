@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria
 
+import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.ReplyPreview
@@ -390,5 +391,19 @@ class BridgeJsonMapperPayloadTest {
         assertEquals(1, legacyAtArr.length())
         assertEquals("all", legacyAtArr.getJSONObject(0).getString("id"))
         assertEquals("@全体成员", legacyAtArr.getJSONObject(0).getString("text"))
+    }
+
+    @Test
+    fun buildLoginPayloadIncludesForceRefreshQrOnlyWhenRequested() {
+        val form = BridgeLoginForm(username = "12345678", password = "", protocol = 64)
+        val pollPayload = BridgeJsonMapper.buildLoginPayload(form)
+        assertFalse(pollPayload.has("forceRefreshQr"))
+        assertEquals("", pollPayload.getString("password"))
+
+        val explicitFalse = BridgeJsonMapper.buildLoginPayload(form, forceRefreshQr = false)
+        assertFalse(explicitFalse.has("forceRefreshQr"))
+
+        val refreshPayload = BridgeJsonMapper.buildLoginPayload(form, forceRefreshQr = true)
+        assertTrue(refreshPayload.getBoolean("forceRefreshQr"))
     }
 }

@@ -805,7 +805,7 @@ fun main() {
 
     val isLoginSetupOpen by remember(store) {
         derivedStateOf {
-            store.showLoginDialog && store.sessionState is BridgeSessionState.NeedSetup
+            store.showLoginDialog && store.activeLoginDialogState != null
         }
     }
 

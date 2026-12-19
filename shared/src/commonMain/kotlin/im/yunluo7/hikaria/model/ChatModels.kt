@@ -894,6 +894,7 @@ sealed interface BridgeSessionState {
         val smsChallenge: SmsVerifyChallenge? = null,
         val errorMessage: String? = null,
         val isSubmitting: Boolean = false,
+        val disableIdLogin: Boolean = false,
     ) : BridgeSessionState
 
     @Immutable

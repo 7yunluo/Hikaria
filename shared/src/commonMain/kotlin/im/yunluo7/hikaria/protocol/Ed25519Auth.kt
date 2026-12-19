@@ -15,15 +15,25 @@ import org.bouncycastle.crypto.signers.Ed25519Signer
  */
 object Ed25519Auth {
 
+    fun normalizePrivateKeyHex(raw: String): String {
+        val stripped = raw.filterNot { it.isWhitespace() }
+        val withoutPrefix = if (stripped.startsWith("0x", ignoreCase = true)) {
+            stripped.substring(2)
+        } else {
+            stripped
+        }
+        return withoutPrefix.lowercase()
+    }
+
     fun isValidPrivateKeyHex(privateKeyHex: String): Boolean {
-        val clean = privateKeyHex.trim()
+        val clean = normalizePrivateKeyHex(privateKeyHex)
         if (clean.length != 64) return false
-        return clean.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        return clean.all { it in '0'..'9' || it in 'a'..'f' }
     }
 
     fun signChallengeHex(saltHex: String, privateKeyHex: String): String {
-        val messageBytes = hexToBytes(saltHex.trim())
-        val seed = hexToBytes(privateKeyHex.trim())
+        val messageBytes = hexToBytes(saltHex.filterNot { it.isWhitespace() })
+        val seed = hexToBytes(normalizePrivateKeyHex(privateKeyHex))
         require(seed.size == 32) { "Ed25519 私钥必须为 32 字节（64 位 hex）" }
 
         val privateKey = Ed25519PrivateKeyParameters(seed, 0)
@@ -34,16 +44,16 @@ object Ed25519Auth {
     }
 
     fun derivePublicKeyHex(privateKeyHex: String): String {
-        val seed = hexToBytes(privateKeyHex.trim())
+        val seed = hexToBytes(normalizePrivateKeyHex(privateKeyHex))
         require(seed.size == 32) { "Ed25519 私钥必须为 32 字节（64 位 hex）" }
         val privateKey = Ed25519PrivateKeyParameters(seed, 0)
         return bytesToHex(privateKey.generatePublicKey().encoded)
     }
 
     fun verifyChallengeHex(signatureHex: String, saltHex: String, publicKeyHex: String): Boolean {
-        val sig = hexToBytes(signatureHex.trim())
-        val msg = hexToBytes(saltHex.trim())
-        val pubBytes = hexToBytes(publicKeyHex.trim())
+        val sig = hexToBytes(signatureHex.filterNot { it.isWhitespace() })
+        val msg = hexToBytes(saltHex.filterNot { it.isWhitespace() })
+        val pubBytes = hexToBytes(publicKeyHex.filterNot { it.isWhitespace() })
         if (sig.size != 64 || pubBytes.size != 32) return false
         val publicKey = Ed25519PublicKeyParameters(pubBytes, 0)
         val verifier = Ed25519Signer()

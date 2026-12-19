@@ -47,6 +47,7 @@ import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.BridgeProtocolCatalog
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import kotlinx.coroutines.delay
 import org.jetbrains.skia.Image as SkiaImage
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -139,7 +140,7 @@ fun BridgeLoginDialog(
                 .padding(20.dp),
         ) {
             Text(
-                text = "登录 Bridge QQ",
+                text = if (state.disableIdLogin) "初始化 Bridge 协议端" else "登录 Bridge QQ",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MiuixTheme.colorScheme.onSurface,
@@ -150,6 +151,7 @@ fun BridgeLoginDialog(
                     sliderChallenge != null -> "需要进行滑块安全验证"
                     deviceChallenge != null -> "需要进行设备锁安全验证"
                     smsChallenge != null -> "需要进行安全验证以继续登录"
+                    state.disableIdLogin -> "当前 Bridge 使用外部协议后端（Milky / OneBot），无需输入 QQ 号或密码"
                     loginTabIndex == 0 -> "输入 QQ 号后获取二维码，支持保存 PNG 后用手机 QQ 扫码"
                     else -> "使用 QQ 号与密码登录（如遇风控将自动弹出验证）"
                 },
@@ -294,17 +296,59 @@ fun BridgeLoginDialog(
                         }
                     }
 
+                    state.disableIdLogin -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MiuixTheme.colorScheme.surface)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "当前 Bridge 托管外部协议端（Milky / OneBot）。点击下方「初始化并连接协议端」即可建立连接并同步会话数据。",
+                                fontSize = 13.sp,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                            if (state.isSubmitting) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    MediaLoadingSpinner(
+                                        size = 20.dp,
+                                        strokeWidth = 2.dp,
+                                        showBackdrop = false,
+                                        ringColor = MiuixTheme.colorScheme.primary,
+                                        trackColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                    )
+                                    Text(
+                                        text = "正在连接协议端…",
+                                        fontSize = 12.5.sp,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     else -> {
                         DesktopSegmentedSelector(
                             options = listOf("扫码登录（推荐）", "密码登录"),
                             selectedIndex = loginTabIndex,
-                            onSelect = { loginTabIndex = it },
+                            onSelect = {
+                                loginTabIndex = it
+                                localError = null
+                            },
                         )
                         Spacer(modifier = Modifier.height(12.dp))
 
                         DesktopCompactTextField(
                             value = uin,
-                            onValueChange = { uin = it },
+                            onValueChange = {
+                                uin = it
+                                localError = null
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = "QQ 号",
                         )
@@ -313,11 +357,101 @@ fun BridgeLoginDialog(
                             Spacer(modifier = Modifier.height(10.dp))
                             DesktopCompactTextField(
                                 value = password,
-                                onValueChange = { password = it },
+                                onValueChange = {
+                                    password = it
+                                    localError = null
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                                 placeholder = "QQ 密码",
                                 visualTransformation = PasswordVisualTransformation(),
                             )
+                        }
+
+                        val qrBase64 = state.qrCodeBase64?.takeIf { it.isNotBlank() }
+                        if (loginTabIndex == 0 && (state.isSubmitting || qrBase64 != null)) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            if (state.isSubmitting && qrBase64 == null) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MiuixTheme.colorScheme.surface)
+                                        .padding(vertical = 20.dp, horizontal = 16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    MediaLoadingSpinner(
+                                        size = 32.dp,
+                                        showBackdrop = false,
+                                        ringColor = MiuixTheme.colorScheme.primary,
+                                        trackColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                    )
+                                    Text(
+                                        text = "正在向 Bridge 请求登录二维码…",
+                                        fontSize = 12.5.sp,
+                                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                    )
+                                }
+                            } else if (qrBase64 != null) {
+                                val qrBytes = remember(qrBase64) { decodeDataUriBytes(qrBase64) }
+                                val bitmap = remember(qrBytes) { qrBytes?.let(::bytesToImageBitmap) }
+                                if (bitmap != null && qrBytes != null) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(196.dp)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(Color.White)
+                                                .padding(10.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Image(
+                                                bitmap = bitmap,
+                                                contentDescription = "QQ 扫码登录二维码",
+                                                modifier = Modifier.size(176.dp),
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = "正在自动检测扫码状态（每 5 秒）",
+                                            fontSize = 12.sp,
+                                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                        )
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TextButton(
+                                                text = "保存二维码",
+                                                onClick = {
+                                                    DesktopPlatform.saveBytesToFile(
+                                                        "hikaria_qr_${System.currentTimeMillis()}.png",
+                                                        qrBytes,
+                                                    ).onSuccess { savedFile ->
+                                                        onToast("已保存二维码至 ${savedFile.absolutePath}")
+                                                    }.onFailure { err ->
+                                                        if (err.message != "已取消保存") {
+                                                            onToast(err.message ?: "保存二维码失败")
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                            TextButton(
+                                                text = "已扫码确认",
+                                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                                onClick = onConfirmQrScanned,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = "二维码图片解析失败，请点击下方「刷新二维码」重试",
+                                        fontSize = 12.sp,
+                                        color = MiuixTheme.colorScheme.error,
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
@@ -460,63 +594,6 @@ fun BridgeLoginDialog(
                                 )
                             }
                         }
-
-                        val qrBase64 = state.qrCodeBase64?.takeIf { it.isNotBlank() }
-                        if (loginTabIndex == 0 && qrBase64 != null) {
-                            val qrBytes = remember(qrBase64) { decodeDataUriBytes(qrBase64) }
-                            val bitmap = remember(qrBytes) { qrBytes?.let(::bytesToImageBitmap) }
-                            if (bitmap != null && qrBytes != null) {
-                                Spacer(modifier = Modifier.height(14.dp))
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(196.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(Color.White)
-                                            .padding(10.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Image(
-                                            bitmap = bitmap,
-                                            contentDescription = "QQ 扫码登录二维码",
-                                            modifier = Modifier.size(176.dp),
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text(
-                                        text = "正在自动检测扫码状态（每 5 秒）",
-                                        fontSize = 12.sp,
-                                        color = MiuixTheme.colorScheme.onBackgroundVariant,
-                                    )
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TextButton(
-                                            text = "保存二维码",
-                                            onClick = {
-                                                DesktopPlatform.saveBytesToFile(
-                                                    "hikaria_qr_${System.currentTimeMillis()}.png",
-                                                    qrBytes,
-                                                ).onSuccess { savedFile ->
-                                                    onToast("已保存二维码至 ${savedFile.absolutePath}")
-                                                }.onFailure { err ->
-                                                    if (err.message != "已取消保存") {
-                                                        onToast(err.message ?: "保存二维码失败")
-                                                    }
-                                                }
-                                            },
-                                        )
-                                        TextButton(
-                                            text = "已扫码确认",
-                                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                                            onClick = onConfirmQrScanned,
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -536,7 +613,7 @@ fun BridgeLoginDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (smsChallenge == null && sliderChallenge == null && deviceChallenge == null) {
+                    if (smsChallenge == null && sliderChallenge == null && deviceChallenge == null && !state.disableIdLogin) {
                         TextButton(
                             text = "换设备",
                             onClick = { onRandomDevice(uin) },
@@ -548,6 +625,7 @@ fun BridgeLoginDialog(
                         TextButton(text = "稍后", onClick = onDismiss)
                         if (smsChallenge == null && sliderChallenge == null && deviceChallenge == null) {
                             val actionLabel = when {
+                                state.disableIdLogin -> if (state.isSubmitting) "连接中…" else "初始化并连接协议端"
                                 state.isSubmitting -> "处理中…"
                                 loginTabIndex == 0 && state.qrCodeBase64 != null -> "刷新二维码"
                                 loginTabIndex == 0 -> "获取二维码"
@@ -555,8 +633,20 @@ fun BridgeLoginDialog(
                             }
                             TextButton(
                                 text = actionLabel,
+                                enabled = !state.isSubmitting,
                                 colors = ButtonDefaults.textButtonColorsPrimary(),
                                 onClick = {
+                                    if (state.isSubmitting) return@TextButton
+                                    if (state.disableIdLogin) {
+                                        localError = null
+                                        onSubmitLogin(saved.copy(username = "", password = ""))
+                                        return@TextButton
+                                    }
+                                    val parsedUin = uin.trim().toLongOrNull()
+                                    if (parsedUin == null || parsedUin <= 0L) {
+                                        localError = "请输入有效的纯数字 QQ 号"
+                                        return@TextButton
+                                    }
                                     val resolvedProtocol = if (isCustomCategory) {
                                         val parsed = customProtocolText.trim().toIntOrNull()
                                         if (parsed == null) {

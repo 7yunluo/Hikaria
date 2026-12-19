@@ -35,4 +35,15 @@ class Ed25519AuthTest {
         assertFalse(Ed25519Auth.isValidPrivateKeyHex("1234"))
         assertFalse(Ed25519Auth.isValidPrivateKeyHex("z".repeat(64)))
     }
+
+    @Test
+    fun normalizesWhitespacePrefixAndUppercasePrivateKey() {
+        val messy = "  0X${testPrivHex.uppercase().chunked(8).joinToString(" \n ")}\r\n"
+        assertEquals(testPrivHex, Ed25519Auth.normalizePrivateKeyHex(messy))
+        assertTrue(Ed25519Auth.isValidPrivateKeyHex(messy))
+        assertEquals(testPubHex, Ed25519Auth.derivePublicKeyHex(messy))
+        val saltHex = "d41d8cd98f00b204e9800998ecf8427e"
+        val sigHex = Ed25519Auth.signChallengeHex(" $saltHex \n", messy)
+        assertTrue(Ed25519Auth.verifyChallengeHex(sigHex, saltHex, " ${testPubHex.uppercase()} "))
+    }
 }

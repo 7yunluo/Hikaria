@@ -812,7 +812,7 @@ fun BridgeSettingsScreen(
                         val badge = when (store.sessionState) {
                             is BridgeSessionState.Connected -> "断开"
                             is BridgeSessionState.NeedSetup -> "登录"
-                            BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> "连接中"
+                            BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> "取消"
                             else -> "连接"
                         }
                         ValueText(badge)
@@ -821,7 +821,7 @@ fun BridgeSettingsScreen(
                         when (store.sessionState) {
                             is BridgeSessionState.Connected -> store.disconnectBridge()
                             is BridgeSessionState.NeedSetup -> store.openLoginDialog()
-                            BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> Unit
+                            BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> store.disconnectBridge()
                             else -> withLocalNetwork(endpoints) { store.connectBridge() }
                         }
                     },
@@ -1225,8 +1225,10 @@ private fun BridgePrivateKeyDialog(
     val context = LocalContext.current
     var keyInput by remember(initialKey) { mutableStateOf(initialKey) }
     var showKey by remember { mutableStateOf(false) }
-    val derivedPub = remember(keyInput) {
-        if (Ed25519Auth.isValidPrivateKeyHex(keyInput)) Ed25519Auth.derivePublicKeyHex(keyInput) else ""
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val normalizedKey = remember(keyInput) { Ed25519Auth.normalizePrivateKeyHex(keyInput) }
+    val derivedPub = remember(normalizedKey) {
+        if (Ed25519Auth.isValidPrivateKeyHex(normalizedKey)) Ed25519Auth.derivePublicKeyHex(normalizedKey) else ""
     }
 
     CenteredDialog(
@@ -1245,19 +1247,37 @@ private fun BridgePrivateKeyDialog(
             TextButton(
                 text = "保存",
                 colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = { onSave(keyInput.trim()) },
+                onClick = {
+                    if (normalizedKey.isNotEmpty() && !Ed25519Auth.isValidPrivateKeyHex(normalizedKey)) {
+                        errorText = "私钥格式无效，请输入 64 位十六进制 Ed25519 私钥（或留空清除）"
+                        return@TextButton
+                    }
+                    errorText = null
+                    onSave(normalizedKey)
+                },
             )
         },
     ) {
         TextField(
             value = keyInput,
-            onValueChange = { keyInput = it },
+            onValueChange = {
+                keyInput = it
+                errorText = null
+            },
             modifier = Modifier.fillMaxWidth(),
             label = "Ed25519 私钥 (64 位 Hex)",
             useLabelAsPlaceholder = true,
             singleLine = true,
             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
         )
+        errorText?.let { err ->
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = err,
+                fontSize = 11.5.sp,
+                color = MiuixTheme.colorScheme.error,
+            )
+        }
         if (derivedPub.isNotBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(

@@ -426,6 +426,7 @@ private fun BridgeSettingsTab(
     val isAutoMode = prefs.bridgeConfig.autoSelectEndpoint
 
     var privateKey by remember(prefs.bridgeConfig.privateKey) { mutableStateOf(prefs.bridgeConfig.privateKey) }
+    var privateKeyError by remember(prefs.bridgeConfig.privateKey) { mutableStateOf<String?>(null) }
     var showKey by remember { mutableStateOf(false) }
 
     var editingUrl by remember { mutableStateOf<String?>(null) }
@@ -450,9 +451,15 @@ private fun BridgeSettingsTab(
         }
     }
 
-    val derivedPub = remember(privateKey) {
-        if (Ed25519Auth.isValidPrivateKeyHex(privateKey)) Ed25519Auth.derivePublicKeyHex(privateKey) else ""
+    val normalizedPrivateKey = remember(privateKey) { Ed25519Auth.normalizePrivateKeyHex(privateKey) }
+    val derivedPub = remember(normalizedPrivateKey) {
+        if (Ed25519Auth.isValidPrivateKeyHex(normalizedPrivateKey)) {
+            Ed25519Auth.derivePublicKeyHex(normalizedPrivateKey)
+        } else {
+            ""
+        }
     }
+    val keyDirty = normalizedPrivateKey != Ed25519Auth.normalizePrivateKeyHex(prefs.bridgeConfig.privateKey)
 
     SettingsSectionGroup(
         title = "连接地址",
@@ -647,11 +654,21 @@ private fun BridgeSettingsTab(
     SettingsSectionGroup("认证密钥") {
         DesktopCompactTextField(
             value = privateKey,
-            onValueChange = { privateKey = it },
+            onValueChange = {
+                privateKey = it
+                privateKeyError = null
+            },
             placeholder = "Ed25519 私钥 (64 位 Hex)",
             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
         )
+        privateKeyError?.let { err ->
+            Text(
+                text = err,
+                fontSize = 11.sp,
+                color = Color(0xFFE53935),
+            )
+        }
         if (derivedPub.isNotBlank()) {
             Text(
                 text = "派生公钥：$derivedPub",
@@ -674,12 +691,16 @@ private fun BridgeSettingsTab(
         ) {
             SettingsActionBtn(if (showKey) "隐藏私钥" else "显示私钥") { showKey = !showKey }
             Spacer(modifier = Modifier.weight(1f))
-            val keyDirty = privateKey.trim() != prefs.bridgeConfig.privateKey.trim()
             SettingsActionBtn(
                 text = if (keyDirty) "保存并连接" else "重新连接",
                 primary = true,
             ) {
-                store.updateBridgePrivateKey(privateKey, autoConnect = true)
+                if (normalizedPrivateKey.isNotEmpty() && !Ed25519Auth.isValidPrivateKeyHex(normalizedPrivateKey)) {
+                    privateKeyError = "私钥格式无效，请输入 64 位十六进制 Ed25519 私钥"
+                    return@SettingsActionBtn
+                }
+                privateKeyError = null
+                store.updateBridgePrivateKey(normalizedPrivateKey, autoConnect = true)
             }
         }
     }
@@ -696,7 +717,7 @@ private fun BridgeSettingsTab(
         }
         Text(text = statusLabel, fontSize = 13.sp, color = liuli.onGlass)
 
-        if (store.isBridgeConnected) {
+        if (store.sessionState is BridgeSessionState.Connected) {
             SettingsGroupDivider()
             SettingsLabelRow("QQ 在线状态")
             Row(
@@ -712,18 +733,36 @@ private fun BridgeSettingsTab(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (store.isBridgeConnected) {
-                SettingsActionBtn("个人资料与状态", primary = true) {
-                    onDismiss()
-                    onOpenSelfProfile()
+            when (store.sessionState) {
+                is BridgeSessionState.Connected -> {
+                    SettingsActionBtn("个人资料与状态", primary = true) {
+                        onDismiss()
+                        onOpenSelfProfile()
+                    }
+                    SettingsActionBtn("重新登录 QQ") { store.reLoginQq() }
+                    SettingsActionBtn("协议与签名配置") { store.openLoginDialog() }
+                    SettingsActionBtn("断开连接") { store.disconnectBridge() }
                 }
-                SettingsActionBtn("重新登录 QQ") { store.reLoginQq() }
-                SettingsActionBtn("协议与签名配置") { store.openLoginDialog() }
-                SettingsActionBtn("断开连接") { store.disconnectBridge() }
-            } else {
-                SettingsActionBtn("立即连接", primary = true) { store.connectBridge() }
-                if (store.sessionState is BridgeSessionState.NeedSetup) {
-                    SettingsActionBtn("打开 QQ 登录窗") { store.openLoginDialog() }
+                is BridgeSessionState.NeedSetup -> {
+                    SettingsActionBtn("打开 QQ 登录窗", primary = true) { store.openLoginDialog() }
+                    SettingsActionBtn("断开连接") { store.disconnectBridge() }
+                }
+                BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> {
+                    SettingsActionBtn("取消连接") { store.disconnectBridge() }
+                }
+                else -> {
+                    SettingsActionBtn("立即连接", primary = true) {
+                        if (keyDirty) {
+                            if (normalizedPrivateKey.isNotEmpty() && !Ed25519Auth.isValidPrivateKeyHex(normalizedPrivateKey)) {
+                                privateKeyError = "私钥格式无效，请输入 64 位十六进制 Ed25519 私钥"
+                                return@SettingsActionBtn
+                            }
+                            privateKeyError = null
+                            store.updateBridgePrivateKey(normalizedPrivateKey, autoConnect = true)
+                        } else {
+                            store.connectBridge()
+                        }
+                    }
                 }
             }
         }

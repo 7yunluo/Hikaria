@@ -40,6 +40,8 @@ import io.socket.client.IO
 import io.socket.client.Manager
 import io.socket.client.Socket
 import io.socket.emitter.Emitter
+import io.socket.engineio.client.EngineIOException
+import io.socket.engineio.client.transports.Polling
 import io.socket.engineio.client.transports.WebSocket
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -50,6 +52,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -65,6 +68,11 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 
+data class BridgeSocketEndpoint(
+    val origin: String,
+    val socketPath: String,
+)
+
 data class HandleRequestAck(
     val ok: Boolean,
     val error: String? = null,
@@ -74,6 +82,7 @@ interface BridgeCallbacks {
     fun onConnecting()
     fun onSocketConnected() = Unit
     fun onAuthenticating(protocolVersion: String)
+    fun onAuthSucceeded(disableIdLogin: Boolean?) = Unit
     fun onNeedSetup(savedForm: BridgeLoginForm)
     fun onQrCodeReceived(dataUri: String)
     fun onSliderCaptcha(url: String)
@@ -267,10 +276,16 @@ class BridgeClient(
             callbacks.onConnectionError("服务器地址无效")
             return
         }
-        val cleanKey = privateKeyHex.trim()
+        val cleanKey = Ed25519Auth.normalizePrivateKeyHex(privateKeyHex)
         if (!Ed25519Auth.isValidPrivateKeyHex(cleanKey)) {
             disconnect()
             callbacks.onAuthFailed("Ed25519 私钥格式无效（需要 64 位 hex）")
+            return
+        }
+        val endpoint = resolveSocketEndpoint(normalized)
+        if (endpoint == null) {
+            disconnect()
+            callbacks.onConnectionError("服务器地址无效")
             return
         }
 
@@ -279,7 +294,10 @@ class BridgeClient(
             baseUrl = normalized
             val activeHttp = if (BridgeHealthClient.isLocalAddress(normalized)) localHttpClient else httpClient
             val options = IO.Options().apply {
-                transports = arrayOf(WebSocket.NAME)
+                path = endpoint.socketPath
+                transports = arrayOf(Polling.NAME, WebSocket.NAME)
+                upgrade = true
+                rememberUpgrade = true
                 forceNew = true
                 reconnection = true
                 reconnectionAttempts = Int.MAX_VALUE
@@ -290,7 +308,7 @@ class BridgeClient(
                 webSocketFactory = activeHttp
             }
 
-            val created = runCatching { IO.socket(normalized, options) }.getOrNull()
+            val created = runCatching { IO.socket(endpoint.origin, options) }.getOrNull()
             if (created == null) {
                 baseUrl = ""
                 null
@@ -352,7 +370,7 @@ class BridgeClient(
 
         s.on(Socket.EVENT_CONNECT_ERROR) { args ->
             if (socket !== s || sessionGeneration.get() != gen) return@on
-            val reason = args.firstOrNull()?.toString() ?: "无法连接到 Bridge"
+            val reason = formatConnectError(args.firstOrNull())
             dispatchInbound(s, gen) { callbacks.onConnectionError(reason) }
         }
 
@@ -400,6 +418,21 @@ class BridgeClient(
             val nextHistorySyncProgress = cap?.optBoolean("historySyncProgress", false) == true
             val nextAccountConfig = cap?.optBoolean("accountConfig", false) == true
             val nextMessageCalendar = cap?.optBoolean("messageCalendar", false) == true
+            val disableIdLogin = if (cap?.has("disabledFeatures") == true) {
+                val features = cap.optJSONArray("disabledFeatures")
+                var disabled = false
+                if (features != null) {
+                    for (i in 0 until features.length()) {
+                        if (features.optString(i, "").equals("IdLogin", ignoreCase = true)) {
+                            disabled = true
+                            break
+                        }
+                    }
+                }
+                disabled
+            } else {
+                null
+            }
             searchCursor = nextSearchCursor
             historyCursor = nextHistoryCursor
             stickerSync = nextStickerSync
@@ -410,6 +443,7 @@ class BridgeClient(
             supportsAccountConfig = nextAccountConfig
             supportsMessageCalendar = nextMessageCalendar
             dispatchInbound(s, gen) {
+                callbacks.onAuthSucceeded(disableIdLogin)
                 callbacks.onStickerSyncCapabilityChanged(nextStickerSync)
                 callbacks.onDraftSyncCapabilityChanged(nextDraftSync)
                 callbacks.onNotificationCapabilitiesChanged(nextNotifyMode, nextNotificationSync)
@@ -437,8 +471,9 @@ class BridgeClient(
 
         s.on("login-qrcodeLogin") { args ->
             if (socket !== s || sessionGeneration.get() != gen) return@on
-            val url = args.firstOrNull()?.toString().orEmpty()
-            if (url.isNotBlank()) {
+            val raw = args.firstOrNull()
+            val url = if (raw == null || raw == JSONObject.NULL) "" else raw.toString().trim()
+            if (url.isNotBlank() && !url.equals("null", ignoreCase = true)) {
                 dispatchInbound(s, gen) { callbacks.onQrCodeReceived(url) }
             }
         }
@@ -2574,8 +2609,30 @@ class BridgeClient(
         return if (ack.value == null) Result.success(Unit) else Result.failure(IllegalStateException(ack.value))
     }
 
-    fun submitLogin(form: BridgeLoginForm) {
-        socket?.takeIf { it.connected() }?.emit("login", BridgeJsonMapper.buildLoginPayload(form))
+    fun submitLogin(form: BridgeLoginForm, forceRefreshQr: Boolean = false): Boolean {
+        val activeSocket = socket?.takeIf { it.connected() } ?: return false
+        activeSocket.emit("login", BridgeJsonMapper.buildLoginPayload(form, forceRefreshQr = forceRefreshQr))
+        return true
+    }
+
+    suspend fun fetchDisabledFeatures(): Set<String> {
+        val s = socket?.takeIf { it.connected() } ?: return emptySet()
+        val arr = withTimeoutOrNull(5_000L) {
+            suspendCancellableCoroutine<JSONArray?> { cont ->
+                s.emit(
+                    "getDisabledFeatures",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
+                    },
+                )
+            }
+        } ?: return emptySet()
+        return buildSet {
+            for (i in 0 until arr.length()) {
+                val feature = arr.optString(i, "").trim()
+                if (feature.isNotEmpty()) add(feature)
+            }
+        }
     }
 
     suspend fun fetchAccountConfig(): BridgeLoginForm? {
@@ -2594,28 +2651,38 @@ class BridgeClient(
         return BridgeJsonMapper.parseSetupAccount(obj)
     }
 
-    fun submitSliderTicket(ticket: String) {
-        socket?.takeIf { it.connected() }?.emit("login-slider-ticket", ticket.trim())
+    fun submitSliderTicket(ticket: String): Boolean {
+        val activeSocket = socket?.takeIf { it.connected() } ?: return false
+        activeSocket.emit("login-slider-ticket", ticket.trim())
+        return true
     }
 
-    fun submitVerifyReLogin() {
-        socket?.takeIf { it.connected() }?.emit("login-verify-reLogin")
+    fun submitVerifyReLogin(): Boolean {
+        val activeSocket = socket?.takeIf { it.connected() } ?: return false
+        activeSocket.emit("login-verify-reLogin")
+        return true
     }
 
-    fun requestSmsCode() {
-        socket?.takeIf { it.connected() }?.emit("submitSmsCode", "sendSmsCode")
+    fun requestSmsCode(): Boolean {
+        val activeSocket = socket?.takeIf { it.connected() } ?: return false
+        activeSocket.emit("submitSmsCode", "sendSmsCode")
+        return true
     }
 
-    fun submitSmsCode(code: String) {
-        socket?.takeIf { it.connected() }?.emit("submitSmsCode", code.trim())
+    fun submitSmsCode(code: String): Boolean {
+        val activeSocket = socket?.takeIf { it.connected() } ?: return false
+        activeSocket.emit("submitSmsCode", code.trim())
+        return true
     }
 
     fun randomDevice(uin: Long) {
         socket?.takeIf { it.connected() }?.emit("randomDevice", uin)
     }
 
-    fun reLogin() {
-        socket?.takeIf { it.connected() }?.emit("reLogin")
+    fun reLogin(): Boolean {
+        val activeSocket = socket?.takeIf { it.connected() } ?: return false
+        activeSocket.emit("reLogin")
+        return true
     }
 
     suspend fun fetchSelfProfile(): Result<SelfProfile> {
@@ -3097,8 +3164,58 @@ class BridgeClient(
         return Result.success(obj.optLong("updatedAt", System.currentTimeMillis()))
     }
 
-    private companion object {
-        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        val OCTET_STREAM_MEDIA_TYPE = "application/octet-stream".toMediaType()
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val OCTET_STREAM_MEDIA_TYPE = "application/octet-stream".toMediaType()
+
+        fun resolveSocketEndpoint(normalizedBaseUrl: String): BridgeSocketEndpoint? {
+            val url = normalizedBaseUrl.toHttpUrlOrNull() ?: return null
+            val host = url.host
+            if (host.isBlank()) return null
+            val formattedHost = if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+            val portPart = if (url.port != HttpUrl.defaultPort(url.scheme)) ":${url.port}" else ""
+            val origin = "${url.scheme}://$formattedHost$portPart"
+            val basePath = url.encodedPath.trimEnd('/').let { if (it == "/") "" else it }
+            val socketPath = if (basePath.isEmpty()) "/socket.io/" else "$basePath/socket.io/"
+            return BridgeSocketEndpoint(origin = origin, socketPath = socketPath)
+        }
+
+        fun formatConnectError(rawArg: Any?): String {
+            if (rawArg == null) return "无法连接到 Bridge"
+            val throwable = rawArg as? Throwable
+            if (throwable == null) {
+                return rawArg.toString().ifBlank { "无法连接到 Bridge" }
+            }
+            var cursor: Throwable? = throwable
+            var engineError: EngineIOException? = null
+            var rootCause: Throwable = throwable
+            var depth = 0
+            while (cursor != null && depth < 8) {
+                if (engineError == null && cursor is EngineIOException) {
+                    engineError = cursor
+                }
+                rootCause = cursor
+                when (cursor) {
+                    is java.net.UnknownHostException ->
+                        return "域名解析失败：${cursor.message ?: "请检查服务器地址"}"
+                    is javax.net.ssl.SSLHandshakeException ->
+                        return "TLS 证书或握手失败：${cursor.message ?: "请检查 HTTPS 证书"}"
+                    is javax.net.ssl.SSLException ->
+                        return "TLS 连接失败：${cursor.message ?: "请检查 HTTPS 配置"}"
+                    is java.net.ConnectException ->
+                        return "连接被拒绝：${cursor.message ?: "请确认 Bridge 服务已启动且端口正确"}"
+                    is java.net.SocketTimeoutException ->
+                        return "连接超时：请检查网络、防火墙或反向代理"
+                }
+                cursor = cursor.cause
+                depth++
+            }
+            val detail = rootCause.message?.takeIf { it.isNotBlank() }
+                ?: engineError?.message?.takeIf { it.isNotBlank() }
+                ?: rawArg.toString().takeIf { it.isNotBlank() }
+                ?: "无法连接到 Bridge"
+            val codePart = engineError?.code?.let { " [code=$it]" }.orEmpty()
+            return if (detail.contains("[code=")) detail else "$detail$codePart"
+        }
     }
 }

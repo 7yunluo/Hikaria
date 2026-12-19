@@ -91,16 +91,20 @@ class BridgeHealthClient(
         fun normalizeServerUrl(raw: String): String? {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return null
-            val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
-                trimmed.startsWith("https://", ignoreCase = true)
-            ) {
-                trimmed
-            } else {
-                "http://$trimmed"
+            val withScheme = when {
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                    trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+                trimmed.startsWith("ws://", ignoreCase = true) -> "http://" + trimmed.substring("ws://".length)
+                trimmed.startsWith("wss://", ignoreCase = true) -> "https://" + trimmed.substring("wss://".length)
+                else -> "http://$trimmed"
             }
             var clean = withScheme.trimEnd('/')
-            if (clean.endsWith("/ping", ignoreCase = true)) {
-                clean = clean.dropLast("/ping".length).trimEnd('/')
+            while (true) {
+                clean = when {
+                    clean.endsWith("/ping", ignoreCase = true) -> clean.dropLast("/ping".length).trimEnd('/')
+                    clean.endsWith("/socket.io", ignoreCase = true) -> clean.dropLast("/socket.io".length).trimEnd('/')
+                    else -> break
+                }
             }
             val parsed = clean.takeIf { it.isNotEmpty() }?.toHttpUrlOrNull() ?: return null
             if (parsed.host.isBlank()) return null

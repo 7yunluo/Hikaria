@@ -794,6 +794,9 @@ class AppStore(
     @Volatile
     private var closed = false
     private var qrPollJob: Job? = null
+    private var loginSubmitTimeoutJob: Job? = null
+    private var authWaitTimeoutJob: Job? = null
+    private var bridgeDisableIdLogin: Boolean? = null
     private var hasReceivedLiveSnapshot = false
     private val ioScopeLazy = lazy {
         CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -968,6 +971,9 @@ class AppStore(
         BridgeClient(
             object : BridgeCallbacks {
                 override fun onConnecting() = onMain {
+                    bridgeDisableIdLogin = null
+                    cancelAuthWaitTimeout()
+                    cancelLoginSubmitTimeout()
                     sessionState = BridgeSessionState.Connecting
                     syncForegroundService()
                 }
@@ -984,74 +990,104 @@ class AppStore(
                     sessionState = BridgeSessionState.Authenticating(protocolVersion)
                 }
 
+                override fun onAuthSucceeded(disableIdLogin: Boolean?) = onMain {
+                    bridgeDisableIdLogin = disableIdLogin
+                    startAuthWaitTimeout()
+                }
+
                 override fun onNeedSetup(savedForm: BridgeLoginForm) = onMain {
+                    cancelAuthWaitTimeout()
+                    cancelLoginSubmitTimeout()
                     stopQrPolling()
                     isInitialCacheLoading = false
                     lastKnownSetupForm = savedForm
                     manualLoginDialogState = null
-                    sessionState = BridgeSessionState.NeedSetup(savedForm = savedForm)
+                    sessionState = BridgeSessionState.NeedSetup(
+                        savedForm = savedForm,
+                        disableIdLogin = bridgeDisableIdLogin == true,
+                    )
                     showLoginDialog = true
+                    if (bridgeDisableIdLogin == null) {
+                        syncDisabledFeaturesFromBridge()
+                    }
                 }
 
                 override fun onQrCodeReceived(dataUri: String) = onMain {
+                    cancelAuthWaitTimeout()
+                    cancelLoginSubmitTimeout()
                     isReLoggingInQq = false
-                    val current = currentSetupStateOrDefault()
-                    sessionState = current.copy(
-                        qrCodeBase64 = dataUri,
-                        sliderChallenge = null,
-                        deviceVerifyChallenge = null,
-                        smsChallenge = null,
-                        errorMessage = null,
-                        isSubmitting = false,
-                    )
+                    var targetForm = BridgeLoginForm()
+                    applyLoginDialogUpdate { current ->
+                        targetForm = current.savedForm
+                        current.copy(
+                            qrCodeBase64 = dataUri,
+                            sliderChallenge = null,
+                            deviceVerifyChallenge = null,
+                            smsChallenge = null,
+                            errorMessage = null,
+                            isSubmitting = false,
+                        )
+                    }
                     showLoginDialog = true
-                    startQrPolling(current.savedForm)
+                    startQrPolling(targetForm)
                 }
 
                 override fun onSliderCaptcha(url: String) = onMain {
+                    cancelAuthWaitTimeout()
+                    cancelLoginSubmitTimeout()
                     stopQrPolling()
                     isReLoggingInQq = false
-                    val current = currentSetupStateOrDefault()
-                    sessionState = current.copy(
-                        sliderChallenge = SliderCaptchaChallenge(url),
-                        errorMessage = null,
-                        isSubmitting = false,
-                    )
+                    applyLoginDialogUpdate { current ->
+                        current.copy(
+                            sliderChallenge = SliderCaptchaChallenge(url),
+                            errorMessage = null,
+                            isSubmitting = false,
+                        )
+                    }
                     showLoginDialog = true
                 }
 
                 override fun onDeviceVerify(url: String, deviceJson: String) = onMain {
+                    cancelAuthWaitTimeout()
+                    cancelLoginSubmitTimeout()
                     stopQrPolling()
                     isReLoggingInQq = false
-                    val current = currentSetupStateOrDefault()
-                    sessionState = current.copy(
-                        deviceVerifyChallenge = DeviceVerifyChallenge(url, deviceJson),
-                        errorMessage = null,
-                        isSubmitting = false,
-                    )
+                    applyLoginDialogUpdate { current ->
+                        current.copy(
+                            deviceVerifyChallenge = DeviceVerifyChallenge(url, deviceJson),
+                            errorMessage = null,
+                            isSubmitting = false,
+                        )
+                    }
                     showLoginDialog = true
                 }
 
                 override fun onSmsVerifyRequired(phone: String, url: String) = onMain {
+                    cancelAuthWaitTimeout()
+                    cancelLoginSubmitTimeout()
                     stopQrPolling()
                     isReLoggingInQq = false
-                    val current = currentSetupStateOrDefault()
-                    sessionState = current.copy(
-                        smsChallenge = SmsVerifyChallenge(phone = phone, url = url),
-                        errorMessage = null,
-                        isSubmitting = false,
-                    )
+                    applyLoginDialogUpdate { current ->
+                        current.copy(
+                            smsChallenge = SmsVerifyChallenge(phone = phone, url = url),
+                            errorMessage = null,
+                            isSubmitting = false,
+                        )
+                    }
                     showLoginDialog = true
                 }
 
                 override fun onLoginError(message: String) = onMain {
+                    cancelAuthWaitTimeout()
+                    cancelLoginSubmitTimeout()
                     stopQrPolling()
                     isReLoggingInQq = false
-                    val current = currentSetupStateOrDefault()
-                    sessionState = current.copy(
-                        errorMessage = message,
-                        isSubmitting = false,
-                    )
+                    applyLoginDialogUpdate { current ->
+                        current.copy(
+                            errorMessage = message,
+                            isSubmitting = false,
+                        )
+                    }
                     showLoginDialog = true
                     emitToast(message)
                 }
@@ -1080,6 +1116,8 @@ class AppStore(
                     groupEssenceIndexByRoom = emptyMap()
                     groupEssenceLoadingRooms.clear()
                     groupEssenceMutationEpoch.clear()
+                    cancelAuthWaitTimeout()
+                    cancelLoginSubmitTimeout()
                     isReLoggingInQq = false
                     if (account.online) {
                         qqOfflineReason = null
@@ -1455,12 +1493,18 @@ class AppStore(
                 }
 
                 override fun onAuthFailed(reason: String) = onMain {
+                    cancelAuthWaitTimeout()
+                    cancelLoginSubmitTimeout()
+                    stopQrPolling()
                     sessionState = BridgeSessionState.AuthFailed(reason)
                     syncForegroundService()
                     emitToast(reason)
                 }
 
                 override fun onConnectionError(reason: String) = onMain {
+                    cancelAuthWaitTimeout()
+                    cancelLoginSubmitTimeout()
+                    stopQrPolling()
                     if (sessionState !is BridgeSessionState.AuthFailed) {
                         sessionState = BridgeSessionState.Error(reason)
                         syncForegroundService()
@@ -1525,7 +1569,15 @@ class AppStore(
                     bridgeNotificationCapabilitiesKnown = false
                     supportsBridgeNotifyMode = false
                     supportsBridgeNotificationSync = false
-                    manualLoginDialogState = null
+                    stopQrPolling()
+                    cancelAuthWaitTimeout()
+                    cancelLoginSubmitTimeout()
+                    val curManual = manualLoginDialogState
+                    manualLoginDialogState = if (curManual?.isSubmitting == true) {
+                        curManual.copy(isSubmitting = false, errorMessage = "与 Bridge 的连接已断开")
+                    } else {
+                        null
+                    }
                     if (sessionState !is BridgeSessionState.AuthFailed) {
                         sessionState = BridgeSessionState.Disconnected
                     }
@@ -1659,8 +1711,16 @@ class AppStore(
 
     fun connectBridge() {
         val cfg = prefsState.bridgeConfig
-        if (cfg.privateKey.isBlank()) {
+        val cleanKey = Ed25519Auth.normalizePrivateKeyHex(cfg.privateKey)
+        if (cleanKey.isBlank()) {
             emitToast("请先在设置中配置 Ed25519 私钥")
+            return
+        }
+        if (!Ed25519Auth.isValidPrivateKeyHex(cleanKey)) {
+            val reason = "Ed25519 私钥格式无效（需要 64 位 Hex）"
+            sessionState = BridgeSessionState.AuthFailed(reason)
+            syncForegroundService()
+            emitToast(reason)
             return
         }
         manuallyDisconnected = false
@@ -1702,7 +1762,7 @@ class AppStore(
     private fun startEndpointConnect(url: String) {
         socketConnectedInAttempt = false
         activeEndpoint = url
-        bridgeClient.connect(url, prefsState.bridgeConfig.privateKey)
+        bridgeClient.connect(url, Ed25519Auth.normalizePrivateKeyHex(prefsState.bridgeConfig.privateKey))
     }
 
     /** 当前地址连不通时切到下一个候选地址。 */
@@ -1781,6 +1841,9 @@ class AppStore(
         groupEssenceLoadingRooms.clear()
         groupEssenceMutationEpoch.clear()
         stopQrPolling()
+        cancelAuthWaitTimeout()
+        cancelLoginSubmitTimeout()
+        bridgeDisableIdLogin = null
         clearAllPendingNotifies()
         clearAllCloudHistoryFetches()
         supportsBridgeHistorySyncProgress = false
@@ -1804,7 +1867,82 @@ class AppStore(
         val baseForm = lastKnownSetupForm?.let { form ->
             if (form.username.isBlank() && knownUin.isNotBlank()) form.copy(username = knownUin) else form
         } ?: BridgeLoginForm(username = knownUin)
-        return BridgeSessionState.NeedSetup(savedForm = baseForm)
+        return BridgeSessionState.NeedSetup(savedForm = baseForm, disableIdLogin = bridgeDisableIdLogin == true)
+    }
+
+    private fun applyLoginDialogUpdate(transform: (BridgeSessionState.NeedSetup) -> BridgeSessionState.NeedSetup) {
+        val current = activeLoginDialogState ?: currentSetupStateOrDefault()
+        val updated = transform(current)
+        if (sessionState is BridgeSessionState.NeedSetup) {
+            sessionState = updated
+            manualLoginDialogState = null
+        } else {
+            manualLoginDialogState = updated
+        }
+    }
+
+    private fun startAuthWaitTimeout(timeoutMs: Long = 15_000L) {
+        authWaitTimeoutJob?.cancel()
+        authWaitTimeoutJob = ioScope.launch {
+            delay(timeoutMs)
+            onMain {
+                if (sessionState is BridgeSessionState.Authenticating) {
+                    val reason = "鉴权已通过，但 Bridge 长时间未返回会话状态，请重试或检查服务端日志"
+                    bridgeClient.disconnect()
+                    sessionState = BridgeSessionState.Error(reason)
+                    syncForegroundService()
+                    emitToast(reason)
+                }
+            }
+        }
+    }
+
+    private fun cancelAuthWaitTimeout() {
+        authWaitTimeoutJob?.cancel()
+        authWaitTimeoutJob = null
+    }
+
+    private fun startLoginSubmitTimeout(
+        timeoutMs: Long = 25_000L,
+        timeoutMessage: String = "Bridge 长时间未响应登录请求，请检查网络或刷新重试",
+    ) {
+        loginSubmitTimeoutJob?.cancel()
+        loginSubmitTimeoutJob = ioScope.launch {
+            delay(timeoutMs)
+            onMain {
+                val cur = activeLoginDialogState ?: return@onMain
+                if (cur.isSubmitting) {
+                    applyLoginDialogUpdate { it.copy(isSubmitting = false, errorMessage = timeoutMessage) }
+                    emitToast(timeoutMessage)
+                }
+            }
+        }
+    }
+
+    private fun cancelLoginSubmitTimeout() {
+        loginSubmitTimeoutJob?.cancel()
+        loginSubmitTimeoutJob = null
+    }
+
+    private fun syncDisabledFeaturesFromBridge() {
+        if (!bridgeClient.isConnected) return
+        ioScope.launch {
+            val features = bridgeClient.fetchDisabledFeatures()
+            val disableIdLogin = features.any { it.equals("IdLogin", ignoreCase = true) }
+            onMain {
+                bridgeDisableIdLogin = disableIdLogin
+                if (disableIdLogin) {
+                    val curNeedSetup = sessionState as? BridgeSessionState.NeedSetup
+                    if (curNeedSetup != null && !curNeedSetup.disableIdLogin) {
+                        sessionState = curNeedSetup.copy(disableIdLogin = true)
+                    }
+                    val curManual = manualLoginDialogState
+                    if (curManual != null && !curManual.disableIdLogin) {
+                        manualLoginDialogState = curManual.copy(disableIdLogin = true)
+                    }
+                }
+            }
+        }
     }
 
     private fun syncAccountConfigFromBridgeIfNeeded(expectedUin: Long = 0L, force: Boolean = false) {
@@ -1866,37 +2004,82 @@ class AppStore(
 
     fun dismissLoginDialog() {
         stopQrPolling()
+        cancelLoginSubmitTimeout()
         showLoginDialog = false
         manualLoginDialogState = null
     }
 
     fun submitBridgeLogin(form: BridgeLoginForm) {
-        if (form.username.trim().isEmpty()) {
-            emitToast("请输入 QQ 号")
+        val current = activeLoginDialogState ?: currentSetupStateOrDefault()
+        val disableIdLogin = current.disableIdLogin || bridgeDisableIdLogin == true
+        if (!bridgeClient.isConnected) {
+            applyLoginDialogUpdate {
+                it.copy(
+                    errorMessage = "Bridge 未连接，请先连接服务器",
+                    isSubmitting = false,
+                )
+            }
+            emitToast("Bridge 未连接，请先连接服务器")
             return
         }
-        stopQrPolling()
-        lastKnownSetupForm = form
-        val current = activeLoginDialogState ?: BridgeSessionState.NeedSetup()
-        val updated = current.copy(
-            savedForm = form,
-            sliderChallenge = null,
-            deviceVerifyChallenge = null,
-            smsChallenge = null,
-            errorMessage = null,
-            isSubmitting = true,
-        )
-        if (sessionState is BridgeSessionState.NeedSetup) {
-            sessionState = updated
-        } else {
-            manualLoginDialogState = updated
+        val cleanUsername = form.username.trim()
+        if (!disableIdLogin) {
+            val uin = cleanUsername.toLongOrNull()
+            if (uin == null || uin <= 0L) {
+                applyLoginDialogUpdate {
+                    it.copy(
+                        errorMessage = "请输入有效的纯数字 QQ 号",
+                        isSubmitting = false,
+                    )
+                }
+                emitToast("请输入有效的纯数字 QQ 号")
+                return
+            }
         }
-        bridgeClient.submitLogin(form)
+        val cleanForm = form.copy(username = cleanUsername)
+        val isQrRequest = !disableIdLogin && cleanForm.password.isEmpty()
+        stopQrPolling()
+        lastKnownSetupForm = cleanForm
+        applyLoginDialogUpdate {
+            it.copy(
+                savedForm = cleanForm,
+                qrCodeBase64 = if (isQrRequest) null else it.qrCodeBase64,
+                sliderChallenge = null,
+                deviceVerifyChallenge = null,
+                smsChallenge = null,
+                errorMessage = null,
+                isSubmitting = true,
+                disableIdLogin = disableIdLogin,
+            )
+        }
+        val emitted = bridgeClient.submitLogin(cleanForm, forceRefreshQr = isQrRequest)
+        if (!emitted) {
+            applyLoginDialogUpdate {
+                it.copy(
+                    errorMessage = "Bridge 连接已断开，请重试",
+                    isSubmitting = false,
+                )
+            }
+            return
+        }
+        startLoginSubmitTimeout(
+            timeoutMessage = if (isQrRequest) {
+                "获取二维码超时，请检查 Bridge 日志或重试"
+            } else {
+                "登录请求超时，请检查 Bridge 状态或重试"
+            },
+        )
     }
 
     fun confirmQrScanned() {
         val current = activeLoginDialogState ?: return
-        bridgeClient.submitLogin(current.savedForm)
+        if (!bridgeClient.isConnected) {
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 未连接，请重新连接后重试", isSubmitting = false) }
+            return
+        }
+        if (!bridgeClient.submitLogin(current.savedForm.copy(password = ""), forceRefreshQr = false)) {
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+        }
     }
 
     fun submitSliderTicket(ticket: String) {
@@ -1905,29 +2088,34 @@ class AppStore(
             emitToast("滑块凭据为空")
             return
         }
-        val current = activeLoginDialogState
-        if (current != null) {
-            val updated = current.copy(sliderChallenge = null, isSubmitting = true, errorMessage = null)
-            if (sessionState is BridgeSessionState.NeedSetup) sessionState = updated else manualLoginDialogState = updated
+        applyLoginDialogUpdate { it.copy(sliderChallenge = null, isSubmitting = true, errorMessage = null) }
+        if (!bridgeClient.submitSliderTicket(clean)) {
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+            return
         }
-        bridgeClient.submitSliderTicket(clean)
+        startLoginSubmitTimeout()
     }
 
     fun cancelSliderChallenge() {
-        val current = activeLoginDialogState ?: return
-        val updated = current.copy(sliderChallenge = null, isSubmitting = false)
-        if (sessionState is BridgeSessionState.NeedSetup) sessionState = updated else manualLoginDialogState = updated
+        cancelLoginSubmitTimeout()
+        activeLoginDialogState ?: return
+        applyLoginDialogUpdate { it.copy(sliderChallenge = null, isSubmitting = false) }
     }
 
     fun completeDeviceVerify() {
-        val current = activeLoginDialogState ?: return
-        val updated = current.copy(deviceVerifyChallenge = null, isSubmitting = true, errorMessage = null)
-        if (sessionState is BridgeSessionState.NeedSetup) sessionState = updated else manualLoginDialogState = updated
-        bridgeClient.submitVerifyReLogin()
+        activeLoginDialogState ?: return
+        applyLoginDialogUpdate { it.copy(deviceVerifyChallenge = null, isSubmitting = true, errorMessage = null) }
+        if (!bridgeClient.submitVerifyReLogin()) {
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+            return
+        }
+        startLoginSubmitTimeout()
     }
 
     fun sendSmsCode() {
-        bridgeClient.requestSmsCode()
+        if (!bridgeClient.requestSmsCode()) {
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+        }
     }
 
     fun submitSmsCode(code: String) {
@@ -1935,19 +2123,22 @@ class AppStore(
             emitToast("请输入验证码")
             return
         }
-        val current = activeLoginDialogState
-        if (current != null) {
-            val updated = current.copy(isSubmitting = true, errorMessage = null)
-            if (sessionState is BridgeSessionState.NeedSetup) sessionState = updated else manualLoginDialogState = updated
+        applyLoginDialogUpdate { it.copy(isSubmitting = true, errorMessage = null) }
+        if (!bridgeClient.submitSmsCode(code)) {
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+            return
         }
-        bridgeClient.submitSmsCode(code)
+        startLoginSubmitTimeout()
     }
 
     fun completeNtOrUrlVerify() {
-        val current = activeLoginDialogState ?: return
-        val updated = current.copy(smsChallenge = null, isSubmitting = true, errorMessage = null)
-        if (sessionState is BridgeSessionState.NeedSetup) sessionState = updated else manualLoginDialogState = updated
-        bridgeClient.reLogin()
+        activeLoginDialogState ?: return
+        applyLoginDialogUpdate { it.copy(smsChallenge = null, isSubmitting = true, errorMessage = null) }
+        if (!bridgeClient.reLogin()) {
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+            return
+        }
+        startLoginSubmitTimeout()
     }
 
     fun randomDevice(rawUin: String) {
@@ -1968,7 +2159,9 @@ class AppStore(
                 onMain {
                     val cur = activeLoginDialogState
                     if (cur != null && !cur.qrCodeBase64.isNullOrBlank() && bridgeClient.isConnected) {
-                        bridgeClient.submitLogin(form.copy(password = ""))
+                        if (!bridgeClient.submitLogin(form.copy(password = ""), forceRefreshQr = false)) {
+                            stopQrPolling()
+                        }
                     } else {
                         stopQrPolling()
                     }
@@ -9659,8 +9852,12 @@ class AppStore(
         val cfg = prefsState.bridgeConfig
         val mutation = BridgeEndpointPolicy.addEndpoint(cfg.serverUrls, cfg.pinnedServerUrl, rawUrl)
             .getOrElse { return Result.failure(it) }
-        applyBridgeEndpointMutation(mutation, reconnectIfActiveChanged = false, affectedOldUrl = null)
-        ioScope.launch { probeBridgeEndpoints(mutation.serverUrls) }
+        val shouldReconnect = activeEndpoint.isNotBlank() &&
+            (sessionState is BridgeSessionState.Error || sessionState is BridgeSessionState.AuthFailed)
+        applyBridgeEndpointMutation(mutation, reconnectIfActiveChanged = shouldReconnect, affectedOldUrl = null)
+        if (!shouldReconnect) {
+            ioScope.launch { probeBridgeEndpoints(mutation.serverUrls) }
+        }
         return Result.success(mutation.normalizedTarget)
     }
 
@@ -9723,7 +9920,6 @@ class AppStore(
         connectionState = ConnectionState.Idle
         if (reconnectIfActiveChanged &&
             !manuallyDisconnected &&
-            sessionState !is BridgeSessionState.AuthFailed &&
             Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)
         ) {
             connectBridge()
@@ -9739,7 +9935,7 @@ class AppStore(
         val cleanUrls = serverUrls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             .ifEmpty { listOf(BridgeConfig.DEFAULT_BRIDGE_URL) }
         val cleanPinned = pinnedServerUrl.trim().takeIf { it in cleanUrls }.orEmpty()
-        val cleanKey = privateKey.trim()
+        val cleanKey = Ed25519Auth.normalizePrivateKeyHex(privateKey)
         updatePrefs {
             it.copy(
                 bridgeConfig = BridgeConfig(
@@ -11489,6 +11685,9 @@ class AppStore(
             edtDrainScheduled = false
         }
         prefsPersistJob?.cancel()
+        stopQrPolling()
+        cancelAuthWaitTimeout()
+        cancelLoginSubmitTimeout()
         roomsPersistJob?.cancel()
         draftsPersistJob?.cancel()
         messagesPersistJob?.cancel()
@@ -11517,6 +11716,9 @@ class AppStore(
             }
         }
         stopQrPolling()
+        cancelAuthWaitTimeout()
+        cancelLoginSubmitTimeout()
+        bridgeDisableIdLogin = null
         clearAllPendingNotifies()
         clearAllCloudHistoryFetches()
         pendingSendJobs.values.forEach { it.cancel() }

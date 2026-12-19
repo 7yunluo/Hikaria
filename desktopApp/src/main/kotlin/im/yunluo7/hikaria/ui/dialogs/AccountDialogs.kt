@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AccountRegistryState
+import im.yunluo7.hikaria.data.BridgeHealthClient
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.protocol.Ed25519Auth
 import im.yunluo7.hikaria.ui.components.ChatAvatar
@@ -117,9 +118,10 @@ fun AddAccountDialog(
     var showKey by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    val derivedPub = remember(privateKey) {
-        if (Ed25519Auth.isValidPrivateKeyHex(privateKey.trim())) {
-            Ed25519Auth.derivePublicKeyHex(privateKey.trim())
+    val normalizedKey = remember(privateKey) { Ed25519Auth.normalizePrivateKeyHex(privateKey) }
+    val derivedPub = remember(normalizedKey) {
+        if (Ed25519Auth.isValidPrivateKeyHex(normalizedKey)) {
+            Ed25519Auth.derivePublicKeyHex(normalizedKey)
         } else {
             ""
         }
@@ -148,14 +150,16 @@ fun AddAccountDialog(
                 insideMargin = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 textStyle = MiuixTheme.textStyles.button,
                 onClick = {
-                    val cleanUrl = serverUrl.trim()
-                    val cleanKey = privateKey.trim()
+                    val rawUrl = serverUrl.trim()
+                    val normalizedUrl = BridgeHealthClient.normalizeServerUrl(rawUrl)
+                    val cleanKey = normalizedKey
                     when {
-                        cleanUrl.isEmpty() -> errorText = "请输入 Bridge 服务器地址"
+                        rawUrl.isEmpty() -> errorText = "请输入 Bridge 服务器地址"
+                        normalizedUrl == null -> errorText = "Bridge 服务器地址格式无效"
                         cleanKey.isNotEmpty() && !Ed25519Auth.isValidPrivateKeyHex(cleanKey) -> {
                             errorText = "私钥格式无效，请输入 64 位十六进制 Ed25519 私钥（或留空稍后配置）"
                         }
-                        else -> onAdd(cleanUrl, cleanKey, label)
+                        else -> onAdd(normalizedUrl, cleanKey, label)
                     }
                 },
             )
