@@ -21,6 +21,7 @@ import im.yunluo7.hikaria.model.VoiceSidecarStatus
 import im.yunluo7.hikaria.model.VoiceSignalMessage
 import im.yunluo7.hikaria.model.VoiceStateEvent
 import im.yunluo7.hikaria.model.formatCallDuration
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +38,7 @@ import kotlin.test.assertTrue
 
 private class FakeTransport : VoiceSignalingTransport {
     var dialResult: Result<String> = Result.success("call-100")
+    val dialGates = mutableListOf<CompletableDeferred<Result<String>>>()
     var acceptResult: Result<String> = Result.success("call-200")
     var joinGroupResult: Result<String> = Result.success("grp-300")
     var sentSignals = mutableListOf<VoiceSignalMessage>()
@@ -49,7 +51,8 @@ private class FakeTransport : VoiceSignalingTransport {
     override suspend fun getStatus(): VoiceSidecarStatus = VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = true)
     override suspend fun getIceServers(): List<VoiceIceServer> = listOf(VoiceIceServer(urls = listOf("stun:stun.miwifi.com:3478")))
     override suspend fun getLoginQr(): Pair<Boolean, String?> = false to "base64qr"
-    override suspend fun dial(peerUin: Long): Result<String> = dialResult
+    override suspend fun dial(peerUin: Long): Result<String> =
+        if (dialGates.isNotEmpty()) dialGates.removeAt(0).await() else dialResult
     override suspend fun accept(callId: String): Result<String> = acceptResult
     override suspend fun reject(callId: String): Result<Unit> {
         rejectCount += 1
@@ -239,6 +242,30 @@ class VoiceCallControllerTest {
         assertEquals("已在其他设备接听", controller.state.value.statusText)
         delay(40L)
         assertEquals(VoiceCallPhase.IDLE, controller.state.value.phase)
+        scope.cancel()
+    }
+
+    @Test
+    fun staleDialResultCannotReplaceANewerCall() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = FakeTransport()
+        val firstDial = CompletableDeferred<Result<String>>()
+        val secondDial = CompletableDeferred<Result<String>>()
+        transport.dialGates += firstDial
+        transport.dialGates += secondDial
+        val controller = VoiceCallController(scope, transport, FakeMediaEngine(), endedDismissDelayMs = 0L)
+
+        controller.dial(peerUin = 20002L, peerName = "First", avatarUrl = "")
+        controller.hangup()
+        controller.dial(peerUin = 30003L, peerName = "Second", avatarUrl = "")
+
+        secondDial.complete(Result.success("call-second"))
+        delay(10L)
+        assertEquals("call-second", controller.state.value.callId)
+
+        firstDial.complete(Result.success("call-first"))
+        delay(10L)
+        assertEquals("call-second", controller.state.value.callId)
         scope.cancel()
     }
 

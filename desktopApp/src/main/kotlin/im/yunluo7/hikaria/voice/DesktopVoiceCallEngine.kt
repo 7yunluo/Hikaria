@@ -35,6 +35,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
+import java.util.ArrayDeque
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -61,6 +62,10 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
     private var currentMuted = false
     private var currentIceState = "new"
     private var qualityCallback: ((VoiceCallQuality) -> Unit)? = null
+    private val remoteIceLock = Any()
+    private val pendingRemoteIce = ArrayDeque<RTCIceCandidate>()
+    @Volatile
+    private var remoteDescriptionSet = false
 
     private fun ensureFactory(): PeerConnectionFactory? {
         factory?.let { return it }
@@ -119,6 +124,7 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
         stopSession()
         qualityCallback = onQualityUpdate
         currentIceState = "new"
+        remoteDescriptionSet = false
 
         val f = ensureFactory()
         if (f == null) {
@@ -209,13 +215,31 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
 
     override fun applyRemoteAnswer(sdp: String) {
         val pc = peerConnection ?: return
+        if (sdp.isBlank()) return
+        remoteDescriptionSet = false
         runCatching {
             val desc = RTCSessionDescription(RTCSdpType.ANSWER, sdp)
             pc.setRemoteDescription(
                 desc,
                 object : SetSessionDescriptionObserver {
-                    override fun onSuccess() = Unit
-                    override fun onFailure(error: String?) = Unit
+                    override fun onSuccess() {
+                        val queued = synchronized(remoteIceLock) {
+                            remoteDescriptionSet = true
+                            val copy = pendingRemoteIce.toList()
+                            pendingRemoteIce.clear()
+                            copy
+                        }
+                        queued.forEach { queuedCandidate ->
+                            runCatching { pc.addIceCandidate(queuedCandidate) }
+                        }
+                    }
+
+                    override fun onFailure(error: String?) {
+                        synchronized(remoteIceLock) {
+                            remoteDescriptionSet = false
+                            pendingRemoteIce.clear()
+                        }
+                    }
                 },
             )
         }
@@ -223,8 +247,19 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
 
     override fun addRemoteIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int?) {
         val pc = peerConnection ?: return
+        val iceCandidate = RTCIceCandidate(sdpMid.orEmpty(), sdpMLineIndex ?: 0, candidate)
+        val shouldQueue = synchronized(remoteIceLock) {
+            if (remoteDescriptionSet) {
+                false
+            } else {
+                if (pendingRemoteIce.size >= 256) pendingRemoteIce.removeFirst()
+                pendingRemoteIce.addLast(iceCandidate)
+                true
+            }
+        }
+        if (shouldQueue) return
         runCatching {
-            pc.addIceCandidate(RTCIceCandidate(sdpMid.orEmpty(), sdpMLineIndex ?: 0, candidate))
+            pc.addIceCandidate(iceCandidate)
         }
     }
 
@@ -327,15 +362,17 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
                             rttMs < 400 -> 2
                             else -> 1
                         }
-                        qualityCallback?.invoke(
-                            VoiceCallQuality(
-                                signalBars = bars,
-                                rttMs = rttMs,
-                                iceState = currentIceState,
-                                remoteAudioLevel = remoteLvl,
-                                localAudioLevel = localLvl,
-                            ),
-                        )
+                        if (peerConnection === pc) {
+                            qualityCallback?.invoke(
+                                VoiceCallQuality(
+                                    signalBars = bars,
+                                    rttMs = rttMs,
+                                    iceState = currentIceState,
+                                    remoteAudioLevel = remoteLvl,
+                                    localAudioLevel = localLvl,
+                                ),
+                            )
+                        }
                     }
                 }
                 delay(800L)
@@ -353,6 +390,10 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
         audioSource = null
         runCatching { peerConnection?.close() }
         peerConnection = null
+        synchronized(remoteIceLock) {
+            remoteDescriptionSet = false
+            pendingRemoteIce.clear()
+        }
         qualityCallback = null
         currentIceState = "idle"
     }

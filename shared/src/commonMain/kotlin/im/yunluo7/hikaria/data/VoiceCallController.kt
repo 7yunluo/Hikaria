@@ -18,6 +18,7 @@ import im.yunluo7.hikaria.model.VoicePresentationMode
 import im.yunluo7.hikaria.model.VoiceSidecarStatus
 import im.yunluo7.hikaria.model.VoiceSignalMessage
 import im.yunluo7.hikaria.model.VoiceStateEvent
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 interface VoiceSignalingTransport {
     suspend fun getStatus(): VoiceSidecarStatus?
@@ -83,14 +85,24 @@ class VoiceCallController(
     private var activeMediaCallId: String? = null
     private val pendingIce = ArrayList<VoiceSignalMessage>()
     private var remoteAnswerApplied = false
+    private var attemptId = 0L
+
+    private fun beginAttempt(): Long {
+        attemptId += 1L
+        return attemptId
+    }
+
+    private fun invalidateAttempt() {
+        attemptId += 1L
+    }
+
+    private fun isCurrentAttempt(id: Long): Boolean = attemptId == id
 
     fun updateSidecarStatus(status: VoiceSidecarStatus) {
         _state.update { current ->
-            val nextGroups = if (status.groupCallStatuses.isNotEmpty() || !status.ntqqLoggedIn) {
-                status.groupCallStatuses.filter { it.active && it.memberCount > 0 }.associateBy { it.groupCode }
-            } else {
-                current.groupCallStatuses
-            }
+            val nextGroups = status.groupCallStatuses
+                .filter { it.active && it.memberCount > 0 }
+                .associateBy { it.groupCode }
             current.copy(sidecarStatus = status, groupCallStatuses = nextGroups)
         }
     }
@@ -132,6 +144,9 @@ class VoiceCallController(
             if (current.callKind != VoiceCallKind.GROUP || current.phase == VoiceCallPhase.IDLE) {
                 return@update current
             }
+            if (event.callId.isNotBlank() && current.callId.isNotBlank() && event.callId != current.callId) {
+                return@update current
+            }
             if (event.groupCode > 0L && current.groupCode > 0L && event.groupCode != current.groupCode) {
                 return@update current
             }
@@ -162,6 +177,7 @@ class VoiceCallController(
             expandFromFloating()
             return
         }
+        val attempt = beginAttempt()
         dismissJob?.cancel()
         refreshAudioDevices()
         _state.value = VoiceCallUiState(
@@ -184,17 +200,26 @@ class VoiceCallController(
         mediaEngine.playRingback()
 
         scope.launch {
-            val result = transport.dial(peerUin)
+            val result = try {
+                transport.dial(peerUin)
+            } catch (error: Throwable) {
+                Result.failure<String>(error)
+            }
+            if (!isCurrentAttempt(attempt)) return@launch
             if (result.isFailure) {
                 val errMsg = result.exceptionOrNull()?.message ?: "dial_failed"
                 if (errMsg.contains("ntqq_not_logged_in")) {
-                    val (_, qr) = transport.getLoginQr()
+                    val (_, qr) = runCatching { transport.getLoginQr() }.getOrDefault(false to null)
                     _state.update {
-                        it.copy(
-                            statusText = "语音 Sidecar 需要扫码登录",
-                            errorMessage = errMsg,
-                            loginQrBase64 = qr,
-                        )
+                        if (isCurrentAttempt(attempt)) {
+                            it.copy(
+                                statusText = "语音 Sidecar 需要扫码登录",
+                                errorMessage = errMsg,
+                                loginQrBase64 = qr,
+                            )
+                        } else {
+                            it
+                        }
                     }
                     mediaEngine.stopTones()
                     return@launch
@@ -203,11 +228,17 @@ class VoiceCallController(
                 return@launch
             }
             val callId = result.getOrThrow()
+            if (callId.isBlank()) {
+                finishCallLocally("呼叫失败: 服务端未返回通话编号")
+                return@launch
+            }
             _state.update {
-                if (it.phase == VoiceCallPhase.IDLE || it.phase == VoiceCallPhase.ENDED) it
+                if (!isCurrentAttempt(attempt) || it.phase == VoiceCallPhase.IDLE || it.phase == VoiceCallPhase.ENDED) it
                 else it.copy(callId = callId, statusText = "等待对方接听…")
             }
-            startMedia(callId)
+            if (isCurrentAttempt(attempt)) {
+                startMedia(callId, attempt)
+            }
         }
     }
 
@@ -220,6 +251,7 @@ class VoiceCallController(
             }
             return
         }
+        val attempt = beginAttempt()
         dismissJob?.cancel()
         refreshAudioDevices()
         val ongoing = current.groupCallStatuses[groupCode]
@@ -248,17 +280,26 @@ class VoiceCallController(
         }
 
         scope.launch {
-            val result = transport.joinGroup(groupCode, groupName)
+            val result = try {
+                transport.joinGroup(groupCode, groupName)
+            } catch (error: Throwable) {
+                Result.failure<String>(error)
+            }
+            if (!isCurrentAttempt(attempt)) return@launch
             if (result.isFailure) {
                 val errMsg = result.exceptionOrNull()?.message ?: "group_join_failed"
                 if (errMsg.contains("ntqq_not_logged_in")) {
-                    val (_, qr) = transport.getLoginQr()
+                    val (_, qr) = runCatching { transport.getLoginQr() }.getOrDefault(false to null)
                     _state.update {
-                        it.copy(
-                            statusText = "语音 Sidecar 需要扫码登录",
-                            errorMessage = errMsg,
-                            loginQrBase64 = qr,
-                        )
+                        if (isCurrentAttempt(attempt)) {
+                            it.copy(
+                                statusText = "语音 Sidecar 需要扫码登录",
+                                errorMessage = errMsg,
+                                loginQrBase64 = qr,
+                            )
+                        } else {
+                            it
+                        }
                     }
                     return@launch
                 }
@@ -266,14 +307,20 @@ class VoiceCallController(
                 return@launch
             }
             val callId = result.getOrThrow()
+            if (callId.isBlank()) {
+                finishCallLocally("加入群语音失败: 服务端未返回通话编号")
+                return@launch
+            }
             _state.update {
-                if (it.phase == VoiceCallPhase.IDLE || it.phase == VoiceCallPhase.ENDED) it
+                if (!isCurrentAttempt(attempt) || it.phase == VoiceCallPhase.IDLE || it.phase == VoiceCallPhase.ENDED) it
                 else it.copy(callId = callId)
             }
             if (startMuted) {
                 transport.setMute(true)
             }
-            startMedia(callId)
+            if (isCurrentAttempt(attempt)) {
+                startMedia(callId, attempt)
+            }
         }
     }
 
@@ -288,6 +335,7 @@ class VoiceCallController(
             expandFromFloating()
             return
         }
+        beginAttempt()
         val prevCallId = current.callId.takeIf { it.isNotEmpty() }
         val prevIsGroup = current.callKind == VoiceCallKind.GROUP
         mediaEngine.stopTones()
@@ -335,6 +383,7 @@ class VoiceCallController(
         }
         dismissJob?.cancel()
         refreshAudioDevices()
+        beginAttempt()
         val displayName = resolvedName?.takeIf { it.isNotBlank() }
             ?: incoming.peerName?.takeIf { it.isNotBlank() }
             ?: incoming.peerUin.toString()
@@ -362,6 +411,7 @@ class VoiceCallController(
     fun accept() {
         val current = _state.value
         if (current.phase != VoiceCallPhase.RINGING) return
+        val attempt = attemptId
         mediaEngine.stopTones()
         _state.update {
             it.copy(
@@ -375,15 +425,26 @@ class VoiceCallController(
             )
         }
         scope.launch {
-            val result = transport.accept(current.callId)
+            val result = try {
+                transport.accept(current.callId)
+            } catch (error: Throwable) {
+                Result.failure<String>(error)
+            }
+            if (!isCurrentAttempt(attempt)) return@launch
             if (result.isFailure) {
                 val err = result.exceptionOrNull()?.message ?: "accept_failed"
                 finishCallLocally(if (err == "already_handled") "已在其他设备接听" else "接听失败: ${friendlyError(err)}")
                 return@launch
             }
             val acceptedId = result.getOrNull().orEmpty().ifEmpty { current.callId }
+            if (acceptedId.isBlank()) {
+                finishCallLocally("接听失败: 服务端未返回通话编号")
+                return@launch
+            }
             _state.update { it.copy(callId = acceptedId) }
-            startMedia(acceptedId)
+            if (isCurrentAttempt(attempt)) {
+                startMedia(acceptedId, attempt)
+            }
         }
     }
 
@@ -471,6 +532,17 @@ class VoiceCallController(
 
     fun onStateChanged(event: VoiceStateEvent) {
         val current = _state.value
+        if (event.callId.isNotBlank() && current.callId.isNotBlank() && event.callId != current.callId) {
+            return
+        }
+        if (event.callId.isNotBlank() && current.callId.isBlank()) {
+            val samePeer = if (current.callKind == VoiceCallKind.GROUP) {
+                current.groupCode > 0L && event.groupCode > 0L && current.groupCode == event.groupCode
+            } else {
+                current.peerUin > 0L && event.peerUin > 0L && current.peerUin == event.peerUin
+            }
+            if (!samePeer) return
+        }
         if (event.handledElsewhere) {
             if (current.callId.isEmpty() || current.callId == event.callId) {
                 finishCallLocally("已在其他设备接听")
@@ -519,6 +591,8 @@ class VoiceCallController(
         if (signal.callId.isNotEmpty() && _state.value.callId.isNotEmpty() && signal.callId != _state.value.callId) {
             return
         }
+        if (_state.value.callId.isNotEmpty() && signal.callId.isEmpty()) return
+        if (_state.value.callId.isEmpty() && signal.callId.isNotEmpty()) return
         when (signal.type) {
             "answer" -> {
                 val sdp = signal.sdp ?: return
@@ -559,46 +633,78 @@ class VoiceCallController(
         }
     }
 
-    private suspend fun startMedia(callId: String) {
-        if (activeMediaCallId == callId) return
+    private suspend fun startMedia(callId: String, attempt: Long) {
+        if (!isCurrentAttempt(attempt) || activeMediaCallId == callId) return
         activeMediaCallId = callId
         remoteAnswerApplied = false
         pendingIce.clear()
-        val iceServers = transport.getIceServers()
-        mediaEngine.startOffer(
-            callId = callId,
-            iceServers = iceServers,
-            onLocalOffer = { sdp ->
-                scope.launch {
-                    transport.sendSignal(VoiceSignalMessage(callId = callId, type = "offer", sdp = sdp))
-                }
-            },
-            onLocalIce = { cand, sdpMid, sdpMLineIndex ->
-                scope.launch {
-                    transport.sendSignal(
-                        VoiceSignalMessage(
-                            callId = callId,
-                            type = "ice",
-                            candidate = cand,
-                            sdpMid = sdpMid,
-                            sdpMLineIndex = sdpMLineIndex,
-                        ),
-                    )
-                }
-            },
-            onQualityUpdate = { quality ->
-                _state.update {
-                    if (it.callId == callId || activeMediaCallId == callId) {
-                        it.copy(quality = quality)
-                    } else {
-                        it
+        val offerSent = CompletableDeferred<Boolean>()
+        fun failMediaCall(message: String) {
+            if (!isCurrentAttempt(attempt)) return
+            finishCallLocally(message)
+            scope.launch {
+                runCatching { transport.hangup(callId) }
+            }
+        }
+        try {
+            val iceServers = transport.getIceServers()
+            if (!isCurrentAttempt(attempt)) return
+            mediaEngine.startOffer(
+                callId = callId,
+                iceServers = iceServers,
+                onLocalOffer = { sdp ->
+                    scope.launch {
+                        if (!isCurrentAttempt(attempt)) {
+                            offerSent.complete(false)
+                            return@launch
+                        }
+                        val sent = runCatching {
+                            transport.sendSignal(VoiceSignalMessage(callId = callId, type = "offer", sdp = sdp))
+                        }.getOrNull()?.isSuccess == true
+                        offerSent.complete(sent)
+                        if (!sent && isCurrentAttempt(attempt)) {
+                            failMediaCall("语音信令发送失败")
+                        }
                     }
-                }
-            },
-            onMediaError = { err ->
-                _state.update { it.copy(errorMessage = err) }
-            },
-        )
+                },
+                onLocalIce = { cand, sdpMid, sdpMLineIndex ->
+                    scope.launch {
+                        val offerWasSent = withTimeoutOrNull(8_000L) { offerSent.await() } ?: false
+                        if (!offerWasSent || !isCurrentAttempt(attempt)) return@launch
+                        runCatching {
+                            transport.sendSignal(
+                                VoiceSignalMessage(
+                                    callId = callId,
+                                    type = "ice",
+                                    candidate = cand,
+                                    sdpMid = sdpMid,
+                                    sdpMLineIndex = sdpMLineIndex,
+                                ),
+                            )
+                        }
+                    }
+                },
+                onQualityUpdate = { quality ->
+                    _state.update {
+                        if (isCurrentAttempt(attempt) && (it.callId == callId || activeMediaCallId == callId)) {
+                            it.copy(quality = quality)
+                        } else {
+                            it
+                        }
+                    }
+                },
+                onMediaError = { err ->
+                    offerSent.complete(false)
+                    failMediaCall("语音媒体初始化失败: $err")
+                },
+            )
+            if (!isCurrentAttempt(attempt)) {
+                mediaEngine.stopSession()
+            }
+        } catch (error: Throwable) {
+            offerSent.complete(false)
+            failMediaCall("语音媒体初始化失败: ${error.message ?: "unknown_error"}")
+        }
     }
 
     private fun startTimerIfNeeded(connectedAtMs: Long) {
@@ -613,6 +719,7 @@ class VoiceCallController(
     }
 
     private fun finishCallLocally(statusText: String) {
+        invalidateAttempt()
         timerJob?.cancel()
         timerJob = null
         activeMediaCallId = null

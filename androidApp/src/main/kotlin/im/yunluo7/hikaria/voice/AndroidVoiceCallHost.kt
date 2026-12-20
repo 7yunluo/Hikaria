@@ -83,10 +83,12 @@ fun AndroidVoiceCallHost(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var overlayHintDismissed by remember { mutableStateOf(false) }
+    var micPermissionRequestInFlight by remember { mutableStateOf(false) }
 
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        micPermissionRequestInFlight = false
         if (!granted && state.phase == VoiceCallPhase.ACTIVE) {
             controller.setMuted(true)
         }
@@ -112,7 +114,8 @@ fun AndroidVoiceCallHost(
         if (state.phase == VoiceCallPhase.DIALING || state.phase == VoiceCallPhase.CONNECTING) {
             val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
-            if (!hasMic) {
+            if (!hasMic && !micPermissionRequestInFlight) {
+                micPermissionRequestInFlight = true
                 micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
@@ -201,7 +204,8 @@ fun AndroidVoiceCallHost(
                     onAccept = {
                         val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                             PackageManager.PERMISSION_GRANTED
-                        if (!hasMic) {
+                        if (!hasMic && !micPermissionRequestInFlight) {
+                            micPermissionRequestInFlight = true
                             micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                         controller.accept()
