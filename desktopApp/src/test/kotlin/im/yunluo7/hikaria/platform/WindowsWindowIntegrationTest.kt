@@ -93,6 +93,55 @@ class WindowsWindowIntegrationTest {
     }
 
     @Test
+    fun portraitAndHighDpiMonitorsClampMinTrackSizeAndMinimumWindowSizeToWorkArea() {
+        // 1440x2560 @ 200% DPI portrait monitor (work area 1440x2496 px -> 720x1248 dp)
+        assertEquals(
+            1440 to 1120,
+            clampWin32MinTrackSizeToWorkArea(
+                minWidthPx = 1640,
+                minHeightPx = 1120,
+                workWidthPx = 1440,
+                workHeightPx = 2496,
+            ),
+        )
+        // 2560x1600 @ 150% DPI landscape monitor (work area 2560x1552 px -> 1707x1035 dp)
+        assertEquals(
+            1230 to 840,
+            clampWin32MinTrackSizeToWorkArea(
+                minWidthPx = 1230,
+                minHeightPx = 840,
+                workWidthPx = 2560,
+                workHeightPx = 1552,
+            ),
+        )
+        // Small screen clamping both axes and handling non-positive inputs safely
+        assertEquals(
+            800 to 600,
+            clampWin32MinTrackSizeToWorkArea(
+                minWidthPx = 1200,
+                minHeightPx = 900,
+                workWidthPx = 800,
+                workHeightPx = 600,
+            ),
+        )
+        assertEquals(
+            0 to 500,
+            clampWin32MinTrackSizeToWorkArea(
+                minWidthPx = 0,
+                minHeightPx = 500,
+                workWidthPx = 1440,
+                workHeightPx = 0,
+            ),
+        )
+
+        assertEquals(720 to 560, computeEffectiveWindowMinimumSizeDp(workWidthDp = 720, workHeightDp = 1248))
+        assertEquals(820 to 560, computeEffectiveWindowMinimumSizeDp(workWidthDp = 1707, workHeightDp = 1035))
+        assertEquals(640 to 480, computeEffectiveWindowMinimumSizeDp(workWidthDp = 640, workHeightDp = 480))
+        assertEquals(820 to 560, computeEffectiveWindowMinimumSizeDp(workWidthDp = null, workHeightDp = 0))
+        assertEquals(820 to 560, computeEffectiveWindowMinimumSizeDp(workWidthDp = 100, workHeightDp = 100))
+    }
+
+    @Test
     fun resolveFramelessWindowStyleAddsResizeFlagsWithoutWsCaption() {
         val wsCaption = 0x00C00000
         val updated = resolveFramelessWindowStyle(0)

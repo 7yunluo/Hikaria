@@ -137,6 +137,7 @@ import im.yunluo7.hikaria.platform.TraySnapshot
 import im.yunluo7.hikaria.platform.WindowsNativeTray
 import im.yunluo7.hikaria.platform.WindowsSkikoRenderGuard
 import im.yunluo7.hikaria.platform.WindowsWindowIntegration
+import im.yunluo7.hikaria.platform.computeEffectiveWindowMinimumSizeDp
 import im.yunluo7.hikaria.ui.chat.ChatPane
 import im.yunluo7.hikaria.ui.chat.ComposerTextInsertRequest
 import im.yunluo7.hikaria.ui.chat.DesktopDragAndDropController
@@ -222,6 +223,7 @@ import java.awt.Color as AwtColor
 import java.awt.Dimension
 import java.awt.Frame
 import java.awt.SystemTray
+import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.dnd.DropTargetDragEvent
 import java.awt.dnd.DropTargetDropEvent
@@ -1440,9 +1442,21 @@ fun main() {
                 DesktopInputFocusBridge.attachToWindow(window)
                 WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
                 fun syncMonitorHint() {
+                    val gc = window.graphicsConfiguration
+                    val bounds = gc?.bounds
+                    val insets = gc?.let { runCatching { Toolkit.getDefaultToolkit().getScreenInsets(it) }.getOrNull() }
+                    val workWidthDp = bounds?.let { it.width - (insets?.left ?: 0) - (insets?.right ?: 0) }
+                    val workHeightDp = bounds?.let { it.height - (insets?.top ?: 0) - (insets?.bottom ?: 0) }
+                    val (minW, minH) = computeEffectiveWindowMinimumSizeDp(
+                        workWidthDp = workWidthDp,
+                        workHeightDp = workHeightDp,
+                    )
+                    val nextMinSize = Dimension(minW, minH)
+                    if (window.minimumSize != nextMinSize) {
+                        window.minimumSize = nextMinSize
+                    }
                     WindowsWindowIntegration.syncWindowMetrics(window)
-                    val gc = window.graphicsConfiguration ?: return
-                    val bounds = gc.bounds
+                    if (gc == null || bounds == null) return
                     val awtScaleX = gc.defaultTransform.scaleX.toFloat().takeIf { it.isFinite() && it > 0f } ?: 1f
                     val nextHint = DisplayMonitorHint(
                         deviceId = gc.device?.iDstring.orEmpty(),
@@ -1481,8 +1495,6 @@ fun main() {
                     DesktopInputFocusBridge.attachToWindow(window)
                     wireWindowsResizeHooks()
                 }
-                window.minimumSize = Dimension(820, 560)
-                WindowsWindowIntegration.syncWindowMetrics(window)
                 syncMonitorHint()
 
                 val gcListener = PropertyChangeListener {

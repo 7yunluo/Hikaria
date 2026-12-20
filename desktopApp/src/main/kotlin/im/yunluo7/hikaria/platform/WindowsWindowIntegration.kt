@@ -91,8 +91,9 @@ private const val SWP_NOZORDER = 0x0004
 private const val SWP_NOACTIVATE = 0x0010
 private const val SWP_FRAMECHANGED = 0x0020
 
-private const val DEFAULT_MIN_WINDOW_WIDTH_DP = 820
-private const val DEFAULT_MIN_WINDOW_HEIGHT_DP = 560
+internal const val DEFAULT_MIN_WINDOW_WIDTH_DP = 820
+internal const val DEFAULT_MIN_WINDOW_HEIGHT_DP = 560
+private const val MIN_VALID_WORK_AREA_DP = 240
 
 internal data class Win32MaximizeBounds(
     val offsetX: Int,
@@ -157,6 +158,25 @@ internal fun computeWin32ResizeBordersPx(scale: Double): Win32ResizeBordersPx {
     )
 }
 
+internal fun computeEffectiveWindowMinimumSizeDp(
+    workWidthDp: Int?,
+    workHeightDp: Int?,
+    defaultMinWidthDp: Int = DEFAULT_MIN_WINDOW_WIDTH_DP,
+    defaultMinHeightDp: Int = DEFAULT_MIN_WINDOW_HEIGHT_DP,
+): Pair<Int, Int> {
+    val effectiveW = if (workWidthDp != null && workWidthDp >= MIN_VALID_WORK_AREA_DP) {
+        minOf(defaultMinWidthDp, workWidthDp)
+    } else {
+        defaultMinWidthDp
+    }
+    val effectiveH = if (workHeightDp != null && workHeightDp >= MIN_VALID_WORK_AREA_DP) {
+        minOf(defaultMinHeightDp, workHeightDp)
+    } else {
+        defaultMinHeightDp
+    }
+    return effectiveW to effectiveH
+}
+
 internal fun computeWin32MinTrackSizePx(
     minWidthDp: Int?,
     minHeightDp: Int?,
@@ -168,6 +188,25 @@ internal fun computeWin32MinTrackSizePx(
     val minW = maxOf(minWidthDp ?: 0, DEFAULT_MIN_WINDOW_WIDTH_DP)
     val minH = maxOf(minHeightDp ?: 0, DEFAULT_MIN_WINDOW_HEIGHT_DP)
     return (minW * safeScaleX).roundToInt() to (minH * safeScaleY).roundToInt()
+}
+
+internal fun clampWin32MinTrackSizeToWorkArea(
+    minWidthPx: Int,
+    minHeightPx: Int,
+    workWidthPx: Int,
+    workHeightPx: Int,
+): Pair<Int, Int> {
+    val clampedW = when {
+        minWidthPx <= 0 -> 0
+        workWidthPx > 0 -> minOf(minWidthPx, workWidthPx)
+        else -> minWidthPx
+    }
+    val clampedH = when {
+        minHeightPx <= 0 -> 0
+        workHeightPx > 0 -> minOf(minHeightPx, workHeightPx)
+        else -> minHeightPx
+    }
+    return clampedW to clampedH
 }
 
 internal fun classifyWin32ResizeHitTest(
@@ -982,8 +1021,12 @@ object WindowsWindowIntegration {
         }
 
         val result = callOriginalProc(entry.originalWndProc, hwnd, uMsg, wParam, lParam)
-        if (uMsg == WM_GETMINMAXINFO && entry.isUndecorated) {
-            runCatching { applyWorkAreaMaximizeBounds(entry, hwnd, lParam) }
+        if (uMsg == WM_GETMINMAXINFO) {
+            if (entry.isUndecorated) {
+                runCatching { applyWorkAreaMaximizeBounds(entry, hwnd, lParam) }
+            } else {
+                runCatching { clampMinTrackSizeToWorkArea(hwnd, lParam) }
+            }
         }
         return result
     }
@@ -1086,14 +1129,47 @@ object WindowsWindowIntegration {
         info.ptMaxSize.x = bounds.width
         info.ptMaxSize.y = bounds.height
 
-        val minW = entry.minTrackWidthPx
-        val minH = entry.minTrackHeightPx
+        val rawMinW = if (entry.minTrackWidthPx > 0) entry.minTrackWidthPx else info.ptMinTrackSize.x
+        val rawMinH = if (entry.minTrackHeightPx > 0) entry.minTrackHeightPx else info.ptMinTrackSize.y
+        val (minW, minH) = clampWin32MinTrackSizeToWorkArea(
+            minWidthPx = rawMinW,
+            minHeightPx = rawMinH,
+            workWidthPx = bounds.width,
+            workHeightPx = bounds.height,
+        )
         if (minW > 0 && minH > 0) {
             info.ptMinTrackSize.x = minW
             info.ptMinTrackSize.y = minH
         }
         info.write()
         return true
+    }
+
+    private fun clampMinTrackSizeToWorkArea(hwnd: HWND, lParam: LPARAM): Boolean {
+        val monitor = User32.INSTANCE.MonitorFromWindow(
+            hwnd,
+            WinUser.MONITOR_DEFAULTTONEAREST,
+        ) ?: return false
+        val monitorInfo = WinUser.MONITORINFO().apply { cbSize = size() }
+        if (!User32.INSTANCE.GetMonitorInfo(monitor, monitorInfo).booleanValue()) return false
+        val workWidth = monitorInfo.rcWork.right - monitorInfo.rcWork.left
+        val workHeight = monitorInfo.rcWork.bottom - monitorInfo.rcWork.top
+        if (workWidth <= 0 || workHeight <= 0) return false
+
+        val info = Win32MinMaxInfo(Pointer(lParam.toLong()))
+        val (clampedW, clampedH) = clampWin32MinTrackSizeToWorkArea(
+            minWidthPx = info.ptMinTrackSize.x,
+            minHeightPx = info.ptMinTrackSize.y,
+            workWidthPx = workWidth,
+            workHeightPx = workHeight,
+        )
+        if (clampedW != info.ptMinTrackSize.x || clampedH != info.ptMinTrackSize.y) {
+            info.ptMinTrackSize.x = clampedW
+            info.ptMinTrackSize.y = clampedH
+            info.write()
+            return true
+        }
+        return false
     }
 
     private fun dispatchBenignPointerReset(window: Window) {
