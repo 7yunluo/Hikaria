@@ -6,36 +6,81 @@
 
 ```text
 Hikaria/
-├── shared/        # Kotlin Multiplatform 共享模块（模型、Bridge 协议、消息解析、基础组件与共享单测）
+├── shared/        # Kotlin Multiplatform 共享模块（模型、Bridge 协议、消息解析、语音 UI/状态与共享单测）
 ├── androidApp/    # Android 客户端（Jetpack Compose + Miuix + Media3 + Lottie + 后台保活/通知）
-├── desktopApp/    # 桌面客户端（Compose Desktop + 桌面托盘/富媒体通知/原生桥接与安装包脚本）
+├── desktopApp/    # 桌面客户端（Compose Desktop + 托盘/通知/原生桥接、内置 FFmpeg 与安装包脚本）
 ├── docs/          # 架构与平台适配文档
 └── gradle/        # Gradle 9.8.2 Wrapper 与 libs.versions.toml 统一版本目录
 ```
 
-## 特性亮点
+## 核心功能特性
 
-* **共享核心与双端一致体验**：协议层（`BridgeClient`、`BridgeJsonMapper`、Ed25519 认证、GFS/群相册/公告/精华/荣誉客户端）、消息格式化与 Markdown/LaTeX 解析、缓存策略及共享单测统一收拢于 `:shared`。
+### 聊天与检索体验
+
+* **跨设备同步**：配合 [Hikaria-Bifröst](https://github.com/7yunluo/Hikaria-Bifrost) 支持**表情包双向同步**与**草稿实时同步**（双端提供设置开关）。
+* **历史浏览与定位**：
+  * **悬浮日期胶囊与日历子界面**：滚动时展示日期胶囊，支持按日期浏览并快速跳转历史消息。
+  * **「只看 TA 的发言」双端全屏子视图**：从对话框升级为独立全屏/子视图，支持分页浏览与一键定位跳回原消息。
+  * **会话图片墙**：自适应多列布局与动态加载，按 QQ 协议准确区分图片与表情。
+  * **群聊 `@` 提及追踪与备注检索**：支持 `@` 提及追踪与一键跳转，支持通过好友/群备注检索联系人、群成员与 `@` 候选。
+* **消息互动与渲染**：
+  * **聊天记录截图导出**：支持多选消息生成聊天记录截图，并支持用户信息脱敏。
+  * **批量转发与复读**：转发弹窗支持多选目标（覆盖图片/视频/文件/语音/卡片等类型）；支持 `+1` 复读队列与图片内容哈希匹配。
+  * **消息管理与细节**：支持删除消息并同步触发粒子消散动画、自定义图片/表情消息外显透传、Markdown/LaTeX 解析；非今日消息显示日期并跟随系统 12/24 小时制。
+
+### 媒体与文件传输
+
+* **群文件流式并发上传**：支持流式分片、并发任务队列、实时进度反馈、取消上传与大文件提交超时自适应。
+* **看图、视频与表情**：支持大图分块渲染与高清缩放、查看器内一键转发、原生视频压缩缓存与秒传、输入框待发媒体/附件预览与退格移除、表情面板当前页动图预览及低内存解码；Android 端支持无上限图库快滑日期胶囊与聊天文件一键保存至 `Downloads`。
+
+### 连接、登录与社交管理
+
+* **多 Bridge 地址管理**：支持配置多个 Bridge 服务地址、自动测速与手动切换。
+* **登录与鉴权**：Ed25519 公私钥认证、二维码登录与刷新、自选协议版本/自定义协议与签名服务器配置。
+* **社交与群管理**：支持添加/删除好友、邀请好友进群，以及群管理、群公告、群相册、精华消息、群荣誉与群通知模式同步。
+
+### 平台专属体验与性能优化
+
 * **Android 端（`:androidApp`）**：
-  * 基于 Miuix (`0.9.4`) 与 Jetpack Compose (`1.12.0`)，支持液态玻璃导航栏、自定义聊天壁纸与平板/折叠屏自适应双栏布局。
-  * Coil 3 (`3.6.3`) + Media3 (`1.11.1`) + Lottie Compose (`6.7.1`)，支持图片编辑、视频播放、语音录制与波形播放、前台保活及通知栏快速回复。
+  * 基于 Miuix (`0.9.4`)、Jetpack Compose (`1.12.0`) 与液态玻璃（`kyant0/backdrop 2.0.1`），支持自定义聊天壁纸（自适应布局、裁剪编辑与深色压暗开关）和平板/折叠屏双栏自适应。
+  * Coil 3 (`3.6.3`) + Media3 (`1.11.1`) + Lottie Compose (`6.7.1`)，支持图片编辑、视频播放、语音录制波形、前台保活与通知栏快速回复。
   * 最低支持 Android 12（API 31），`compileSdk` / `targetSdk` 37，Java 21 字节码目标。
 * **Desktop 端（`:desktopApp`）**：
-  * 基于 Compose Multiplatform Desktop (`1.12.0`) 与 Miuix Desktop (`0.9.4`)，支持可拖拽多栏布局、窗口控制栏、剪贴板粘贴与文件拖拽。
+  * 基于 Compose Multiplatform Desktop (`1.12.0`) 与 Miuix Desktop (`0.9.4`)，支持可拖拽多栏布局、剪贴板粘贴、站内外拖拽投放至会话列表与输入框、原生触控滚动桥接。
+  * 支持 Windows 图形渲染引擎自动切换与手动配置（规避虚拟屏 D3D12 垂直同步问题）；Windows 安装包内置 FFmpeg 解码器。
   * 原生桌面集成：Linux StatusNotifier / `gdbus` 通知、Windows 原生 UTF-16 系统托盘 / DWM 集成、macOS 原生 Swift 桥接（`NSStatusItem`、`UNUserNotificationCenter`、融合标题栏、`AVFoundation`、`SMAppService`）。
   * JDK 25 运行与 `jpackage` 打包（支持 AppImage / Deb / Arch PKGBUILD / Windows `.exe` 安装器 / macOS `.dmg`）。
-* **Hikaria-Voice 实时语音通话（可选）**：
-  * 配合 [Hikaria-Bifröst](https://github.com/7yunluo/Hikaria-Bifrost) 的可选 `Hikaria-Voice` 模块，双端原生支持 WebRTC 实时语音通话、动态流体渐变界面、随音量呼吸的头像波纹光环及精致悬浮窗。
+* **共享架构与性能**：协议层（`BridgeClient`、`BridgeJsonMapper`、Ed25519 认证、GFS/群相册/公告/精华/荣誉客户端）、缓存策略及共享单测统一收拢于 `:shared`；双端均已落地 Compose 跨模块稳定性注解与重组隔离、SQLite WAL 本地缓存、媒体像素级降采样及动图离屏暂停。
+
+## Hikaria-Voice 实时语音通话（可选）
+
+**Hikaria-Voice** 作为可选模块接入服务端 Bridge（默认关闭），同时支持 **1v1 私聊与群语音通话**：
+
+1. **服务端启用**：按 [Hikaria-Bifröst 的 Hikaria-Voice 文档](https://github.com/7yunluo/Hikaria-Bifrost/tree/develop/Hikaria-Voice-Sidecar) 部署 `Hikaria-Voice-Sidecar` 容器，并在 Bridge 的 `config.yaml` 中设置 `voiceSidecar.enabled: true`。
+2. **客户端自动识别**：客户端鉴权后自动接收 `voiceCall` 能力，在私聊与群聊顶栏提供语音入口；若服务端未启用该模块，所有通话入口保持隐藏，对日常聊天零侵入。
+3. **会话列表置顶语音区（双端）**：在会话列表「搜索会话」下方、置顶会话上方**内联**展示当前活跃通话与进行中的群语音（非浮层遮挡），点击即可回到通话或直接加入。
+4. **群语音体验**：
+   * 被动感知所有群的进行中语音状态；点击群聊语音入口弹出加入面板。
+   * 群语音通话页面展示成员头像网格并实时同步发言/静音状态；个人退出群语音不会中断其他成员通话。
+   * 当群语音全部结束时，群聊时间线会自动展示并持久化居中的「语音通话已结束」系统提示条。
+5. **Android 端**：
+   * 首次拨打/接听或加入时会请求麦克风权限；支持听筒 / 扬声器 / 耳机 / 蓝牙路由切换。
+   * 采用动态流体渐变通话界面与随音量呼吸的头像波纹光环；最小化或按返回键切换为**应用内可拖拽磁吸悬浮窗**（免权限），授予「显示在其他应用上层」权限后自动升级为**系统全局悬浮窗**，配合前台通话服务与来电通知保持音频不断。
+6. **Desktop 端**：
+   * 拨出、接听或加入时弹出**独立无边框圆角通话窗口**，支持实时切换系统麦克风与扬声器设备。
+   * 最小化或关闭通话窗后切换为**桌面置顶透明迷你悬浮胶囊**（可拖拽至屏幕任意位置，支持快捷静音、挂断与点击还原）。聊天面板顶部不重复展示已加入通话的横条，统一由左侧消息列表置顶卡片与悬浮胶囊承接（进入尚未加入的进行中群聊时保留蓝色加入提示条）。
+7. **多端协同**：私聊来电会同步推送到所有在线设备，先接听的设备接管语音通道，其余设备自动停止振铃；持有端异常断连 15 秒未恢复时，服务端自动执行私聊挂断或群语音退出，防止幽灵通话。
 
 ## 技术栈
 
 | 维度 | 版本 / 说明 |
 | :--- | :--- |
-| Gradle | `9.8.2` |
+| Gradle / AGP | `9.8.2` / `9.5.1` |
 | Kotlin / Compose | `2.4.21` / `1.12.0` |
-| Miuix KMP | `0.9.4` |
-| 图片加载 | Coil 3 (`3.6.3`) + `coil-network-okhttp` |
+| Miuix KMP / Backdrop | `0.9.4` / `io.github.kyant0:backdrop:2.0.1` |
+| 图片与媒体 | Coil 3 (`3.6.3`) + `coil-network-okhttp` + `coil-gif`、Media3 (`1.11.1`)、Lottie Compose (`6.7.1`) |
 | 网络与加密 | OkHttp `4.12.0`、Socket.IO `2.1.2`、BouncyCastle `1.80`、Coroutines `1.10.2` |
+| 本地存储与桌面集成 | `sqlite-jdbc:3.49.1.0`、`dbus-java:5.1.1`、`jna:5.19.1`、`TinyPinyin:2.0.3.RELEASE` |
 | 实时语音（Hikaria-Voice） | Android `stream-webrtc-android:1.3.10` / Desktop `webrtc-java:1.0.2` |
 | 工具链与目标 | 全仓库统一 **JDK 25 (`>= 25.0.5.1`)**；`:shared` 与 `:androidApp` 为 **Java 21** 字节码，`:desktopApp` 为 **JDK 25** |
 
@@ -71,20 +116,6 @@ Hikaria/
 本客户端需连接兼容 Icalingua Socket.IO 协议的 Bridge 中继服务，推荐使用配套服务端：
 
 * [Hikaria-Bifröst](https://github.com/7yunluo/Hikaria-Bifrost)
-
-## Hikaria-Voice 使用方式
-
-**Hikaria-Voice** 作为可选模块接入服务端 Bridge（默认关闭）：
-
-1. **服务端启用**：按 [Hikaria-Bifröst 的 Hikaria-Voice 文档](https://github.com/7yunluo/Hikaria-Bifrost/tree/develop/Hikaria-Voice-Sidecar) 部署 Sidecar 并在 `config.yaml` 中设置 `voiceSidecar.enabled: true`。
-2. **客户端自动识别**：客户端连接鉴权后自动接收 `voiceCall` 能力并在私聊顶栏右上角显示电话按钮；若服务端未启用该模块，通话入口保持隐藏，对日常聊天零侵入。
-3. **Android 端**：
-   * 首次拨打或接听时会请求麦克风权限；通话中支持听筒 / 扬声器 / 耳机 / 蓝牙路由切换。
-   * 点击左上角最小化或按返回键可切换为**应用内可拖拽磁吸悬浮窗**（免权限）；切到后台后配合前台通话服务与来电通知保持音频不断，授予「显示在其他应用上层」权限后自动切换为**系统全局悬浮窗**（首次最小化时提供一键授权提示）。
-4. **Desktop 端**：
-   * 拨出或接听时弹出**独立无边框圆角通话窗口**，支持实时切换系统麦克风与扬声器设备。
-   * 点击最小化（或关闭通话窗）会切换为**桌面置顶透明迷你悬浮胶囊**（可任意拖拽到屏幕任意位置，支持快捷静音、挂断和点击还原），同时主窗口聊天顶部也会显示动态渐变通话条。
-5. **多端协同**：来电会同步推送到所有在线设备，先接听的设备接管语音通道，其余设备自动停止振铃；接管端异常断连 15 秒未恢复时服务端会自动挂断，防止幽灵通话。
 
 ## License
 
