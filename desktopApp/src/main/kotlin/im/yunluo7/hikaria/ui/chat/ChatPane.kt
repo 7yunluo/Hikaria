@@ -1679,10 +1679,6 @@ fun WindowScope.ChatPane(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .onSizeChanged { size ->
-                            val h = with(density) { size.height.toDp() }
-                            if (h > 0.dp && h != bottomOverlayHeightDp) bottomOverlayHeightDp = h
-                        }
                         .padding(bottom = bottomSafeInsetDp),
                 ) {
                     ChatBottomOverlayHost(
@@ -1717,6 +1713,12 @@ fun WindowScope.ChatPane(
                         onPreviewImages = onOpenImageViewer,
                         onPreviewVideo = onOpenVideoViewer,
                         transitionController = transitionController,
+                        onCoreBottomHeightChanged = { coreH ->
+                            val total = coreH + bottomSafeInsetDp
+                            if (total > 0.dp && total != bottomOverlayHeightDp) {
+                                bottomOverlayHeightDp = total
+                            }
+                        },
                     )
                 }
             }
@@ -2829,8 +2831,10 @@ private fun ChatBottomOverlayHost(
     onPreviewImages: (urls: List<String>, initialIndex: Int) -> Unit,
     onPreviewVideo: (DesktopVideoViewerTarget) -> Unit,
     transitionController: MessageEnterTransitionController,
+    onCoreBottomHeightChanged: (Dp) -> Unit = {},
 ) {
     val liuli = LocalLiuliPalette.current
+    val density = LocalDensity.current
     val selectionMode = selectionModeState.value
     if (selectionMode) {
         val selectedIds = selectedIdsState.value
@@ -2839,6 +2843,10 @@ private fun ChatBottomOverlayHost(
             elevated = true,
             modifier = Modifier
                 .fillMaxWidth()
+                .onSizeChanged { size ->
+                    val h = with(density) { size.height.toDp() }
+                    if (h > 0.dp) onCoreBottomHeightChanged(h)
+                }
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
             Row(
@@ -2989,7 +2997,8 @@ private fun ChatBottomOverlayHost(
             onPreviewImages = onPreviewImages,
             onPreviewVideo = onPreviewVideo,
             transitionController = transitionController,
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp, top = 4.dp),
+            onCoreHeightChanged = onCoreBottomHeightChanged,
+            modifier = Modifier.padding(horizontal = 10.dp),
             messagesProvider = messagesProvider,
         )
     }

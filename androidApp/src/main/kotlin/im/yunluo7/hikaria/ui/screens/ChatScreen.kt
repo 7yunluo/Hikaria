@@ -17,6 +17,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
@@ -24,11 +25,14 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -44,6 +48,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -133,6 +138,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -271,9 +277,14 @@ import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.ChatWallpaperBackground
 import im.yunluo7.hikaria.ui.components.CompactChatTopBar
+import im.yunluo7.hikaria.ui.components.ComposerAttachAction
+import im.yunluo7.hikaria.ui.components.ComposerAttachActionGrid
+import im.yunluo7.hikaria.ui.components.ComposerAttachActionKind
 import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.LocalChatWallpaperStyle
+import im.yunluo7.hikaria.ui.components.resolveAndroidAttachPanelWidthDp
+import im.yunluo7.hikaria.ui.components.resolveAttachPopoverEndPaddingDp
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
 import im.yunluo7.hikaria.ui.components.CHAT_BUBBLE_TAIL_WIDTH_DP
@@ -3842,6 +3853,7 @@ fun ChatScreen(
                         }
                     },
                     onPickFile = {
+                        showAttachPanel = false
                         if (store.isBridgeConnected) {
                             filePickerLauncher.launch(arrayOf("*/*"))
                         } else {
@@ -7075,6 +7087,7 @@ private fun ChatComposer(
 
         ComposerAttachPanelSection(
             showAttachPanel = showAttachPanel,
+            backdrop = backdrop,
             voiceRecorder = voiceRecorder,
             isGroup = isGroup,
             onQuickInsert = onQuickInsert,
@@ -7771,9 +7784,12 @@ private fun ComposerStickerPanelSection(
     }
 }
 
+private val ComposerAttachPanelShape = RoundedCornerShape(24.dp)
+
 @Composable
 private fun ComposerAttachPanelSection(
     showAttachPanel: Boolean,
+    backdrop: LayerBackdrop?,
     voiceRecorder: VoiceRecorderController,
     isGroup: Boolean,
     onQuickInsert: (String) -> Unit,
@@ -7786,29 +7802,100 @@ private fun ComposerAttachPanelSection(
     val isVoiceIdle by remember(voiceRecorder) {
         derivedStateOf { voiceRecorder.mode == VoiceRecordingMode.IDLE }
     }
-    AnimatedVisibility(visible = showAttachPanel && isVoiceIdle) {
-        GlassCard(
+    AnimatedVisibility(
+        visible = showAttachPanel && isVoiceIdle,
+        enter = fadeIn(animationSpec = tween(150)) +
+            scaleIn(
+                initialScale = 0.92f,
+                transformOrigin = TransformOrigin(0.84f, 1f),
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f),
+            ) +
+            expandVertically(
+                expandFrom = Alignment.Bottom,
+                clip = false,
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
+            ),
+        exit = fadeOut(animationSpec = tween(110)) +
+            scaleOut(
+                targetScale = 0.94f,
+                transformOrigin = TransformOrigin(0.84f, 1f),
+                animationSpec = tween(110),
+            ) +
+            shrinkVertically(
+                shrinkTowards = Alignment.Bottom,
+                clip = false,
+                animationSpec = tween(120),
+            ),
+    ) {
+        val actions = remember(
+            isGroup,
+            onQuickInsert,
+            onPickVideo,
+            onTakePhoto,
+            onPasteImage,
+            onPickFile,
+            onEnterVoiceReady,
+        ) {
+            buildList {
+                if (isGroup) {
+                    add(ComposerAttachAction(ComposerAttachActionKind.MENTION, "@ 成员") { onQuickInsert("@") })
+                }
+                add(ComposerAttachAction(ComposerAttachActionKind.VIDEO, "视频", onPickVideo))
+                add(ComposerAttachAction(ComposerAttachActionKind.CAMERA, "拍照", onTakePhoto))
+                add(ComposerAttachAction(ComposerAttachActionKind.PASTE_IMAGE, "粘贴图片", onPasteImage))
+                add(ComposerAttachAction(ComposerAttachActionKind.FILE, "文件", onPickFile))
+                add(ComposerAttachAction(ComposerAttachActionKind.VOICE, "语音", onEnterVoiceReady))
+            }
+        }
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 8.dp),
+            contentAlignment = Alignment.BottomEnd,
         ) {
-            val actionsScrollState = rememberScrollState()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScrollbar(actionsScrollState, compact = true)
-                    .horizontalScroll(actionsScrollState)
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            val availableWidthDp = maxWidth.value
+            val targetWidthDp = resolveAndroidAttachPanelWidthDp(availableWidthDp)
+            val isWidePopover = targetWidthDp < availableWidthDp - 1f
+            val endPaddingDp = if (isWidePopover) {
+                resolveAttachPopoverEndPaddingDp(
+                    availableWidthDp = availableWidthDp,
+                    popoverWidthDp = targetWidthDp,
+                    preferredEndPaddingDp = 54f,
+                )
+            } else {
+                0f
+            }
+            val panelModifier = if (isWidePopover) {
+                Modifier
+                    .padding(end = endPaddingDp.dp)
+                    .width(targetWidthDp.dp)
+            } else {
+                Modifier.fillMaxWidth()
+            }
+            Box(
+                modifier = panelModifier
+                    .glassPillSurface(
+                        shape = ComposerAttachPanelShape,
+                        backdrop = backdrop,
+                    )
+                    .clip(ComposerAttachPanelShape),
             ) {
-                if (isGroup) {
-                    ComposerActionChip("@ 成员", onClick = { onQuickInsert("@") })
-                }
-                ComposerActionChip("视频", onClick = onPickVideo)
-                ComposerActionChip("拍照", onClick = onTakePhoto)
-                ComposerActionChip("粘贴图片", onClick = onPasteImage)
-                ComposerActionChip("文件", onClick = onPickFile)
-                ComposerActionChip("语音", onClick = onEnterVoiceReady)
+                ComposerAttachActionGrid(
+                    actions = actions,
+                    labelColor = MiuixTheme.colorScheme.onSurface,
+                    hoverTileColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                    columns = 3,
+                    circleSize = 50.dp,
+                    iconSize = 24.dp,
+                    labelFontSizeSp = 12f,
+                    horizontalSpacing = 8.dp,
+                    verticalSpacing = 12.dp,
+                    tileWidth = null,
+                    enableHoverHighlight = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                )
             }
         }
     }
@@ -8472,15 +8559,27 @@ private fun ComposerInputRowSection(
                             modifier = Modifier.size(22.dp),
                         )
                     }
+                    val attachIconRotation by animateFloatAsState(
+                        targetValue = if (showAttachPanel) 45f else 0f,
+                        animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
+                        label = "android_attach_plus_rotation",
+                    )
+                    val attachIconTint by animateColorAsState(
+                        targetValue = if (showAttachPanel) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                        animationSpec = tween(160),
+                        label = "android_attach_plus_tint",
+                    )
                     IconButton(
                         onClick = onToggleAttachPanel,
                         modifier = Modifier.size(38.dp),
                     ) {
                         Icon(
-                            imageVector = if (showAttachPanel) MiuixIcons.Close else MiuixIcons.Add,
-                            contentDescription = "显示更多",
-                            tint = if (showAttachPanel) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp),
+                            imageVector = MiuixIcons.Add,
+                            contentDescription = if (showAttachPanel) "收起更多" else "显示更多",
+                            tint = attachIconTint,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer { rotationZ = attachIconRotation },
                         )
                     }
                 }

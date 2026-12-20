@@ -10,11 +10,20 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,6 +34,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -78,6 +88,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
@@ -94,11 +105,14 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
@@ -131,8 +145,12 @@ import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
 import im.yunluo7.hikaria.protocol.VoiceRecordingMode
 import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
 import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.ComposerAttachAction
+import im.yunluo7.hikaria.ui.components.ComposerAttachActionGrid
+import im.yunluo7.hikaria.ui.components.ComposerAttachActionKind
 import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
+import im.yunluo7.hikaria.ui.components.resolveAttachPopoverEndPaddingDp
 import im.yunluo7.hikaria.ui.components.voiceStandbyPressGesture
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
@@ -367,13 +385,16 @@ internal fun removeLastPendingAttachment(
 
 private val ComposerPillShape = RoundedCornerShape(24.dp)
 private val ComposerOverlayPanelShape = RoundedCornerShape(16.dp)
+private val ComposerAttachPopoverShape = RoundedCornerShape(20.dp)
 private val ComposerMentionPanelShape = RoundedCornerShape(12.dp)
-private val ComposerActionChipShape = RoundedCornerShape(12.dp)
 private val ComposerBannerRowShape = RoundedCornerShape(10.dp)
 private val ComposerMentionRowShape = RoundedCornerShape(8.dp)
 private val ComposerAttachmentThumbShape = RoundedCornerShape(7.dp)
 private val ComposerAttachmentBadgeShape = RoundedCornerShape(4.dp)
 private val ComposerVoicePreviewPillShape = RoundedCornerShape(17.dp)
+private const val DESKTOP_ATTACH_POPOVER_WIDTH_DP = 248f
+private const val DESKTOP_ATTACH_POPOVER_END_PADDING_DP = 54f
+private val DESKTOP_ATTACH_POPOVER_SHADOW_BLEED = 24.dp
 
 @Composable
 fun ChatComposer(
@@ -402,6 +423,7 @@ fun ChatComposer(
     onPreviewImages: (urls: List<String>, initialIndex: Int) -> Unit = { _, _ -> },
     onPreviewVideo: (DesktopVideoViewerTarget) -> Unit = {},
     transitionController: MessageEnterTransitionController? = null,
+    onCoreHeightChanged: (Dp) -> Unit = {},
     modifier: Modifier = Modifier,
     messagesProvider: (() -> List<Message>)? = null,
 ) {
@@ -1173,102 +1195,177 @@ fun ChatComposer(
         derivedStateOf { dragController?.externalDragState != null }
     }
 
+    val density = LocalDensity.current
+    val pillShape = ComposerPillShape
+    val recMode = voiceRecorder.mode
+
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { coords ->
-                val bounds = coords.boundsInRoot()
-                if (composerBoundsInRoot != bounds) {
-                    composerBoundsInRoot = bounds
-                    dragController?.updateComposerDropTarget(
-                        boundsInRoot = bounds,
-                        acceptsDrop = voiceRecorder.mode == VoiceRecordingMode.IDLE,
-                    )
-                }
-            },
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier.fillMaxWidth(),
     ) {
-        // @ 提及自动补全浮层（独立隔离，正常打字不触发 ChatComposer 重组）
-        if (room.isGroup) {
-            ComposerMentionAutocompletePopup(
-                store = store,
-                roomId = room.roomId,
-                textState = textState,
-                onPickMention = { userId, displayText, isAll, atStartIndex ->
-                    insertMentionFromPicker(userId, displayText, isAll, atStartIndex)
-                },
-            )
-        }
-
-        // 上方浮层卡片（编辑重发 / 回复预览 / 待发送附件 / 文件上传进度）独立隔离
-        ComposerAboveOverlayHost(
-            store = store,
-            roomId = room.roomId,
-            editAndResendTarget = editAndResendTarget,
-            pendingAttachments = pendingAttachments,
-            sendOriginalImages = sendOriginalImages,
-            onToggleSendOriginalImages = { sendOriginalImages = !sendOriginalImages },
-            sendOriginalVideos = sendOriginalVideos,
-            onToggleSendOriginalVideos = { sendOriginalVideos = !sendOriginalVideos },
-            ffmpegAvailable = ffmpegAvailable,
-            transitionController = transitionController,
-            onJumpToReply = onJumpToReply,
-            onCancelEditAndResend = { cancelEditAndResend() },
-            onRequestFocus = { requestComposerFocus() },
-            onPreviewImages = onPreviewImages,
-            onPreviewVideo = onPreviewVideo,
-        )
-
-        // 对齐安卓版 Hikaria：左侧悬浮胶囊输入框 + 右侧独立圆形发送/语音按钮
-        val pillShape = ComposerPillShape
-        val recMode = voiceRecorder.mode
-
-        AnimatedVisibility(visible = showAttachPanel && recMode == VoiceRecordingMode.IDLE) {
-            GlassPanel(
-                shape = ComposerOverlayPanelShape,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                val actionsScrollState = rememberScrollState()
-                val hasActionsScroll by remember(actionsScrollState) {
-                    derivedStateOf { actionsScrollState.maxValue > 0 }
-                }
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(actionsScrollState)
-                            .padding(
-                                start = 12.dp,
-                                end = 12.dp,
-                                top = 10.dp,
-                                bottom = if (hasActionsScroll) 14.dp else 10.dp,
-                            ),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (room.isGroup) {
-                            DesktopComposerActionChip("@ 成员", onClick = { insertAtTrigger() })
-                        }
-                        DesktopComposerActionChip("图片", onClick = { pickImages() })
-                        DesktopComposerActionChip("视频", onClick = { pickVideos() })
-                        DesktopComposerActionChip("粘贴图片", onClick = { pasteClipboardMedia() })
-                        DesktopComposerActionChip("文件", onClick = { pickFiles() })
-                        DesktopComposerActionChip("语音", onClick = { enterVoiceStandby() })
+        // 紧凑二级菜单浮层：独立于核心输入区高度测量之外，且预留完整阴影留白避免动画阶段被 saveLayer 裁切后闪一下
+        val shadowBleedPx = with(density) { DESKTOP_ATTACH_POPOVER_SHADOW_BLEED.roundToPx() }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .layout { measurable, constraints ->
+                    val expandedWidth = if (constraints.hasBoundedWidth) {
+                        constraints.maxWidth + shadowBleedPx * 2
+                    } else {
+                        constraints.maxWidth
                     }
-                    DesktopHorizontalScrollbarOverlay(
-                        scrollState = actionsScrollState,
-                        compact = true,
-                        horizontalPadding = 8.dp,
-                        bottomPadding = 3.dp,
+                    val looseConstraints = constraints.copy(
+                        minWidth = if (constraints.hasBoundedWidth) expandedWidth else 0,
+                        minHeight = 0,
+                        maxWidth = expandedWidth,
+                        maxHeight = if (constraints.hasBoundedHeight) {
+                            constraints.maxHeight + shadowBleedPx * 2
+                        } else {
+                            constraints.maxHeight
+                        },
                     )
+                    val placeable = measurable.measure(looseConstraints)
+                    val trimmedW = (placeable.width - shadowBleedPx * 2).coerceAtLeast(0)
+                    val trimmedH = (placeable.height - shadowBleedPx * 2).coerceAtLeast(0)
+                    if (trimmedH == 0) {
+                        layout(0, 0) {}
+                    } else {
+                        layout(trimmedW, trimmedH) {
+                            placeable.placeRelative(-shadowBleedPx, -shadowBleedPx)
+                        }
+                    }
+                },
+            contentAlignment = Alignment.BottomEnd,
+        ) {
+            val availableWidthDp = (maxWidth - DESKTOP_ATTACH_POPOVER_SHADOW_BLEED * 2).value.coerceAtLeast(0f)
+            val endPadding = resolveAttachPopoverEndPaddingDp(
+                availableWidthDp = availableWidthDp,
+                popoverWidthDp = DESKTOP_ATTACH_POPOVER_WIDTH_DP,
+                preferredEndPaddingDp = DESKTOP_ATTACH_POPOVER_END_PADDING_DP,
+            ).dp
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showAttachPanel && recMode == VoiceRecordingMode.IDLE,
+                enter = fadeIn(animationSpec = tween(150)) +
+                    scaleIn(
+                        initialScale = 0.92f,
+                        transformOrigin = TransformOrigin(0.84f, 0.90f),
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 540f),
+                    ) +
+                    slideInVertically(
+                        initialOffsetY = { (it * 0.06f).toInt() },
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 520f),
+                    ),
+                exit = fadeOut(animationSpec = tween(105)) +
+                    scaleOut(
+                        targetScale = 0.94f,
+                        transformOrigin = TransformOrigin(0.84f, 0.90f),
+                        animationSpec = tween(105),
+                    ) +
+                    slideOutVertically(
+                        targetOffsetY = { (it * 0.05f).toInt() },
+                        animationSpec = tween(105),
+                    ),
+            ) {
+                val attachActions = remember(room.roomId, room.isGroup) {
+                    buildList {
+                        if (room.isGroup) {
+                            add(ComposerAttachAction(ComposerAttachActionKind.MENTION, "@ 成员") { insertAtTrigger() })
+                        }
+                        add(ComposerAttachAction(ComposerAttachActionKind.IMAGE, "图片") { pickImages() })
+                        add(ComposerAttachAction(ComposerAttachActionKind.VIDEO, "视频") { pickVideos() })
+                        add(ComposerAttachAction(ComposerAttachActionKind.PASTE_IMAGE, "粘贴图片") { pasteClipboardMedia() })
+                        add(ComposerAttachAction(ComposerAttachActionKind.FILE, "文件") { pickFiles() })
+                        add(ComposerAttachAction(ComposerAttachActionKind.VOICE, "语音") { enterVoiceStandby() })
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(
+                            start = DESKTOP_ATTACH_POPOVER_SHADOW_BLEED,
+                            top = DESKTOP_ATTACH_POPOVER_SHADOW_BLEED + 4.dp,
+                            end = endPadding + DESKTOP_ATTACH_POPOVER_SHADOW_BLEED,
+                            bottom = DESKTOP_ATTACH_POPOVER_SHADOW_BLEED + 2.dp,
+                        ),
+                ) {
+                    GlassPanel(
+                        role = GlassPanelRole.POPOVER,
+                        shape = ComposerAttachPopoverShape,
+                    ) {
+                        ComposerAttachActionGrid(
+                            actions = attachActions,
+                            labelColor = liuli.onGlass,
+                            hoverTileColor = liuli.onGlass.copy(alpha = 0.09f),
+                            columns = 3,
+                            circleSize = 44.dp,
+                            iconSize = 21.dp,
+                            labelFontSizeSp = 11.5f,
+                            fontFamily = fontFamily,
+                            horizontalSpacing = 6.dp,
+                            verticalSpacing = 4.dp,
+                            tileWidth = 72.dp,
+                            enableHoverHighlight = true,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        )
+                    }
                 }
             }
         }
 
-        var isHoldGestureActive by remember(room.roomId) { mutableStateOf(false) }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { size ->
+                    val h = with(density) { size.height.toDp() }
+                    if (h > 0.dp) onCoreHeightChanged(h)
+                }
+                .padding(top = 4.dp, bottom = 10.dp)
+                .onGloballyPositioned { coords ->
+                    val bounds = coords.boundsInRoot()
+                    if (composerBoundsInRoot != bounds) {
+                        composerBoundsInRoot = bounds
+                        dragController?.updateComposerDropTarget(
+                            boundsInRoot = bounds,
+                            acceptsDrop = voiceRecorder.mode == VoiceRecordingMode.IDLE,
+                        )
+                    }
+                },
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // @ 提及自动补全浮层（独立隔离，正常打字不触发 ChatComposer 重组）
+            if (room.isGroup) {
+                ComposerMentionAutocompletePopup(
+                    store = store,
+                    roomId = room.roomId,
+                    textState = textState,
+                    onPickMention = { userId, displayText, isAll, atStartIndex ->
+                        insertMentionFromPicker(userId, displayText, isAll, atStartIndex)
+                    },
+                )
+            }
+
+            // 上方浮层卡片（编辑重发 / 回复预览 / 待发送附件 / 文件上传进度）独立隔离
+            ComposerAboveOverlayHost(
+                store = store,
+                roomId = room.roomId,
+                editAndResendTarget = editAndResendTarget,
+                pendingAttachments = pendingAttachments,
+                sendOriginalImages = sendOriginalImages,
+                onToggleSendOriginalImages = { sendOriginalImages = !sendOriginalImages },
+                sendOriginalVideos = sendOriginalVideos,
+                onToggleSendOriginalVideos = { sendOriginalVideos = !sendOriginalVideos },
+                ffmpegAvailable = ffmpegAvailable,
+                transitionController = transitionController,
+                onJumpToReply = onJumpToReply,
+                onCancelEditAndResend = { cancelEditAndResend() },
+                onRequestFocus = { requestComposerFocus() },
+                onPreviewImages = onPreviewImages,
+                onPreviewVideo = onPreviewVideo,
+            )
+
+            // 对齐安卓版 Hikaria：左侧悬浮胶囊输入框 + 右侧独立圆形发送/语音按钮
+            var isHoldGestureActive by remember(room.roomId) { mutableStateOf(false) }
         var holdInCancelZone by remember(room.roomId) { mutableStateOf(false) }
         var holdLockFraction by remember(room.roomId) { mutableFloatStateOf(0f) }
         var showHoldOverlay by remember(room.roomId) { mutableStateOf(false) }
-        val density = LocalDensity.current
         val exitZoneWidthPx = with(density) { 44.dp.toPx() }
 
         LaunchedEffect(isHoldGestureActive, room.roomId) {
@@ -1564,6 +1661,7 @@ fun ChatComposer(
                                         .heightIn(min = 38.dp, max = 148.dp)
                                         .pointerInput(Unit) {
                                             detectTapGestures {
+                                                if (showAttachPanel) showAttachPanel = false
                                                 requestComposerFocus()
                                             }
                                         }
@@ -1722,6 +1820,16 @@ fun ChatComposer(
                                     )
                                 }
 
+                                val attachIconRotation by animateFloatAsState(
+                                    targetValue = if (showAttachPanel) 45f else 0f,
+                                    animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
+                                    label = "desktop_attach_plus_rotation",
+                                )
+                                val attachIconTint by animateColorAsState(
+                                    targetValue = if (showAttachPanel) liuli.brand else liuli.onGlass,
+                                    animationSpec = tween(160),
+                                    label = "desktop_attach_plus_tint",
+                                )
                                 ComposerToggleButton(
                                     active = showAttachPanel,
                                     onClick = {
@@ -1735,10 +1843,12 @@ fun ChatComposer(
                                     },
                                 ) {
                                     Icon(
-                                        imageVector = if (showAttachPanel) MiuixIcons.Close else MiuixIcons.Add,
+                                        imageVector = MiuixIcons.Add,
                                         contentDescription = if (showAttachPanel) "收起更多" else "显示更多",
-                                        tint = if (showAttachPanel) liuli.brand else liuli.onGlass,
-                                        modifier = Modifier.size(21.dp),
+                                        tint = attachIconTint,
+                                        modifier = Modifier
+                                            .size(21.dp)
+                                            .graphicsLayer { rotationZ = attachIconRotation },
                                     )
                                 }
                             }
@@ -1842,6 +1952,7 @@ fun ChatComposer(
                     },
                 )
             }
+        }
         }
     }
 }
@@ -2691,27 +2802,6 @@ private fun ComposerToggleButton(
         contentAlignment = Alignment.Center,
     ) {
         content()
-    }
-}
-
-@Composable
-private fun DesktopComposerActionChip(
-    label: String,
-    onClick: () -> Unit,
-) {
-    val liuli = LocalLiuliPalette.current
-    Box(
-        modifier = Modifier
-            .clip(ComposerActionChipShape)
-            .background(liuli.onGlass.copy(alpha = 0.08f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        Text(
-            text = label,
-            fontSize = 13.sp,
-            color = liuli.onGlass,
-        )
     }
 }
 
