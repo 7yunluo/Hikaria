@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.model.VoiceCallUiState
 import im.yunluo7.hikaria.model.formatCallDuration
@@ -61,10 +62,22 @@ fun VoiceCallTopBanner(
         label = "dotAlpha",
     )
 
-    val text = if (state.phase == VoiceCallPhase.ACTIVE) {
-        "正在与 ${state.peerName.ifBlank { state.peerUin.toString() }} 通话 · ${formatCallDuration(state.elapsedSeconds)}"
-    } else {
-        "${state.peerName.ifBlank { state.peerUin.toString() }} · ${state.statusText.ifBlank { "语音通话中" }}"
+    val isGroup = state.callKind == VoiceCallKind.GROUP
+    val groupCount = maxOf(
+        state.participants.size,
+        state.groupCallStatuses[state.groupCode]?.memberCount ?: 0,
+        1,
+    )
+    val displayName = state.peerName.ifBlank { if (isGroup) state.groupCode.toString() else state.peerUin.toString() }
+    val text = when {
+        isGroup && state.phase == VoiceCallPhase.ACTIVE ->
+            "群语音 · $displayName · ${groupCount}人 · ${formatCallDuration(state.elapsedSeconds)}"
+        isGroup ->
+            "群语音 · $displayName · ${state.statusText.ifBlank { "连接中" }}"
+        state.phase == VoiceCallPhase.ACTIVE ->
+            "正在与 $displayName 通话 · ${formatCallDuration(state.elapsedSeconds)}"
+        else ->
+            "$displayName · ${state.statusText.ifBlank { "语音通话中" }}"
     }
 
     Box(
@@ -130,8 +143,8 @@ fun VoiceCallTopBanner(
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
-                    imageVector = VoiceCallIcons.Hangup,
-                    contentDescription = "挂断",
+                    imageVector = if (isGroup) VoiceCallIcons.Leave else VoiceCallIcons.Hangup,
+                    contentDescription = if (isGroup) "退出群语音" else "挂断",
                     colorFilter = ColorFilter.tint(Color.White),
                     modifier = Modifier.size(15.dp),
                 )

@@ -57,11 +57,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import im.yunluo7.hikaria.data.VoiceCallController
+import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.model.VoicePresentationMode
+import im.yunluo7.hikaria.model.buildQqAvatarUrl
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.voice.VoiceCallScreenContent
 import im.yunluo7.hikaria.ui.voice.VoiceFloatingPill
+import im.yunluo7.hikaria.ui.voice.VoiceGroupCallContent
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -72,6 +75,7 @@ import kotlin.math.roundToInt
 @Composable
 fun AndroidVoiceCallHost(
     controller: VoiceCallController,
+    resolveGroupMemberName: (groupCode: Long, uin: Long) -> String? = { _, _ -> null },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -88,13 +92,18 @@ fun AndroidVoiceCallHost(
         }
     }
 
-    LaunchedEffect(state.phase, state.peerName, state.statusText) {
+    LaunchedEffect(state.phase, state.callKind, state.peerName, state.statusText) {
         val active = state.phase != VoiceCallPhase.IDLE && state.phase != VoiceCallPhase.ENDED
+        val displayTitle = if (state.callKind == VoiceCallKind.GROUP) {
+            "群语音 · ${state.peerName.ifBlank { state.groupCode.toString() }}"
+        } else {
+            state.peerName.ifBlank { state.peerUin.toString() }
+        }
         VoiceCallForegroundService.sync(
             context = context,
             active = active,
-            peerName = state.peerName.ifBlank { state.peerUin.toString() },
-            statusText = state.statusText.ifBlank { "语音通话" },
+            peerName = displayTitle,
+            statusText = state.statusText.ifBlank { if (state.callKind == VoiceCallKind.GROUP) "群语音中" else "语音通话" },
             isIncoming = state.phase == VoiceCallPhase.RINGING,
         )
         if (!active) {
@@ -126,51 +135,94 @@ fun AndroidVoiceCallHost(
             exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180)),
         ) {
             val sysInsets = WindowInsets.systemBars.asPaddingValues()
-            VoiceCallScreenContent(
-                state = state,
-                onMinimizeToFloating = { controller.minimizeToFloating() },
-                onAccept = {
-                    val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                        PackageManager.PERMISSION_GRANTED
-                    if (!hasMic) {
-                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                    controller.accept()
-                },
-                onReject = { controller.reject() },
-                onHangup = { controller.hangup() },
-                onToggleMute = { controller.toggleMute() },
-                onCycleAudioRoute = { controller.cycleAudioRoute() },
-                onDismissQr = { controller.dismissQrOverlay() },
-                topContentPadding = sysInsets.calculateTopPadding() + 8.dp,
-                bottomContentPadding = sysInsets.calculateBottomPadding() + 34.dp,
-                qrContent = { b64 ->
-                    val bmp = remember(b64) {
-                        runCatching {
-                            val bytes = Base64.decode(b64.substringAfter("base64,"), Base64.DEFAULT)
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                        }.getOrNull()
-                    }
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = "NTQQ 登录二维码",
-                            modifier = Modifier
-                                .size(192.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White)
-                                .padding(6.dp),
+            val qrRenderer: @Composable (String) -> Unit = { b64 ->
+                val bmp = remember(b64) {
+                    runCatching {
+                        val bytes = Base64.decode(b64.substringAfter("base64,"), Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }.getOrNull()
+                }
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = "NTQQ 登录二维码",
+                        modifier = Modifier
+                            .size(192.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White)
+                            .padding(6.dp),
+                    )
+                }
+            }
+            if (state.callKind == VoiceCallKind.GROUP) {
+                VoiceGroupCallContent(
+                    state = state,
+                    onMinimizeToFloating = { controller.minimizeToFloating() },
+                    onLeave = { controller.leaveGroupCall() },
+                    onToggleMute = { controller.toggleMute() },
+                    onCycleAudioRoute = { controller.cycleAudioRoute() },
+                    onDismissQr = { controller.dismissQrOverlay() },
+                    topContentPadding = sysInsets.calculateTopPadding() + 8.dp,
+                    bottomContentPadding = sysInsets.calculateBottomPadding() + 28.dp,
+                    qrContent = qrRenderer,
+                    groupAvatarContent = {
+                        ChatAvatar(
+                            id = -state.groupCode,
+                            name = state.peerName.ifBlank { state.groupCode.toString() },
+                            isGroup = true,
+                            size = 128.dp,
+                            avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
                         )
-                    }
-                },
-            ) {
-                ChatAvatar(
-                    id = state.peerUin,
-                    name = state.peerName.ifBlank { state.peerUin.toString() },
-                    isGroup = false,
-                    size = 144.dp,
-                    avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
+                    },
+                    participantAvatarContent = { participant ->
+                        val resolvedName = resolveGroupMemberName(state.groupCode, participant.uin)
+                            ?.takeIf(String::isNotBlank)
+                            ?: participant.name?.takeIf(String::isNotBlank)
+                            ?: participant.uin.toString()
+                        ChatAvatar(
+                            id = participant.uin,
+                            name = resolvedName,
+                            isGroup = false,
+                            size = 56.dp,
+                            avatarUrl = buildQqAvatarUrl(participant.uin),
+                        )
+                    },
+                    resolveParticipantName = { participant ->
+                        resolveGroupMemberName(state.groupCode, participant.uin)
+                            ?.takeIf(String::isNotBlank)
+                            ?: participant.name?.takeIf(String::isNotBlank)
+                            ?: participant.uin.toString()
+                    },
                 )
+            } else {
+                VoiceCallScreenContent(
+                    state = state,
+                    onMinimizeToFloating = { controller.minimizeToFloating() },
+                    onAccept = {
+                        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        if (!hasMic) {
+                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                        controller.accept()
+                    },
+                    onReject = { controller.reject() },
+                    onHangup = { controller.hangup() },
+                    onToggleMute = { controller.toggleMute() },
+                    onCycleAudioRoute = { controller.cycleAudioRoute() },
+                    onDismissQr = { controller.dismissQrOverlay() },
+                    topContentPadding = sysInsets.calculateTopPadding() + 8.dp,
+                    bottomContentPadding = sysInsets.calculateBottomPadding() + 34.dp,
+                    qrContent = qrRenderer,
+                ) {
+                    ChatAvatar(
+                        id = state.peerUin,
+                        name = state.peerName.ifBlank { state.peerUin.toString() },
+                        isGroup = false,
+                        size = 144.dp,
+                        avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
+                    )
+                }
             }
         }
 
@@ -222,10 +274,11 @@ fun AndroidVoiceCallHost(
                         onReject = { controller.reject() },
                         onHangup = { controller.hangup() },
                     ) {
+                        val isGroup = state.callKind == VoiceCallKind.GROUP
                         ChatAvatar(
-                            id = state.peerUin,
-                            name = state.peerName.ifBlank { state.peerUin.toString() },
-                            isGroup = false,
+                            id = if (isGroup) -state.groupCode else state.peerUin,
+                            name = state.peerName.ifBlank { if (isGroup) state.groupCode.toString() else state.peerUin.toString() },
+                            isGroup = isGroup,
                             size = 42.dp,
                             avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
                         )

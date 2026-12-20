@@ -31,6 +31,42 @@ enum class VoiceCallDirection {
     INCOMING,
 }
 
+enum class VoiceCallKind {
+    C2C,
+    GROUP;
+
+    companion object {
+        fun fromWire(value: String?): VoiceCallKind = when (value?.lowercase()) {
+            "group" -> GROUP
+            else -> C2C
+        }
+    }
+}
+
+data class VoiceGroupParticipant(
+    val uin: Long,
+    val uid: String? = null,
+    val name: String? = null,
+    val muted: Boolean = false,
+    val speaking: Boolean = false,
+    val isSelf: Boolean = false,
+)
+
+data class VoiceGroupCallStatus(
+    val groupCode: Long,
+    val active: Boolean,
+    val memberCount: Int,
+    val mediaType: String = "audio",
+    val participantsPreview: List<VoiceGroupParticipant> = emptyList(),
+    val updatedAt: Long = 0L,
+)
+
+data class VoiceParticipantsEvent(
+    val callId: String,
+    val groupCode: Long,
+    val participants: List<VoiceGroupParticipant>,
+)
+
 enum class VoiceAudioRoute {
     EARPIECE,
     SPEAKER,
@@ -65,6 +101,7 @@ data class VoiceSidecarStatus(
     val callState: VoiceCallPhase = VoiceCallPhase.IDLE,
     val muted: Boolean = false,
     val ownerSocketId: String? = null,
+    val groupCallStatuses: List<VoiceGroupCallStatus> = emptyList(),
 )
 
 data class VoiceIncomingCall(
@@ -82,6 +119,9 @@ data class VoiceStateEvent(
     val reason: String? = null,
     val ownerSocketId: String? = null,
     val handledElsewhere: Boolean = false,
+    val callKind: VoiceCallKind = VoiceCallKind.C2C,
+    val groupCode: Long = 0L,
+    val groupName: String? = null,
 )
 
 data class VoiceSignalMessage(
@@ -106,9 +146,11 @@ data class VoiceCallQuality(
 
 data class VoiceCallUiState(
     val phase: VoiceCallPhase = VoiceCallPhase.IDLE,
+    val callKind: VoiceCallKind = VoiceCallKind.C2C,
     val direction: VoiceCallDirection = VoiceCallDirection.OUTGOING,
     val callId: String = "",
     val peerUin: Long = 0L,
+    val groupCode: Long = 0L,
     val peerName: String = "",
     val avatarUrl: String = "",
     val connectedAtMs: Long = 0L,
@@ -126,6 +168,8 @@ data class VoiceCallUiState(
     val errorMessage: String? = null,
     val sidecarStatus: VoiceSidecarStatus = VoiceSidecarStatus(),
     val loginQrBase64: String? = null,
+    val participants: List<VoiceGroupParticipant> = emptyList(),
+    val groupCallStatuses: Map<Long, VoiceGroupCallStatus> = emptyMap(),
 )
 
 fun formatCallDuration(seconds: Long): String {
@@ -141,6 +185,65 @@ fun formatCallDuration(seconds: Long): String {
 }
 
 object VoiceCallJsonCodec {
+    fun parseParticipants(array: JSONArray?): List<VoiceGroupParticipant> {
+        if (array == null) return emptyList()
+        val out = ArrayList<VoiceGroupParticipant>(array.length())
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val uin = obj.optLong("uin", 0L)
+            if (uin <= 0L) continue
+            out.add(
+                VoiceGroupParticipant(
+                    uin = uin,
+                    uid = obj.optString("uid", "").takeIf { it.isNotEmpty() },
+                    name = obj.optString("name", "").takeIf { it.isNotEmpty() },
+                    muted = obj.optBoolean("muted", false),
+                    speaking = obj.optBoolean("speaking", false),
+                    isSelf = obj.optBoolean("isSelf", false),
+                ),
+            )
+        }
+        return out
+    }
+
+    fun parseGroupCallStatus(obj: JSONObject?): VoiceGroupCallStatus? {
+        if (obj == null) return null
+        val groupCode = obj.optLong("groupCode", 0L)
+        if (groupCode <= 0L) return null
+        val memberCount = obj.optInt("memberCount", 0).coerceAtLeast(0)
+        val active = obj.optBoolean("active", memberCount > 0) && memberCount > 0
+        return VoiceGroupCallStatus(
+            groupCode = groupCode,
+            active = active,
+            memberCount = if (active) memberCount else 0,
+            mediaType = obj.optString("mediaType", "audio").ifBlank { "audio" },
+            participantsPreview = if (active) parseParticipants(obj.optJSONArray("participantsPreview")) else emptyList(),
+            updatedAt = obj.optLong("updatedAt", 0L),
+        )
+    }
+
+    fun parseGroupCallStatuses(array: JSONArray?): List<VoiceGroupCallStatus> {
+        if (array == null) return emptyList()
+        val out = ArrayList<VoiceGroupCallStatus>(array.length())
+        for (i in 0 until array.length()) {
+            val parsed = parseGroupCallStatus(array.optJSONObject(i)) ?: continue
+            if (parsed.active && parsed.memberCount > 0) {
+                out.add(parsed)
+            }
+        }
+        return out
+    }
+
+    fun parseParticipantsEvent(obj: JSONObject?): VoiceParticipantsEvent? {
+        if (obj == null) return null
+        val groupCode = obj.optLong("groupCode", 0L)
+        return VoiceParticipantsEvent(
+            callId = obj.optString("callId", ""),
+            groupCode = groupCode,
+            participants = parseParticipants(obj.optJSONArray("participants")),
+        )
+    }
+
     fun parseStatus(obj: JSONObject?): VoiceSidecarStatus {
         if (obj == null) return VoiceSidecarStatus()
         val uin = if (obj.has("selfUin") && !obj.isNull("selfUin")) obj.optLong("selfUin", 0L).takeIf { it > 0L } else null
@@ -152,6 +255,7 @@ object VoiceCallJsonCodec {
             callState = VoiceCallPhase.fromWire(obj.optString("callState", "idle")),
             muted = obj.optBoolean("muted", false),
             ownerSocketId = obj.optString("ownerSocketId", "").takeIf { it.isNotEmpty() },
+            groupCallStatuses = parseGroupCallStatuses(obj.optJSONArray("groupCallStatuses")),
         )
     }
 
@@ -183,6 +287,9 @@ object VoiceCallJsonCodec {
             reason = obj.optString("reason", "").takeIf { it.isNotEmpty() },
             ownerSocketId = owner,
             handledElsewhere = handledElsewhere,
+            callKind = VoiceCallKind.fromWire(obj.optString("callType", "c2c")),
+            groupCode = obj.optLong("groupCode", 0L),
+            groupName = obj.optString("groupName", "").takeIf { it.isNotEmpty() },
         )
     }
 

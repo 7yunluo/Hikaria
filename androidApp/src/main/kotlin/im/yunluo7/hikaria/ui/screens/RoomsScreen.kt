@@ -108,7 +108,12 @@ import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.SearchTimeRange
 import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
+import androidx.compose.runtime.collectAsState
+import im.yunluo7.hikaria.model.VoiceCallKind
+import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.voice.VoiceGroupListBadge
+import im.yunluo7.hikaria.ui.voice.VoiceRoomsPinnedSection
 import im.yunluo7.hikaria.ui.components.BackButton
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
@@ -174,9 +179,11 @@ internal sealed interface RoomListEntry {
 internal fun computeRoomsEntryStartLazyIndex(
     showQqOfflineBanner: Boolean,
     showHistorySyncBanner: Boolean,
+    showVoicePinnedSection: Boolean = false,
 ): Int = 3 +
     (if (showQqOfflineBanner) 1 else 0) +
-    (if (showHistorySyncBanner) 1 else 0)
+    (if (showHistorySyncBanner) 1 else 0) +
+    (if (showVoicePinnedSection) 1 else 0)
 
 internal fun shouldHandleSearchBack(
     searchEnabled: Boolean,
@@ -311,6 +318,7 @@ fun RoomsScreen(
     val disableAtAll by remember(store) {
         derivedStateOf { store.prefsState.disableAtAll }
     }
+    val voiceState = store.voiceCallController?.state?.collectAsState()?.value
     val rooms = remember(store.rooms, store.contacts, store.selectedFilter, store.roomQuery, store.chatGroups, notificationMode) {
         store.filteredRooms()
     }
@@ -420,10 +428,20 @@ fun RoomsScreen(
             p != null && p.active && p.syncedMessages > 0
         }
     }
-    // !isSearchMode && entries.isNotEmpty() 时：search(0), [qq_offline_banner], [history_sync_banner], filters, rooms_top_spacer
+    val showVoicePinnedSection = store.supportsVoiceCall && voiceState != null && run {
+        val activePhase = voiceState.phase
+        val hasActiveLocal = activePhase != VoiceCallPhase.IDLE && activePhase != VoiceCallPhase.ENDED
+        val activeLocalGroupCode = if (hasActiveLocal && voiceState.callKind == VoiceCallKind.GROUP) voiceState.groupCode else 0L
+        val hasOngoingOthers = voiceState.groupCallStatuses.values.any {
+            it.active && it.memberCount > 0 && it.groupCode != activeLocalGroupCode
+        }
+        hasActiveLocal || hasOngoingOthers
+    }
+    // !isSearchMode && entries.isNotEmpty() 时：search(0), [qq_offline_banner], [history_sync_banner], filters, [voice_pinned_section], rooms_top_spacer
     val entryStartLazyIndex = computeRoomsEntryStartLazyIndex(
         showQqOfflineBanner = showQqOfflineBanner,
         showHistorySyncBanner = showHistorySyncBanner,
+        showVoicePinnedSection = showVoicePinnedSection,
     )
 
     val listState = rememberLazyListState()
@@ -703,6 +721,37 @@ fun RoomsScreen(
             }
         }
 
+        if (showVoicePinnedSection && voiceState != null) {
+            val activePhase = voiceState.phase
+            val hasActiveLocal = activePhase != VoiceCallPhase.IDLE && activePhase != VoiceCallPhase.ENDED
+            item(key = "voice_pinned_section", contentType = "voice_pinned") {
+                VoiceRoomsPinnedSection(
+                    state = voiceState,
+                    resolveRoomName = { rid ->
+                        store.rooms.firstOrNull { it.roomId == rid }?.roomName.orEmpty()
+                    },
+                    onExpandActiveCall = { store.voiceCallController?.expandFromFloating() },
+                    onOpenGroupRoom = { groupCode -> onOpenRoom(-groupCode) },
+                    onJoinGroup = { groupCode, groupName ->
+                        if (hasActiveLocal) {
+                            store.switchToGroupVoiceCall(-groupCode, groupName)
+                        } else {
+                            store.joinGroupVoiceCall(-groupCode, groupName)
+                        }
+                    },
+                    avatarContent = { id, name, isGroup ->
+                        ChatAvatar(
+                            id = id,
+                            name = name,
+                            isGroup = isGroup,
+                            size = 32.dp,
+                        )
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+        }
+
         if (entries.isNotEmpty()) {
             if (isSearchMode) {
                 item(key = "rooms_title", contentType = "section_header") {
@@ -733,6 +782,16 @@ fun RoomsScreen(
                             val draftPreview by remember(room.roomId) {
                                 derivedStateOf { formatDraftRoomPreviewBody(store.draftRecordFor(room.roomId)) }
                             }
+                            val groupVoiceStatus = if (room.isGroup && room.roomId < 0L) {
+                                voiceState?.groupCallStatuses?.get(-room.roomId)?.takeIf { it.active && it.memberCount > 0 }
+                            } else {
+                                null
+                            }
+                            val joinedGroupVoice = room.isGroup && room.roomId < 0L &&
+                                voiceState?.callKind == VoiceCallKind.GROUP &&
+                                voiceState.groupCode == -room.roomId &&
+                                voiceState.phase != VoiceCallPhase.IDLE &&
+                                voiceState.phase != VoiceCallPhase.ENDED
                             RoomRow(
                                 room = room,
                                 draftPreview = draftPreview,
@@ -742,6 +801,8 @@ fun RoomsScreen(
                                 notifyPriority = notifyPriority,
                                 is24Hour = clockState.is24Hour,
                                 nowEpochMs = clockState.nowEpochMs,
+                                ongoingVoiceCount = groupVoiceStatus?.memberCount ?: if (joinedGroupVoice) 1 else 0,
+                                joinedHereVoice = joinedGroupVoice,
                                 onOpenRoom = onOpenRoom,
                                 onLongClickRoom = onLongClickRoom,
                             )
@@ -1634,6 +1695,8 @@ private fun RoomRow(
     notifyPriority: Int = 3,
     is24Hour: Boolean = true,
     nowEpochMs: Long = System.currentTimeMillis(),
+    ongoingVoiceCount: Int = 0,
+    joinedHereVoice: Boolean = false,
     onOpenRoom: (Long) -> Unit,
     onLongClickRoom: (Long) -> Unit,
 ) {
@@ -1705,6 +1768,13 @@ private fun RoomRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (ongoingVoiceCount > 0 || joinedHereVoice) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    VoiceGroupListBadge(
+                        memberCount = ongoingVoiceCount.coerceAtLeast(1),
+                        joinedHere = joinedHereVoice,
+                    )
+                }
                 if (isRoomBlocked) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Box(

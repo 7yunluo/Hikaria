@@ -34,6 +34,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import im.yunluo7.hikaria.MainActivity
 import im.yunluo7.hikaria.data.VoiceCallController
+import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.voice.VoiceFloatingPill
@@ -137,10 +138,11 @@ object VoiceSystemFloatingWindow {
                         onHangup = { controller.hangup() },
                         modifier = Modifier.padding(8.dp),
                     ) {
+                        val isGroup = state.callKind == VoiceCallKind.GROUP
                         ChatAvatar(
-                            id = state.peerUin,
-                            name = state.peerName.ifBlank { state.peerUin.toString() },
-                            isGroup = false,
+                            id = if (isGroup) -state.groupCode else state.peerUin,
+                            name = state.peerName.ifBlank { if (isGroup) state.groupCode.toString() else state.peerUin.toString() },
+                            isGroup = isGroup,
                             size = 42.dp,
                             avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
                         )

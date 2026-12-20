@@ -76,7 +76,7 @@ Hikaria/
 
 **Hikaria-Voice** 作为可选模块接入服务端 Bridge（默认关闭）：
 
-1. **服务端启用**：按 [Hikaria-Bifröst 的 Hikaria-Voice 文档](https://github.com/7yunluo/Hikaria-Bifrost/tree/develop/icalingua-voice-sidecar) 部署 Sidecar 并在 `config.yaml` 中设置 `voiceSidecar.enabled: true`。
+1. **服务端启用**：按 [Hikaria-Bifröst 的 Hikaria-Voice 文档](https://github.com/7yunluo/Hikaria-Bifrost/tree/develop/Hikaria-Voice-Sidecar) 部署 Sidecar 并在 `config.yaml` 中设置 `voiceSidecar.enabled: true`。
 2. **客户端自动识别**：客户端连接鉴权后自动接收 `voiceCall` 能力并在私聊顶栏右上角显示电话按钮；若服务端未启用该模块，通话入口保持隐藏，对日常聊天零侵入。
 3. **Android 端**：
    * 首次拨打或接听时会请求麦克风权限；通话中支持听筒 / 扬声器 / 耳机 / 蓝牙路由切换。

@@ -30,11 +30,14 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberWindowState
 import im.yunluo7.hikaria.data.VoiceCallController
+import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.model.VoicePresentationMode
+import im.yunluo7.hikaria.model.buildQqAvatarUrl
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.voice.VoiceCallScreenContent
 import im.yunluo7.hikaria.ui.voice.VoiceFloatingPill
+import im.yunluo7.hikaria.ui.voice.VoiceGroupCallContent
 import java.io.ByteArrayInputStream
 import java.util.Base64
 import javax.imageio.ImageIO
@@ -47,12 +50,14 @@ private val StandaloneCallShape = RoundedCornerShape(22.dp)
 @Composable
 fun ApplicationScope.DesktopVoiceCallWindows(
     controller: VoiceCallController,
+    resolveGroupMemberName: (groupCode: Long, uin: Long) -> String? = { _, _ -> null },
 ) {
     val state by controller.state.collectAsState()
     if (state.phase == VoiceCallPhase.IDLE) return
 
+    val isGroup = state.callKind == VoiceCallKind.GROUP
     val fullWindowState = rememberWindowState(
-        size = DpSize(width = 396.dp, height = 604.dp),
+        size = if (isGroup) DpSize(width = 436.dp, height = 624.dp) else DpSize(width = 396.dp, height = 604.dp),
         position = WindowPosition(Alignment.Center),
     )
     val floatingWindowState = rememberWindowState(
@@ -67,7 +72,7 @@ fun ApplicationScope.DesktopVoiceCallWindows(
             undecorated = true,
             transparent = true,
             resizable = false,
-            title = "Hikaria 语音通话",
+            title = if (isGroup) "Hikaria 群语音通话" else "Hikaria 语音通话",
         ) {
             Box(
                 modifier = Modifier
@@ -87,48 +92,94 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                     ),
             ) {
                 WindowDraggableArea(modifier = Modifier.fillMaxSize()) {
-                    VoiceCallScreenContent(
-                        state = state,
-                        onMinimizeToFloating = { controller.minimizeToFloating() },
-                        onAccept = { controller.accept() },
-                        onReject = { controller.reject() },
-                        onHangup = { controller.hangup() },
-                        onToggleMute = { controller.toggleMute() },
-                        onCycleAudioRoute = { controller.cycleAudioRoute() },
-                        onSelectInputDevice = { controller.selectInputDevice(it) },
-                        onSelectOutputDevice = { controller.selectOutputDevice(it) },
-                        onRefreshDevices = { controller.refreshAudioDevices() },
-                        onDismissQr = { controller.dismissQrOverlay() },
-                        avatarSize = 152.dp,
-                        topContentPadding = 12.dp,
-                        bottomContentPadding = 32.dp,
-                        qrContent = { b64 ->
-                            val bitmap = remember(b64) {
-                                runCatching {
-                                    val raw = Base64.getDecoder().decode(b64.substringAfter("base64,"))
-                                    ImageIO.read(ByteArrayInputStream(raw))?.toComposeImageBitmap()
-                                }.getOrNull()
-                            }
-                            if (bitmap != null) {
-                                Image(
-                                    bitmap = bitmap,
-                                    contentDescription = "NTQQ 登录二维码",
-                                    modifier = Modifier
-                                        .size(188.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White)
-                                        .padding(6.dp),
+                    val qrRenderer: @Composable (String) -> Unit = { b64 ->
+                        val bitmap = remember(b64) {
+                            runCatching {
+                                val raw = Base64.getDecoder().decode(b64.substringAfter("base64,"))
+                                ImageIO.read(ByteArrayInputStream(raw))?.toComposeImageBitmap()
+                            }.getOrNull()
+                        }
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = "NTQQ 登录二维码",
+                                modifier = Modifier
+                                    .size(188.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White)
+                                    .padding(6.dp),
+                            )
+                        }
+                    }
+                    if (isGroup) {
+                        VoiceGroupCallContent(
+                            state = state,
+                            onMinimizeToFloating = { controller.minimizeToFloating() },
+                            onLeave = { controller.leaveGroupCall() },
+                            onToggleMute = { controller.toggleMute() },
+                            onCycleAudioRoute = { controller.cycleAudioRoute() },
+                            onSelectInputDevice = { controller.selectInputDevice(it) },
+                            onSelectOutputDevice = { controller.selectOutputDevice(it) },
+                            onRefreshDevices = { controller.refreshAudioDevices() },
+                            onDismissQr = { controller.dismissQrOverlay() },
+                            topContentPadding = 12.dp,
+                            bottomContentPadding = 26.dp,
+                            qrContent = qrRenderer,
+                            groupAvatarContent = {
+                                ChatAvatar(
+                                    id = -state.groupCode,
+                                    name = state.peerName.ifBlank { state.groupCode.toString() },
+                                    isGroup = true,
+                                    size = 128.dp,
+                                    avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
                                 )
-                            }
-                        },
-                    ) {
-                        ChatAvatar(
-                            id = state.peerUin,
-                            name = state.peerName.ifBlank { state.peerUin.toString() },
-                            isGroup = false,
-                            size = 152.dp,
-                            avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
+                            },
+                            participantAvatarContent = { participant ->
+                                val resolvedName = resolveGroupMemberName(state.groupCode, participant.uin)
+                                    ?.takeIf(String::isNotBlank)
+                                    ?: participant.name?.takeIf(String::isNotBlank)
+                                    ?: participant.uin.toString()
+                                ChatAvatar(
+                                    id = participant.uin,
+                                    name = resolvedName,
+                                    isGroup = false,
+                                    size = 56.dp,
+                                    avatarUrl = buildQqAvatarUrl(participant.uin),
+                                )
+                            },
+                            resolveParticipantName = { participant ->
+                                resolveGroupMemberName(state.groupCode, participant.uin)
+                                    ?.takeIf(String::isNotBlank)
+                                    ?: participant.name?.takeIf(String::isNotBlank)
+                                    ?: participant.uin.toString()
+                            },
                         )
+                    } else {
+                        VoiceCallScreenContent(
+                            state = state,
+                            onMinimizeToFloating = { controller.minimizeToFloating() },
+                            onAccept = { controller.accept() },
+                            onReject = { controller.reject() },
+                            onHangup = { controller.hangup() },
+                            onToggleMute = { controller.toggleMute() },
+                            onCycleAudioRoute = { controller.cycleAudioRoute() },
+                            onSelectInputDevice = { controller.selectInputDevice(it) },
+                            onSelectOutputDevice = { controller.selectOutputDevice(it) },
+                            onRefreshDevices = { controller.refreshAudioDevices() },
+                            onDismissQr = { controller.dismissQrOverlay() },
+                            avatarSize = 152.dp,
+                            topContentPadding = 12.dp,
+                            bottomContentPadding = 32.dp,
+                            qrContent = qrRenderer,
+                        ) {
+                            ChatAvatar(
+                                id = state.peerUin,
+                                name = state.peerName.ifBlank { state.peerUin.toString() },
+                                isGroup = false,
+                                size = 152.dp,
+                                avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
+                            )
+                        }
                     }
                 }
             }
@@ -160,9 +211,9 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                         onHangup = { controller.hangup() },
                     ) {
                         ChatAvatar(
-                            id = state.peerUin,
-                            name = state.peerName.ifBlank { state.peerUin.toString() },
-                            isGroup = false,
+                            id = if (isGroup) -state.groupCode else state.peerUin,
+                            name = state.peerName.ifBlank { if (isGroup) state.groupCode.toString() else state.peerUin.toString() },
+                            isGroup = isGroup,
                             size = 42.dp,
                             avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
                         )

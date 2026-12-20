@@ -147,10 +147,11 @@ import im.yunluo7.hikaria.ui.media.detectImageExtension
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBytes
 import im.yunluo7.hikaria.ui.media.prewarmBundledQqFaceBitmaps
 import androidx.compose.runtime.collectAsState
+import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
-import im.yunluo7.hikaria.model.VoicePresentationMode
 import im.yunluo7.hikaria.ui.voice.VoiceCallIcons
-import im.yunluo7.hikaria.ui.voice.VoiceCallTopBanner
+import im.yunluo7.hikaria.ui.voice.VoiceGroupEntrySheet
+import im.yunluo7.hikaria.ui.voice.VoiceGroupOngoingBanner
 import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
 import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -1522,6 +1523,21 @@ fun WindowScope.ChatPane(
                         }
                         .padding(top = topSafeInsetDp),
                 ) {
+                    val voiceState by store.voiceCallController.state.collectAsState()
+                    val groupCodeForVoice = if (room.isGroup && room.roomId < 0L) -room.roomId else 0L
+                    val ongoingGroupVoice = if (groupCodeForVoice > 0L) {
+                        voiceState.groupCallStatuses[groupCodeForVoice]?.takeIf { it.active && it.memberCount > 0 }
+                    } else {
+                        null
+                    }
+                    val joinedThisGroupVoice = groupCodeForVoice > 0L &&
+                        voiceState.callKind == VoiceCallKind.GROUP &&
+                        voiceState.groupCode == groupCodeForVoice &&
+                        voiceState.phase != VoiceCallPhase.IDLE &&
+                        voiceState.phase != VoiceCallPhase.ENDED
+                    val showGroupVoiceBanner = store.supportsVoiceCall && room.isGroup && ongoingGroupVoice != null && !joinedThisGroupVoice
+                    var showGroupVoiceEntrySheet by remember(room.roomId) { mutableStateOf(false) }
+
                     TransparentChatHeader(
                         room = room,
                         titleBarMode = titleBarMode,
@@ -1531,23 +1547,93 @@ fun WindowScope.ChatPane(
                         onOpenRoomProfile = onOpenRoomProfileCallback,
                         onToggleSearch = onToggleSessionSearchCallback,
                         onToggleRightPanel = onToggleRightPanel,
-                        showVoiceCallButton = !room.isGroup && store.supportsVoiceCall,
-                        onVoiceCallClick = { store.startVoiceCall(room.roomId, room.roomName) },
+                        showVoiceCallButton = store.supportsVoiceCall,
+                        onVoiceCallClick = {
+                            if (room.isGroup) {
+                                if (joinedThisGroupVoice) {
+                                    store.voiceCallController.expandFromFloating()
+                                } else {
+                                    showGroupVoiceEntrySheet = true
+                                }
+                            } else {
+                                store.startVoiceCall(room.roomId, room.roomName)
+                            }
+                        },
                     )
 
-                    val voiceState by store.voiceCallController.state.collectAsState()
-                    if (voiceState.phase != VoiceCallPhase.IDLE &&
-                        voiceState.presentationMode == VoicePresentationMode.FLOATING
-                    ) {
-                        VoiceCallTopBanner(
-                            state = voiceState,
-                            onExpand = { store.voiceCallController.expandFromFloating() },
-                            onToggleMute = { store.voiceCallController.toggleMute() },
-                            onHangup = { store.voiceCallController.hangup() },
-                            modifier = Modifier
-                                .padding(horizontal = 10.dp, vertical = 2.dp)
-                                .clip(ChatBannerShape),
+                    if (showGroupVoiceBanner) {
+                        val bannerCount = maxOf(
+                            ongoingGroupVoice?.memberCount ?: 0,
+                            if (joinedThisGroupVoice) voiceState.participants.size else 0,
+                            1,
                         )
+                        VoiceGroupOngoingBanner(
+                            memberCount = bannerCount,
+                            joinedHere = joinedThisGroupVoice,
+                            elapsedSeconds = if (joinedThisGroupVoice) voiceState.elapsedSeconds else 0L,
+                            onBannerClick = {
+                                if (joinedThisGroupVoice) {
+                                    store.voiceCallController.expandFromFloating()
+                                } else {
+                                    showGroupVoiceEntrySheet = true
+                                }
+                            },
+                            onActionClick = {
+                                if (joinedThisGroupVoice) {
+                                    store.voiceCallController.expandFromFloating()
+                                } else if (voiceState.phase != VoiceCallPhase.IDLE &&
+                                    voiceState.phase != VoiceCallPhase.ENDED &&
+                                    !joinedThisGroupVoice
+                                ) {
+                                    showGroupVoiceEntrySheet = true
+                                } else {
+                                    store.joinGroupVoiceCall(room.roomId, room.roomName)
+                                }
+                            },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                        )
+                    }
+
+                    if (showGroupVoiceEntrySheet && room.isGroup) {
+                        val otherCallName = if (
+                            voiceState.phase != VoiceCallPhase.IDLE &&
+                            voiceState.phase != VoiceCallPhase.ENDED &&
+                            !joinedThisGroupVoice
+                        ) {
+                            voiceState.peerName.ifBlank {
+                                if (voiceState.callKind == VoiceCallKind.GROUP) voiceState.groupCode.toString() else voiceState.peerUin.toString()
+                            }
+                        } else {
+                            null
+                        }
+                        // Render using a dedicated full-screen Dialog-style overlay above the chat pane.
+                        androidx.compose.ui.window.Dialog(
+                            onDismissRequest = { showGroupVoiceEntrySheet = false },
+                            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                        ) {
+                            VoiceGroupEntrySheet(
+                                groupName = room.roomName.ifBlank { groupCodeForVoice.toString() },
+                                ongoingStatus = ongoingGroupVoice,
+                                busyOtherCallName = otherCallName,
+                                onConfirm = { startMuted ->
+                                    showGroupVoiceEntrySheet = false
+                                    if (otherCallName != null) {
+                                        store.switchToGroupVoiceCall(room.roomId, room.roomName, startMuted = startMuted)
+                                    } else {
+                                        store.joinGroupVoiceCall(room.roomId, room.roomName, startMuted = startMuted)
+                                    }
+                                },
+                                onDismiss = { showGroupVoiceEntrySheet = false },
+                                groupAvatarContent = {
+                                    ChatAvatar(
+                                        id = room.roomId,
+                                        name = room.roomName,
+                                        isGroup = true,
+                                        size = 72.dp,
+                                    )
+                                },
+                            )
+                        }
                     }
 
                     ChatSessionSearchBarHost(

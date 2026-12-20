@@ -271,4 +271,46 @@ object VoiceCallIcons {
             }
         }.build()
     }
+
+    val GroupVoice: ImageVector by lazy {
+        ImageVector.Builder("VoiceGroupWaves", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(5.5f, 9f)
+                verticalLineTo(15f)
+                moveTo(9.8f, 5.5f)
+                verticalLineTo(18.5f)
+                moveTo(14.2f, 7.5f)
+                verticalLineTo(16.5f)
+                moveTo(18.5f, 9.5f)
+                verticalLineTo(14.5f)
+            }
+        }.build()
+    }
+
+    val Leave: ImageVector by lazy {
+        ImageVector.Builder("VoiceLeave", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(9f, 5f)
+                horizontalLineTo(5.5f)
+                curveTo(4.7f, 5f, 4f, 5.7f, 4f, 6.5f)
+                verticalLineTo(17.5f)
+                curveTo(4f, 18.3f, 4.7f, 19f, 5.5f, 19f)
+                horizontalLineTo(9f)
+                moveTo(14f, 8f)
+                lineTo(19f, 12f)
+                lineTo(14f, 16f)
+                moveTo(19f, 12f)
+                horizontalLineTo(9.5f)
+            }
+        }.build()
+    }
 }

@@ -6,11 +6,14 @@ package im.yunluo7.hikaria.data
 import im.yunluo7.hikaria.model.VoiceAudioDevice
 import im.yunluo7.hikaria.model.VoiceAudioRoute
 import im.yunluo7.hikaria.model.VoiceCallDirection
+import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.model.VoiceCallQuality
 import im.yunluo7.hikaria.model.VoiceCallUiState
+import im.yunluo7.hikaria.model.VoiceGroupCallStatus
 import im.yunluo7.hikaria.model.VoiceIceServer
 import im.yunluo7.hikaria.model.VoiceIncomingCall
+import im.yunluo7.hikaria.model.VoiceParticipantsEvent
 import im.yunluo7.hikaria.model.VoicePresentationMode
 import im.yunluo7.hikaria.model.VoiceSidecarStatus
 import im.yunluo7.hikaria.model.VoiceSignalMessage
@@ -35,6 +38,10 @@ interface VoiceSignalingTransport {
     suspend fun hangup(callId: String?): Result<Unit>
     suspend fun setMute(muted: Boolean): Result<Boolean>
     suspend fun sendSignal(signal: VoiceSignalMessage): Result<Unit>
+    suspend fun getGroupStatuses(): List<VoiceGroupCallStatus> = emptyList()
+    suspend fun joinGroup(groupCode: Long, groupName: String?): Result<String> =
+        Result.failure(UnsupportedOperationException("group_voice_unsupported"))
+    suspend fun leaveGroup(callId: String?): Result<Unit> = hangup(callId)
 }
 
 interface VoiceMediaEngine {
@@ -78,15 +85,62 @@ class VoiceCallController(
     private var remoteAnswerApplied = false
 
     fun updateSidecarStatus(status: VoiceSidecarStatus) {
-        _state.update { it.copy(sidecarStatus = status) }
+        _state.update { current ->
+            val nextGroups = if (status.groupCallStatuses.isNotEmpty() || !status.ntqqLoggedIn) {
+                status.groupCallStatuses.filter { it.active && it.memberCount > 0 }.associateBy { it.groupCode }
+            } else {
+                current.groupCallStatuses
+            }
+            current.copy(sidecarStatus = status, groupCallStatuses = nextGroups)
+        }
     }
 
     fun refreshStatus() {
         scope.launch {
             val status = transport.getStatus() ?: return@launch
-            _state.update { it.copy(sidecarStatus = status) }
+            updateSidecarStatus(status)
         }
     }
+
+    fun refreshGroupStatuses() {
+        scope.launch {
+            val statuses = transport.getGroupStatuses()
+            onGroupStatusesSync(statuses)
+        }
+    }
+
+    fun onGroupStatusesSync(statuses: List<VoiceGroupCallStatus>) {
+        val nextMap = statuses.filter { it.active && it.memberCount > 0 }.associateBy { it.groupCode }
+        _state.update { it.copy(groupCallStatuses = nextMap) }
+    }
+
+    fun onGroupCallStatusUpdated(status: VoiceGroupCallStatus) {
+        if (status.groupCode <= 0L) return
+        _state.update { current ->
+            val nextMap = current.groupCallStatuses.toMutableMap()
+            if (status.active && status.memberCount > 0) {
+                nextMap[status.groupCode] = status
+            } else {
+                nextMap.remove(status.groupCode)
+            }
+            current.copy(groupCallStatuses = nextMap)
+        }
+    }
+
+    fun onParticipantsUpdated(event: VoiceParticipantsEvent) {
+        _state.update { current ->
+            if (current.callKind != VoiceCallKind.GROUP || current.phase == VoiceCallPhase.IDLE) {
+                return@update current
+            }
+            if (event.groupCode > 0L && current.groupCode > 0L && event.groupCode != current.groupCode) {
+                return@update current
+            }
+            current.copy(participants = event.participants)
+        }
+    }
+
+    fun groupCallStatusFor(groupCode: Long): VoiceGroupCallStatus? =
+        _state.value.groupCallStatuses[groupCode]?.takeIf { it.active && it.memberCount > 0 }
 
     fun refreshAudioDevices() {
         val (inputs, outputs) = mediaEngine.refreshDevices()
@@ -112,6 +166,7 @@ class VoiceCallController(
         refreshAudioDevices()
         _state.value = VoiceCallUiState(
             phase = VoiceCallPhase.DIALING,
+            callKind = VoiceCallKind.C2C,
             direction = VoiceCallDirection.OUTGOING,
             peerUin = peerUin,
             peerName = peerName.ifBlank { peerUin.toString() },
@@ -124,6 +179,7 @@ class VoiceCallController(
             selectedInputId = _state.value.selectedInputId,
             selectedOutputId = _state.value.selectedOutputId,
             sidecarStatus = _state.value.sidecarStatus,
+            groupCallStatuses = _state.value.groupCallStatuses,
         )
         mediaEngine.playRingback()
 
@@ -155,6 +211,124 @@ class VoiceCallController(
         }
     }
 
+    fun joinGroupCall(groupCode: Long, groupName: String, avatarUrl: String, startMuted: Boolean = false) {
+        if (groupCode <= 0L) return
+        val current = _state.value
+        if (current.phase != VoiceCallPhase.IDLE && current.phase != VoiceCallPhase.ENDED) {
+            if (current.callKind == VoiceCallKind.GROUP && current.groupCode == groupCode) {
+                expandFromFloating()
+            }
+            return
+        }
+        dismissJob?.cancel()
+        refreshAudioDevices()
+        val ongoing = current.groupCallStatuses[groupCode]
+        val initialStatus = if (ongoing != null && ongoing.active) "正在加入群语音…" else "正在发起群语音…"
+        _state.value = VoiceCallUiState(
+            phase = VoiceCallPhase.CONNECTING,
+            callKind = VoiceCallKind.GROUP,
+            direction = VoiceCallDirection.OUTGOING,
+            peerUin = groupCode,
+            groupCode = groupCode,
+            peerName = groupName.ifBlank { groupCode.toString() },
+            avatarUrl = avatarUrl,
+            muted = startMuted,
+            presentationMode = VoicePresentationMode.FULL,
+            statusText = initialStatus,
+            availableRoutes = mediaEngine.availableAudioRoutes(),
+            inputDevices = _state.value.inputDevices,
+            outputDevices = _state.value.outputDevices,
+            selectedInputId = _state.value.selectedInputId,
+            selectedOutputId = _state.value.selectedOutputId,
+            sidecarStatus = _state.value.sidecarStatus,
+            groupCallStatuses = _state.value.groupCallStatuses,
+        )
+        if (startMuted) {
+            mediaEngine.setMuted(true)
+        }
+
+        scope.launch {
+            val result = transport.joinGroup(groupCode, groupName)
+            if (result.isFailure) {
+                val errMsg = result.exceptionOrNull()?.message ?: "group_join_failed"
+                if (errMsg.contains("ntqq_not_logged_in")) {
+                    val (_, qr) = transport.getLoginQr()
+                    _state.update {
+                        it.copy(
+                            statusText = "语音 Sidecar 需要扫码登录",
+                            errorMessage = errMsg,
+                            loginQrBase64 = qr,
+                        )
+                    }
+                    return@launch
+                }
+                finishCallLocally("加入群语音失败: ${friendlyError(errMsg)}")
+                return@launch
+            }
+            val callId = result.getOrThrow()
+            _state.update {
+                if (it.phase == VoiceCallPhase.IDLE || it.phase == VoiceCallPhase.ENDED) it
+                else it.copy(callId = callId)
+            }
+            if (startMuted) {
+                transport.setMute(true)
+            }
+            startMedia(callId)
+        }
+    }
+
+    fun switchToGroupCall(groupCode: Long, groupName: String, avatarUrl: String, startMuted: Boolean = false) {
+        if (groupCode <= 0L) return
+        val current = _state.value
+        if (current.phase == VoiceCallPhase.IDLE || current.phase == VoiceCallPhase.ENDED) {
+            joinGroupCall(groupCode, groupName, avatarUrl, startMuted)
+            return
+        }
+        if (current.callKind == VoiceCallKind.GROUP && current.groupCode == groupCode) {
+            expandFromFloating()
+            return
+        }
+        val prevCallId = current.callId.takeIf { it.isNotEmpty() }
+        val prevIsGroup = current.callKind == VoiceCallKind.GROUP
+        mediaEngine.stopTones()
+        mediaEngine.stopSession()
+        timerJob?.cancel()
+        timerJob = null
+        activeMediaCallId = null
+        remoteAnswerApplied = false
+        pendingIce.clear()
+        dismissJob?.cancel()
+        _state.update { it.copy(phase = VoiceCallPhase.IDLE, callId = "", participants = emptyList()) }
+        scope.launch {
+            if (prevCallId != null) {
+                transport.sendSignal(VoiceSignalMessage(callId = prevCallId, type = "close"))
+            }
+            if (prevIsGroup) {
+                transport.leaveGroup(prevCallId)
+            } else {
+                transport.hangup(prevCallId)
+            }
+            joinGroupCall(groupCode, groupName, avatarUrl, startMuted)
+        }
+    }
+
+    fun leaveGroupCall() {
+        val current = _state.value
+        if (current.phase == VoiceCallPhase.IDLE) return
+        val callId = current.callId.takeIf { it.isNotEmpty() }
+        mediaEngine.stopTones()
+        if (callId != null) {
+            scope.launch {
+                transport.sendSignal(VoiceSignalMessage(callId = callId, type = "close"))
+            }
+        }
+        scope.launch {
+            transport.leaveGroup(callId)
+        }
+        // Only exit local participation; keep groupCallStatuses intact so ongoing rooms remain joinable.
+        finishCallLocally("已退出群语音")
+    }
+
     fun onIncoming(incoming: VoiceIncomingCall, resolvedName: String?, resolvedAvatar: String?) {
         if (_state.value.phase != VoiceCallPhase.IDLE && _state.value.phase != VoiceCallPhase.ENDED) {
             return
@@ -166,6 +340,7 @@ class VoiceCallController(
             ?: incoming.peerUin.toString()
         _state.value = VoiceCallUiState(
             phase = VoiceCallPhase.RINGING,
+            callKind = VoiceCallKind.C2C,
             direction = VoiceCallDirection.INCOMING,
             callId = incoming.callId,
             peerUin = incoming.peerUin,
@@ -179,6 +354,7 @@ class VoiceCallController(
             selectedInputId = _state.value.selectedInputId,
             selectedOutputId = _state.value.selectedOutputId,
             sidecarStatus = _state.value.sidecarStatus,
+            groupCallStatuses = _state.value.groupCallStatuses,
         )
         mediaEngine.playRingtone()
     }
@@ -224,6 +400,10 @@ class VoiceCallController(
     fun hangup() {
         val current = _state.value
         if (current.phase == VoiceCallPhase.IDLE) return
+        if (current.callKind == VoiceCallKind.GROUP) {
+            leaveGroupCall()
+            return
+        }
         val callId = current.callId.takeIf { it.isNotEmpty() }
         mediaEngine.stopTones()
         if (callId != null) {
@@ -313,12 +493,15 @@ class VoiceCallController(
                 if (current.phase == VoiceCallPhase.IDLE) return
                 mediaEngine.stopTones()
                 val connectedMs = if (current.connectedAtMs > 0L) current.connectedAtMs else nowMs()
+                val isGroup = event.callKind == VoiceCallKind.GROUP || current.callKind == VoiceCallKind.GROUP
                 _state.update {
                     it.copy(
                         callId = event.callId.ifEmpty { it.callId },
+                        callKind = if (isGroup) VoiceCallKind.GROUP else it.callKind,
+                        groupCode = if (event.groupCode > 0L) event.groupCode else it.groupCode,
                         phase = VoiceCallPhase.ACTIVE,
                         connectedAtMs = connectedMs,
-                        statusText = "通话中",
+                        statusText = if (isGroup) "群语音中" else "通话中",
                     )
                 }
                 startTimerIfNeeded(connectedMs)
@@ -460,6 +643,7 @@ class VoiceCallController(
                         outputDevices = prev.outputDevices,
                         selectedInputId = prev.selectedInputId,
                         selectedOutputId = prev.selectedOutputId,
+                        groupCallStatuses = prev.groupCallStatuses,
                     )
                 } else {
                     prev
@@ -479,9 +663,11 @@ class VoiceCallController(
 
     private fun friendlyEndReason(reason: String?): String = when (reason) {
         "local_hangup" -> "通话已结束"
+        "local_leave" -> "已退出群语音"
         "local_reject" -> "已拒接"
         "dial_timeout" -> "对方无人接听"
-        "client_disconnected" -> "连接中断，已结束"
+        "group_join_timeout" -> "加入群语音超时"
+        "client_disconnected" -> "连接中断，已退出"
         "s2c_action_14", "sso_logout", "av_window_closing", "call_info_cleared" -> "对方已挂断"
         else -> "通话已结束"
     }

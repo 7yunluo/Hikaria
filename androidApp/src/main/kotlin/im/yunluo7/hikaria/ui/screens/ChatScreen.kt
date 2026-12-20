@@ -222,7 +222,12 @@ import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
 import im.yunluo7.hikaria.ui.animation.ReplyTransitionSnapshot
 import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
+import androidx.compose.runtime.collectAsState
+import im.yunluo7.hikaria.model.VoiceCallKind
+import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.ui.voice.VoiceCallIcons
+import im.yunluo7.hikaria.ui.voice.VoiceGroupEntrySheet
+import im.yunluo7.hikaria.ui.voice.VoiceGroupOngoingBanner
 import im.yunluo7.hikaria.ui.animation.isFreshOutgoingMessage
 import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
 import im.yunluo7.hikaria.ui.animation.rememberMessageBottomEnterModifier
@@ -511,8 +516,25 @@ fun ChatScreen(
     val showVoicePlayerBar by remember(voicePlayer) {
         derivedStateOf { voicePlayer.activeMessageId != null && !voicePlayer.isPreviewMode }
     }
+    val voiceState = store.voiceCallController?.state?.collectAsState()?.value
+    val groupCodeForVoice = if (room.isGroup && room.roomId < 0L) -room.roomId else 0L
+    val ongoingGroupVoice = if (groupCodeForVoice > 0L) {
+        voiceState?.groupCallStatuses?.get(groupCodeForVoice)?.takeIf { it.active && it.memberCount > 0 }
+    } else {
+        null
+    }
+    val joinedThisGroupVoice = groupCodeForVoice > 0L &&
+        voiceState != null &&
+        voiceState.callKind == VoiceCallKind.GROUP &&
+        voiceState.groupCode == groupCodeForVoice &&
+        voiceState.phase != VoiceCallPhase.IDLE &&
+        voiceState.phase != VoiceCallPhase.ENDED
+    val showGroupVoiceBanner = store.supportsVoiceCall && room.isGroup && (ongoingGroupVoice != null || joinedThisGroupVoice)
+    var showGroupVoiceEntrySheet by remember(room.roomId) { mutableStateOf(false) }
+
     val topBarInsetPadding = insets.only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
     val listTopPadding = (if (showTopBar) topBarInsetPadding + 68.dp else externalTopPadding + 8.dp) +
+        (if (showGroupVoiceBanner) 56.dp else 0.dp) +
         (if (showVoicePlayerBar) 44.dp else 0.dp)
 
     val allMessages = remember(store, room.roomId) {
@@ -3117,8 +3139,18 @@ fun ChatScreen(
                         onTitleClick = onTopBarTitleClick,
                         onSearchClick = onTopBarSearchClick,
                         onInfoClick = onTopBarInfoClick,
-                        showVoiceCallButton = !room.isGroup && store.supportsVoiceCall,
-                        onVoiceCallClick = { store.startVoiceCall(room.roomId, room.roomName) },
+                        showVoiceCallButton = store.supportsVoiceCall,
+                        onVoiceCallClick = {
+                            if (room.isGroup) {
+                                if (joinedThisGroupVoice) {
+                                    store.voiceCallController?.expandFromFloating()
+                                } else {
+                                    showGroupVoiceEntrySheet = true
+                                }
+                            } else {
+                                store.startVoiceCall(room.roomId, room.roomName)
+                            }
+                        },
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                 }
@@ -3158,12 +3190,59 @@ fun ChatScreen(
             }
 
             AnimatedVisibility(
+                visible = showGroupVoiceBanner,
+                enter = fadeIn() + slideInVertically { -it / 2 },
+                exit = fadeOut() + slideOutVertically { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = if (showTopBar) topBarInsetPadding + 62.dp else externalTopPadding + 4.dp,
+                    ),
+            ) {
+                val bannerCount = maxOf(
+                    ongoingGroupVoice?.memberCount ?: 0,
+                    if (joinedThisGroupVoice) voiceState.participants.size else 0,
+                    1,
+                )
+                VoiceGroupOngoingBanner(
+                    memberCount = bannerCount,
+                    joinedHere = joinedThisGroupVoice,
+                    elapsedSeconds = if (joinedThisGroupVoice) voiceState.elapsedSeconds else 0L,
+                    onBannerClick = {
+                        if (joinedThisGroupVoice) {
+                            store.voiceCallController?.expandFromFloating()
+                        } else {
+                            showGroupVoiceEntrySheet = true
+                        }
+                    },
+                    onActionClick = {
+                        if (joinedThisGroupVoice) {
+                            store.voiceCallController?.expandFromFloating()
+                        } else if (voiceState != null &&
+                            voiceState.phase != VoiceCallPhase.IDLE &&
+                            voiceState.phase != VoiceCallPhase.ENDED &&
+                            !joinedThisGroupVoice
+                        ) {
+                            showGroupVoiceEntrySheet = true
+                        } else {
+                            store.joinGroupVoiceCall(room.roomId, room.roomName)
+                        }
+                    },
+                )
+            }
+
+            AnimatedVisibility(
                 visible = showVoicePlayerBar,
                 enter = fadeIn() + slideInVertically { -it / 2 },
                 exit = fadeOut() + slideOutVertically { -it / 2 },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = if (showTopBar) topBarInsetPadding + 64.dp else externalTopPadding + 4.dp),
+                    .padding(
+                        top = (if (showTopBar) topBarInsetPadding + 64.dp else externalTopPadding + 4.dp) +
+                            if (showGroupVoiceBanner) 56.dp else 0.dp,
+                    ),
             ) {
                 VoicePlaybackTopBar(
                     senderName = voicePlayer.activeSenderName,
@@ -3205,6 +3284,7 @@ fun ChatScreen(
                     .align(Alignment.TopCenter)
                     .padding(
                         top = (if (showTopBar) topBarInsetPadding + 64.dp else externalTopPadding + 4.dp) +
+                            (if (showGroupVoiceBanner) 56.dp else 0.dp) +
                             if (showVoicePlayerBar) 48.dp else 0.dp,
                     ),
             )
@@ -4557,6 +4637,40 @@ fun ChatScreen(
     }
 
     NonInlineSection {
+        if (showGroupVoiceEntrySheet && room.isGroup) {
+            val otherCallName = if (
+                voiceState != null &&
+                voiceState.phase != VoiceCallPhase.IDLE &&
+                voiceState.phase != VoiceCallPhase.ENDED &&
+                !joinedThisGroupVoice
+            ) {
+                voiceState.peerName.ifBlank { if (voiceState.callKind == VoiceCallKind.GROUP) voiceState.groupCode.toString() else voiceState.peerUin.toString() }
+            } else {
+                null
+            }
+            VoiceGroupEntrySheet(
+                groupName = room.roomName.ifBlank { groupCodeForVoice.toString() },
+                ongoingStatus = ongoingGroupVoice,
+                busyOtherCallName = otherCallName,
+                onConfirm = { startMuted ->
+                    showGroupVoiceEntrySheet = false
+                    if (otherCallName != null) {
+                        store.switchToGroupVoiceCall(room.roomId, room.roomName, startMuted = startMuted)
+                    } else {
+                        store.joinGroupVoiceCall(room.roomId, room.roomName, startMuted = startMuted)
+                    }
+                },
+                onDismiss = { showGroupVoiceEntrySheet = false },
+                groupAvatarContent = {
+                    ChatAvatar(
+                        id = room.roomId,
+                        name = room.roomName,
+                        isGroup = true,
+                        size = 72.dp,
+                    )
+                },
+            )
+        }
         if (showRoomInfo) {
             val effectiveMemberCount = maxOf(room.memberCount, groupMembers.size)
             val customRoomWallpaper = store.prefsState.roomChatWallpapers[room.roomId]

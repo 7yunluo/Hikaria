@@ -8,10 +8,14 @@ import im.yunluo7.hikaria.data.VoiceMediaEngine
 import im.yunluo7.hikaria.data.VoiceSignalingTransport
 import im.yunluo7.hikaria.model.VoiceAudioRoute
 import im.yunluo7.hikaria.model.VoiceCallJsonCodec
+import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.model.VoiceCallQuality
+import im.yunluo7.hikaria.model.VoiceGroupCallStatus
+import im.yunluo7.hikaria.model.VoiceGroupParticipant
 import im.yunluo7.hikaria.model.VoiceIceServer
 import im.yunluo7.hikaria.model.VoiceIncomingCall
+import im.yunluo7.hikaria.model.VoiceParticipantsEvent
 import im.yunluo7.hikaria.model.VoicePresentationMode
 import im.yunluo7.hikaria.model.VoiceSidecarStatus
 import im.yunluo7.hikaria.model.VoiceSignalMessage
@@ -34,10 +38,13 @@ import kotlin.test.assertTrue
 private class FakeTransport : VoiceSignalingTransport {
     var dialResult: Result<String> = Result.success("call-100")
     var acceptResult: Result<String> = Result.success("call-200")
+    var joinGroupResult: Result<String> = Result.success("grp-300")
     var sentSignals = mutableListOf<VoiceSignalMessage>()
     var lastMuted: Boolean? = null
     var hangupCount = 0
     var rejectCount = 0
+    var leaveGroupCount = 0
+    var joinedGroupCodes = mutableListOf<Long>()
 
     override suspend fun getStatus(): VoiceSidecarStatus = VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = true)
     override suspend fun getIceServers(): List<VoiceIceServer> = listOf(VoiceIceServer(urls = listOf("stun:stun.miwifi.com:3478")))
@@ -58,6 +65,14 @@ private class FakeTransport : VoiceSignalingTransport {
     }
     override suspend fun sendSignal(signal: VoiceSignalMessage): Result<Unit> {
         sentSignals.add(signal)
+        return Result.success(Unit)
+    }
+    override suspend fun joinGroup(groupCode: Long, groupName: String?): Result<String> {
+        joinedGroupCodes.add(groupCode)
+        return joinGroupResult
+    }
+    override suspend fun leaveGroup(callId: String?): Result<Unit> {
+        leaveGroupCount += 1
         return Result.success(Unit)
     }
 }
@@ -224,6 +239,66 @@ class VoiceCallControllerTest {
         assertEquals("已在其他设备接听", controller.state.value.statusText)
         delay(40L)
         assertEquals(VoiceCallPhase.IDLE, controller.state.value.phase)
+        scope.cancel()
+    }
+
+    @Test
+    fun groupCallOngoingStatusPersistsAcrossLeaveAndSupportsRejoin() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = FakeTransport()
+        val media = FakeMediaEngine()
+        val controller = VoiceCallController(scope, transport, media, endedDismissDelayMs = 15L)
+
+        // Ongoing group voice call discovered while idle.
+        controller.onGroupCallStatusUpdated(
+            VoiceGroupCallStatus(groupCode = 555666777L, active = true, memberCount = 2, mediaType = "audio"),
+        )
+        assertEquals(VoiceCallPhase.IDLE, controller.state.value.phase)
+        assertEquals(2, controller.groupCallStatusFor(555666777L)?.memberCount)
+
+        // Join ongoing group call and receive participant list.
+        controller.joinGroupCall(groupCode = 555666777L, groupName = "Sample Group", avatarUrl = "https://example.com/g.png")
+        assertEquals(VoiceCallKind.GROUP, controller.state.value.callKind)
+        assertEquals(555666777L, controller.state.value.groupCode)
+        assertEquals(listOf(555666777L), transport.joinedGroupCodes)
+
+        controller.onStateChanged(
+            VoiceStateEvent(
+                callId = "grp-300",
+                peerUin = 0L,
+                state = VoiceCallPhase.ACTIVE,
+                callKind = VoiceCallKind.GROUP,
+                groupCode = 555666777L,
+                groupName = "Sample Group",
+            ),
+        )
+        assertEquals(VoiceCallPhase.ACTIVE, controller.state.value.phase)
+
+        controller.onParticipantsUpdated(
+            VoiceParticipantsEvent(
+                callId = "grp-300",
+                groupCode = 555666777L,
+                participants = listOf(
+                    VoiceGroupParticipant(uin = 10001L, name = "Self", muted = false, speaking = true, isSelf = true),
+                    VoiceGroupParticipant(uin = 20002L, name = "Member", muted = true, speaking = false, isSelf = false),
+                ),
+            ),
+        )
+        assertEquals(2, controller.state.value.participants.size)
+
+        // Leave via hangup() delegates to leaveGroup() and MUST keep ongoing group status intact.
+        controller.hangup()
+        assertEquals(1, transport.leaveGroupCount)
+        assertEquals(0, transport.hangupCount)
+        delay(40L)
+        assertEquals(VoiceCallPhase.IDLE, controller.state.value.phase)
+        assertEquals(2, controller.groupCallStatusFor(555666777L)?.memberCount)
+
+        // Only explicit inactive/0-member status removes the ongoing group call.
+        controller.onGroupCallStatusUpdated(
+            VoiceGroupCallStatus(groupCode = 555666777L, active = false, memberCount = 0),
+        )
+        assertEquals(null, controller.groupCallStatusFor(555666777L))
         scope.cancel()
     }
 }

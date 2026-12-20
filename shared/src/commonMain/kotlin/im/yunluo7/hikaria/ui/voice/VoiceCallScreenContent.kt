@@ -435,7 +435,7 @@ private fun ActiveActionRow(
 }
 
 @Composable
-private fun CallRoundButton(
+internal fun CallRoundButton(
     icon: ImageVector,
     label: String,
     containerColor: Color,
@@ -476,7 +476,7 @@ private fun CallRoundButton(
 }
 
 @Composable
-private fun FrostedIconChip(
+internal fun FrostedIconChip(
     icon: ImageVector,
     contentDescription: String,
     active: Boolean = false,
@@ -503,7 +503,7 @@ private fun FrostedIconChip(
 }
 
 @Composable
-private fun AudioDevicePickerCard(
+internal fun AudioDevicePickerCard(
     state: VoiceCallUiState,
     onSelectInput: (String) -> Unit,
     onSelectOutput: (String) -> Unit,

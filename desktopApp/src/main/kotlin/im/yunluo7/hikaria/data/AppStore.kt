@@ -61,7 +61,9 @@ import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.model.SystemRequest
 import im.yunluo7.hikaria.model.UserProfile
 import im.yunluo7.hikaria.model.UserProfileTarget
+import im.yunluo7.hikaria.model.VoiceGroupCallStatus
 import im.yunluo7.hikaria.model.VoiceIncomingCall
+import im.yunluo7.hikaria.model.VoiceParticipantsEvent
 import im.yunluo7.hikaria.model.VoiceSidecarStatus
 import im.yunluo7.hikaria.model.VoiceSignalMessage
 import im.yunluo7.hikaria.model.VoiceStateEvent
@@ -498,6 +500,28 @@ class AppStore(
             peerUin = peerUin,
             peerName = peerName,
             avatarUrl = buildQqAvatarUrl(peerUin),
+        )
+    }
+
+    fun joinGroupVoiceCall(roomId: Long, roomName: String, startMuted: Boolean = false) {
+        if (!supportsVoiceCall || roomId >= 0L) return
+        val groupCode = -roomId
+        voiceCallController.joinGroupCall(
+            groupCode = groupCode,
+            groupName = roomName,
+            avatarUrl = buildQqAvatarUrl(roomId),
+            startMuted = startMuted,
+        )
+    }
+
+    fun switchToGroupVoiceCall(roomId: Long, roomName: String, startMuted: Boolean = false) {
+        if (!supportsVoiceCall || roomId >= 0L) return
+        val groupCode = -roomId
+        voiceCallController.switchToGroupCall(
+            groupCode = groupCode,
+            groupName = roomName,
+            avatarUrl = buildQqAvatarUrl(roomId),
+            startMuted = startMuted,
         )
     }
 
@@ -1589,6 +1613,7 @@ class AppStore(
                     supportsVoiceCall = supported
                     if (supported) {
                         voiceCallController.refreshStatus()
+                        voiceCallController.refreshGroupStatuses()
                     }
                 }
 
@@ -1612,6 +1637,18 @@ class AppStore(
 
                 override fun onVoiceSignalReceived(signal: VoiceSignalMessage) = onMain {
                     voiceCallController.onSignal(signal)
+                }
+
+                override fun onVoiceGroupStatusesUpdated(statuses: List<VoiceGroupCallStatus>) = onMain {
+                    voiceCallController.onGroupStatusesSync(statuses)
+                }
+
+                override fun onVoiceGroupCallStatusUpdated(status: VoiceGroupCallStatus) = onMain {
+                    voiceCallController.onGroupCallStatusUpdated(status)
+                }
+
+                override fun onVoiceParticipantsUpdated(event: VoiceParticipantsEvent) = onMain {
+                    voiceCallController.onParticipantsUpdated(event)
                 }
 
                 override fun onDisconnected() = onMain {

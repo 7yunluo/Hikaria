@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.model.VoiceCallUiState
 import im.yunluo7.hikaria.model.formatCallDuration
@@ -181,12 +182,20 @@ fun VoiceFloatingPill(
                         muted = state.muted,
                         pulse = ringPulse,
                     )
+                    val isGroup = state.callKind == VoiceCallKind.GROUP
+                    val groupCount = maxOf(
+                        state.participants.size,
+                        state.groupCallStatuses[state.groupCode]?.memberCount ?: 0,
+                        1,
+                    )
+                    val subtitle = when {
+                        isGroup && state.phase == VoiceCallPhase.ACTIVE -> "${groupCount}人 · ${formatCallDuration(state.elapsedSeconds)}"
+                        isGroup -> "${groupCount}人 · ${state.statusText.ifBlank { "群语音" }}"
+                        state.phase == VoiceCallPhase.ACTIVE -> formatCallDuration(state.elapsedSeconds)
+                        else -> state.statusText.ifBlank { "通话中" }
+                    }
                     BasicText(
-                        text = if (state.phase == VoiceCallPhase.ACTIVE) {
-                            formatCallDuration(state.elapsedSeconds)
-                        } else {
-                            state.statusText.ifBlank { "通话中" }
-                        },
+                        text = subtitle,
                         style = TextStyle(
                             color = Color.White.copy(alpha = 0.88f),
                             fontSize = 12.sp,
@@ -223,8 +232,8 @@ fun VoiceFloatingPill(
                     onClick = onToggleMute,
                 )
                 PillActionCircle(
-                    icon = VoiceCallIcons.Hangup,
-                    contentDescription = "挂断",
+                    icon = if (state.callKind == VoiceCallKind.GROUP) VoiceCallIcons.Leave else VoiceCallIcons.Hangup,
+                    contentDescription = if (state.callKind == VoiceCallKind.GROUP) "退出群语音" else "挂断",
                     background = PillRed,
                     tint = Color.White,
                     onClick = onHangup,

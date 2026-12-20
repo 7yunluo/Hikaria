@@ -1301,7 +1301,16 @@ fun MainScreen(store: AppStore) {
 
         val voiceController = store.voiceCallController
         if (voiceController != null) {
-            AndroidVoiceCallHost(controller = voiceController)
+            AndroidVoiceCallHost(
+                controller = voiceController,
+                resolveGroupMemberName = { groupCode, uin ->
+                    val member = store.groupMembersByRoom[-groupCode]?.firstOrNull { it.userId == uin }
+                    member?.card?.takeIf(String::isNotBlank)
+                        ?: member?.nickname?.takeIf(String::isNotBlank)
+                        ?: store.rooms.firstOrNull { !it.isGroup && it.roomId == uin }?.roomName?.takeIf(String::isNotBlank)
+                        ?: store.contacts.firstOrNull { !it.isGroup && it.id == uin }?.let { it.remark.ifBlank { it.name } }?.takeIf(String::isNotBlank)
+                },
+            )
         }
     }
 

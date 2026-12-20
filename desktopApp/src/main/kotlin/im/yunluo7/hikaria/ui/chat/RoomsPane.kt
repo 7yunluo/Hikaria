@@ -101,7 +101,12 @@ import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
+import androidx.compose.runtime.collectAsState
+import im.yunluo7.hikaria.model.VoiceCallKind
+import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.voice.VoiceGroupListBadge
+import im.yunluo7.hikaria.ui.voice.VoiceRoomsPinnedSection
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
@@ -374,6 +379,35 @@ fun WindowScope.RoomsPane(
                     RoomsHistorySyncBannerHost(store = store)
 
                     RoomsActiveFilterChipHost(store = store)
+
+                    if (store.supportsVoiceCall) {
+                        val pinnedVoiceState by store.voiceCallController.state.collectAsState()
+                        VoiceRoomsPinnedSection(
+                            state = pinnedVoiceState,
+                            resolveRoomName = { rid ->
+                                store.rooms.firstOrNull { it.roomId == rid }?.roomName.orEmpty()
+                            },
+                            onExpandActiveCall = { store.voiceCallController.expandFromFloating() },
+                            onOpenGroupRoom = { groupCode -> store.openRoom(-groupCode) },
+                            onJoinGroup = { groupCode, groupName ->
+                                val activePhase = pinnedVoiceState.phase
+                                if (activePhase != VoiceCallPhase.IDLE && activePhase != VoiceCallPhase.ENDED) {
+                                    store.switchToGroupVoiceCall(-groupCode, groupName)
+                                } else {
+                                    store.joinGroupVoiceCall(-groupCode, groupName)
+                                }
+                            },
+                            avatarContent = { id, name, isGroup ->
+                                ChatAvatar(
+                                    id = id,
+                                    name = name,
+                                    isGroup = isGroup,
+                                    size = 32.dp,
+                                )
+                            },
+                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(4.dp))
 
@@ -1166,6 +1200,17 @@ private fun RoomContextMenuRow(
         val draftPreview by remember(store, room.roomId) {
             derivedStateOf { formatDraftRoomPreviewBody(store.draftRecordFor(room.roomId)) }
         }
+        val voiceState by store.voiceCallController.state.collectAsState()
+        val ongoingVoiceCount = if (room.isGroup && room.roomId < 0L) {
+            voiceState.groupCallStatuses[-room.roomId]?.takeIf { it.active && it.memberCount > 0 }?.memberCount ?: 0
+        } else {
+            0
+        }
+        val joinedHereVoice = room.isGroup && room.roomId < 0L &&
+            voiceState.callKind == VoiceCallKind.GROUP &&
+            voiceState.groupCode == -room.roomId &&
+            voiceState.phase != VoiceCallPhase.IDLE &&
+            voiceState.phase != VoiceCallPhase.ENDED
         RoomItemRow(
             room = room,
             draftPreview = draftPreview,
@@ -1176,6 +1221,8 @@ private fun RoomContextMenuRow(
             acceptDrop = acceptDrop,
             is24Hour = is24Hour,
             nowEpochMs = nowEpochMs,
+            ongoingVoiceCount = if (ongoingVoiceCount > 0) ongoingVoiceCount else if (joinedHereVoice) 1 else 0,
+            joinedHereVoice = joinedHereVoice,
             onClick = onSelect,
         )
     }
@@ -1193,6 +1240,8 @@ private fun RoomItemRow(
     acceptDrop: Boolean = true,
     is24Hour: Boolean = true,
     nowEpochMs: Long = System.currentTimeMillis(),
+    ongoingVoiceCount: Int = 0,
+    joinedHereVoice: Boolean = false,
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -1298,6 +1347,12 @@ private fun RoomItemRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (ongoingVoiceCount > 0 || joinedHereVoice) {
+                    VoiceGroupListBadge(
+                        memberCount = ongoingVoiceCount.coerceAtLeast(1),
+                        joinedHere = joinedHereVoice,
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(2.dp))
             Row(

@@ -18,8 +18,10 @@ import im.yunluo7.hikaria.data.VoiceSignalingTransport
 import im.yunluo7.hikaria.data.computeGroupFileCommitTimeoutMs
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.VoiceCallJsonCodec
+import im.yunluo7.hikaria.model.VoiceGroupCallStatus
 import im.yunluo7.hikaria.model.VoiceIceServer
 import im.yunluo7.hikaria.model.VoiceIncomingCall
+import im.yunluo7.hikaria.model.VoiceParticipantsEvent
 import im.yunluo7.hikaria.model.VoiceSidecarStatus
 import im.yunluo7.hikaria.model.VoiceSignalMessage
 import im.yunluo7.hikaria.model.VoiceStateEvent
@@ -136,6 +138,9 @@ interface BridgeCallbacks {
     fun onVoiceIncomingCall(incoming: VoiceIncomingCall) = Unit
     fun onVoiceStateChanged(event: VoiceStateEvent) = Unit
     fun onVoiceSignalReceived(signal: VoiceSignalMessage) = Unit
+    fun onVoiceGroupStatusesUpdated(statuses: List<VoiceGroupCallStatus>) = Unit
+    fun onVoiceGroupCallStatusUpdated(status: VoiceGroupCallStatus) = Unit
+    fun onVoiceParticipantsUpdated(event: VoiceParticipantsEvent) = Unit
     fun onAuthFailed(reason: String)
     fun onConnectionError(reason: String)
     fun onDisconnected()
@@ -829,6 +834,35 @@ class BridgeClient(
             dispatchInbound(s, gen) {
                 VoiceCallJsonCodec.parseSignal(obj)?.let { signal ->
                     callbacks.onVoiceSignalReceived(signal)
+                }
+            }
+        }
+
+        s.on("voice:groupStatuses") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                val list = VoiceCallJsonCodec.parseGroupCallStatuses(obj.optJSONArray("statuses"))
+                callbacks.onVoiceGroupStatusesUpdated(list)
+            }
+        }
+
+        s.on("voice:groupCallStatus") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                VoiceCallJsonCodec.parseGroupCallStatus(obj)?.let { status ->
+                    callbacks.onVoiceGroupCallStatusUpdated(status)
+                }
+            }
+        }
+
+        s.on("voice:participants") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                VoiceCallJsonCodec.parseParticipantsEvent(obj)?.let { evt ->
+                    callbacks.onVoiceParticipantsUpdated(evt)
                 }
             }
         }
@@ -3340,6 +3374,38 @@ class BridgeClient(
                 Result.success(Unit)
             } else {
                 Result.failure(IllegalStateException(obj.optString("error", "signal_failed")))
+            }
+        }
+
+        override suspend fun getGroupStatuses(): List<VoiceGroupCallStatus> {
+            val obj = emitVoiceAck("voice:getGroupStatuses") ?: return emptyList()
+            if (!obj.optBoolean("ok", false)) return emptyList()
+            return VoiceCallJsonCodec.parseGroupCallStatuses(obj.optJSONArray("data"))
+        }
+
+        override suspend fun joinGroup(groupCode: Long, groupName: String?): Result<String> {
+            val payload = JSONObject().put("groupCode", groupCode).put("mode", "audio")
+            if (!groupName.isNullOrBlank()) {
+                payload.put("groupName", groupName)
+            }
+            val obj = emitVoiceAck("voice:groupJoin", payload, timeoutMs = 18_000L)
+                ?: return Result.failure(IllegalStateException("voice_group_join_timeout"))
+            if (!obj.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(obj.optString("error", "group_join_failed")))
+            }
+            return Result.success(obj.optString("callId", ""))
+        }
+
+        override suspend fun leaveGroup(callId: String?): Result<Unit> {
+            val payload = JSONObject().apply {
+                if (!callId.isNullOrEmpty()) put("callId", callId)
+            }
+            val obj = emitVoiceAck("voice:groupLeave", payload)
+                ?: return Result.failure(IllegalStateException("voice_group_leave_timeout"))
+            return if (obj.optBoolean("ok", false)) {
+                Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException(obj.optString("error", "group_leave_failed")))
             }
         }
     }
