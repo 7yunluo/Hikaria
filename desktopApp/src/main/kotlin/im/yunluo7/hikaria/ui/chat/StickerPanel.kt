@@ -110,7 +110,6 @@ import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSaveToStickerPackDialog
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
-import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmapAsync
@@ -635,8 +634,8 @@ fun StickerPanel(
     }
 
     GlassPanel(
-        role = GlassPanelRole.PANEL,
-        shape = ComposerOverlayPanelShape,
+        elevated = true,
+        shape = RoundedCornerShape(16.dp),
         modifier = modifier
             .then(widthModifier)
             .height(clampedHeightDp.dp)

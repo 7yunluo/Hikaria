@@ -19,6 +19,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -86,6 +92,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
@@ -102,6 +109,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
@@ -382,6 +390,7 @@ internal fun removeLastPendingAttachment(
 
 private val ComposerPillShape = RoundedCornerShape(24.dp)
 internal val ComposerOverlayPanelShape = RoundedCornerShape(20.dp)
+private val ComposerAttachPopoverShape = RoundedCornerShape(20.dp)
 private val ComposerBannerRowShape = RoundedCornerShape(10.dp)
 private val ComposerMentionRowShape = RoundedCornerShape(8.dp)
 private val ComposerAttachmentThumbShape = RoundedCornerShape(7.dp)
@@ -395,6 +404,7 @@ private val DesktopComposerHeightHandleHeight = 18.dp
 private val DesktopComposerFallbackAvailableHeight = 900.dp
 private const val DESKTOP_ATTACH_POPOVER_WIDTH_DP = 248f
 private const val DESKTOP_ATTACH_POPOVER_END_PADDING_DP = 54f
+private val DESKTOP_ATTACH_POPOVER_SHADOW_BLEED = 24.dp
 internal val DESKTOP_COMPOSER_OVERLAY_SHADOW_BLEED = 22.dp
 
 @Composable
@@ -1203,25 +1213,68 @@ fun ChatComposer(
     Column(
         modifier = modifier.fillMaxWidth(),
     ) {
-        // 紧凑二级菜单浮层：独立于核心输入区高度测量之外，采用统一玻璃材质与水滴浮现动画
+        // 紧凑二级菜单浮层：独立于核心输入区高度测量之外，且预留完整阴影留白避免动画阶段被 saveLayer 裁切后闪一下
+        val shadowBleedPx = with(density) { DESKTOP_ATTACH_POPOVER_SHADOW_BLEED.roundToPx() }
         BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .layout { measurable, constraints ->
+                    val expandedWidth = if (constraints.hasBoundedWidth) {
+                        constraints.maxWidth + shadowBleedPx * 2
+                    } else {
+                        constraints.maxWidth
+                    }
+                    val looseConstraints = constraints.copy(
+                        minWidth = if (constraints.hasBoundedWidth) expandedWidth else 0,
+                        minHeight = 0,
+                        maxWidth = expandedWidth,
+                        maxHeight = if (constraints.hasBoundedHeight) {
+                            constraints.maxHeight + shadowBleedPx * 2
+                        } else {
+                            constraints.maxHeight
+                        },
+                    )
+                    val placeable = measurable.measure(looseConstraints)
+                    val trimmedW = (placeable.width - shadowBleedPx * 2).coerceAtLeast(0)
+                    val trimmedH = (placeable.height - shadowBleedPx * 2).coerceAtLeast(0)
+                    if (trimmedH == 0) {
+                        layout(0, 0) {}
+                    } else {
+                        layout(trimmedW, trimmedH) {
+                            placeable.placeRelative(-shadowBleedPx, -shadowBleedPx)
+                        }
+                    }
+                },
             contentAlignment = Alignment.BottomEnd,
         ) {
-            val availableWidthDp = maxWidth.value.coerceAtLeast(0f)
+            val availableWidthDp = (maxWidth - DESKTOP_ATTACH_POPOVER_SHADOW_BLEED * 2).value.coerceAtLeast(0f)
             val endPadding = resolveAttachPopoverEndPaddingDp(
                 availableWidthDp = availableWidthDp,
                 popoverWidthDp = DESKTOP_ATTACH_POPOVER_WIDTH_DP,
                 preferredEndPaddingDp = DESKTOP_ATTACH_POPOVER_END_PADDING_DP,
             ).dp
-            ComposerDropletVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showAttachPanel && recMode == VoiceRecordingMode.IDLE,
-                resetKey = room.roomId,
-                style = ComposerDropletStyle.CAPSULE,
-                pivotX = 0.84f,
-                pivotY = 1f,
-                shadowBleed = DESKTOP_COMPOSER_OVERLAY_SHADOW_BLEED,
-                modifier = Modifier.padding(top = 4.dp, end = endPadding, bottom = 2.dp),
+                enter = fadeIn(animationSpec = tween(150)) +
+                    scaleIn(
+                        initialScale = 0.92f,
+                        transformOrigin = TransformOrigin(0.84f, 0.90f),
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 540f),
+                    ) +
+                    slideInVertically(
+                        initialOffsetY = { (it * 0.06f).toInt() },
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 520f),
+                    ),
+                exit = fadeOut(animationSpec = tween(105)) +
+                    scaleOut(
+                        targetScale = 0.94f,
+                        transformOrigin = TransformOrigin(0.84f, 0.90f),
+                        animationSpec = tween(105),
+                    ) +
+                    slideOutVertically(
+                        targetOffsetY = { (it * 0.05f).toInt() },
+                        animationSpec = tween(105),
+                    ),
             ) {
                 val attachActions = remember(room.roomId, room.isGroup) {
                     buildList {
@@ -1235,25 +1288,35 @@ fun ChatComposer(
                         add(ComposerAttachAction(ComposerAttachActionKind.VOICE, "语音") { enterVoiceStandby() })
                     }
                 }
-                GlassPanel(
-                    role = GlassPanelRole.PANEL,
-                    shape = ComposerOverlayPanelShape,
+                Box(
+                    modifier = Modifier
+                        .padding(
+                            start = DESKTOP_ATTACH_POPOVER_SHADOW_BLEED,
+                            top = DESKTOP_ATTACH_POPOVER_SHADOW_BLEED + 4.dp,
+                            end = endPadding + DESKTOP_ATTACH_POPOVER_SHADOW_BLEED,
+                            bottom = DESKTOP_ATTACH_POPOVER_SHADOW_BLEED + 2.dp,
+                        ),
                 ) {
-                    ComposerAttachActionGrid(
-                        actions = attachActions,
-                        labelColor = liuli.onGlass,
-                        hoverTileColor = liuli.onGlass.copy(alpha = 0.09f),
-                        columns = 3,
-                        circleSize = 44.dp,
-                        iconSize = 21.dp,
-                        labelFontSizeSp = 11.5f,
-                        fontFamily = fontFamily,
-                        horizontalSpacing = 6.dp,
-                        verticalSpacing = 4.dp,
-                        tileWidth = 72.dp,
-                        enableHoverHighlight = true,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                    )
+                    GlassPanel(
+                        role = GlassPanelRole.POPOVER,
+                        shape = ComposerAttachPopoverShape,
+                    ) {
+                        ComposerAttachActionGrid(
+                            actions = attachActions,
+                            labelColor = liuli.onGlass,
+                            hoverTileColor = liuli.onGlass.copy(alpha = 0.09f),
+                            columns = 3,
+                            circleSize = 44.dp,
+                            iconSize = 21.dp,
+                            labelFontSizeSp = 11.5f,
+                            fontFamily = fontFamily,
+                            horizontalSpacing = 6.dp,
+                            verticalSpacing = 4.dp,
+                            tileWidth = 72.dp,
+                            enableHoverHighlight = true,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        )
+                    }
                 }
             }
         }

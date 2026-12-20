@@ -9,8 +9,6 @@ import im.yunluo7.hikaria.ui.animation.MessageDissolveOverlay
 import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
-import im.yunluo7.hikaria.ui.animation.ComposerDropletStyle
-import im.yunluo7.hikaria.ui.animation.WarmComposerDropletHost
 import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.animation.AnimatedVisibility
@@ -75,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -188,6 +187,9 @@ private val ChatMessagePlacementAnimSpec = tween<IntOffset>(
     durationMillis = MessageSendTransitionSpec.LIST_PUSH_DURATION_MS,
     easing = MessageSendTransitionSpec.DefaultInterpolator,
 )
+private val StickerPanelEnterSpec = tween<Float>(durationMillis = 180, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
+private val StickerPanelExitSpec = tween<Float>(durationMillis = 130, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f))
+private val StickerPanelTransformOrigin = TransformOrigin(0.15f, 1f)
 
 private val ChatEmptyCardShape = RoundedCornerShape(16.dp)
 internal val ChatLoadButtonShape = RoundedCornerShape(8.dp)
@@ -3984,14 +3986,83 @@ private fun WarmAnimatedDesktopStickerPanelHost(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    WarmComposerDropletHost(
-        visible = visible,
-        style = ComposerDropletStyle.PANEL,
-        pivotX = 0.12f,
-        pivotY = 1f,
-        shadowBleed = DESKTOP_COMPOSER_OVERLAY_SHADOW_BLEED,
-        modifier = modifier,
-    ) { _ ->
-        content()
+    var hasMounted by remember { mutableStateOf(visible) }
+    var isInLayout by remember { mutableStateOf(visible) }
+    val panelProgress = remember { Animatable(if (visible) 1f else 0f) }
+    val effectiveMounted = hasMounted || visible
+    val effectiveInLayout = isInLayout || visible
+
+    SideEffect {
+        if (visible && !hasMounted) {
+            hasMounted = true
+        }
+    }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            isInLayout = true
+            withFrameNanos { }
+            panelProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = StickerPanelEnterSpec,
+            )
+        } else if (hasMounted) {
+            panelProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = StickerPanelExitSpec,
+            )
+            isInLayout = false
+        }
+    }
+
+    if (effectiveMounted) {
+        Layout(
+            modifier = modifier,
+            content = {
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer {
+                            val p = panelProgress.value
+                            alpha = p
+                            translationY = 12.dp.toPx() * (1f - p)
+                            val scale = 0.97f + 0.03f * p
+                            scaleX = scale
+                            scaleY = scale
+                            transformOrigin = StickerPanelTransformOrigin
+                        }
+                        .then(
+                            if (visible) {
+                                Modifier
+                            } else {
+                                // 面板退场动画期间拦截指针事件，避免误触正在淡出的面板
+                                Modifier.pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                            },
+                        ),
+                ) {
+                    content()
+                }
+            },
+        ) { measurables, constraints ->
+            if (!effectiveInLayout) {
+                layout(0, 0) {}
+            } else {
+                val measurable = measurables.firstOrNull()
+                if (measurable == null) {
+                    layout(0, 0) {}
+                } else {
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
+            }
+        }
     }
 }

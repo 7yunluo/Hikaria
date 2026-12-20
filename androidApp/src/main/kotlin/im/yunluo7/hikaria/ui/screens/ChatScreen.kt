@@ -27,10 +27,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -121,6 +123,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.dropShadow
@@ -228,7 +231,6 @@ import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
 import im.yunluo7.hikaria.ui.animation.ReplyTransitionSnapshot
 import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
-import im.yunluo7.hikaria.ui.animation.WarmComposerDropletHost
 import androidx.compose.runtime.collectAsState
 import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
@@ -6880,10 +6882,19 @@ private fun WarmAnimatedEmojiPanelHost(
     onLayoutHeightChanged: (Dp) -> Unit,
     content: @Composable (isVisible: Boolean) -> Unit,
 ) {
+    var hasMounted by remember(roomId) { mutableStateOf(visible || premount || isInLayout) }
+    val effectiveMounted = hasMounted || visible || premount || isInLayout
+    val effectiveInLayout = isInLayout || (visible && !dismissImmediately)
+
+    SideEffect {
+        if ((visible || premount || isInLayout) && !hasMounted) {
+            hasMounted = true
+        }
+    }
+
     val density = LocalDensity.current
     val currentOnLayoutHeightChanged by rememberUpdatedState(onLayoutHeightChanged)
     var lastReportedHeightPx by remember(roomId) { mutableIntStateOf(-1) }
-    val effectiveInLayout = isInLayout || (visible && !dismissImmediately)
 
     DisposableEffect(roomId) {
         onDispose {
@@ -6892,31 +6903,73 @@ private fun WarmAnimatedEmojiPanelHost(
     }
 
     LaunchedEffect(effectiveInLayout) {
-        if (!effectiveInLayout && lastReportedHeightPx != 0) {
-            lastReportedHeightPx = 0
-            currentOnLayoutHeightChanged(0.dp)
+        if (!effectiveInLayout) {
+            if (lastReportedHeightPx != 0) {
+                lastReportedHeightPx = 0
+                currentOnLayoutHeightChanged(0.dp)
+            }
         }
     }
 
-    WarmComposerDropletHost(
-        visible = visible,
-        resetKey = roomId,
-        premount = premount,
-        dismissImmediately = dismissImmediately,
-        externalInLayout = isInLayout,
-        style = ComposerDropletStyle.PANEL,
-        pivotX = 0.12f,
-        pivotY = 1f,
-        shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
-        modifier = Modifier.fillMaxWidth(),
-        onMeasuredHeightPx = { measuredPx ->
-            if (lastReportedHeightPx != measuredPx) {
-                lastReportedHeightPx = measuredPx
-                currentOnLayoutHeightChanged(with(density) { measuredPx.toDp() })
+    if (effectiveMounted) {
+        Layout(
+            content = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (!isSettledOpen) Modifier.clipToBounds() else Modifier),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                val p = panelProgress.value
+                                translationY = size.height * (1f - p)
+                                alpha = (p * 3.5f).coerceIn(0f, 1f)
+                            }
+                            .then(
+                                if (visible) {
+                                    Modifier
+                                } else {
+                                    Modifier.pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    }
+                                },
+                            ),
+                    ) {
+                        content(visible)
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            if (!effectiveInLayout) {
+                if (lastReportedHeightPx != 0) {
+                    lastReportedHeightPx = 0
+                    currentOnLayoutHeightChanged(0.dp)
+                }
+                layout(0, 0) {}
+            } else {
+                val measurable = measurables.firstOrNull()
+                if (measurable == null) {
+                    layout(0, 0) {}
+                } else {
+                    val placeable = measurable.measure(constraints)
+                    if (lastReportedHeightPx != placeable.height) {
+                        lastReportedHeightPx = placeable.height
+                        currentOnLayoutHeightChanged(with(density) { placeable.height.toDp() })
+                    }
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
             }
-        },
-        content = content,
-    )
+        }
+    }
 }
 
 internal fun computeAndroidBottomOffset(hasLoadNewerRow: Boolean): Int =
@@ -7035,7 +7088,6 @@ private fun ChatComposer(
         ComposerStickerPanelSection(
             store = store,
             roomId = roomId,
-            backdrop = backdrop,
             showStickerPanel = showStickerPanel,
             premountStickerPanel = premountStickerPanel,
             dismissStickerPanelImmediately = dismissStickerPanelImmediately,
@@ -7055,7 +7107,6 @@ private fun ChatComposer(
         )
 
         ComposerAttachPanelSection(
-            roomId = roomId,
             showAttachPanel = showAttachPanel,
             backdrop = backdrop,
             voiceRecorder = voiceRecorder,
@@ -7674,7 +7725,6 @@ private fun ComposerPendingAttachmentsSection(
 private fun ComposerStickerPanelSection(
     store: AppStore,
     roomId: Long,
-    backdrop: LayerBackdrop?,
     showStickerPanel: Boolean,
     premountStickerPanel: Boolean,
     dismissStickerPanelImmediately: Boolean,
@@ -7790,7 +7840,6 @@ private fun ComposerStickerPanelSection(
             resolveLocalStickerFile = resolveLocalStickerFile,
             initialTabKey = stickerIndex.lastPanelTabKey,
             isVisible = panelVisible,
-            backdrop = backdrop,
             panelHeightDp = emojiPanelHeightDp,
             minHeightDp = minEmojiPanelHeightDp,
             maxHeightDp = maxEmojiPanelHeightDp,
@@ -7821,9 +7870,10 @@ private fun ComposerStickerPanelSection(
     }
 }
 
+private val ComposerAttachPanelShape = RoundedCornerShape(24.dp)
+
 @Composable
 private fun ComposerAttachPanelSection(
-    roomId: Long,
     showAttachPanel: Boolean,
     backdrop: LayerBackdrop?,
     voiceRecorder: VoiceRecorderController,
@@ -7838,14 +7888,30 @@ private fun ComposerAttachPanelSection(
     val isVoiceIdle by remember(voiceRecorder) {
         derivedStateOf { voiceRecorder.mode == VoiceRecordingMode.IDLE }
     }
-    ComposerDropletVisibility(
+    AnimatedVisibility(
         visible = showAttachPanel && isVoiceIdle,
-        resetKey = roomId,
-        style = ComposerDropletStyle.CAPSULE,
-        pivotX = 0.84f,
-        pivotY = 1f,
-        shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
-        modifier = Modifier.fillMaxWidth(),
+        enter = fadeIn(animationSpec = tween(150)) +
+            scaleIn(
+                initialScale = 0.92f,
+                transformOrigin = TransformOrigin(0.84f, 1f),
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f),
+            ) +
+            expandVertically(
+                expandFrom = Alignment.Bottom,
+                clip = false,
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
+            ),
+        exit = fadeOut(animationSpec = tween(110)) +
+            scaleOut(
+                targetScale = 0.94f,
+                transformOrigin = TransformOrigin(0.84f, 1f),
+                animationSpec = tween(110),
+            ) +
+            shrinkVertically(
+                shrinkTowards = Alignment.Bottom,
+                clip = false,
+                animationSpec = tween(120),
+            ),
     ) {
         val actions = remember(
             isGroup,
@@ -7892,10 +7958,13 @@ private fun ComposerAttachPanelSection(
             } else {
                 Modifier.fillMaxWidth()
             }
-            ComposerGlassSurface(
-                shape = ComposerFloatingWindowShape,
-                backdrop = backdrop,
-                modifier = panelModifier,
+            Box(
+                modifier = panelModifier
+                    .glassPillSurface(
+                        shape = ComposerAttachPanelShape,
+                        backdrop = backdrop,
+                    )
+                    .clip(ComposerAttachPanelShape),
             ) {
                 ComposerAttachActionGrid(
                     actions = actions,
