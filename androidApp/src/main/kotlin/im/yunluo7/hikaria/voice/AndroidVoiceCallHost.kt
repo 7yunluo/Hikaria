@@ -84,13 +84,27 @@ fun AndroidVoiceCallHost(
     val scope = rememberCoroutineScope()
     var overlayHintDismissed by remember { mutableStateOf(false) }
     var micPermissionRequestInFlight by remember { mutableStateOf(false) }
+    var micPermissionRequestedKey by remember { mutableStateOf<String?>(null) }
 
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         micPermissionRequestInFlight = false
+        controller.onMicrophonePermissionResult(granted)
         if (!granted && state.phase == VoiceCallPhase.ACTIVE) {
             controller.setMuted(true)
+        }
+    }
+
+    fun requestMicPermissionIfNeeded() {
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasMic) return
+        val callKey = "${state.callKind}:${state.groupCode}:${state.peerUin}:${state.direction}"
+        if (!micPermissionRequestInFlight && micPermissionRequestedKey != callKey) {
+            micPermissionRequestInFlight = true
+            micPermissionRequestedKey = callKey
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -109,15 +123,12 @@ fun AndroidVoiceCallHost(
             isIncoming = state.phase == VoiceCallPhase.RINGING,
         )
         if (!active) {
+            micPermissionRequestedKey = null
+            micPermissionRequestInFlight = false
             VoiceSystemFloatingWindow.dismiss()
         }
         if (state.phase == VoiceCallPhase.DIALING || state.phase == VoiceCallPhase.CONNECTING) {
-            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-            if (!hasMic && !micPermissionRequestInFlight) {
-                micPermissionRequestInFlight = true
-                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
+            requestMicPermissionIfNeeded()
         }
     }
 
@@ -202,12 +213,7 @@ fun AndroidVoiceCallHost(
                     state = state,
                     onMinimizeToFloating = { controller.minimizeToFloating() },
                     onAccept = {
-                        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                            PackageManager.PERMISSION_GRANTED
-                        if (!hasMic && !micPermissionRequestInFlight) {
-                            micPermissionRequestInFlight = true
-                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
+                        requestMicPermissionIfNeeded()
                         controller.accept()
                     },
                     onReject = { controller.reject() },
@@ -274,7 +280,10 @@ fun AndroidVoiceCallHost(
                         state = state,
                         onExpand = { controller.expandFromFloating() },
                         onToggleMute = { controller.toggleMute() },
-                        onAccept = { controller.accept() },
+                        onAccept = {
+                            requestMicPermissionIfNeeded()
+                            controller.accept()
+                        },
                         onReject = { controller.reject() },
                         onHangup = { controller.hangup() },
                     ) {

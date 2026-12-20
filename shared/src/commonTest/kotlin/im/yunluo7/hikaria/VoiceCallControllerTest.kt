@@ -41,16 +41,20 @@ private class FakeTransport : VoiceSignalingTransport {
     val dialGates = mutableListOf<CompletableDeferred<Result<String>>>()
     var acceptResult: Result<String> = Result.success("call-200")
     var joinGroupResult: Result<String> = Result.success("grp-300")
+    var loginQrGate: CompletableDeferred<Pair<Boolean, String?>>? = null
+    var leaveGroupGate: CompletableDeferred<Result<Unit>>? = null
     var sentSignals = mutableListOf<VoiceSignalMessage>()
     var lastMuted: Boolean? = null
     var hangupCount = 0
+    val hungUpCallIds = mutableListOf<String?>()
     var rejectCount = 0
     var leaveGroupCount = 0
+    val leftGroupCallIds = mutableListOf<String?>()
     var joinedGroupCodes = mutableListOf<Long>()
 
     override suspend fun getStatus(): VoiceSidecarStatus = VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = true)
     override suspend fun getIceServers(): List<VoiceIceServer> = listOf(VoiceIceServer(urls = listOf("stun:stun.miwifi.com:3478")))
-    override suspend fun getLoginQr(): Pair<Boolean, String?> = false to "base64qr"
+    override suspend fun getLoginQr(): Pair<Boolean, String?> = loginQrGate?.await() ?: (false to "base64qr")
     override suspend fun dial(peerUin: Long): Result<String> =
         if (dialGates.isNotEmpty()) dialGates.removeAt(0).await() else dialResult
     override suspend fun accept(callId: String): Result<String> = acceptResult
@@ -60,6 +64,7 @@ private class FakeTransport : VoiceSignalingTransport {
     }
     override suspend fun hangup(callId: String?): Result<Unit> {
         hangupCount += 1
+        hungUpCallIds.add(callId)
         return Result.success(Unit)
     }
     override suspend fun setMute(muted: Boolean): Result<Boolean> {
@@ -76,12 +81,14 @@ private class FakeTransport : VoiceSignalingTransport {
     }
     override suspend fun leaveGroup(callId: String?): Result<Unit> {
         leaveGroupCount += 1
-        return Result.success(Unit)
+        leftGroupCallIds.add(callId)
+        return leaveGroupGate?.await() ?: Result.success(Unit)
     }
 }
 
 private class FakeMediaEngine : VoiceMediaEngine {
     var startedOffer = false
+    var activeCallId: String? = null
     var appliedAnswer: String? = null
     var addedIce = mutableListOf<String>()
     var micMuted = false
@@ -89,6 +96,10 @@ private class FakeMediaEngine : VoiceMediaEngine {
     var ringtonePlaying = false
     var ringbackPlaying = false
     var stopCount = 0
+    val stoppedCallIds = mutableListOf<String>()
+    var startOfferHook: (suspend (callId: String, onMediaError: (String) -> Unit) -> Boolean)? = null
+    var inCallback = false
+    var stopCalledReentrantly = false
 
     override suspend fun startOffer(
         callId: String,
@@ -99,6 +110,19 @@ private class FakeMediaEngine : VoiceMediaEngine {
         onMediaError: (String) -> Unit,
     ) {
         startedOffer = true
+        val hook = startOfferHook
+        if (hook != null) {
+            val proceed = hook(callId) { err ->
+                inCallback = true
+                try {
+                    onMediaError(err)
+                } finally {
+                    inCallback = false
+                }
+            }
+            if (!proceed) return
+        }
+        activeCallId = callId
         onLocalOffer("v=0-offer")
         onLocalIce("candidate:1", "0", 0)
     }
@@ -125,7 +149,15 @@ private class FakeMediaEngine : VoiceMediaEngine {
         ringbackPlaying = false
     }
     override fun stopSession() {
+        if (inCallback) stopCalledReentrantly = true
         stopCount += 1
+        activeCallId = null
+    }
+    override fun stopSessionForCall(callId: String) {
+        stoppedCallIds.add(callId)
+        if (activeCallId == callId) {
+            stopSession()
+        }
     }
 }
 
@@ -266,6 +298,142 @@ class VoiceCallControllerTest {
         firstDial.complete(Result.success("call-first"))
         delay(10L)
         assertEquals("call-second", controller.state.value.callId)
+        assertTrue(transport.hungUpCallIds.contains("call-first"))
+        scope.cancel()
+    }
+
+    @Test
+    fun staleStartOfferCannotStopNewerCallMediaSession() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = FakeTransport()
+        val media = FakeMediaEngine()
+        val firstOfferGate = CompletableDeferred<Unit>()
+        media.startOfferHook = { callId, _ ->
+            if (callId == "call-first") {
+                firstOfferGate.await()
+            }
+            true
+        }
+        val controller = VoiceCallController(scope, transport, media, endedDismissDelayMs = 0L)
+
+        transport.dialResult = Result.success("call-first")
+        controller.dial(peerUin = 20002L, peerName = "First", avatarUrl = "")
+        delay(30L)
+        controller.hangup()
+
+        transport.dialResult = Result.success("call-second")
+        controller.dial(peerUin = 30003L, peerName = "Second", avatarUrl = "")
+        delay(30L)
+        assertEquals("call-second", media.activeCallId)
+
+        firstOfferGate.complete(Unit)
+        delay(30L)
+        assertEquals("call-second", media.activeCallId)
+        assertEquals("call-second", controller.state.value.callId)
+        scope.cancel()
+    }
+
+    @Test
+    fun mediaErrorDispatchesStopOffCallbackAndUsesLeaveGroupForGroupCalls() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = FakeTransport()
+        val media = FakeMediaEngine()
+        media.startOfferHook = { _, onMediaError ->
+            onMediaError("sdp_failed")
+            false
+        }
+        val controller = VoiceCallController(scope, transport, media, endedDismissDelayMs = 20L)
+
+        controller.joinGroupCall(groupCode = 888999L, groupName = "Grp", avatarUrl = "")
+        delay(50L)
+
+        assertFalse(media.stopCalledReentrantly)
+        assertEquals(1, transport.leaveGroupCount)
+        assertEquals(listOf<String?>("grp-300"), transport.leftGroupCallIds)
+        assertEquals(0, transport.hangupCount)
+        scope.cancel()
+    }
+
+    @Test
+    fun idleAndEndedIgnoreMalformedSignalsAndLateActiveEvents() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = FakeTransport()
+        val media = FakeMediaEngine()
+        val controller = VoiceCallController(scope, transport, media, endedDismissDelayMs = 200L)
+
+        // Malformed empty-callId signal & handledElsewhere while IDLE must be ignored.
+        controller.onSignal(VoiceSignalMessage(callId = "", type = "error", error = "boom"))
+        assertEquals(null, controller.state.value.errorMessage)
+        controller.onStateChanged(
+            VoiceStateEvent(callId = "", peerUin = 0L, state = VoiceCallPhase.CONNECTING, handledElsewhere = true),
+        )
+        assertEquals(VoiceCallPhase.IDLE, controller.state.value.phase)
+
+        // Hang up and verify ENDED dismiss window ignores late ACTIVE and late signals.
+        controller.dial(peerUin = 20002L, peerName = "Tester", avatarUrl = "")
+        controller.hangup()
+        assertEquals(VoiceCallPhase.ENDED, controller.state.value.phase)
+
+        controller.onStateChanged(
+            VoiceStateEvent(callId = "call-100", peerUin = 20002L, state = VoiceCallPhase.ACTIVE),
+        )
+        assertEquals(VoiceCallPhase.ENDED, controller.state.value.phase)
+
+        controller.onSignal(VoiceSignalMessage(callId = "call-100", type = "error", error = "late_err"))
+        assertEquals(null, controller.state.value.errorMessage)
+        scope.cancel()
+    }
+
+    @Test
+    fun staleSwitchToGroupCallDoesNotResurrectCancelledSwitch() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = FakeTransport()
+        val leaveGate = CompletableDeferred<Result<Unit>>()
+        transport.leaveGroupGate = leaveGate
+        val media = FakeMediaEngine()
+        val controller = VoiceCallController(scope, transport, media, endedDismissDelayMs = 0L)
+
+        controller.joinGroupCall(groupCode = 111L, groupName = "G1", avatarUrl = "")
+        delay(30L)
+        controller.switchToGroupCall(groupCode = 222L, groupName = "G2", avatarUrl = "")
+        delay(20L)
+
+        // Another call interrupts and ends while leaveGroup is still in flight.
+        controller.onIncoming(VoiceIncomingCall("call-inc", 999L, "Caller", 10L), null, null)
+        controller.reject()
+        delay(20L)
+
+        leaveGate.complete(Result.success(Unit))
+        delay(40L)
+
+        assertEquals(listOf(111L), transport.joinedGroupCodes)
+        assertEquals(VoiceCallPhase.IDLE, controller.state.value.phase)
+        scope.cancel()
+    }
+
+    @Test
+    fun staleQrLoginFailureDoesNotStopNewerCallTones() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = FakeTransport()
+        transport.dialResult = Result.failure(IllegalStateException("ntqq_not_logged_in"))
+        val qrGate = CompletableDeferred<Pair<Boolean, String?>>()
+        transport.loginQrGate = qrGate
+        val media = FakeMediaEngine()
+        val controller = VoiceCallController(scope, transport, media, endedDismissDelayMs = 0L)
+
+        controller.dial(peerUin = 20002L, peerName = "First", avatarUrl = "")
+        delay(30L)
+        controller.hangup()
+        delay(20L)
+
+        controller.onIncoming(VoiceIncomingCall("call-new", 30003L, "NewCaller", 10L), null, null)
+        assertTrue(media.ringtonePlaying)
+
+        qrGate.complete(false to "stale-qr")
+        delay(30L)
+        assertTrue(media.ringtonePlaying)
+        assertEquals(VoiceCallPhase.RINGING, controller.state.value.phase)
+        assertEquals(null, controller.state.value.loginQrBase64)
         scope.cancel()
     }
 

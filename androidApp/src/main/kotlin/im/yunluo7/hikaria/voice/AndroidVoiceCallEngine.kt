@@ -19,6 +19,7 @@ import im.yunluo7.hikaria.data.VoiceMediaEngine
 import im.yunluo7.hikaria.model.VoiceAudioRoute
 import im.yunluo7.hikaria.model.VoiceCallQuality
 import im.yunluo7.hikaria.model.VoiceIceServer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -40,6 +42,7 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
 
 class AndroidVoiceCallEngine(
@@ -65,19 +68,37 @@ class AndroidVoiceCallEngine(
     private var statsJob: Job? = null
     private var ringbackJob: Job? = null
     private var ringtone: Ringtone? = null
-    private var toneGenerator: ToneGenerator? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var previousAudioMode: Int = AudioManager.MODE_NORMAL
     private var audioModeCaptured = false
     private var currentMuted = false
     private var currentRoute = VoiceAudioRoute.EARPIECE
+    @Volatile
     private var currentIceState = "new"
+    @Volatile
     private var qualityCallback: ((VoiceCallQuality) -> Unit)? = null
     private val initialized = AtomicBoolean(false)
+    private val sessionLock = Any()
+    private val sessionCounter = AtomicLong(0L)
+    @Volatile
+    private var activeSessionId = 0L
+    @Volatile
+    private var activeCallId: String? = null
+    private val micPermissionLock = Any()
+    private var micPermissionDeferred: CompletableDeferred<Boolean>? = null
     private val remoteIceLock = Any()
     private val pendingRemoteIce = ArrayDeque<IceCandidate>()
     @Volatile
     private var remoteDescriptionSet = false
+
+    override fun notifyMicrophonePermissionResult(granted: Boolean) {
+        val waiter = synchronized(micPermissionLock) {
+            val d = micPermissionDeferred
+            micPermissionDeferred = null
+            d
+        }
+        waiter?.complete(granted)
+    }
 
     private fun ensureFactory(): PeerConnectionFactory? {
         factory?.let { return it }
@@ -161,22 +182,51 @@ class AndroidVoiceCallEngine(
         onMediaError: (String) -> Unit,
     ) {
         if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            val deadline = System.currentTimeMillis() + 15_000L
-            while (
-                appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED &&
-                System.currentTimeMillis() < deadline
-            ) {
-                delay(100L)
+            val waiter = CompletableDeferred<Boolean>()
+            synchronized(micPermissionLock) {
+                micPermissionDeferred?.complete(false)
+                micPermissionDeferred = waiter
             }
-            if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            val granted = try {
+                val deadline = System.currentTimeMillis() + 15_000L
+                var resolved = appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                while (!resolved && System.currentTimeMillis() < deadline) {
+                    val result = withTimeoutOrNull(100L) { waiter.await() }
+                    if (result != null) {
+                        resolved = result
+                        break
+                    }
+                    if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        resolved = true
+                        break
+                    }
+                }
+                resolved
+            } finally {
+                synchronized(micPermissionLock) {
+                    if (micPermissionDeferred === waiter) {
+                        micPermissionDeferred = null
+                    }
+                }
+            }
+            if (!granted) {
                 onMediaError("microphone_permission_denied")
                 return
             }
         }
         stopSession()
-        qualityCallback = onQualityUpdate
-        currentIceState = "new"
-        remoteDescriptionSet = false
+        val mySessionId = sessionCounter.incrementAndGet()
+        synchronized(sessionLock) {
+            activeSessionId = mySessionId
+            activeCallId = callId
+            qualityCallback = onQualityUpdate
+            currentIceState = "new"
+        }
+        synchronized(remoteIceLock) {
+            remoteDescriptionSet = false
+            pendingRemoteIce.clear()
+        }
 
         val f = ensureFactory()
         if (f == null) {
@@ -201,6 +251,7 @@ class AndroidVoiceCallEngine(
             object : PeerConnection.Observer {
                 override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
                 override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                    if (activeSessionId != mySessionId) return
                     currentIceState = state?.name?.lowercase() ?: "unknown"
                     qualityCallback?.invoke(
                         VoiceCallQuality(
@@ -212,6 +263,7 @@ class AndroidVoiceCallEngine(
                 override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
                 override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) = Unit
                 override fun onIceCandidate(candidate: IceCandidate?) {
+                    if (activeSessionId != mySessionId) return
                     if (candidate != null) {
                         onLocalIce(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex)
                     }
@@ -226,12 +278,10 @@ class AndroidVoiceCallEngine(
             },
         )
         if (pc == null) {
-            onMediaError("peer_connection_failed")
             releaseCallAudioFocus()
+            onMediaError("peer_connection_failed")
             return
         }
-        peerConnection = pc
-
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
@@ -242,8 +292,23 @@ class AndroidVoiceCallEngine(
         val track = f.createAudioTrack("hikaria-mic", src).apply {
             setEnabled(!currentMuted)
         }
-        audioSource = src
-        localTrack = track
+        val attached = synchronized(sessionLock) {
+            if (activeSessionId != mySessionId) {
+                false
+            } else {
+                peerConnection = pc
+                audioSource = src
+                localTrack = track
+                true
+            }
+        }
+        if (!attached) {
+            runCatching { track.dispose() }
+            runCatching { src.dispose() }
+            runCatching { pc.close() }
+            runCatching { pc.dispose() }
+            return
+        }
         pc.addTrack(track, listOf("hikaria-voice"))
 
         val offerConstraints = MediaConstraints().apply {
@@ -253,6 +318,7 @@ class AndroidVoiceCallEngine(
         pc.createOffer(
             object : SdpObserver {
                 override fun onCreateSuccess(desc: SessionDescription?) {
+                    if (activeSessionId != mySessionId || peerConnection !== pc) return
                     if (desc == null) {
                         onMediaError("empty_local_offer")
                         return
@@ -261,10 +327,12 @@ class AndroidVoiceCallEngine(
                         object : SdpObserver {
                             override fun onCreateSuccess(p0: SessionDescription?) = Unit
                             override fun onSetSuccess() {
+                                if (activeSessionId != mySessionId || peerConnection !== pc) return
                                 onLocalOffer(desc.description)
                             }
                             override fun onCreateFailure(err: String?) = Unit
                             override fun onSetFailure(err: String?) {
+                                if (activeSessionId != mySessionId || peerConnection !== pc) return
                                 onMediaError(err ?: "set_local_desc_failed")
                             }
                         },
@@ -273,6 +341,7 @@ class AndroidVoiceCallEngine(
                 }
                 override fun onSetSuccess() = Unit
                 override fun onCreateFailure(err: String?) {
+                    if (activeSessionId != mySessionId || peerConnection !== pc) return
                     onMediaError(err ?: "create_offer_failed")
                 }
                 override fun onSetFailure(err: String?) = Unit
@@ -280,44 +349,56 @@ class AndroidVoiceCallEngine(
             offerConstraints,
         )
 
-        startStatsPolling(pc)
+        startStatsPolling(pc, mySessionId)
     }
 
     override fun applyRemoteAnswer(sdp: String) {
         val pc = peerConnection ?: return
-        if (sdp.isBlank()) return
-        remoteDescriptionSet = false
+        val mySessionId = activeSessionId
+        if (mySessionId == 0L || sdp.isBlank()) return
+        synchronized(remoteIceLock) {
+            if (activeSessionId != mySessionId || peerConnection !== pc) return
+            remoteDescriptionSet = false
+        }
         val desc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
-        pc.setRemoteDescription(
-            object : SdpObserver {
-                override fun onCreateSuccess(p0: SessionDescription?) = Unit
-                override fun onSetSuccess() {
-                    val queued = synchronized(remoteIceLock) {
-                        remoteDescriptionSet = true
-                        val copy = pendingRemoteIce.toList()
-                        pendingRemoteIce.clear()
-                        copy
+        runCatching {
+            pc.setRemoteDescription(
+                object : SdpObserver {
+                    override fun onCreateSuccess(p0: SessionDescription?) = Unit
+                    override fun onSetSuccess() {
+                        val queued = synchronized(remoteIceLock) {
+                            if (activeSessionId != mySessionId || peerConnection !== pc) return
+                            remoteDescriptionSet = true
+                            val copy = pendingRemoteIce.toList()
+                            pendingRemoteIce.clear()
+                            copy
+                        }
+                        queued.forEach { candidate ->
+                            if (activeSessionId != mySessionId || peerConnection !== pc) return
+                            runCatching { pc.addIceCandidate(candidate) }
+                        }
                     }
-                    queued.forEach { candidate ->
-                        runCatching { pc.addIceCandidate(candidate) }
+                    override fun onCreateFailure(p0: String?) = Unit
+                    override fun onSetFailure(p0: String?) {
+                        synchronized(remoteIceLock) {
+                            if (activeSessionId != mySessionId || peerConnection !== pc) return
+                            remoteDescriptionSet = false
+                            pendingRemoteIce.clear()
+                        }
                     }
-                }
-                override fun onCreateFailure(p0: String?) = Unit
-                override fun onSetFailure(p0: String?) {
-                    synchronized(remoteIceLock) {
-                        remoteDescriptionSet = false
-                        pendingRemoteIce.clear()
-                    }
-                }
-            },
-            desc,
-        )
+                },
+                desc,
+            )
+        }
     }
 
     override fun addRemoteIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int?) {
         val pc = peerConnection ?: return
+        val mySessionId = activeSessionId
+        if (mySessionId == 0L) return
         val iceCandidate = IceCandidate(sdpMid.orEmpty(), sdpMLineIndex ?: 0, candidate)
         val shouldQueue = synchronized(remoteIceLock) {
+            if (activeSessionId != mySessionId || peerConnection !== pc) return
             if (remoteDescriptionSet) {
                 false
             } else {
@@ -326,7 +407,9 @@ class AndroidVoiceCallEngine(
                 true
             }
         }
-        if (!shouldQueue) runCatching { pc.addIceCandidate(iceCandidate) }
+        if (!shouldQueue && activeSessionId == mySessionId && peerConnection === pc) {
+            runCatching { pc.addIceCandidate(iceCandidate) }
+        }
     }
 
     override fun setMuted(muted: Boolean) {
@@ -365,9 +448,7 @@ class AndroidVoiceCallEngine(
         stopTones()
         ringbackJob = scope.launch {
             val tg = runCatching {
-                val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 45)
-                toneGenerator = tg
-                tg
+                ToneGenerator(AudioManager.STREAM_VOICE_CALL, 45)
             }.getOrNull() ?: return@launch
             try {
                 while (isActive) {
@@ -375,8 +456,8 @@ class AndroidVoiceCallEngine(
                     delay(3_200L)
                 }
             } finally {
+                runCatching { tg.stopTone() }
                 runCatching { tg.release() }
-                if (toneGenerator === tg) toneGenerator = null
             }
         }
     }
@@ -388,14 +469,12 @@ class AndroidVoiceCallEngine(
             runCatching { ringtone?.stop() }
             ringtone = null
         }
-        runCatching { toneGenerator?.release() }
-        toneGenerator = null
     }
 
-    private fun startStatsPolling(pc: PeerConnection) {
+    private fun startStatsPolling(pc: PeerConnection, sessionId: Long) {
         statsJob?.cancel()
         statsJob = scope.launch {
-            while (isActive && peerConnection === pc) {
+            while (isActive && activeSessionId == sessionId && peerConnection === pc) {
                 pc.getStats { report ->
                     var rttMs: Int? = null
                     var remoteLvl = 0f
@@ -430,7 +509,7 @@ class AndroidVoiceCallEngine(
                         rttMs < 400 -> 2
                         else -> 1
                     }
-                    if (peerConnection === pc) {
+                    if (activeSessionId == sessionId && peerConnection === pc) {
                         qualityCallback?.invoke(
                             VoiceCallQuality(
                                 signalBars = bars,
@@ -447,23 +526,42 @@ class AndroidVoiceCallEngine(
         }
     }
 
+    override fun stopSessionForCall(callId: String) {
+        val matches = synchronized(sessionLock) { activeCallId == callId }
+        if (matches) {
+            stopSession()
+        }
+    }
+
     override fun stopSession() {
-        statsJob?.cancel()
-        statsJob = null
+        val oldStats: Job?
+        val oldTrack: AudioTrack?
+        val oldSource: AudioSource?
+        val oldPc: PeerConnection?
+        synchronized(sessionLock) {
+            activeSessionId = 0L
+            activeCallId = null
+            oldStats = statsJob
+            statsJob = null
+            oldTrack = localTrack
+            localTrack = null
+            oldSource = audioSource
+            audioSource = null
+            oldPc = peerConnection
+            peerConnection = null
+            qualityCallback = null
+            currentIceState = "idle"
+        }
+        oldStats?.cancel()
         stopTones()
-        runCatching { localTrack?.dispose() }
-        localTrack = null
-        runCatching { audioSource?.dispose() }
-        audioSource = null
-        runCatching { peerConnection?.close() }
-        runCatching { peerConnection?.dispose() }
-        peerConnection = null
+        runCatching { oldTrack?.dispose() }
+        runCatching { oldSource?.dispose() }
+        runCatching { oldPc?.close() }
+        runCatching { oldPc?.dispose() }
         synchronized(remoteIceLock) {
             remoteDescriptionSet = false
             pendingRemoteIce.clear()
         }
-        qualityCallback = null
-        currentIceState = "idle"
         releaseCallAudioFocus()
     }
 }
