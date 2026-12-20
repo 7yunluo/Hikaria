@@ -85,6 +85,7 @@ import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.MaterialSchemes
 import im.yunluo7.hikaria.ui.theme.PaletteSeeds
+import im.yunluo7.hikaria.ui.voice.VoiceCallIcons
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
@@ -343,6 +344,7 @@ internal fun buildUserProfileTileActions(
     isAlreadyInPrivateChat: Boolean,
     canEditRemark: Boolean,
     canOpenQzone: Boolean,
+    canVoiceCall: Boolean = false,
     hasMentionInGroup: Boolean,
     hasViewGroupMessages: Boolean,
     onEditSelfProfile: () -> Unit,
@@ -352,6 +354,7 @@ internal fun buildUserProfileTileActions(
     onViewGroupMessages: () -> Unit,
     onEditRemark: () -> Unit,
     onOpenQzone: () -> Unit,
+    onVoiceCall: () -> Unit = {},
     onCopyQq: () -> Unit,
 ): List<ProfileTileAction> = buildList {
     if (isSelf) {
@@ -384,7 +387,7 @@ internal fun buildUserProfileTileActions(
         if (hasViewGroupMessages) {
             add(
                 ProfileTileAction(
-                    label = "发言",
+                    label = "只看我发言",
                     icon = MiuixIcons.Messages,
                     onClick = onViewGroupMessages,
                 ),
@@ -434,7 +437,7 @@ internal fun buildUserProfileTileActions(
         if (hasViewGroupMessages) {
             add(
                 ProfileTileAction(
-                    label = "发言",
+                    label = "只看他发言",
                     icon = MiuixIcons.Messages,
                     onClick = onViewGroupMessages,
                 ),
@@ -472,6 +475,15 @@ internal fun buildUserProfileTileActions(
                     label = "QQ 空间",
                     icon = MiuixIcons.Info,
                     onClick = onOpenQzone,
+                ),
+            )
+        }
+        if (canVoiceCall) {
+            add(
+                ProfileTileAction(
+                    label = "语音通话",
+                    icon = VoiceCallIcons.Phone,
+                    onClick = onVoiceCall,
                 ),
             )
         }
@@ -548,6 +560,8 @@ fun UserProfileDialog(
     val pokeRoomId = profile.sourceGroupId ?: profile.userId
     val canOpenQzone = onOpenWebApp != null && profile.userId > 0L
 
+    val canVoiceCall = !profile.isSelf && store.supportsVoiceCall && profile.userId > 0L
+
     val tileActions = buildUserProfileTileActions(
         isSelf = profile.isSelf,
         hasSelfAccount = store.selfAccount != null,
@@ -555,6 +569,7 @@ fun UserProfileDialog(
         isAlreadyInPrivateChat = isAlreadyInPrivateChat,
         canEditRemark = canEditRemark,
         canOpenQzone = canOpenQzone,
+        canVoiceCall = canVoiceCall,
         hasMentionInGroup = onMentionInGroup != null,
         hasViewGroupMessages = onViewGroupMessages != null,
         onEditSelfProfile = { showSelfProfileEditor = true },
@@ -573,6 +588,10 @@ fun UserProfileDialog(
                     if (profile.isSelf) "我的 QQ 空间" else "${profile.primaryName} 的空间",
                 ),
             )
+        },
+        onVoiceCall = {
+            store.startVoiceCall(profile.userId, profile.primaryName)
+            onDismiss()
         },
         onCopyQq = { copyWithToast("QQ 号", profile.userId.toString()) },
     )
@@ -801,28 +820,13 @@ fun UserProfileDialog(
                                 },
                             )
                         }
-                        profile.normalizedSexLabel?.let { sexLabel ->
+                        val demographicsRow = profile.personalDemographicsRow
+                        if (demographicsRow != null) {
                             GroupDivider()
                             ProfileInfoRow(
-                                value = sexLabel,
-                                label = "性别",
-                                onClick = null,
-                            )
-                        }
-                        if (profile.age > 0) {
-                            GroupDivider()
-                            ProfileInfoRow(
-                                value = "${profile.age}岁",
-                                label = "年龄",
-                                onClick = null,
-                            )
-                        }
-                        if (profile.birthday.isNotBlank()) {
-                            GroupDivider()
-                            ProfileInfoRow(
-                                value = profile.birthday,
-                                label = "生日",
-                                onClick = { copyWithToast("生日", profile.birthday) },
+                                value = demographicsRow.first,
+                                label = demographicsRow.second,
+                                onClick = { copyWithToast(demographicsRow.second, demographicsRow.first) },
                             )
                         }
                         val areaText = profile.cleanArea

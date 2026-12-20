@@ -372,6 +372,8 @@ fun WindowScope.ChatPane(
     externalMentionRequest: Pair<Long, GroupMember>? = null,
     onMentionMember: (GroupMember) -> Unit = {},
     onConsumeExternalMention: (Long) -> Unit = {},
+    externalSenderHistoryRequest: Pair<Long, Pair<Long, String>>? = null,
+    onConsumeExternalSenderHistory: (Long) -> Unit = {},
     externalDropTextRequest: ComposerTextInsertRequest? = null,
     onConsumeExternalDropText: (Long) -> Unit = {},
     focusComposerRequest: Long = 0L,
@@ -556,6 +558,11 @@ fun WindowScope.ChatPane(
     val pendingDeleteMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     val pendingScreenshotMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     val senderHistoryTargetState = remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
+    LaunchedEffect(externalSenderHistoryRequest?.first) {
+        val req = externalSenderHistoryRequest ?: return@LaunchedEffect
+        senderHistoryTargetState.value = req.second
+        onConsumeExternalSenderHistory(req.first)
+    }
     val showDateCalendarState = remember(room.roomId) { mutableStateOf(false) }
     val calendarInitialEpochDayState = remember(room.roomId) { mutableStateOf<Long?>(null) }
     val floatingDateJumpPulseSeqState = remember(room.roomId) { mutableIntStateOf(0) }

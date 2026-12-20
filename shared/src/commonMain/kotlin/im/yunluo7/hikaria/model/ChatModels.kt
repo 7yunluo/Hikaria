@@ -610,6 +610,20 @@ data class UserProfile(
             }
         }
 
+    val personalDemographicsRow: Pair<String, String>?
+        get() {
+            val parts = buildList(3) {
+                val cleanBirthday = birthday.trim()
+                if (cleanBirthday.isNotEmpty()) add("生日" to cleanBirthday)
+                if (age > 0) add("年龄" to "${age}岁")
+                normalizedSexLabel?.let { add("性别" to it) }
+            }
+            if (parts.isEmpty()) return null
+            val value = parts.joinToString(" · ") { it.second }
+            val label = parts.joinToString(" · ") { it.first }
+            return value to label
+        }
+
     val cleanArea: String
         get() {
             val trimmed = area.trim()

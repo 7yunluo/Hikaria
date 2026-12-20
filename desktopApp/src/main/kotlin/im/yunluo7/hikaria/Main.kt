@@ -773,6 +773,8 @@ fun main() {
     var stickerPanelPressInside by remember { mutableStateOf(false) }
     var externalMentionRequest by remember { mutableStateOf<Pair<Long, GroupMember>?>(null) }
     var mentionSeq by remember { mutableIntStateOf(0) }
+    var externalSenderHistoryRequest by remember { mutableStateOf<Pair<Long, Pair<Long, String>>?>(null) }
+    var senderHistorySeq by remember { mutableIntStateOf(0) }
     var focusComposerSeq by remember { mutableLongStateOf(0L) }
     var windowFocusGainSeq by remember { mutableLongStateOf(0L) }
 
@@ -937,6 +939,7 @@ fun main() {
         DesktopVoicePlaybackController.stop()
         DesktopVoicePlayer.stop()
         externalMentionRequest = null
+        externalSenderHistoryRequest = null
         showSessionSearch = false
         showStickerPanel = false
         showContactsDialog = false
@@ -1959,6 +1962,12 @@ fun main() {
                                         externalMentionRequest = null
                                     }
                                 },
+                                externalSenderHistoryRequest = externalSenderHistoryRequest,
+                                onConsumeExternalSenderHistory = { seq ->
+                                    if (externalSenderHistoryRequest?.first == seq) {
+                                        externalSenderHistoryRequest = null
+                                    }
+                                },
                                 externalDropTextRequest = dropTextRequest,
                                 onConsumeExternalDropText = { seq ->
                                     if (dropTextRequest?.seq == seq) {
@@ -2353,6 +2362,12 @@ fun main() {
                                             userId = uid,
                                             nickname = nick,
                                         )
+                                    }
+                                } else null,
+                                onViewGroupMessages = if (curSelectedRoom != null && curSelectedRoom.isGroup && curSelectedRoom.roomId == profTgt.sourceGroupId) {
+                                    { uid, nick ->
+                                        senderHistorySeq += 1
+                                        externalSenderHistoryRequest = senderHistorySeq.toLong() to (uid to nick)
                                     }
                                 } else null,
                                 onManageGroupMember = { gid, member -> managingGroupMember = gid to member },

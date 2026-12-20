@@ -138,13 +138,14 @@ class DialogLayoutAndEntryStreamlineTest {
 
     @Test
     fun `user profile tile actions hide message when already in private chat and omit mute toggle`() {
-        val inPrivateChatTiles = buildUserProfileTileActions(
+        val inPrivateChatTilesNoVoice = buildUserProfileTileActions(
             isSelf = false,
             hasSelfAccount = true,
             hasSourceGroup = false,
             isAlreadyInPrivateChat = true,
             canEditRemark = true,
             canOpenQzone = true,
+            canVoiceCall = false,
             hasMentionInGroup = false,
             hasViewGroupMessages = false,
             onEditSelfProfile = {},
@@ -156,7 +157,29 @@ class DialogLayoutAndEntryStreamlineTest {
             onOpenQzone = {},
             onCopyQq = {},
         )
-        assertEquals(listOf("拍一拍", "备注", "QQ 空间"), inPrivateChatTiles.map { it.label })
+        assertEquals(listOf("拍一拍", "备注", "QQ 空间"), inPrivateChatTilesNoVoice.map { it.label })
+
+        val inPrivateChatTilesWithVoice = buildUserProfileTileActions(
+            isSelf = false,
+            hasSelfAccount = true,
+            hasSourceGroup = false,
+            isAlreadyInPrivateChat = true,
+            canEditRemark = true,
+            canOpenQzone = true,
+            canVoiceCall = true,
+            hasMentionInGroup = false,
+            hasViewGroupMessages = false,
+            onEditSelfProfile = {},
+            onStartPrivateChat = {},
+            onMentionInGroup = {},
+            onPoke = {},
+            onViewGroupMessages = {},
+            onEditRemark = {},
+            onOpenQzone = {},
+            onVoiceCall = {},
+            onCopyQq = {},
+        )
+        assertEquals(listOf("拍一拍", "备注", "QQ 空间", "语音通话"), inPrivateChatTilesWithVoice.map { it.label })
 
         val fromContactsTiles = buildUserProfileTileActions(
             isSelf = false,
@@ -165,6 +188,7 @@ class DialogLayoutAndEntryStreamlineTest {
             isAlreadyInPrivateChat = false,
             canEditRemark = true,
             canOpenQzone = true,
+            canVoiceCall = true,
             hasMentionInGroup = false,
             hasViewGroupMessages = false,
             onEditSelfProfile = {},
@@ -196,6 +220,6 @@ class DialogLayoutAndEntryStreamlineTest {
             onOpenQzone = {},
             onCopyQq = {},
         )
-        assertEquals(listOf("消息", "@TA", "拍一拍", "发言"), fromGroupMemberTiles.map { it.label })
+        assertEquals(listOf("消息", "@TA", "拍一拍", "只看他发言"), fromGroupMemberTiles.map { it.label })
     }
 }
