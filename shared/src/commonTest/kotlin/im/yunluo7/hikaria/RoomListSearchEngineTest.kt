@@ -5,6 +5,7 @@ package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.data.RoomListSearchEngine
 import im.yunluo7.hikaria.data.RoomListSearchResults
+import im.yunluo7.hikaria.data.RoomMessageCountSummary
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.Message
@@ -262,5 +263,42 @@ class RoomListSearchEngineTest {
 
         val merged = RoomListSearchEngine.mergeRoomMessages(page0, initial)
         assertEquals(listOf("m3", "m2", "m1"), merged.map { it.id })
+    }
+
+    @Test
+    fun respectsExactRoomCountOverridesAndMarksUnexhaustedPartialCountsNonExact() {
+        val rooms = listOf(
+            Room(roomId = -1001L, roomName = "A 群聊"),
+            Room(roomId = -1002L, roomName = "B 群聊"),
+        )
+        val partialMessages = listOf(
+            Message(id = "m1", senderId = 1L, username = "甲", content = "小猫", timestamp = "", time = 2000L, roomId = -1001L),
+            Message(id = "m2", senderId = 2L, username = "乙", content = "小猫", timestamp = "", time = 1000L, roomId = -1002L),
+        )
+        val overrides = mapOf(
+            -1001L to RoomMessageCountSummary(
+                roomId = -1001L,
+                totalCount = 47,
+                latestTime = 2000L,
+                isExact = true,
+            ),
+        )
+
+        val grouped = RoomListSearchEngine.groupMessagesByRoom(
+            messages = partialMessages,
+            rooms = rooms,
+            contacts = emptyList(),
+            roomCountOverrides = overrides,
+            globalExhausted = false,
+        )
+        assertEquals(listOf(-1001L, -1002L), grouped.map { it.roomId })
+        assertEquals(47, grouped[0].matchCount)
+        assertTrue(grouped[0].isCountExact)
+        assertEquals("找到 47 条相关聊天记录", grouped[0].formatSummaryText())
+        assertEquals("共 47 条相关聊天记录", grouped[0].formatDetailCountText())
+
+        assertEquals(1, grouped[1].matchCount)
+        assertTrue(!grouped[1].isCountExact)
+        assertEquals("找到 1+ 条相关聊天记录", grouped[1].formatSummaryText())
     }
 }

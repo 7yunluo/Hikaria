@@ -1321,6 +1321,128 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         }
     }
 
+    fun searchMessageRoomSummariesLocal(
+        keyword: String,
+        senderId: Long? = null,
+        startTime: Long? = null,
+        endTime: Long? = null,
+    ): List<RoomMessageCountSummary> {
+        val clean = keyword.trim()
+        if (clean.isEmpty() && senderId == null && startTime == null && endTime == null) {
+            return emptyList()
+        }
+        return synchronized(dbLock) {
+            runCatching {
+                val c = conn()
+                val clauses = mutableListOf("deleted = 0")
+                val bindValues = mutableListOf<Any>()
+                if (clean.isNotEmpty()) {
+                    val escaped = clean
+                        .replace("\\", "\\\\")
+                        .replace("%", "\\%")
+                        .replace("_", "\\_")
+                    clauses.add("content LIKE ? ESCAPE '\\'")
+                    bindValues.add("%$escaped%")
+                }
+                if (senderId != null) {
+                    clauses.add("sender_id = ?")
+                    bindValues.add(senderId)
+                }
+                if (startTime != null) {
+                    clauses.add("time >= ?")
+                    bindValues.add(startTime)
+                }
+                if (endTime != null) {
+                    clauses.add("time <= ?")
+                    bindValues.add(endTime)
+                }
+                val sql = "SELECT room_id, COUNT(*) AS cnt, MAX(time) AS max_time FROM messages " +
+                    "WHERE ${clauses.joinToString(" AND ")} GROUP BY room_id ORDER BY max_time DESC"
+                val summaries = ArrayList<RoomMessageCountSummary>()
+                c.prepareStatement(sql).use { ps ->
+                    bindValues.forEachIndexed { idx, value ->
+                        when (value) {
+                            is Long -> ps.setLong(idx + 1, value)
+                            is Int -> ps.setInt(idx + 1, value)
+                            else -> ps.setString(idx + 1, value.toString())
+                        }
+                    }
+                    ps.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            val rid = rs.getLong(1)
+                            val cnt = rs.getInt(2)
+                            val maxTime = rs.getLong(3)
+                            if (cnt > 0) {
+                                summaries.add(
+                                    RoomMessageCountSummary(
+                                        roomId = rid,
+                                        totalCount = cnt,
+                                        latestTime = maxTime,
+                                        isExact = true,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                summaries
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    fun countMessagesLocal(
+        roomId: Long,
+        keyword: String,
+        senderId: Long? = null,
+        startTime: Long? = null,
+        endTime: Long? = null,
+    ): Int {
+        val clean = keyword.trim()
+        if (roomId == 0L || (clean.isEmpty() && senderId == null && startTime == null && endTime == null)) {
+            return 0
+        }
+        return synchronized(dbLock) {
+            runCatching {
+                val c = conn()
+                val clauses = mutableListOf("deleted = 0", "room_id = ?")
+                val bindValues = mutableListOf<Any>(roomId)
+                if (clean.isNotEmpty()) {
+                    val escaped = clean
+                        .replace("\\", "\\\\")
+                        .replace("%", "\\%")
+                        .replace("_", "\\_")
+                    clauses.add("content LIKE ? ESCAPE '\\'")
+                    bindValues.add("%$escaped%")
+                }
+                if (senderId != null) {
+                    clauses.add("sender_id = ?")
+                    bindValues.add(senderId)
+                }
+                if (startTime != null) {
+                    clauses.add("time >= ?")
+                    bindValues.add(startTime)
+                }
+                if (endTime != null) {
+                    clauses.add("time <= ?")
+                    bindValues.add(endTime)
+                }
+                val sql = "SELECT COUNT(*) FROM messages WHERE ${clauses.joinToString(" AND ")}"
+                c.prepareStatement(sql).use { ps ->
+                    bindValues.forEachIndexed { idx, value ->
+                        when (value) {
+                            is Long -> ps.setLong(idx + 1, value)
+                            is Int -> ps.setInt(idx + 1, value)
+                            else -> ps.setString(idx + 1, value.toString())
+                        }
+                    }
+                    ps.executeQuery().use { rs ->
+                        if (rs.next()) rs.getInt(1) else 0
+                    }
+                }
+            }.getOrDefault(0)
+        }
+    }
+
     fun loadImageMessagesLocal(roomId: Long, offset: Int, limit: Int = 20): List<Message> = synchronized(dbLock) {
         runCatching {
             val list = ArrayList<Message>(limit)

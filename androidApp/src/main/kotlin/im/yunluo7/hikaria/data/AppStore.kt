@@ -683,6 +683,30 @@ class AppStore(
     var globalSearchQuery by mutableStateOf("")
         private set
 
+    var chatListSearchMessageGroups by mutableStateOf<List<RoomMessageSearchGroup>>(emptyList())
+        private set
+
+    var isChatListSearchingMessages by mutableStateOf(false)
+        private set
+
+    var isChatListLoadingMoreGroups by mutableStateOf(false)
+        private set
+
+    var chatListSearchMessagesHasMore by mutableStateOf(false)
+        private set
+
+    private var chatListSearchSessionToken: Long = 0L
+    private var chatListSearchJob: Job? = null
+    private var chatListSearchGlobalRawMessages: List<Message> = emptyList()
+    private var chatListSearchGlobalExhausted: Boolean = false
+    private val chatListSearchRoomOverrides: MutableMap<Long, RoomMessageCountSummary> = LinkedHashMap()
+    private val chatListSearchRoomMessagesCache: MutableMap<Long, List<Message>> = LinkedHashMap()
+    private var chatListSearchActiveKey: String = ""
+    private var chatListSearchKeyword: String = ""
+    private var chatListSearchSenderId: Long? = null
+    private var chatListSearchStartTime: Long? = null
+    private var chatListSearchEndTime: Long? = null
+
     var pendingJumpTarget by mutableStateOf<Pair<Long, String>?>(null)
         private set
 
@@ -8747,6 +8771,435 @@ class AppStore(
         globalSearchHasMore = false
         globalSearchQuery = ""
         isGlobalSearching = false
+    }
+
+    fun clearChatListMessageSearch() {
+        chatListSearchSessionToken++
+        chatListSearchJob?.cancel()
+        chatListSearchJob = null
+        chatListSearchGlobalRawMessages = emptyList()
+        chatListSearchGlobalExhausted = false
+        chatListSearchRoomOverrides.clear()
+        chatListSearchRoomMessagesCache.clear()
+        chatListSearchActiveKey = ""
+        chatListSearchKeyword = ""
+        chatListSearchSenderId = null
+        chatListSearchStartTime = null
+        chatListSearchEndTime = null
+        chatListSearchMessageGroups = emptyList()
+        isChatListSearchingMessages = false
+        isChatListLoadingMoreGroups = false
+        chatListSearchMessagesHasMore = false
+    }
+
+    private fun buildChatListSearchKey(
+        keyword: String,
+        senderId: Long?,
+        startTime: Long?,
+        endTime: Long?,
+    ): String = "${keyword.trim()}|${senderId ?: ""}|${startTime ?: ""}|${endTime ?: ""}"
+
+    private fun publishChatListSearchGroupsOnMain() {
+        val mergedMessages = ArrayList<Message>(chatListSearchGlobalRawMessages.size + 64)
+        mergedMessages.addAll(chatListSearchGlobalRawMessages)
+        for (cachedRoomMsgs in chatListSearchRoomMessagesCache.values) {
+            mergedMessages.addAll(cachedRoomMsgs)
+        }
+        chatListSearchMessageGroups = RoomListSearchEngine.groupMessagesByRoom(
+            messages = mergedMessages,
+            rooms = rooms,
+            contacts = contacts,
+            roomCountOverrides = LinkedHashMap(chatListSearchRoomOverrides),
+            globalExhausted = chatListSearchGlobalExhausted,
+        )
+    }
+
+    fun searchChatListMessagesGrouped(
+        keyword: String,
+        senderId: Long? = null,
+        startTime: Long? = null,
+        endTime: Long? = null,
+    ) {
+        val q = keyword.trim()
+        if (q.isEmpty() && senderId == null && startTime == null && endTime == null) {
+            clearChatListMessageSearch()
+            return
+        }
+        val token = ++chatListSearchSessionToken
+        chatListSearchJob?.cancel()
+        chatListSearchGlobalRawMessages = emptyList()
+        chatListSearchGlobalExhausted = false
+        chatListSearchRoomOverrides.clear()
+        chatListSearchRoomMessagesCache.clear()
+        chatListSearchKeyword = q
+        chatListSearchSenderId = senderId
+        chatListSearchStartTime = startTime
+        chatListSearchEndTime = endTime
+        chatListSearchActiveKey = buildChatListSearchKey(q, senderId, startTime, endTime)
+        chatListSearchMessageGroups = emptyList()
+        isChatListSearchingMessages = true
+        isChatListLoadingMoreGroups = false
+        chatListSearchMessagesHasMore = false
+
+        if (!bridgeClient.isConnected) {
+            val store = cacheStore
+            if (store == null) {
+                isChatListSearchingMessages = false
+                return
+            }
+            chatListSearchJob = ioScope.launch {
+                val summaries = store.searchMessageRoomSummariesLocal(
+                    keyword = q,
+                    senderId = senderId,
+                    startTime = startTime,
+                    endTime = endTime,
+                )
+                onMain {
+                    if (token != chatListSearchSessionToken) return@onMain
+                    chatListSearchRoomOverrides.clear()
+                    for (s in summaries) {
+                        chatListSearchRoomOverrides[s.roomId] = s
+                    }
+                    chatListSearchGlobalExhausted = true
+                    chatListSearchMessagesHasMore = false
+                    isChatListSearchingMessages = false
+                    publishChatListSearchGroupsOnMain()
+                }
+            }
+            return
+        }
+
+        chatListSearchJob = ioScope.launch {
+            runChatListGlobalScanAndRoomCounts(
+                token = token,
+                keyword = q,
+                senderId = senderId,
+                startTime = startTime,
+                endTime = endTime,
+                initialRaw = emptyList(),
+                maxGlobalPages = 15,
+                isLoadMore = false,
+            )
+        }
+    }
+
+    fun loadMoreChatListMessageGroups() {
+        if (isChatListSearchingMessages || isChatListLoadingMoreGroups || !chatListSearchMessagesHasMore) return
+        if (!bridgeClient.isConnected) return
+        val q = chatListSearchKeyword
+        val senderId = chatListSearchSenderId
+        val startTime = chatListSearchStartTime
+        val endTime = chatListSearchEndTime
+        if (q.isEmpty() && senderId == null && startTime == null && endTime == null) return
+        val token = chatListSearchSessionToken
+        val currentRaw = chatListSearchGlobalRawMessages
+        isChatListLoadingMoreGroups = true
+        chatListSearchJob = ioScope.launch {
+            runChatListGlobalScanAndRoomCounts(
+                token = token,
+                keyword = q,
+                senderId = senderId,
+                startTime = startTime,
+                endTime = endTime,
+                initialRaw = currentRaw,
+                maxGlobalPages = 15,
+                isLoadMore = true,
+            )
+        }
+    }
+
+    private suspend fun runChatListGlobalScanAndRoomCounts(
+        token: Long,
+        keyword: String,
+        senderId: Long?,
+        startTime: Long?,
+        endTime: Long?,
+        initialRaw: List<Message>,
+        maxGlobalPages: Int,
+        isLoadMore: Boolean,
+    ) {
+        var accumulated = initialRaw
+        var pagesFetched = 0
+        var exhausted = false
+        while (pagesFetched < maxGlobalPages) {
+            if (token != chatListSearchSessionToken) return
+            val last = accumulated.lastOrNull()
+            val cursor = if (last != null && last.time != 0L && last.roomId != 0L) {
+                MessageSearchCursor(
+                    time = last.time,
+                    id = last.id,
+                    roomId = last.roomId,
+                    offset = accumulated.size,
+                )
+            } else {
+                null
+            }
+            val res = bridgeClient.searchMessagesRemote(
+                roomId = 0L,
+                keyword = keyword,
+                cursor = cursor,
+                offset = accumulated.size,
+                senderId = senderId,
+                startTime = startTime,
+                endTime = endTime,
+            )
+            val page = res.getOrNull()
+            if (page == null) {
+                onMain {
+                    if (token != chatListSearchSessionToken) return@onMain
+                    isChatListSearchingMessages = false
+                    isChatListLoadingMoreGroups = false
+                }
+                return
+            }
+            val prevSize = accumulated.size
+            accumulated = mergeSearchPages(accumulated, page)
+            pagesFetched++
+            exhausted = page.size < 20 || accumulated.size == prevSize
+            val snapshotAcc = accumulated
+            val snapshotExhausted = exhausted
+            onMain {
+                if (token != chatListSearchSessionToken) return@onMain
+                chatListSearchGlobalRawMessages = snapshotAcc
+                chatListSearchGlobalExhausted = snapshotExhausted
+                chatListSearchMessagesHasMore = !snapshotExhausted
+                isChatListSearchingMessages = false
+                publishChatListSearchGroupsOnMain()
+            }
+            if (exhausted) break
+        }
+
+        if (!exhausted) {
+            val roomIdsToCount = LinkedHashSet<Long>()
+            for (msg in accumulated) {
+                if (msg.roomId != 0L) roomIdsToCount.add(msg.roomId)
+            }
+            for (rid in roomIdsToCount) {
+                if (token != chatListSearchSessionToken) return
+                val alreadyCounted = withContext(Dispatchers.Main) {
+                    chatListSearchRoomOverrides.containsKey(rid)
+                }
+                if (alreadyCounted) continue
+                val detail = scanRoomMessagesRemote(
+                    roomId = rid,
+                    keyword = keyword,
+                    senderId = senderId,
+                    startTime = startTime,
+                    endTime = endTime,
+                    maxPages = 50,
+                ) ?: continue
+                onMain {
+                    if (token != chatListSearchSessionToken) return@onMain
+                    chatListSearchRoomMessagesCache[rid] = detail.messages
+                    chatListSearchRoomOverrides[rid] = RoomMessageCountSummary(
+                        roomId = rid,
+                        totalCount = detail.totalCount,
+                        latestTime = detail.messages.firstOrNull()?.time ?: 0L,
+                        latestMessage = detail.messages.firstOrNull(),
+                        isExact = detail.isCountExact,
+                    )
+                    publishChatListSearchGroupsOnMain()
+                }
+            }
+        }
+
+        if (isLoadMore) {
+            onMain {
+                if (token != chatListSearchSessionToken) return@onMain
+                isChatListLoadingMoreGroups = false
+            }
+        }
+    }
+
+    private suspend fun scanRoomMessagesRemote(
+        roomId: Long,
+        keyword: String,
+        senderId: Long?,
+        startTime: Long?,
+        endTime: Long?,
+        maxPages: Int = 50,
+    ): RoomSearchDetailSnapshot? {
+        var collected = emptyList<Message>()
+        var fetchedOffset = 0
+        var lastPageTail: Message? = null
+        var exhausted = false
+        for (pageIdx in 0 until maxPages) {
+            val cursor = lastPageTail?.takeIf { it.time != 0L }?.let {
+                MessageSearchCursor(
+                    time = it.time,
+                    id = it.id,
+                    roomId = roomId,
+                    offset = fetchedOffset,
+                )
+            }
+            val res = bridgeClient.searchMessagesRemote(
+                roomId = roomId,
+                keyword = keyword,
+                cursor = cursor,
+                offset = fetchedOffset,
+                senderId = senderId,
+                startTime = startTime,
+                endTime = endTime,
+            )
+            val page = res.getOrNull() ?: return if (collected.isEmpty()) null else RoomSearchDetailSnapshot(
+                messages = collected,
+                totalCount = collected.size,
+                isCountExact = false,
+                hasMoreRemote = false,
+                fetchedOffset = fetchedOffset,
+                lastFetchedMessage = lastPageTail,
+            )
+            val prevSize = collected.size
+            collected = RoomListSearchEngine.mergeRoomMessages(collected, page)
+            fetchedOffset += page.size
+            if (page.isNotEmpty()) {
+                lastPageTail = page.last()
+            }
+            if (page.size < 20 || collected.size == prevSize) {
+                exhausted = true
+                break
+            }
+        }
+        return RoomSearchDetailSnapshot(
+            messages = collected,
+            totalCount = collected.size,
+            isCountExact = exhausted,
+            hasMoreRemote = !exhausted,
+            fetchedOffset = fetchedOffset,
+            lastFetchedMessage = lastPageTail,
+        )
+    }
+
+    /**
+     * Resolves the true total count and initial message set for a single conversation in the
+     * secondary chat-history search dialog without mutating [globalSearchResults].
+     */
+    suspend fun resolveRoomSearchMessagesDetail(
+        roomId: Long,
+        keyword: String,
+        senderId: Long? = null,
+        startTime: Long? = null,
+        endTime: Long? = null,
+        fallbackInitialMessages: List<Message> = emptyList(),
+    ): RoomSearchDetailSnapshot {
+        val q = keyword.trim()
+        if (roomId == 0L || (q.isEmpty() && senderId == null && startTime == null && endTime == null)) {
+            return RoomSearchDetailSnapshot(
+                messages = emptyList(),
+                totalCount = 0,
+                isCountExact = true,
+                hasMoreRemote = false,
+                fetchedOffset = 0,
+            )
+        }
+        val queryKey = buildChatListSearchKey(q, senderId, startTime, endTime)
+        if (!bridgeClient.isConnected) {
+            return withContext(Dispatchers.IO) {
+                val store = cacheStore ?: return@withContext RoomSearchDetailSnapshot(
+                    messages = fallbackInitialMessages,
+                    totalCount = fallbackInitialMessages.size,
+                    isCountExact = true,
+                    hasMoreRemote = false,
+                    fetchedOffset = fallbackInitialMessages.size,
+                    lastFetchedMessage = fallbackInitialMessages.lastOrNull(),
+                )
+                val total = store.countMessagesLocal(
+                    roomId = roomId,
+                    keyword = q,
+                    senderId = senderId,
+                    startTime = startTime,
+                    endTime = endTime,
+                )
+                val page0 = store.searchMessagesLocal(
+                    roomId = roomId,
+                    keyword = q,
+                    senderId = senderId,
+                    startTime = startTime,
+                    endTime = endTime,
+                    limit = 20,
+                    offset = 0,
+                )
+                val merged = RoomListSearchEngine.mergeRoomMessages(page0, fallbackInitialMessages)
+                val resolvedTotal = maxOf(total, merged.size)
+                RoomSearchDetailSnapshot(
+                    messages = merged,
+                    totalCount = resolvedTotal,
+                    isCountExact = true,
+                    hasMoreRemote = page0.size >= 20 && merged.size < resolvedTotal,
+                    fetchedOffset = page0.size,
+                    lastFetchedMessage = page0.lastOrNull(),
+                )
+            }
+        }
+
+        val cachedHit = withContext(Dispatchers.Main) {
+            if (chatListSearchActiveKey == queryKey) {
+                val override = chatListSearchRoomOverrides[roomId]
+                val cachedMsgs = chatListSearchRoomMessagesCache[roomId]
+                if (override != null && cachedMsgs != null) {
+                    RoomSearchDetailSnapshot(
+                        messages = cachedMsgs,
+                        totalCount = maxOf(override.totalCount, cachedMsgs.size),
+                        isCountExact = override.isExact,
+                        hasMoreRemote = !override.isExact,
+                        fetchedOffset = cachedMsgs.size,
+                        lastFetchedMessage = cachedMsgs.lastOrNull(),
+                    )
+                } else if (chatListSearchGlobalExhausted && fallbackInitialMessages.isNotEmpty()) {
+                    RoomSearchDetailSnapshot(
+                        messages = fallbackInitialMessages,
+                        totalCount = fallbackInitialMessages.size,
+                        isCountExact = true,
+                        hasMoreRemote = false,
+                        fetchedOffset = fallbackInitialMessages.size,
+                        lastFetchedMessage = fallbackInitialMessages.lastOrNull(),
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        }
+        if (cachedHit != null) return cachedHit
+
+        val scanned = withContext(Dispatchers.IO) {
+            scanRoomMessagesRemote(
+                roomId = roomId,
+                keyword = q,
+                senderId = senderId,
+                startTime = startTime,
+                endTime = endTime,
+                maxPages = 50,
+            )
+        } ?: return RoomSearchDetailSnapshot(
+            messages = fallbackInitialMessages,
+            totalCount = fallbackInitialMessages.size,
+            isCountExact = false,
+            hasMoreRemote = false,
+            fetchedOffset = fallbackInitialMessages.size,
+            lastFetchedMessage = fallbackInitialMessages.lastOrNull(),
+        )
+
+        val merged = RoomListSearchEngine.mergeRoomMessages(scanned.messages, fallbackInitialMessages)
+        val finalSnapshot = scanned.copy(
+            messages = merged,
+            totalCount = maxOf(scanned.totalCount, merged.size),
+        )
+        onMain {
+            if (chatListSearchActiveKey == queryKey) {
+                chatListSearchRoomMessagesCache[roomId] = finalSnapshot.messages
+                chatListSearchRoomOverrides[roomId] = RoomMessageCountSummary(
+                    roomId = roomId,
+                    totalCount = finalSnapshot.totalCount,
+                    latestTime = finalSnapshot.messages.firstOrNull()?.time ?: 0L,
+                    latestMessage = finalSnapshot.messages.firstOrNull(),
+                    isExact = finalSnapshot.isCountExact,
+                )
+                publishChatListSearchGroupsOnMain()
+            }
+        }
+        return finalSnapshot
     }
 
     /**

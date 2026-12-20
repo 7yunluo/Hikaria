@@ -62,6 +62,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -138,6 +139,7 @@ import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -465,7 +467,7 @@ fun RoomsScreen(
         selectedSearchSender = null
         showSenderFilter = false
         searchFieldFocused = false
-        store.clearGlobalSearch()
+        store.clearChatListMessageSearch()
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         if (shouldScrollToTop) {
@@ -487,7 +489,7 @@ fun RoomsScreen(
         val senderId = resolvedSearchSenderId
         val (startTime, endTime) = selectedSearchRange.computeBounds()
         if (kw.isEmpty() && senderId == null && startTime == null) {
-            store.clearGlobalSearch()
+            store.clearChatListMessageSearch()
             return@LaunchedEffect
         }
         val isImmediate = searchTriggerSeq != lastImmediateSeq
@@ -495,14 +497,11 @@ fun RoomsScreen(
         if (!isImmediate) {
             delay(300L)
         }
-        store.searchMessagesGlobal(
+        store.searchChatListMessagesGrouped(
             keyword = kw,
-            roomId = 0L,
             senderId = senderId,
             startTime = startTime,
             endTime = endTime,
-            loadMore = false,
-            silentEmptyToast = true,
         )
     }
 
@@ -526,19 +525,24 @@ fun RoomsScreen(
             )
         }
     }
-    val searchMessageGroups = remember(isSearchMode, store.globalSearchResults, store.rooms, store.contacts) {
-        if (!isSearchMode || store.globalSearchResults.isEmpty()) {
-            emptyList()
-        } else {
-            RoomListSearchEngine.groupMessagesByRoom(
-                messages = store.globalSearchResults,
-                rooms = store.rooms,
-                contacts = store.contacts,
-            )
-        }
-    }
+    val searchMessageGroups = if (isSearchMode) store.chatListSearchMessageGroups else emptyList()
     LaunchedEffect(isSearchMode, store.roomQuery, selectedSearchRange, resolvedSearchSenderId) {
         selectedSearchMessageGroup = null
+    }
+    LaunchedEffect(listState, isSearchMode, store.chatListSearchMessagesHasMore) {
+        if (!isSearchMode || !store.chatListSearchMessagesHasMore) return@LaunchedEffect
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val total = info.totalItemsCount
+            if (total > 0 && lastVisible >= total - 4) total else -1
+        }
+            .distinctUntilChanged()
+            .collect { triggerTotal ->
+                if (triggerTotal > 0) {
+                    store.loadMoreChatListMessageGroups()
+                }
+            }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -917,7 +921,7 @@ fun RoomsScreen(
                 )
             }
             when {
-                store.isGlobalSearching && searchMessageGroups.isEmpty() -> {
+                store.isChatListSearchingMessages && searchMessageGroups.isEmpty() -> {
                     item(key = "search_messages_loading", contentType = "status_box") {
                         Box(
                             modifier = Modifier
@@ -957,7 +961,7 @@ fun RoomsScreen(
                     ) { index, group ->
                         GroupedListRowContainer(
                             isFirst = index == 0,
-                            isLast = index == searchMessageGroups.lastIndex && !store.globalSearchHasMore,
+                            isLast = index == searchMessageGroups.lastIndex && !store.isChatListLoadingMoreGroups,
                         ) {
                             RoomSearchMessageGroupRow(
                                 group = group,
@@ -969,31 +973,19 @@ fun RoomsScreen(
                             )
                         }
                     }
-                    if (store.globalSearchHasMore) {
-                        item(key = "search_messages_load_more", contentType = "load_more") {
+                    if (store.isChatListLoadingMoreGroups) {
+                        item(key = "search_messages_loading_more", contentType = "status_box") {
                             GroupedListRowContainer(isFirst = false, isLast = true) {
-                                Row(
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.Center,
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    TextButton(
-                                        text = if (store.isGlobalSearching) "加载中…" else "加载更多会话记录",
-                                        enabled = !store.isGlobalSearching,
-                                        onClick = {
-                                            val senderId = resolvedSearchSenderId
-                                            val (startTime, endTime) = selectedSearchRange.computeBounds()
-                                            store.searchMessagesGlobal(
-                                                keyword = activeKw,
-                                                roomId = 0L,
-                                                senderId = senderId,
-                                                startTime = startTime,
-                                                endTime = endTime,
-                                                loadMore = true,
-                                                silentEmptyToast = true,
-                                            )
-                                        },
+                                    Text(
+                                        text = "正在加载更多会话记录…",
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onBackgroundVariant,
                                     )
                                 }
                             }
@@ -2474,8 +2466,8 @@ private fun RoomSearchMessageGroupRow(
     onClick: () -> Unit,
 ) {
     val latest = group.latestMessage
-    val timeLabel = remember(latest.time, latest.date, latest.timestamp) {
-        formatGlobalSearchTime(latest.time, latest.date, latest.timestamp)
+    val timeLabel = remember(group.latestTime, latest?.date, latest?.timestamp) {
+        formatGlobalSearchTime(group.latestTime, latest?.date.orEmpty(), latest?.timestamp.orEmpty())
     }
     Row(
         modifier = Modifier
@@ -2517,7 +2509,7 @@ private fun RoomSearchMessageGroupRow(
             }
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = "找到 ${group.matchCount} 条相关聊天记录",
+                text = group.formatSummaryText(),
                 fontSize = 13.sp,
                 color = MiuixTheme.colorScheme.onBackgroundVariant,
                 maxLines = 1,
@@ -2546,17 +2538,25 @@ private fun RoomSearchMessagesDetailDialog(
     onOpenRoomDirect: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    var messages by remember(group.roomId, keyword, senderId, startTime, endTime) {
+    var allMessages by remember(group.roomId, keyword, senderId, startTime, endTime) {
         mutableStateOf(group.messages)
     }
-    var isLoading by remember(group.roomId, keyword, senderId, startTime, endTime) {
-        mutableStateOf(false)
+    var visibleLimit by remember(group.roomId, keyword, senderId, startTime, endTime) {
+        mutableIntStateOf(30)
+    }
+    var totalCount by remember(group.roomId, keyword, senderId, startTime, endTime) {
+        mutableIntStateOf(group.matchCount)
+    }
+    var isCountExact by remember(group.roomId, keyword, senderId, startTime, endTime) {
+        mutableStateOf(group.isCountExact)
+    }
+    var isResolvingDetail by remember(group.roomId, keyword, senderId, startTime, endTime) {
+        mutableStateOf(true)
     }
     var isLoadingMore by remember(group.roomId, keyword, senderId, startTime, endTime) {
         mutableStateOf(false)
     }
-    var hasMore by remember(group.roomId, keyword, senderId, startTime, endTime) {
+    var hasMoreRemote by remember(group.roomId, keyword, senderId, startTime, endTime) {
         mutableStateOf(false)
     }
     var fetchedOffset by remember(group.roomId, keyword, senderId, startTime, endTime) {
@@ -2567,29 +2567,36 @@ private fun RoomSearchMessagesDetailDialog(
     }
 
     LaunchedEffect(group.roomId, keyword, senderId, startTime, endTime) {
-        isLoading = true
-        val res = store.fetchRoomSearchMessagesPage(
+        isResolvingDetail = true
+        val snapshot = store.resolveRoomSearchMessagesDetail(
             roomId = group.roomId,
             keyword = keyword,
             senderId = senderId,
             startTime = startTime,
             endTime = endTime,
-            cursor = null,
-            offset = 0,
+            fallbackInitialMessages = group.messages,
         )
-        res.onSuccess { (page, more) ->
-            messages = RoomListSearchEngine.mergeRoomMessages(page, group.messages)
-            fetchedOffset = page.size
-            lastFetchedMessage = page.lastOrNull()
-            hasMore = more
-        }
-        isLoading = false
+        allMessages = snapshot.messages
+        totalCount = maxOf(snapshot.totalCount, snapshot.messages.size)
+        isCountExact = snapshot.isCountExact
+        hasMoreRemote = snapshot.hasMoreRemote
+        fetchedOffset = snapshot.fetchedOffset
+        lastFetchedMessage = snapshot.lastFetchedMessage
+        isResolvingDetail = false
     }
 
-    val summaryText = remember(keyword, messages.size, isLoading) {
-        val countPart = "共 ${messages.size} 条相关聊天记录"
-        val prefix = if (keyword.isNotBlank()) "「$keyword」· $countPart" else countPart
-        if (isLoading) "$prefix · 同步中…" else prefix
+    val displayedMessages = remember(allMessages, visibleLimit) {
+        if (allMessages.size <= visibleLimit) allMessages else allMessages.subList(0, visibleLimit)
+    }
+    val hasMoreLocalChunk = displayedMessages.size < allMessages.size
+
+    val summaryText = remember(keyword, totalCount, isCountExact, isResolvingDetail) {
+        val countPart = when {
+            isCountExact -> "共 $totalCount 条相关聊天记录"
+            isResolvingDetail -> "正在统计总数…"
+            else -> "共 $totalCount+ 条相关聊天记录"
+        }
+        if (keyword.isNotBlank()) "「$keyword」· $countPart" else countPart
     }
 
     CenteredDialog(
@@ -2612,7 +2619,7 @@ private fun RoomSearchMessagesDetailDialog(
             )
         },
     ) {
-        if (messages.isEmpty()) {
+        if (displayedMessages.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2620,13 +2627,67 @@ private fun RoomSearchMessagesDetailDialog(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (isLoading) "正在检索该会话聊天记录…" else "未找到匹配的历史消息",
+                    text = if (isResolvingDetail) "正在检索该会话聊天记录…" else "未找到匹配的历史消息",
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onBackgroundVariant,
                 )
             }
         } else {
             val detailListState = rememberLazyListState()
+            LaunchedEffect(detailListState, hasMoreLocalChunk, hasMoreRemote, isResolvingDetail) {
+                snapshotFlow {
+                    val info = detailListState.layoutInfo
+                    val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    val total = info.totalItemsCount
+                    if (total > 0 && lastVisible >= total - 6) total else -1
+                }
+                    .distinctUntilChanged()
+                    .collect { triggerTotal ->
+                        if (triggerTotal < 0) return@collect
+                        if (displayedMessages.size < allMessages.size) {
+                            visibleLimit += 30
+                        } else if (hasMoreRemote && !isLoadingMore && !isResolvingDetail) {
+                            isLoadingMore = true
+                            val tail = lastFetchedMessage
+                            val cursor = tail?.takeIf { it.time != 0L }?.let {
+                                MessageSearchCursor(
+                                    time = it.time,
+                                    id = it.id,
+                                    roomId = group.roomId,
+                                    offset = fetchedOffset,
+                                )
+                            }
+                            val res = store.fetchRoomSearchMessagesPage(
+                                roomId = group.roomId,
+                                keyword = keyword,
+                                senderId = senderId,
+                                startTime = startTime,
+                                endTime = endTime,
+                                cursor = cursor,
+                                offset = fetchedOffset,
+                            )
+                            res.onSuccess { (page, more) ->
+                                val prevSize = allMessages.size
+                                val merged = RoomListSearchEngine.mergeRoomMessages(allMessages, page)
+                                allMessages = merged
+                                visibleLimit = maxOf(visibleLimit + 30, merged.size)
+                                fetchedOffset += page.size
+                                if (page.isNotEmpty()) {
+                                    lastFetchedMessage = page.last()
+                                }
+                                val exhausted = !more || merged.size == prevSize
+                                hasMoreRemote = !exhausted
+                                if (exhausted && !isCountExact) {
+                                    totalCount = merged.size
+                                    isCountExact = true
+                                } else if (merged.size > totalCount) {
+                                    totalCount = merged.size
+                                }
+                            }
+                            isLoadingMore = false
+                        }
+                    }
+            }
             LazyColumn(
                 state = detailListState,
                 modifier = Modifier
@@ -2636,7 +2697,7 @@ private fun RoomSearchMessagesDetailDialog(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 itemsIndexed(
-                    items = messages,
+                    items = displayedMessages,
                     key = { index, msg ->
                         if (msg.id.isNotBlank()) {
                             "room_search_detail_${msg.roomId}_${msg.id}"
@@ -2655,50 +2716,18 @@ private fun RoomSearchMessagesDetailDialog(
                         onClick = { onJumpToMessage(msg) },
                     )
                 }
-                if (hasMore) {
-                    item(key = "room_search_detail_load_more", contentType = "load_more") {
-                        Row(
+                if (isLoadingMore || (isResolvingDetail && displayedMessages.isNotEmpty())) {
+                    item(key = "room_search_detail_loading_more", contentType = "loading_more") {
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.Center,
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            TextButton(
-                                text = if (isLoadingMore) "加载中…" else "加载更多结果",
-                                enabled = !isLoadingMore && !isLoading,
-                                onClick = {
-                                    if (isLoadingMore || isLoading) return@TextButton
-                                    isLoadingMore = true
-                                    scope.launch {
-                                        val tail = lastFetchedMessage
-                                        val cursor = tail?.takeIf { it.time != 0L }?.let {
-                                            MessageSearchCursor(
-                                                time = it.time,
-                                                id = it.id,
-                                                roomId = group.roomId,
-                                                offset = fetchedOffset,
-                                            )
-                                        }
-                                        val res = store.fetchRoomSearchMessagesPage(
-                                            roomId = group.roomId,
-                                            keyword = keyword,
-                                            senderId = senderId,
-                                            startTime = startTime,
-                                            endTime = endTime,
-                                            cursor = cursor,
-                                            offset = fetchedOffset,
-                                        )
-                                        res.onSuccess { (page, more) ->
-                                            messages = RoomListSearchEngine.mergeRoomMessages(messages, page)
-                                            fetchedOffset += page.size
-                                            if (page.isNotEmpty()) {
-                                                lastFetchedMessage = page.last()
-                                            }
-                                            hasMore = more
-                                        }
-                                        isLoadingMore = false
-                                    }
-                                },
+                            Text(
+                                text = "正在加载更多聊天记录…",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onBackgroundVariant,
                             )
                         }
                     }

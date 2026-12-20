@@ -1340,6 +1340,106 @@ class LocalCacheStore(
         }.getOrDefault(emptyList())
     }
 
+    fun searchMessageRoomSummariesLocal(
+        keyword: String,
+        senderId: Long? = null,
+        startTime: Long? = null,
+        endTime: Long? = null,
+    ): List<RoomMessageCountSummary> {
+        val clean = keyword.trim()
+        if (clean.isEmpty() && senderId == null && startTime == null && endTime == null) {
+            return emptyList()
+        }
+        return runCatching {
+            val db = readableDatabase
+            val clauses = mutableListOf("deleted = 0")
+            val args = mutableListOf<String>()
+            if (clean.isNotEmpty()) {
+                val escaped = clean
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_")
+                clauses.add("content LIKE ? ESCAPE '\\'")
+                args.add("%$escaped%")
+            }
+            if (senderId != null) {
+                clauses.add("sender_id = ?")
+                args.add(senderId.toString())
+            }
+            if (startTime != null) {
+                clauses.add("time >= ?")
+                args.add(startTime.toString())
+            }
+            if (endTime != null) {
+                clauses.add("time <= ?")
+                args.add(endTime.toString())
+            }
+            val sql = "SELECT room_id, COUNT(*) AS cnt, MAX(time) AS max_time FROM messages " +
+                "WHERE ${clauses.joinToString(" AND ")} GROUP BY room_id ORDER BY max_time DESC"
+            val summaries = ArrayList<RoomMessageCountSummary>()
+            db.rawQuery(sql, args.toTypedArray()).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val rid = cursor.getLong(0)
+                    val cnt = cursor.getInt(1)
+                    val maxTime = cursor.getLong(2)
+                    if (cnt > 0) {
+                        summaries.add(
+                            RoomMessageCountSummary(
+                                roomId = rid,
+                                totalCount = cnt,
+                                latestTime = maxTime,
+                                isExact = true,
+                            ),
+                        )
+                    }
+                }
+            }
+            summaries
+        }.getOrDefault(emptyList())
+    }
+
+    fun countMessagesLocal(
+        roomId: Long,
+        keyword: String,
+        senderId: Long? = null,
+        startTime: Long? = null,
+        endTime: Long? = null,
+    ): Int {
+        val clean = keyword.trim()
+        if (roomId == 0L || (clean.isEmpty() && senderId == null && startTime == null && endTime == null)) {
+            return 0
+        }
+        return runCatching {
+            val db = readableDatabase
+            val clauses = mutableListOf("deleted = 0", "room_id = ?")
+            val args = mutableListOf(roomId.toString())
+            if (clean.isNotEmpty()) {
+                val escaped = clean
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_")
+                clauses.add("content LIKE ? ESCAPE '\\'")
+                args.add("%$escaped%")
+            }
+            if (senderId != null) {
+                clauses.add("sender_id = ?")
+                args.add(senderId.toString())
+            }
+            if (startTime != null) {
+                clauses.add("time >= ?")
+                args.add(startTime.toString())
+            }
+            if (endTime != null) {
+                clauses.add("time <= ?")
+                args.add(endTime.toString())
+            }
+            val sql = "SELECT COUNT(*) FROM messages WHERE ${clauses.joinToString(" AND ")}"
+            db.rawQuery(sql, args.toTypedArray()).use { cursor ->
+                if (cursor.moveToNext()) cursor.getInt(0) else 0
+            }
+        }.getOrDefault(0)
+    }
+
     fun loadImageMessagesLocal(roomId: Long, offset: Int, limit: Int = 20): List<Message> = runCatching {
         val db = readableDatabase
         val list = ArrayList<Message>(limit)

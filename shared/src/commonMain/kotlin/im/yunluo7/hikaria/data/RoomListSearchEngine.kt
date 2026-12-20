@@ -50,6 +50,18 @@ data class RoomListSearchResults(
 }
 
 /**
+ * Exact or capped per-room message match summary (from SQL GROUP BY or background room-count scan).
+ */
+@Immutable
+data class RoomMessageCountSummary(
+    val roomId: Long,
+    val totalCount: Int,
+    val latestTime: Long,
+    val latestMessage: Message? = null,
+    val isExact: Boolean = true,
+)
+
+/**
  * Aggregated chat-history search hit for a single conversation (room), shown as a single
  * drill-down entry under the chat history section before opening the room detail view.
  */
@@ -59,12 +71,39 @@ data class RoomMessageSearchGroup(
     val roomName: String,
     val isGroup: Boolean,
     val messages: List<Message>,
-    val latestMessage: Message,
+    val latestMessage: Message?,
     val latestTime: Long,
+    val totalCount: Int = messages.size,
+    val isCountExact: Boolean = true,
 ) {
-    val matchCount: Int get() = messages.size
+    val matchCount: Int get() = maxOf(totalCount, messages.size)
     val key: String get() = "search_msg_group_$roomId"
+
+    fun formatSummaryText(): String = if (isCountExact) {
+        "找到 $matchCount 条相关聊天记录"
+    } else {
+        "找到 $matchCount+ 条相关聊天记录"
+    }
+
+    fun formatDetailCountText(): String = if (isCountExact) {
+        "共 $matchCount 条相关聊天记录"
+    } else {
+        "已找到 $matchCount+ 条相关聊天记录"
+    }
 }
+
+/**
+ * Snapshot returned when opening or resolving the secondary room chat-history search dialog.
+ */
+@Immutable
+data class RoomSearchDetailSnapshot(
+    val messages: List<Message>,
+    val totalCount: Int,
+    val isCountExact: Boolean,
+    val hasMoreRemote: Boolean,
+    val fetchedOffset: Int,
+    val lastFetchedMessage: Message? = null,
+)
 
 /**
  * Shared fuzzy search engine for the chat-list search box across Android and Desktop.
@@ -267,13 +306,19 @@ object RoomListSearchEngine {
     /**
      * Groups matched chat-history messages by conversation ([Message.roomId]), ordered by the
      * most recent matching message in each conversation.
+     *
+     * When [roomCountOverrides] contains a room (from local SQL `GROUP BY` or room-scoped scan),
+     * its count/exactness takes precedence over the partial global page count. Otherwise, counts
+     * are marked exact only when [globalExhausted] is `true`.
      */
     fun groupMessagesByRoom(
         messages: List<Message>,
         rooms: List<Room>,
         contacts: List<ContactItem>,
+        roomCountOverrides: Map<Long, RoomMessageCountSummary> = emptyMap(),
+        globalExhausted: Boolean = true,
     ): List<RoomMessageSearchGroup> {
-        if (messages.isEmpty()) return emptyList()
+        if (messages.isEmpty() && roomCountOverrides.isEmpty()) return emptyList()
 
         val roomsById = LinkedHashMap<Long, Room>(rooms.size)
         for (i in rooms.indices) {
@@ -301,21 +346,39 @@ object RoomListSearchEngine {
             bucket.add(msg)
         }
 
-        val groups = ArrayList<RoomMessageSearchGroup>(groupedMessages.size)
-        for ((roomId, list) in groupedMessages) {
-            if (list.isEmpty()) continue
+        val allRoomIds = LinkedHashSet<Long>(groupedMessages.size + roomCountOverrides.size)
+        for (id in groupedMessages.keys) allRoomIds.add(id)
+        for (id in roomCountOverrides.keys) allRoomIds.add(id)
+
+        val groups = ArrayList<RoomMessageSearchGroup>(allRoomIds.size)
+        for (roomId in allRoomIds) {
+            val list = groupedMessages[roomId].orEmpty()
+            val override = roomCountOverrides[roomId]
+            if (list.isEmpty() && (override == null || override.totalCount <= 0)) continue
+
             val sortedMessages = if (list.size > 1) {
                 list.sortedWith(compareByDescending<Message> { it.time })
             } else {
                 list
             }
-            val latest = sortedMessages[0]
+            val latest = sortedMessages.firstOrNull() ?: override?.latestMessage
+            val latestTime = maxOf(
+                sortedMessages.firstOrNull()?.time ?: 0L,
+                override?.latestTime ?: 0L,
+            )
+            val totalCount = maxOf(override?.totalCount ?: 0, sortedMessages.size)
+            val isCountExact = when {
+                override != null -> override.isExact
+                globalExhausted -> true
+                else -> false
+            }
+
             val room = roomsById[roomId]
             val contact = contactsById[roomId]
             val isGroup = room?.isGroup ?: contact?.isGroup ?: (roomId < 0L)
             val msgRoomName = sortedMessages.firstNotNullOfOrNull { m ->
                 m.roomName?.trim()?.takeIf { it.isNotEmpty() }
-            }
+            } ?: override?.latestMessage?.roomName?.trim()?.takeIf { it.isNotEmpty() }
             val resolvedName = contact?.remark?.trim()?.ifBlank { null }
                 ?: room?.roomName?.trim()?.ifBlank { null }
                 ?: contact?.name?.trim()?.ifBlank { null }
@@ -332,7 +395,9 @@ object RoomListSearchEngine {
                     isGroup = isGroup,
                     messages = sortedMessages,
                     latestMessage = latest,
-                    latestTime = latest.time,
+                    latestTime = latestTime,
+                    totalCount = totalCount,
+                    isCountExact = isCountExact,
                 ),
             )
         }

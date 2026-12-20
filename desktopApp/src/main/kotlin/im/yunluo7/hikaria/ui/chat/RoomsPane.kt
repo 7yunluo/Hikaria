@@ -328,7 +328,7 @@ fun WindowScope.RoomsPane(
         if (kw.isEmpty()) {
             if (hadInlineRoomSearch) {
                 hadInlineRoomSearch = false
-                store.clearGlobalSearch()
+                store.clearChatListMessageSearch()
             }
             return@LaunchedEffect
         }
@@ -338,12 +338,7 @@ fun WindowScope.RoomsPane(
         if (!isImmediate) {
             delay(300L)
         }
-        store.searchMessagesGlobal(
-            keyword = kw,
-            roomId = 0L,
-            loadMore = false,
-            silentEmptyToast = true,
-        )
+        store.searchChatListMessagesGrouped(keyword = kw)
     }
 
     val listState = rememberLazyListState()
@@ -2045,19 +2040,26 @@ private fun DesktopRoomsSearchResultsList(
         searchListState.scrollToItem(0)
         selectedMessageGroup = null
     }
-    val messageGroups = remember(store.globalSearchResults, store.rooms, store.contacts) {
-        if (store.globalSearchResults.isEmpty()) {
-            emptyList()
-        } else {
-            RoomListSearchEngine.groupMessagesByRoom(
-                messages = store.globalSearchResults,
-                rooms = store.rooms,
-                contacts = store.contacts,
-            )
-        }
-    }
+    val messageGroups = store.chatListSearchMessageGroups
     val matchedContacts = searchResults.contacts
     val matchedGroups = searchResults.groups
+
+    // 滚动至底部自动加载更多会话分组（无按钮）
+    LaunchedEffect(searchListState, store.chatListSearchMessagesHasMore) {
+        if (!store.chatListSearchMessagesHasMore) return@LaunchedEffect
+        snapshotFlow {
+            val info = searchListState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val total = info.totalItemsCount
+            if (total > 0 && lastVisible >= total - 4) total else -1
+        }
+            .distinctUntilChanged()
+            .collect { triggerTotal ->
+                if (triggerTotal > 0) {
+                    store.loadMoreChatListMessageGroups()
+                }
+            }
+    }
 
     Box(modifier = modifier) {
         LazyColumn(
@@ -2131,7 +2133,7 @@ private fun DesktopRoomsSearchResultsList(
             }
 
             when {
-                store.isGlobalSearching && messageGroups.isEmpty() -> {
+                store.isChatListSearchingMessages && messageGroups.isEmpty() -> {
                     item(key = "desktop_search_messages_loading", contentType = "search_status") {
                         Box(
                             modifier = Modifier
@@ -2174,25 +2176,18 @@ private fun DesktopRoomsSearchResultsList(
                             onClick = { selectedMessageGroup = group },
                         )
                     }
-                    if (store.globalSearchHasMore) {
-                        item(key = "desktop_search_messages_load_more", contentType = "search_load_more") {
+                    if (store.isChatListLoadingMoreGroups) {
+                        item(key = "desktop_search_messages_loading_more", contentType = "search_status") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
+                                    .padding(vertical = 10.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                TextButton(
-                                    text = if (store.isGlobalSearching) "加载中…" else "加载更多会话记录",
-                                    enabled = !store.isGlobalSearching,
-                                    onClick = {
-                                        store.searchMessagesGlobal(
-                                            keyword = activeKeyword,
-                                            roomId = 0L,
-                                            loadMore = true,
-                                            silentEmptyToast = true,
-                                        )
-                                    },
+                                Text(
+                                    text = "正在加载更多会话记录…",
+                                    fontSize = 11.5.sp,
+                                    color = liuli.onGlassSecondary,
                                 )
                             }
                         }
@@ -2347,8 +2342,8 @@ private fun DesktopRoomSearchMessageGroupRow(
     val liuli = LocalLiuliPalette.current
     var hovered by remember { mutableStateOf(false) }
     val latest = group.latestMessage
-    val timeLabel = remember(latest.time, latest.date, latest.timestamp) {
-        formatDesktopSearchMessageTime(latest.time, latest.date, latest.timestamp)
+    val timeLabel = remember(group.latestTime, latest?.date, latest?.timestamp) {
+        formatDesktopSearchMessageTime(group.latestTime, latest?.date.orEmpty(), latest?.timestamp.orEmpty())
     }
 
     Row(
@@ -2397,7 +2392,7 @@ private fun DesktopRoomSearchMessageGroupRow(
             }
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "找到 ${group.matchCount} 条相关聊天记录",
+                text = group.formatSummaryText(),
                 fontSize = 11.5.sp,
                 color = liuli.onGlassSecondary,
                 maxLines = 1,
@@ -2423,35 +2418,44 @@ private fun DesktopRoomSearchMessagesDetailDialog(
     onDismiss: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
-    val scope = rememberCoroutineScope()
-    var messages by remember(group.roomId, keyword) { mutableStateOf(group.messages) }
-    var isLoading by remember(group.roomId, keyword) { mutableStateOf(false) }
+    var allMessages by remember(group.roomId, keyword) { mutableStateOf(group.messages) }
+    var visibleLimit by remember(group.roomId, keyword) { mutableStateOf(30) }
+    var totalCount by remember(group.roomId, keyword) { mutableStateOf(group.matchCount) }
+    var isCountExact by remember(group.roomId, keyword) { mutableStateOf(group.isCountExact) }
+    var isResolvingDetail by remember(group.roomId, keyword) { mutableStateOf(true) }
     var isLoadingMore by remember(group.roomId, keyword) { mutableStateOf(false) }
-    var hasMore by remember(group.roomId, keyword) { mutableStateOf(false) }
+    var hasMoreRemote by remember(group.roomId, keyword) { mutableStateOf(false) }
     var fetchedOffset by remember(group.roomId, keyword) { mutableStateOf(0) }
     var lastFetchedMessage by remember(group.roomId, keyword) { mutableStateOf<Message?>(null) }
 
     LaunchedEffect(group.roomId, keyword) {
-        isLoading = true
-        val res = store.fetchRoomSearchMessagesPage(
+        isResolvingDetail = true
+        val snapshot = store.resolveRoomSearchMessagesDetail(
             roomId = group.roomId,
             keyword = keyword,
-            cursor = null,
-            offset = 0,
+            fallbackInitialMessages = group.messages,
         )
-        res.onSuccess { (page, more) ->
-            messages = RoomListSearchEngine.mergeRoomMessages(page, group.messages)
-            fetchedOffset = page.size
-            lastFetchedMessage = page.lastOrNull()
-            hasMore = more
-        }
-        isLoading = false
+        allMessages = snapshot.messages
+        totalCount = maxOf(snapshot.totalCount, snapshot.messages.size)
+        isCountExact = snapshot.isCountExact
+        hasMoreRemote = snapshot.hasMoreRemote
+        fetchedOffset = snapshot.fetchedOffset
+        lastFetchedMessage = snapshot.lastFetchedMessage
+        isResolvingDetail = false
     }
 
-    val subtitle = remember(keyword, messages.size, isLoading) {
-        val countText = "共 ${messages.size} 条相关聊天记录"
-        val base = if (keyword.isNotBlank()) "关键词「$keyword」· $countText" else countText
-        if (isLoading) "$base · 正在同步更多记录…" else base
+    val displayedMessages = remember(allMessages, visibleLimit) {
+        if (allMessages.size <= visibleLimit) allMessages else allMessages.subList(0, visibleLimit)
+    }
+    val hasMoreLocalChunk = displayedMessages.size < allMessages.size
+
+    val subtitle = remember(keyword, totalCount, isCountExact, isResolvingDetail) {
+        val countText = when {
+            isCountExact -> "共 $totalCount 条相关聊天记录"
+            isResolvingDetail -> "正在统计总数…"
+            else -> "共 $totalCount+ 条相关聊天记录"
+        }
+        if (keyword.isNotBlank()) "关键词「$keyword」· $countText" else countText
     }
 
     DesktopModalDialog(
@@ -2475,7 +2479,7 @@ private fun DesktopRoomSearchMessagesDetailDialog(
             )
         },
     ) {
-        if (messages.isEmpty()) {
+        if (displayedMessages.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2483,13 +2487,64 @@ private fun DesktopRoomSearchMessagesDetailDialog(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (isLoading) "正在检索该会话聊天记录…" else "未找到匹配的历史消息",
+                    text = if (isResolvingDetail) "正在检索该会话聊天记录…" else "未找到匹配的历史消息",
                     fontSize = 13.sp,
                     color = liuli.onGlassSecondary,
                 )
             }
         } else {
             val detailListState = rememberLazyListState()
+            LaunchedEffect(detailListState, hasMoreLocalChunk, hasMoreRemote, isResolvingDetail) {
+                snapshotFlow {
+                    val info = detailListState.layoutInfo
+                    val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    val total = info.totalItemsCount
+                    if (total > 0 && lastVisible >= total - 6) total else -1
+                }
+                    .distinctUntilChanged()
+                    .collect { triggerTotal ->
+                        if (triggerTotal < 0) return@collect
+                        if (displayedMessages.size < allMessages.size) {
+                            visibleLimit += 30
+                        } else if (hasMoreRemote && !isLoadingMore && !isResolvingDetail) {
+                            isLoadingMore = true
+                            val tail = lastFetchedMessage
+                            val cursor = tail?.takeIf { it.time != 0L }?.let {
+                                MessageSearchCursor(
+                                    time = it.time,
+                                    id = it.id,
+                                    roomId = group.roomId,
+                                    offset = fetchedOffset,
+                                )
+                            }
+                            val res = store.fetchRoomSearchMessagesPage(
+                                roomId = group.roomId,
+                                keyword = keyword,
+                                cursor = cursor,
+                                offset = fetchedOffset,
+                            )
+                            res.onSuccess { (page, more) ->
+                                val prevSize = allMessages.size
+                                val merged = RoomListSearchEngine.mergeRoomMessages(allMessages, page)
+                                allMessages = merged
+                                visibleLimit = maxOf(visibleLimit + 30, merged.size)
+                                fetchedOffset += page.size
+                                if (page.isNotEmpty()) {
+                                    lastFetchedMessage = page.last()
+                                }
+                                val exhausted = !more || merged.size == prevSize
+                                hasMoreRemote = !exhausted
+                                if (exhausted && !isCountExact) {
+                                    totalCount = merged.size
+                                    isCountExact = true
+                                } else if (merged.size > totalCount) {
+                                    totalCount = merged.size
+                                }
+                            }
+                            isLoadingMore = false
+                        }
+                    }
+            }
             Box(modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
                 LazyColumn(
                     state = detailListState,
@@ -2497,7 +2552,7 @@ private fun DesktopRoomSearchMessagesDetailDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     itemsIndexed(
-                        items = messages,
+                        items = displayedMessages,
                         key = { index, msg ->
                             if (msg.id.isNotBlank()) {
                                 "desktop_room_detail_${msg.roomId}_${msg.id}"
@@ -2513,47 +2568,18 @@ private fun DesktopRoomSearchMessagesDetailDialog(
                             onClick = { onJumpToMessage(msg) },
                         )
                     }
-                    if (hasMore) {
-                        item(key = "desktop_room_detail_load_more", contentType = "load_more") {
+                    if (isLoadingMore || (isResolvingDetail && displayedMessages.isNotEmpty())) {
+                        item(key = "desktop_room_detail_loading_more", contentType = "loading_more") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
+                                    .padding(vertical = 10.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                TextButton(
-                                    text = if (isLoadingMore) "加载中…" else "加载更多结果",
-                                    enabled = !isLoadingMore && !isLoading,
-                                    onClick = {
-                                        if (isLoadingMore || isLoading) return@TextButton
-                                        isLoadingMore = true
-                                        scope.launch {
-                                            val tail = lastFetchedMessage
-                                            val cursor = tail?.takeIf { it.time != 0L }?.let {
-                                                MessageSearchCursor(
-                                                    time = it.time,
-                                                    id = it.id,
-                                                    roomId = group.roomId,
-                                                    offset = fetchedOffset,
-                                                )
-                                            }
-                                            val res = store.fetchRoomSearchMessagesPage(
-                                                roomId = group.roomId,
-                                                keyword = keyword,
-                                                cursor = cursor,
-                                                offset = fetchedOffset,
-                                            )
-                                            res.onSuccess { (page, more) ->
-                                                messages = RoomListSearchEngine.mergeRoomMessages(messages, page)
-                                                fetchedOffset += page.size
-                                                if (page.isNotEmpty()) {
-                                                    lastFetchedMessage = page.last()
-                                                }
-                                                hasMore = more
-                                            }
-                                            isLoadingMore = false
-                                        }
-                                    },
+                                Text(
+                                    text = "正在加载更多聊天记录…",
+                                    fontSize = 11.5.sp,
+                                    color = liuli.onGlassSecondary,
                                 )
                             }
                         }
