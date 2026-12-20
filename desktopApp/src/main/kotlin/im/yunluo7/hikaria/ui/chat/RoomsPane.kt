@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -91,6 +92,7 @@ import im.yunluo7.hikaria.data.RoomListEntry
 import im.yunluo7.hikaria.data.RoomListSearchEngine
 import im.yunluo7.hikaria.data.RoomListSearchEntry
 import im.yunluo7.hikaria.data.RoomListSearchResults
+import im.yunluo7.hikaria.data.RoomMessageSearchGroup
 import im.yunluo7.hikaria.data.buildRoomListEntries
 import im.yunluo7.hikaria.data.filterAssistantRoomsForList
 import im.yunluo7.hikaria.data.formatDraftRoomPreviewBody
@@ -98,6 +100,7 @@ import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.HistorySyncProgress
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageSearchCursor
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
@@ -119,6 +122,7 @@ import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
+import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.buildAccountContextMenuItems
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
@@ -132,6 +136,7 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Blocklist
 import top.yukonga.miuix.kmp.icon.extended.ChevronBackward
+import top.yukonga.miuix.kmp.icon.extended.ChevronForward
 import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Edit
@@ -154,7 +159,6 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import kotlin.math.abs
 
 private val PanelEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 private val RoomsPanelShape = RoundedCornerShape(14.dp)
@@ -2036,18 +2040,20 @@ private fun DesktopRoomsSearchResultsList(
 ) {
     val liuli = LocalLiuliPalette.current
     val searchListState = rememberLazyListState()
+    var selectedMessageGroup by remember { mutableStateOf<RoomMessageSearchGroup?>(null) }
     LaunchedEffect(activeKeyword) {
         searchListState.scrollToItem(0)
+        selectedMessageGroup = null
     }
-    val messageResults = store.globalSearchResults
-    val roomNameById = remember(store.rooms, store.contacts) {
-        buildMap<Long, String>(store.rooms.size + store.contacts.size) {
-            for (r in store.rooms) {
-                if (r.roomName.isNotBlank()) putIfAbsent(r.roomId, r.roomName)
-            }
-            for (c in store.contacts) {
-                if (c.name.isNotBlank()) putIfAbsent(c.id, c.name)
-            }
+    val messageGroups = remember(store.globalSearchResults, store.rooms, store.contacts) {
+        if (store.globalSearchResults.isEmpty()) {
+            emptyList()
+        } else {
+            RoomListSearchEngine.groupMessagesByRoom(
+                messages = store.globalSearchResults,
+                rooms = store.rooms,
+                contacts = store.contacts,
+            )
         }
     }
     val matchedContacts = searchResults.contacts
@@ -2119,13 +2125,13 @@ private fun DesktopRoomsSearchResultsList(
             item(key = "desktop_search_messages_header", contentType = "search_header") {
                 DesktopSearchSectionHeader(
                     title = "聊天记录",
-                    count = messageResults.size.takeIf { it > 0 },
+                    count = messageGroups.size.takeIf { it > 0 },
                     topPadding = if (matchedContacts.isNotEmpty() || matchedGroups.isNotEmpty()) 8.dp else 2.dp,
                 )
             }
 
             when {
-                store.isGlobalSearching && messageResults.isEmpty() -> {
+                store.isGlobalSearching && messageGroups.isEmpty() -> {
                     item(key = "desktop_search_messages_loading", contentType = "search_status") {
                         Box(
                             modifier = Modifier
@@ -2141,7 +2147,7 @@ private fun DesktopRoomsSearchResultsList(
                         }
                     }
                 }
-                messageResults.isEmpty() -> {
+                messageGroups.isEmpty() -> {
                     item(key = "desktop_search_messages_empty", contentType = "search_status") {
                         Box(
                             modifier = Modifier
@@ -2158,31 +2164,14 @@ private fun DesktopRoomsSearchResultsList(
                     }
                 }
                 else -> {
-                    itemsIndexed(
-                        items = messageResults,
-                        key = { index, msg ->
-                            if (msg.id.isNotBlank()) {
-                                "desktop_search_msg_${msg.roomId}_${msg.id}"
-                            } else {
-                                "desktop_search_msg_blank_${index}_${msg.roomId}_${msg.time}"
-                            }
-                        },
-                        contentType = { _, _ -> "search_message" },
-                    ) { _, msg ->
-                        val resolvedRoomName = remember(msg.roomId, msg.roomName, roomNameById) {
-                            msg.roomName?.takeIf { it.isNotBlank() }
-                                ?: roomNameById[msg.roomId]
-                                ?: if (msg.roomId == 0L) "未知会话"
-                                else if (msg.roomId < 0L) "群聊 ${abs(msg.roomId)}"
-                                else "QQ ${msg.roomId}"
-                        }
-                        DesktopRoomSearchMessageRow(
-                            msg = msg,
-                            roomLabel = resolvedRoomName,
-                            activeKeyword = activeKeyword,
-                            onClick = {
-                                store.openRoomAndJumpToMessage(msg.roomId, msg.id, resolvedRoomName)
-                            },
+                    items(
+                        items = messageGroups,
+                        key = { it.key },
+                        contentType = { "search_message_group" },
+                    ) { group ->
+                        DesktopRoomSearchMessageGroupRow(
+                            group = group,
+                            onClick = { selectedMessageGroup = group },
                         )
                     }
                     if (store.globalSearchHasMore) {
@@ -2194,7 +2183,7 @@ private fun DesktopRoomsSearchResultsList(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 TextButton(
-                                    text = if (store.isGlobalSearching) "加载中…" else "加载更多结果",
+                                    text = if (store.isGlobalSearching) "加载中…" else "加载更多会话记录",
                                     enabled = !store.isGlobalSearching,
                                     onClick = {
                                         store.searchMessagesGlobal(
@@ -2212,6 +2201,23 @@ private fun DesktopRoomsSearchResultsList(
             }
         }
         DesktopVerticalScrollbarOverlay(listState = searchListState)
+    }
+
+    selectedMessageGroup?.let { group ->
+        DesktopRoomSearchMessagesDetailDialog(
+            store = store,
+            group = group,
+            keyword = activeKeyword,
+            onJumpToMessage = { msg ->
+                selectedMessageGroup = null
+                store.openRoomAndJumpToMessage(msg.roomId, msg.id, group.roomName)
+            },
+            onOpenRoomDirect = {
+                selectedMessageGroup = null
+                store.openRoom(group.roomId)
+            },
+            onDismiss = { selectedMessageGroup = null },
+        )
     }
 }
 
@@ -2334,9 +2340,235 @@ private fun DesktopRoomSearchEntryRow(
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun DesktopRoomSearchMessageRow(
+private fun DesktopRoomSearchMessageGroupRow(
+    group: RoomMessageSearchGroup,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember { mutableStateOf(false) }
+    val latest = group.latestMessage
+    val timeLabel = remember(latest.time, latest.date, latest.timestamp) {
+        formatDesktopSearchMessageTime(latest.time, latest.date, latest.timestamp)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .clip(RoomRowShape)
+            .background(if (hovered) liuli.hoverOverlay else Color.Transparent)
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChatAvatar(
+            id = group.roomId,
+            name = group.roomName,
+            isGroup = group.isGroup,
+            size = 38.dp,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = group.roomName,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = liuli.onGlass,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (timeLabel.isNotBlank()) {
+                    Text(
+                        text = timeLabel,
+                        fontSize = 10.5.sp,
+                        color = liuli.onGlassSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "找到 ${group.matchCount} 条相关聊天记录",
+                fontSize = 11.5.sp,
+                color = liuli.onGlassSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = MiuixIcons.ChevronForward,
+            contentDescription = "查看该会话聊天记录",
+            tint = liuli.onGlassSecondary.copy(alpha = 0.72f),
+            modifier = Modifier.size(14.dp),
+        )
+    }
+}
+
+@Composable
+private fun DesktopRoomSearchMessagesDetailDialog(
+    store: AppStore,
+    group: RoomMessageSearchGroup,
+    keyword: String,
+    onJumpToMessage: (Message) -> Unit,
+    onOpenRoomDirect: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val scope = rememberCoroutineScope()
+    var messages by remember(group.roomId, keyword) { mutableStateOf(group.messages) }
+    var isLoading by remember(group.roomId, keyword) { mutableStateOf(false) }
+    var isLoadingMore by remember(group.roomId, keyword) { mutableStateOf(false) }
+    var hasMore by remember(group.roomId, keyword) { mutableStateOf(false) }
+    var fetchedOffset by remember(group.roomId, keyword) { mutableStateOf(0) }
+    var lastFetchedMessage by remember(group.roomId, keyword) { mutableStateOf<Message?>(null) }
+
+    LaunchedEffect(group.roomId, keyword) {
+        isLoading = true
+        val res = store.fetchRoomSearchMessagesPage(
+            roomId = group.roomId,
+            keyword = keyword,
+            cursor = null,
+            offset = 0,
+        )
+        res.onSuccess { (page, more) ->
+            messages = RoomListSearchEngine.mergeRoomMessages(page, group.messages)
+            fetchedOffset = page.size
+            lastFetchedMessage = page.lastOrNull()
+            hasMore = more
+        }
+        isLoading = false
+    }
+
+    val subtitle = remember(keyword, messages.size, isLoading) {
+        val countText = "共 ${messages.size} 条相关聊天记录"
+        val base = if (keyword.isNotBlank()) "关键词「$keyword」· $countText" else countText
+        if (isLoading) "$base · 正在同步更多记录…" else base
+    }
+
+    DesktopModalDialog(
+        title = group.roomName,
+        subtitle = subtitle,
+        onDismiss = onDismiss,
+        width = 580.dp,
+        maxHeight = 640.dp,
+        footer = {
+            if (store.rooms.any { it.roomId == group.roomId }) {
+                TextButton(
+                    text = "进入会话",
+                    onClick = onOpenRoomDirect,
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            TextButton(
+                text = "关闭",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = onDismiss,
+            )
+        },
+    ) {
+        if (messages.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (isLoading) "正在检索该会话聊天记录…" else "未找到匹配的历史消息",
+                    fontSize = 13.sp,
+                    color = liuli.onGlassSecondary,
+                )
+            }
+        } else {
+            val detailListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+                LazyColumn(
+                    state = detailListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    itemsIndexed(
+                        items = messages,
+                        key = { index, msg ->
+                            if (msg.id.isNotBlank()) {
+                                "desktop_room_detail_${msg.roomId}_${msg.id}"
+                            } else {
+                                "desktop_room_detail_blank_${index}_${msg.roomId}_${msg.time}"
+                            }
+                        },
+                        contentType = { _, _ -> "room_detail_message" },
+                    ) { _, msg ->
+                        DesktopRoomSearchDetailMessageRow(
+                            msg = msg,
+                            activeKeyword = keyword,
+                            onClick = { onJumpToMessage(msg) },
+                        )
+                    }
+                    if (hasMore) {
+                        item(key = "desktop_room_detail_load_more", contentType = "load_more") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                TextButton(
+                                    text = if (isLoadingMore) "加载中…" else "加载更多结果",
+                                    enabled = !isLoadingMore && !isLoading,
+                                    onClick = {
+                                        if (isLoadingMore || isLoading) return@TextButton
+                                        isLoadingMore = true
+                                        scope.launch {
+                                            val tail = lastFetchedMessage
+                                            val cursor = tail?.takeIf { it.time != 0L }?.let {
+                                                MessageSearchCursor(
+                                                    time = it.time,
+                                                    id = it.id,
+                                                    roomId = group.roomId,
+                                                    offset = fetchedOffset,
+                                                )
+                                            }
+                                            val res = store.fetchRoomSearchMessagesPage(
+                                                roomId = group.roomId,
+                                                keyword = keyword,
+                                                cursor = cursor,
+                                                offset = fetchedOffset,
+                                            )
+                                            res.onSuccess { (page, more) ->
+                                                messages = RoomListSearchEngine.mergeRoomMessages(messages, page)
+                                                fetchedOffset += page.size
+                                                if (page.isNotEmpty()) {
+                                                    lastFetchedMessage = page.last()
+                                                }
+                                                hasMore = more
+                                            }
+                                            isLoadingMore = false
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                DesktopVerticalScrollbarOverlay(listState = detailListState)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopRoomSearchDetailMessageRow(
     msg: Message,
-    roomLabel: String,
     activeKeyword: String,
     onClick: () -> Unit,
 ) {
@@ -2362,7 +2594,7 @@ private fun DesktopRoomSearchMessageRow(
             source = previewText,
             keyword = activeKeyword,
             highlightColor = liuli.brand,
-            highlightBackground = liuli.brand.copy(alpha = 0.14f),
+            highlightBackground = liuli.brand.copy(alpha = 0.16f),
         )
     }
     val timeLabel = remember(msg.time, msg.date, msg.timestamp) {
@@ -2373,9 +2605,8 @@ private fun DesktopRoomSearchMessageRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp)
-            .clip(RoomRowShape)
-            .background(if (hovered) liuli.hoverOverlay else Color.Transparent)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (hovered) liuli.hoverOverlay else liuli.surfaceCardSubtle)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
             .pointerHoverIcon(PointerIcon.Hand)
@@ -2385,9 +2616,9 @@ private fun DesktopRoomSearchMessageRow(
         verticalAlignment = Alignment.Top,
     ) {
         ChatAvatar(
-            id = msg.roomId,
-            name = roomLabel,
-            isGroup = msg.roomId < 0L,
+            id = msg.senderId,
+            name = senderLabel,
+            isGroup = false,
             size = 34.dp,
         )
         Column(modifier = Modifier.weight(1f)) {
@@ -2397,7 +2628,7 @@ private fun DesktopRoomSearchMessageRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = roomLabel,
+                    text = senderLabel,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = liuli.onGlass,
@@ -2408,27 +2639,18 @@ private fun DesktopRoomSearchMessageRow(
                 if (timeLabel.isNotBlank()) {
                     Text(
                         text = timeLabel,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         color = liuli.onGlassSecondary,
                         maxLines = 1,
                     )
                 }
             }
-            if (msg.roomId < 0L && senderLabel.isNotBlank()) {
-                Text(
-                    text = senderLabel,
-                    fontSize = 11.sp,
-                    color = liuli.onGlassSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = highlightedPreview,
-                fontSize = 12.sp,
-                color = liuli.onGlass.copy(alpha = 0.88f),
-                maxLines = 2,
+                fontSize = 12.5.sp,
+                color = liuli.onGlass,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }

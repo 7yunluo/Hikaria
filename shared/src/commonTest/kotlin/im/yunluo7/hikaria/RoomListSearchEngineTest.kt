@@ -7,6 +7,7 @@ import im.yunluo7.hikaria.data.RoomListSearchEngine
 import im.yunluo7.hikaria.data.RoomListSearchResults
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.LastMessage
+import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import org.json.JSONObject
@@ -217,5 +218,49 @@ class RoomListSearchEngineTest {
 
         val narrowedByNick = RoomListSearchEngine.search("老林 澈", emptyList(), contacts)
         assertEquals(listOf(104857601L), narrowedByNick.contacts.map { it.id })
+    }
+
+    @Test
+    fun groupsSearchMessagesByRoomOrderedByLatestMatchAndResolvesRoomNames() {
+        val rooms = listOf(
+            Room(roomId = -1001L, roomName = "原A群名"),
+            Room(roomId = -1002L, roomName = "B 群聊"),
+        )
+        val contacts = listOf(
+            ContactItem(id = -1001L, name = "A 群备注", remark = "A 群备注", isGroup = true),
+            ContactItem(id = 2001L, name = "小明", remark = "老明", isGroup = false),
+        )
+        val messages = listOf(
+            Message(id = "m1", senderId = 10L, username = "甲", content = "小猫很可爱", timestamp = "", time = 1000L, roomId = -1001L),
+            Message(id = "m2", senderId = 11L, username = "乙", content = "小猫睡觉了", timestamp = "", time = 3000L, roomId = -1002L),
+            Message(id = "m3", senderId = 12L, username = "丙", content = "又看到一只小猫", timestamp = "", time = 5000L, roomId = -1001L),
+            // Duplicate message id in same room should be deduplicated
+            Message(id = "m3", senderId = 12L, username = "丙", content = "又看到一只小猫", timestamp = "", time = 5000L, roomId = -1001L),
+            Message(id = "m4", senderId = 2001L, username = "小明", content = "家里养了小猫", timestamp = "", time = 2000L, roomId = 2001L),
+        )
+
+        val grouped = RoomListSearchEngine.groupMessagesByRoom(messages, rooms, contacts)
+        assertEquals(listOf(-1001L, -1002L, 2001L), grouped.map { it.roomId })
+        assertEquals(listOf("A 群备注", "B 群聊", "老明"), grouped.map { it.roomName })
+        assertEquals(listOf(2, 1, 1), grouped.map { it.matchCount })
+        assertEquals(listOf("m3", "m1"), grouped[0].messages.map { it.id })
+        assertEquals(5000L, grouped[0].latestTime)
+        assertTrue(grouped[0].isGroup)
+        assertTrue(!grouped[2].isGroup)
+    }
+
+    @Test
+    fun mergesRoomMessagesDeduplicatingByIdAndSortingNewestFirst() {
+        val page0 = listOf(
+            Message(id = "m3", senderId = 1L, username = "甲", content = "小猫3", timestamp = "", time = 3000L, roomId = -1001L),
+            Message(id = "m2", senderId = 1L, username = "甲", content = "小猫2", timestamp = "", time = 2000L, roomId = -1001L),
+        )
+        val initial = listOf(
+            Message(id = "m2", senderId = 1L, username = "甲", content = "小猫2", timestamp = "", time = 2000L, roomId = -1001L),
+            Message(id = "m1", senderId = 1L, username = "甲", content = "小猫1", timestamp = "", time = 1000L, roomId = -1001L),
+        )
+
+        val merged = RoomListSearchEngine.mergeRoomMessages(page0, initial)
+        assertEquals(listOf("m3", "m2", "m1"), merged.map { it.id })
     }
 }

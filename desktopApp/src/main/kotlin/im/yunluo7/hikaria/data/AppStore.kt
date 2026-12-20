@@ -7769,6 +7769,51 @@ class AppStore(
         isGlobalSearching = false
     }
 
+    /**
+     * Fetches a page of search results scoped to a single conversation without mutating
+     * [globalSearchResults] or [remoteSearchResults]. Used by the chat-list search room detail dialog.
+     */
+    suspend fun fetchRoomSearchMessagesPage(
+        roomId: Long,
+        keyword: String,
+        senderId: Long? = null,
+        startTime: Long? = null,
+        endTime: Long? = null,
+        cursor: MessageSearchCursor? = null,
+        offset: Int = 0,
+    ): Result<Pair<List<Message>, Boolean>> {
+        val q = keyword.trim()
+        if (roomId == 0L || (q.isEmpty() && senderId == null && startTime == null && endTime == null)) {
+            return Result.success(emptyList<Message>() to false)
+        }
+        return withContext(Dispatchers.IO) {
+            if (!bridgeClient.isConnected) {
+                val store = cacheStore ?: return@withContext Result.success(emptyList<Message>() to false)
+                flushPendingRoomMessagesToDb()
+                val list = store.searchMessagesLocal(
+                    roomId = roomId,
+                    keyword = q,
+                    senderId = senderId,
+                    startTime = startTime,
+                    endTime = endTime,
+                    limit = 20,
+                    offset = offset.coerceAtLeast(0),
+                )
+                Result.success(list to (list.size >= 20))
+            } else {
+                bridgeClient.searchMessagesRemote(
+                    roomId = roomId,
+                    keyword = q,
+                    cursor = cursor,
+                    offset = offset.coerceAtLeast(0),
+                    senderId = senderId,
+                    startTime = startTime,
+                    endTime = endTime,
+                ).map { list -> list to (list.size >= 20) }
+            }
+        }
+    }
+
     private fun mergeSearchPages(existing: List<Message>, incoming: List<Message>): List<Message> {
         if (existing.isEmpty()) return incoming
         if (incoming.isEmpty()) return existing

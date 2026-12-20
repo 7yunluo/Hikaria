@@ -5,6 +5,7 @@ package im.yunluo7.hikaria.data
 
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.ContactItem
+import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import kotlin.math.abs
@@ -46,6 +47,23 @@ data class RoomListSearchResults(
             groups = emptyList(),
         )
     }
+}
+
+/**
+ * Aggregated chat-history search hit for a single conversation (room), shown as a single
+ * drill-down entry under the chat history section before opening the room detail view.
+ */
+@Immutable
+data class RoomMessageSearchGroup(
+    val roomId: Long,
+    val roomName: String,
+    val isGroup: Boolean,
+    val messages: List<Message>,
+    val latestMessage: Message,
+    val latestTime: Long,
+) {
+    val matchCount: Int get() = messages.size
+    val key: String get() = "search_msg_group_$roomId"
 }
 
 /**
@@ -244,6 +262,119 @@ object RoomListSearchEngine {
             contacts = if (matchedContacts.isEmpty()) emptyList() else matchedContacts.map { it.entry },
             groups = if (matchedGroups.isEmpty()) emptyList() else matchedGroups.map { it.entry },
         )
+    }
+
+    /**
+     * Groups matched chat-history messages by conversation ([Message.roomId]), ordered by the
+     * most recent matching message in each conversation.
+     */
+    fun groupMessagesByRoom(
+        messages: List<Message>,
+        rooms: List<Room>,
+        contacts: List<ContactItem>,
+    ): List<RoomMessageSearchGroup> {
+        if (messages.isEmpty()) return emptyList()
+
+        val roomsById = LinkedHashMap<Long, Room>(rooms.size)
+        for (i in rooms.indices) {
+            val room = rooms[i]
+            if (room.roomId != 0L) {
+                roomsById[room.roomId] = room
+            }
+        }
+        val contactsById = LinkedHashMap<Long, ContactItem>(contacts.size)
+        for (i in contacts.indices) {
+            val contact = contacts[i]
+            if (contact.id != 0L) {
+                contactsById[contact.id] = contact
+            }
+        }
+
+        val groupedMessages = LinkedHashMap<Long, ArrayList<Message>>()
+        val seenMessageIds = HashSet<Pair<Long, String>>(messages.size)
+        for (i in messages.indices) {
+            val msg = messages[i]
+            if (msg.id.isNotBlank() && !seenMessageIds.add(msg.roomId to msg.id)) {
+                continue
+            }
+            val bucket = groupedMessages.getOrPut(msg.roomId) { ArrayList() }
+            bucket.add(msg)
+        }
+
+        val groups = ArrayList<RoomMessageSearchGroup>(groupedMessages.size)
+        for ((roomId, list) in groupedMessages) {
+            if (list.isEmpty()) continue
+            val sortedMessages = if (list.size > 1) {
+                list.sortedWith(compareByDescending<Message> { it.time })
+            } else {
+                list
+            }
+            val latest = sortedMessages[0]
+            val room = roomsById[roomId]
+            val contact = contactsById[roomId]
+            val isGroup = room?.isGroup ?: contact?.isGroup ?: (roomId < 0L)
+            val msgRoomName = sortedMessages.firstNotNullOfOrNull { m ->
+                m.roomName?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            val resolvedName = contact?.remark?.trim()?.ifBlank { null }
+                ?: room?.roomName?.trim()?.ifBlank { null }
+                ?: contact?.name?.trim()?.ifBlank { null }
+                ?: msgRoomName
+                ?: when {
+                    roomId == 0L -> "未知会话"
+                    roomId < 0L -> "群聊 ${abs(roomId)}"
+                    else -> "QQ $roomId"
+                }
+            groups.add(
+                RoomMessageSearchGroup(
+                    roomId = roomId,
+                    roomName = resolvedName,
+                    isGroup = isGroup,
+                    messages = sortedMessages,
+                    latestMessage = latest,
+                    latestTime = latest.time,
+                ),
+            )
+        }
+
+        if (groups.size > 1) {
+            groups.sortWith(
+                compareByDescending<RoomMessageSearchGroup> { it.latestTime }
+                    .thenByDescending { it.matchCount }
+                    .thenBy { abs(it.roomId) }
+                    .thenBy { it.roomId },
+            )
+        }
+        return groups
+    }
+
+    /**
+     * Merges room-scoped message search pages, deduplicating by (roomId, id) when id is non-blank
+     * and keeping newest messages first.
+     */
+    fun mergeRoomMessages(
+        primary: List<Message>,
+        secondary: List<Message>,
+    ): List<Message> {
+        if (primary.isEmpty() && secondary.isEmpty()) return emptyList()
+        val seen = HashSet<Pair<Long, String>>(primary.size + secondary.size)
+        val merged = ArrayList<Message>(primary.size + secondary.size)
+        for (i in primary.indices) {
+            val msg = primary[i]
+            if (msg.id.isBlank() || seen.add(msg.roomId to msg.id)) {
+                merged.add(msg)
+            }
+        }
+        for (i in secondary.indices) {
+            val msg = secondary[i]
+            if (msg.id.isBlank() || seen.add(msg.roomId to msg.id)) {
+                merged.add(msg)
+            }
+        }
+        if (merged.size > 1) {
+            merged.sortWith(compareByDescending<Message> { it.time })
+        }
+        return merged
     }
 
     private fun extractExtraTokens(normalized: String): List<PreparedToken> {
