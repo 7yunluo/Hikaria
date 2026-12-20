@@ -849,7 +849,7 @@ data class SmsVerifyChallenge(
     val phone: String = "",
     val url: String = "",
 ) {
-    val isNtVerify: Boolean get() = url.contains("&is_nt=1")
+    val isNtVerify: Boolean get() = url.contains("&is_nt=1") || url.contains("?is_nt=1")
 }
 
 @Immutable

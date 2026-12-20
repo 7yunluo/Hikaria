@@ -6,6 +6,7 @@ package im.yunluo7.hikaria.ui.screens
 import android.annotation.SuppressLint
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -37,6 +38,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
+import im.yunluo7.hikaria.protocol.LoginVerifyQrClient
 import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -44,10 +46,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-
-private const val QQ_MOBILE_USER_AGENT =
-    "Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 (KHTML, like Gecko) " +
-        "Version/4.0 Chrome/124.0.0.0 Mobile Safari/537.36 QQ/8.9.50.10650"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -153,12 +151,14 @@ fun SliderCaptchaDialog(
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             settings.apply {
                                 javaScriptEnabled = true
+                                javaScriptCanOpenWindowsAutomatically = true
                                 domStorageEnabled = true
-                                userAgentString = QQ_MOBILE_USER_AGENT
+                                userAgentString = LoginVerifyQrClient.buildQqWebViewUserAgent(userAgentString)
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 useWideViewPort = true
                                 loadWithOverviewMode = true
                             }
+                            webChromeClient = WebChromeClient()
                             webViewClient = object : WebViewClient() {
                                 private fun tryHandleCallback(rawUrl: String): Boolean {
                                     if (!rawUrl.startsWith("jsbridge:", ignoreCase = true)) return false
@@ -270,19 +270,29 @@ fun DeviceVerifyDialog(
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             settings.apply {
                                 javaScriptEnabled = true
+                                javaScriptCanOpenWindowsAutomatically = true
                                 domStorageEnabled = true
-                                userAgentString = QQ_MOBILE_USER_AGENT
+                                userAgentString = LoginVerifyQrClient.buildQqWebViewUserAgent(userAgentString)
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 useWideViewPort = true
                                 loadWithOverviewMode = true
                             }
+                            webChromeClient = WebChromeClient()
+                            val injectJs = deviceJson?.takeIf { it.isNotBlank() }
+                                ?.let(LoginVerifyQrClient::buildDeviceInfoInjectionScript)
+                                .orEmpty()
                             webViewClient = object : WebViewClient() {
+                                override fun onPageCommitVisible(view: WebView?, visibleUrl: String?) {
+                                    super.onPageCommitVisible(view, visibleUrl)
+                                    if (injectJs.isNotEmpty()) {
+                                        view?.evaluateJavascript(injectJs, null)
+                                    }
+                                }
+
                                 override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                                     super.onPageFinished(view, finishedUrl)
-                                    if (!deviceJson.isNullOrBlank()) {
-                                        val js =
-                                            "try{if(window.__INITIAL_STATE__){window.__INITIAL_STATE__.deviceInfo=$deviceJson;}}catch(e){}"
-                                        view?.evaluateJavascript(js, null)
+                                    if (injectJs.isNotEmpty()) {
+                                        view?.evaluateJavascript(injectJs, null)
                                     }
                                 }
                             }

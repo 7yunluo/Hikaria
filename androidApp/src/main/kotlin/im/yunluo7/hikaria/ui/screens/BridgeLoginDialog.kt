@@ -3,10 +3,15 @@
 
 package im.yunluo7.hikaria.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint as AndroidPaint
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
@@ -35,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,11 +56,15 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.protocol.BridgeProtocolCatalog
+import im.yunluo7.hikaria.protocol.LoginVerifyQrClient
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.GlassSwitch
+import im.yunluo7.hikaria.ui.components.QrCodeCanvas
+import im.yunluo7.hikaria.ui.components.QrCodeEncoder
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -104,6 +114,10 @@ fun BridgeLoginDialog(
     var smsCode by remember { mutableStateOf("") }
     var smsCountdown by remember { mutableIntStateOf(0) }
     var showVerifyWebUrl by remember { mutableStateOf<String?>(null) }
+    var guaranteeQrUrl by remember { mutableStateOf<String?>(null) }
+    var guaranteeQrLoading by remember { mutableStateOf(false) }
+    var guaranteeQrError by remember { mutableStateOf<String?>(null) }
+    val dialogScope = rememberCoroutineScope()
 
     LaunchedEffect(smsCountdown) {
         if (smsCountdown > 0) {
@@ -128,6 +142,12 @@ fun BridgeLoginDialog(
     val isCustomCategory = selectedCategory.id == BridgeProtocolCatalog.CUSTOM_CATEGORY.id
 
     val smsChallenge = state.smsChallenge
+
+    LaunchedEffect(smsChallenge?.url) {
+        guaranteeQrUrl = null
+        guaranteeQrLoading = false
+        guaranteeQrError = null
+    }
 
     CenteredDialog(
         show = true,
@@ -218,25 +238,107 @@ fun BridgeLoginDialog(
         Column(modifier = Modifier.fillMaxWidth()) {
             if (smsChallenge != null) {
                 if (smsChallenge.isNtVerify) {
-                    Text(
-                        text = "当前登录需要完成 QQ 安全验证，请打开验证页面完成后点击继续。",
-                        fontSize = 13.sp,
-                        color = MiuixTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        TextButton(
-                            text = "打开验证页面",
-                            onClick = { showVerifyWebUrl = smsChallenge.url },
+                        Text(
+                            text = "请使用手机 QQ 扫一扫下方二维码完成安全验证（建议用另一台常用设备扫码，或复制链接至 QQ 内打开），完成后点击继续。",
+                            fontSize = 13.sp,
+                            color = MiuixTheme.colorScheme.onSurface,
                         )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(216.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White)
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            QrCodeCanvas(
+                                content = smsChallenge.url,
+                                modifier = Modifier.size(200.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        ) {
+                            TextButton(
+                                text = "复制链接",
+                                onClick = {
+                                    copyTextToAndroidClipboard(context, smsChallenge.url)
+                                    Toast.makeText(context, "已复制验证链接", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                            TextButton(
+                                text = "保存二维码",
+                                onClick = {
+                                    val bmp = renderQrContentToBitmap(smsChallenge.url)
+                                    val ok = bmp != null && saveQrBitmapToGallery(context, bmp)
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) "已保存验证二维码到相册" else "保存二维码失败",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                            )
+                            TextButton(
+                                text = "网页打开",
+                                onClick = { showVerifyWebUrl = smsChallenge.url },
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
                         TextButton(
                             text = "已完成验证，继续登录",
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                             onClick = onCompleteNtVerify,
                         )
+                    }
+                } else if (!guaranteeQrUrl.isNullOrBlank()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "请使用手机 QQ 扫一扫下方二维码完成设备锁验证，完成后点击继续登录。",
+                            fontSize = 13.sp,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(216.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White)
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            QrCodeCanvas(
+                                content = guaranteeQrUrl.orEmpty(),
+                                modifier = Modifier.size(200.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        ) {
+                            TextButton(
+                                text = "返回短信验证",
+                                onClick = {
+                                    guaranteeQrUrl = null
+                                    guaranteeQrError = null
+                                },
+                            )
+                            TextButton(
+                                text = "已验证，继续登录",
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                onClick = onCompleteNtVerify,
+                            )
+                        }
                     }
                 } else {
                     if (smsChallenge.phone.isNotBlank()) {
@@ -255,6 +357,14 @@ fun BridgeLoginDialog(
                         useLabelAsPlaceholder = true,
                         singleLine = true,
                     )
+                    if (!guaranteeQrError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = guaranteeQrError.orEmpty(),
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.error,
+                        )
+                    }
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -270,6 +380,26 @@ fun BridgeLoginDialog(
                             },
                         )
                         if (smsChallenge.url.isNotBlank()) {
+                            TextButton(
+                                text = if (guaranteeQrLoading) "获取中…" else "扫码验证",
+                                enabled = !guaranteeQrLoading,
+                                onClick = {
+                                    guaranteeQrLoading = true
+                                    guaranteeQrError = null
+                                    dialogScope.launch {
+                                        val res = LoginVerifyQrClient.createGuaranteeQrCode(
+                                            verifyUrl = smsChallenge.url,
+                                            fallbackUin = uin,
+                                        )
+                                        guaranteeQrLoading = false
+                                        res.onSuccess { qrUrl ->
+                                            guaranteeQrUrl = qrUrl
+                                        }.onFailure { err ->
+                                            guaranteeQrError = "获取扫码验证二维码失败：${err.message ?: "未知错误"}"
+                                        }
+                                    }
+                                },
+                            )
                             TextButton(
                                 text = "网页验证",
                                 onClick = { showVerifyWebUrl = smsChallenge.url },
@@ -321,13 +451,21 @@ fun BridgeLoginDialog(
                 }
             } else {
                 SegmentedSelector(
-                    options = listOf("扫码登录（推荐）", "密码登录"),
+                    options = listOf("扫码登录", "密码登录"),
                     selectedIndex = loginTabIndex,
                     onSelect = {
                         loginTabIndex = it
                         localError = null
                     },
                 )
+                if (loginTabIndex == 0 && selectedCategory.id != "android_watch" && selectedCategory.id != "macos") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "提示：Android / iPad 协议建议优先使用「密码登录」；扫码登录需与 Bridge 同网络且避免相册识图。",
+                        fontSize = 11.5.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
                 Spacer(modifier = Modifier.height(12.dp))
 
                 TextField(
@@ -781,6 +919,37 @@ private fun decodeDataUriBitmap(dataUri: String): Bitmap? = runCatching {
     val bytes = Base64.decode(base64Part, Base64.DEFAULT)
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 }.getOrNull()
+
+private fun copyTextToAndroidClipboard(context: Context, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText("verify_url", text))
+}
+
+private fun renderQrContentToBitmap(content: String, targetSizePx: Int = 512): Bitmap? {
+    val matrix = QrCodeEncoder.encode(content) ?: return null
+    val quietZone = 4
+    val totalModules = matrix.size + quietZone * 2
+    val modulePx = (targetSizePx / totalModules).coerceAtLeast(2)
+    val side = modulePx * totalModules
+    val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(bmp)
+    canvas.drawColor(AndroidColor.WHITE)
+    val paint = AndroidPaint().apply {
+        color = AndroidColor.BLACK
+        style = AndroidPaint.Style.FILL
+        isAntiAlias = false
+    }
+    for (y in 0 until matrix.size) {
+        val top = ((y + quietZone) * modulePx).toFloat()
+        for (x in 0 until matrix.size) {
+            if (matrix[x, y]) {
+                val left = ((x + quietZone) * modulePx).toFloat()
+                canvas.drawRect(left, top, left + modulePx, top + modulePx, paint)
+            }
+        }
+    }
+    return bmp
+}
 
 private fun saveQrBitmapToGallery(context: Context, bitmap: Bitmap): Boolean = runCatching {
     val fileName = "hikaria_qr_${System.currentTimeMillis()}.png"

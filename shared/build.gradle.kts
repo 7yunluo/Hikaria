@@ -56,6 +56,7 @@ kotlin {
             }
             api(libs.bouncycastle)
             implementation(libs.tinypinyin)
+            implementation(libs.zxing.core)
             compileOnly(libs.org.json)
         }
 

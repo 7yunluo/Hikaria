@@ -23,11 +23,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,12 +45,17 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.platform.DesktopLoginVerifyBrowser
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.platform.DesktopVerifyBrowserSession
 import im.yunluo7.hikaria.protocol.BridgeProtocolCatalog
+import im.yunluo7.hikaria.protocol.LoginVerifyQrClient
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
+import im.yunluo7.hikaria.ui.components.QrCodeCanvas
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.jetbrains.skia.Image as SkiaImage
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Switch
@@ -56,6 +63,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.Base64
+import javax.swing.SwingUtilities
 
 @Composable
 fun BridgeLoginDialog(
@@ -103,6 +111,14 @@ fun BridgeLoginDialog(
     var smsCode by remember { mutableStateOf("") }
     var smsCountdown by remember { mutableIntStateOf(0) }
     var sliderTicket by remember { mutableStateOf("") }
+    var verifyBrowserSession by remember { mutableStateOf<DesktopVerifyBrowserSession?>(null) }
+    var verifyBrowserStatus by remember { mutableStateOf<String?>(null) }
+    var verifyBrowserError by remember { mutableStateOf<String?>(null) }
+    var guaranteeQrUrl by remember { mutableStateOf<String?>(null) }
+    var guaranteeQrLoading by remember { mutableStateOf(false) }
+    var guaranteeQrError by remember { mutableStateOf<String?>(null) }
+    val dialogScope = rememberCoroutineScope()
+    val hasChromiumVerifyBrowser = remember { DesktopLoginVerifyBrowser.isSupported() }
 
     LaunchedEffect(smsCountdown) {
         if (smsCountdown > 0) {
@@ -129,6 +145,21 @@ fun BridgeLoginDialog(
     val smsChallenge = state.smsChallenge
     val sliderChallenge = state.sliderChallenge
     val deviceChallenge = state.deviceVerifyChallenge
+
+    DisposableEffect(sliderChallenge?.url, deviceChallenge?.url) {
+        verifyBrowserStatus = null
+        verifyBrowserError = null
+        onDispose {
+            verifyBrowserSession?.close()
+            verifyBrowserSession = null
+        }
+    }
+
+    LaunchedEffect(smsChallenge?.url) {
+        guaranteeQrUrl = null
+        guaranteeQrLoading = false
+        guaranteeQrError = null
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -174,80 +205,303 @@ fun BridgeLoginDialog(
                 when {
                     sliderChallenge != null -> {
                         Text(
-                            text = "请在浏览器中打开滑块验证链接，完成后粘贴返回的 ticket（或关闭重试）。",
+                            text = if (hasChromiumVerifyBrowser) {
+                                "请点击下方打开模拟移动 QQ 验证窗口完成滑块（通过后将自动提交，无需手动复制 Ticket）。"
+                            } else {
+                                "未检测到 Chrome / Edge，请在浏览器中打开滑块验证链接，完成后粘贴返回的 ticket。"
+                            },
                             fontSize = 13.sp,
                             color = MiuixTheme.colorScheme.onSurface,
                         )
+                        if (!verifyBrowserStatus.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = verifyBrowserStatus.orEmpty(),
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.primary,
+                            )
+                        }
+                        if (!verifyBrowserError.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = verifyBrowserError.orEmpty(),
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.error,
+                            )
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
-                        TextButton(
-                            text = "在浏览器打开滑块验证",
-                            onClick = { DesktopPlatform.openUrlInBrowser(sliderChallenge.url) },
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (hasChromiumVerifyBrowser) {
+                                TextButton(
+                                    text = "打开模拟验证窗口（推荐）",
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    onClick = {
+                                        verifyBrowserSession?.close()
+                                        verifyBrowserError = null
+                                        verifyBrowserStatus = "正在打开模拟移动 QQ 验证窗口…"
+                                        val session = DesktopLoginVerifyBrowser.openSliderCaptcha(
+                                            url = sliderChallenge.url,
+                                            onTicketCaptured = { captured ->
+                                                SwingUtilities.invokeLater {
+                                                    verifyBrowserSession = null
+                                                    verifyBrowserStatus = "已捕获验证票据，正在提交登录…"
+                                                    onSubmitSliderTicket(captured)
+                                                }
+                                            },
+                                            onStatus = { statusText ->
+                                                SwingUtilities.invokeLater { verifyBrowserStatus = statusText }
+                                            },
+                                            onClosed = {
+                                                SwingUtilities.invokeLater {
+                                                    verifyBrowserSession = null
+                                                    verifyBrowserStatus = "验证窗口已关闭，如需重试可再次打开"
+                                                }
+                                            },
+                                            onError = { err ->
+                                                SwingUtilities.invokeLater {
+                                                    verifyBrowserSession = null
+                                                    verifyBrowserError = err
+                                                }
+                                            },
+                                        )
+                                        verifyBrowserSession = session
+                                        if (session == null && verifyBrowserError == null) {
+                                            verifyBrowserError = "未能启动模拟验证浏览器，请尝试系统浏览器打开"
+                                        }
+                                    },
+                                )
+                            }
+                            TextButton(
+                                text = "系统浏览器打开",
+                                onClick = { DesktopPlatform.openUrlInBrowser(sliderChallenge.url) },
+                            )
+                            TextButton(
+                                text = "复制链接",
+                                onClick = {
+                                    if (DesktopPlatform.copyTextToClipboard(sliderChallenge.url)) {
+                                        onToast("已复制滑块验证链接")
+                                    }
+                                },
+                            )
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
                         DesktopCompactTextField(
                             value = sliderTicket,
                             onValueChange = { sliderTicket = it },
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = "滑块 Ticket",
+                            placeholder = "手动备用：ticket,randstr",
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                         ) {
-                            TextButton(text = "取消", onClick = onCancelSliderChallenge)
+                            TextButton(
+                                text = "取消",
+                                onClick = {
+                                    verifyBrowserSession?.close()
+                                    verifyBrowserSession = null
+                                    onCancelSliderChallenge()
+                                },
+                            )
                             TextButton(
                                 text = "提交 Ticket",
-                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                onClick = { onSubmitSliderTicket(sliderTicket) },
+                                enabled = sliderTicket.isNotBlank(),
+                                onClick = {
+                                    verifyBrowserSession?.close()
+                                    verifyBrowserSession = null
+                                    onSubmitSliderTicket(sliderTicket)
+                                },
                             )
                         }
                     }
 
                     deviceChallenge != null -> {
                         Text(
-                            text = "当前设备需要安全验证，请在浏览器打开验证页面完成确认后继续登录。",
+                            text = if (hasChromiumVerifyBrowser) {
+                                "当前设备需要安全验证，请点击打开验证窗口（自动注入设备指纹），完成后关闭窗口或点击继续登录。"
+                            } else {
+                                "当前设备需要安全验证，请在浏览器打开验证页面完成确认后继续登录。"
+                            },
                             fontSize = 13.sp,
                             color = MiuixTheme.colorScheme.onSurface,
                         )
+                        if (!verifyBrowserStatus.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = verifyBrowserStatus.orEmpty(),
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.primary,
+                            )
+                        }
+                        if (!verifyBrowserError.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = verifyBrowserError.orEmpty(),
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.error,
+                            )
+                        }
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            if (hasChromiumVerifyBrowser) {
+                                TextButton(
+                                    text = "打开验证窗口（推荐）",
+                                    onClick = {
+                                        verifyBrowserSession?.close()
+                                        verifyBrowserError = null
+                                        verifyBrowserStatus = "正在打开安全验证窗口…"
+                                        val session = DesktopLoginVerifyBrowser.openDeviceVerify(
+                                            url = deviceChallenge.url,
+                                            deviceJson = deviceChallenge.deviceJson,
+                                            onStatus = { statusText ->
+                                                SwingUtilities.invokeLater { verifyBrowserStatus = statusText }
+                                            },
+                                            onClosed = {
+                                                SwingUtilities.invokeLater {
+                                                    verifyBrowserSession = null
+                                                    verifyBrowserStatus = "验证窗口已关闭，如已完成验证请点击「已完成验证，继续登录」"
+                                                }
+                                            },
+                                            onError = { err ->
+                                                SwingUtilities.invokeLater {
+                                                    verifyBrowserSession = null
+                                                    verifyBrowserError = err
+                                                }
+                                            },
+                                        )
+                                        verifyBrowserSession = session
+                                        if (session == null && verifyBrowserError == null) {
+                                            DesktopPlatform.openUrlInBrowser(deviceChallenge.url)
+                                        }
+                                    },
+                                )
+                            } else {
+                                TextButton(
+                                    text = "打开验证页面",
+                                    onClick = { DesktopPlatform.openUrlInBrowser(deviceChallenge.url) },
+                                )
+                            }
                             TextButton(
-                                text = "打开验证页面",
-                                onClick = { DesktopPlatform.openUrlInBrowser(deviceChallenge.url) },
+                                text = "复制链接",
+                                onClick = {
+                                    if (DesktopPlatform.copyTextToClipboard(deviceChallenge.url)) {
+                                        onToast("已复制设备验证链接")
+                                    }
+                                },
                             )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(
                                 text = "已完成验证，继续登录",
                                 colors = ButtonDefaults.textButtonColorsPrimary(),
-                                onClick = onCompleteDeviceVerify,
+                                onClick = {
+                                    verifyBrowserSession?.close()
+                                    verifyBrowserSession = null
+                                    onCompleteDeviceVerify()
+                                },
                             )
                         }
                     }
 
                     smsChallenge != null -> {
                         if (smsChallenge.isNtVerify) {
-                            Text(
-                                text = "当前登录需要完成 QQ 安全验证，请在浏览器打开验证页面完成后点击继续。",
-                                fontSize = 13.sp,
-                                color = MiuixTheme.colorScheme.onSurface,
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                TextButton(
-                                    text = "打开验证页面",
-                                    onClick = { DesktopPlatform.openUrlInBrowser(smsChallenge.url) },
+                                Text(
+                                    text = "请使用手机 QQ 扫一扫下方二维码完成安全验证，完成后点击「已完成验证，继续登录」。",
+                                    fontSize = 13.sp,
+                                    color = MiuixTheme.colorScheme.onSurface,
                                 )
-                                TextButton(
-                                    text = "已完成验证，继续登录",
-                                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                                    onClick = onCompleteNtVerify,
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(216.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color.White)
+                                        .padding(8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    QrCodeCanvas(
+                                        content = smsChallenge.url,
+                                        modifier = Modifier.size(200.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    TextButton(
+                                        text = "复制链接",
+                                        onClick = {
+                                            if (DesktopPlatform.copyTextToClipboard(smsChallenge.url)) {
+                                                onToast("已复制 NT 验证链接")
+                                            }
+                                        },
+                                    )
+                                    TextButton(
+                                        text = "浏览器打开",
+                                        onClick = { DesktopPlatform.openUrlInBrowser(smsChallenge.url) },
+                                    )
+                                    TextButton(
+                                        text = "已完成验证，继续登录",
+                                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                                        onClick = onCompleteNtVerify,
+                                    )
+                                }
+                            }
+                        } else if (!guaranteeQrUrl.isNullOrBlank()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = "请使用手机 QQ 扫一扫下方二维码完成设备锁验证，完成后点击继续登录。",
+                                    fontSize = 13.sp,
+                                    color = MiuixTheme.colorScheme.onSurface,
                                 )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(216.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color.White)
+                                        .padding(8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    QrCodeCanvas(
+                                        content = guaranteeQrUrl.orEmpty(),
+                                        modifier = Modifier.size(200.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    TextButton(
+                                        text = "返回短信验证",
+                                        onClick = {
+                                            guaranteeQrUrl = null
+                                            guaranteeQrError = null
+                                        },
+                                    )
+                                    TextButton(
+                                        text = "已验证，继续登录",
+                                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                                        onClick = onCompleteNtVerify,
+                                    )
+                                }
                             }
                         } else {
                             if (smsChallenge.phone.isNotBlank()) {
@@ -264,6 +518,14 @@ fun BridgeLoginDialog(
                                 modifier = Modifier.fillMaxWidth(),
                                 placeholder = "输入短信验证码",
                             )
+                            if (!guaranteeQrError.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = guaranteeQrError.orEmpty(),
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.error,
+                                )
+                            }
                             Spacer(modifier = Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -279,6 +541,26 @@ fun BridgeLoginDialog(
                                     },
                                 )
                                 if (smsChallenge.url.isNotBlank()) {
+                                    TextButton(
+                                        text = if (guaranteeQrLoading) "获取二维码…" else "扫码验证",
+                                        enabled = !guaranteeQrLoading,
+                                        onClick = {
+                                            guaranteeQrLoading = true
+                                            guaranteeQrError = null
+                                            dialogScope.launch {
+                                                val res = LoginVerifyQrClient.createGuaranteeQrCode(
+                                                    verifyUrl = smsChallenge.url,
+                                                    fallbackUin = uin,
+                                                )
+                                                guaranteeQrLoading = false
+                                                res.onSuccess { qrUrl ->
+                                                    guaranteeQrUrl = qrUrl
+                                                }.onFailure { err ->
+                                                    guaranteeQrError = "获取扫码验证二维码失败：${err.message ?: "未知错误"}"
+                                                }
+                                            }
+                                        },
+                                    )
                                     TextButton(
                                         text = "网页验证",
                                         onClick = { DesktopPlatform.openUrlInBrowser(smsChallenge.url) },
@@ -334,13 +616,21 @@ fun BridgeLoginDialog(
 
                     else -> {
                         DesktopSegmentedSelector(
-                            options = listOf("扫码登录（推荐）", "密码登录"),
+                            options = listOf("扫码登录", "密码登录"),
                             selectedIndex = loginTabIndex,
                             onSelect = {
                                 loginTabIndex = it
                                 localError = null
                             },
                         )
+                        if (loginTabIndex == 0 && selectedCategory.id != "android_watch" && selectedCategory.id != "macos") {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "提示：Android / iPad 协议建议优先使用「密码登录」；扫码登录需与 Bridge 同网络且避免相册识图。",
+                                fontSize = 11.5.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
                         Spacer(modifier = Modifier.height(12.dp))
 
                         DesktopCompactTextField(
