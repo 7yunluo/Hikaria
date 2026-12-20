@@ -100,6 +100,8 @@ import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_SEARCH
 import im.yunluo7.hikaria.data.LocalStickerEntry
 import im.yunluo7.hikaria.data.LocalStickerPack
 import im.yunluo7.hikaria.data.MAX_EMOJI_PANEL_HEIGHT_DP
+import im.yunluo7.hikaria.data.MediaCacheCategory
+import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_HEIGHT_DP
@@ -108,11 +110,14 @@ import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.protocol.DecodedMediaMeta
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GlassSwitch
+import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.ResilientStaticImageDecoder
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
+import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -295,6 +300,34 @@ private fun rememberStaticPickerImageRequest(
                 .build()
         }
     }
+}
+
+private fun buildCachedRemoteStickerData(
+    url: String,
+    thumbnailUrl: String = "",
+    autoDownloadGifMaxBytes: Long? = QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES,
+): Any {
+    val primaryUrl = url.trim().ifBlank { thumbnailUrl.trim() }
+    if (primaryUrl.isEmpty() ||
+        primaryUrl.startsWith("file://", ignoreCase = true) ||
+        primaryUrl.startsWith("content://", ignoreCase = true) ||
+        primaryUrl.startsWith("data:", ignoreCase = true)
+    ) {
+        return primaryUrl
+    }
+    val fallbackThumb = thumbnailUrl.trim().takeIf { it.isNotEmpty() && it != primaryUrl }
+    return CachedMediaImage(
+        cacheKey = MediaCacheKey.forSticker(primaryUrl),
+        roomId = 0L,
+        messageId = "",
+        category = MediaCacheCategory.STICKERS,
+        url = primaryUrl,
+        mimeType = QqImageUrlPolicy.inferImageMimeFromUrl(primaryUrl, fallback = "image/jpeg"),
+        preferThumbnail = false,
+        autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
+        probeOriginalForGif = false,
+        fallbackThumbnailUrl = fallbackThumb,
+    )
 }
 
 @Composable
@@ -1284,7 +1317,11 @@ internal fun EmojiStickerPanel(
                 contentAlignment = Alignment.Center,
             ) {
                 StickerPanelMediaImage(
-                    data = sticker.url.ifBlank { sticker.thumbnailUrl },
+                    data = buildCachedRemoteStickerData(
+                        url = sticker.url,
+                        thumbnailUrl = sticker.thumbnailUrl,
+                        autoDownloadGifMaxBytes = null,
+                    ),
                     contentDescription = "表情预览",
                     sizePx = previewStickerPx,
                     maxDecodePx = MAX_PREVIEW_STICKER_DECODE_PX,
@@ -1406,7 +1443,11 @@ internal fun EmojiStickerPanel(
                         contentAlignment = Alignment.Center,
                     ) {
                         StickerPanelMediaImage(
-                            data = entry.url.ifBlank { entry.thumbnailUrl },
+                            data = buildCachedRemoteStickerData(
+                                url = entry.url,
+                                thumbnailUrl = entry.thumbnailUrl,
+                                autoDownloadGifMaxBytes = null,
+                            ),
                             contentDescription = "表情预览",
                             sizePx = previewStickerPx,
                             maxDecodePx = MAX_PREVIEW_STICKER_DECODE_PX,
@@ -1800,6 +1841,8 @@ private fun RecentStickersPage(
     } else {
         val density = LocalDensity.current
         val thumbPx = with(density) { 96.dp.roundToPx().coerceAtLeast(1) }
+        val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+        val gifAutoLimit = if (loadOriginalByDefault) null else QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
         val recentGridState = rememberLazyGridState()
         LazyVerticalGrid(
             state = recentGridState,
@@ -1831,7 +1874,11 @@ private fun RecentStickersPage(
                             contentAlignment = Alignment.Center,
                         ) {
                             StickerPanelMediaImage(
-                                data = entry.thumbnailUrl.ifBlank { entry.url },
+                                data = buildCachedRemoteStickerData(
+                                    url = entry.url,
+                                    thumbnailUrl = entry.thumbnailUrl,
+                                    autoDownloadGifMaxBytes = gifAutoLimit,
+                                ),
                                 contentDescription = "最近表情",
                                 sizePx = thumbPx,
                                 isAnimatingAllowed = isPageActive,
@@ -1911,6 +1958,8 @@ private fun RemoteStickerGridPage(
     } else {
         val density = LocalDensity.current
         val thumbPx = with(density) { 96.dp.roundToPx().coerceAtLeast(1) }
+        val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+        val gifAutoLimit = if (loadOriginalByDefault) null else QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
         val remoteGridState = rememberLazyGridState()
         LazyVerticalGrid(
             state = remoteGridState,
@@ -1940,7 +1989,11 @@ private fun RemoteStickerGridPage(
                     contentAlignment = Alignment.Center,
                 ) {
                     StickerPanelMediaImage(
-                        data = sticker.thumbnailUrl.ifBlank { sticker.url },
+                        data = buildCachedRemoteStickerData(
+                            url = sticker.url,
+                            thumbnailUrl = sticker.thumbnailUrl,
+                            autoDownloadGifMaxBytes = gifAutoLimit,
+                        ),
                         contentDescription = "表情",
                         sizePx = thumbPx,
                         isAnimatingAllowed = isPageActive,

@@ -96,6 +96,7 @@ import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.data.ImageContainerInspector
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.DecodedMediaMeta
@@ -466,12 +467,22 @@ private fun BaseMediaViewer(
     var dismissingByDrag by remember { mutableStateOf(false) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     var loadedOriginalKeys by remember(items) { mutableStateOf<Set<String>>(emptySet()) }
+    var probeRevision by remember(items) { mutableIntStateOf(0) }
     var loadingOriginalKey by remember { mutableStateOf<String?>(null) }
     var loadingOriginalProgress by remember { mutableStateOf<Float?>(null) }
     var nativeSizeByKey by remember(items) { mutableStateOf<Map<String, IntSize>>(emptyMap()) }
 
     fun itemCacheKey(item: GalleryImageItem): String =
         MediaCacheKey.forMessageFile(item.message.roomId, item.message.id, item.file)
+
+    fun isOversizedUnloadedGifFor(item: GalleryImageItem): Boolean {
+        val key = itemCacheKey(item)
+        if (loadOriginalByDefault || item.autoLoadOriginal || key in loadedOriginalKeys) return false
+        if (mediaCache?.peekHasCachedOriginal(key, item.file.url) == true) return false
+        val probe = mediaCache?.peekProbeInfo(item.file.url) ?: return false
+        val probeLen = probe.contentLengthBytes
+        return probe.isGif && (probe.exceedsAutoDownloadGifLimit || QqImageUrlPolicy.exceedsAutoDownloadGifLimit(probeLen))
+    }
 
     fun resolvedMediaMetaFor(item: GalleryImageItem): Pair<String, String?> {
         val key = itemCacheKey(item)
@@ -493,8 +504,13 @@ private fun BaseMediaViewer(
     }
 
     fun isOriginalReadyFor(item: GalleryImageItem): Boolean {
-        if (!allowOnDemandOriginal || item.autoLoadOriginal) return true
+        @Suppress("UNUSED_EXPRESSION")
+        probeRevision
         val key = itemCacheKey(item)
+        if (loadOriginalByDefault || item.autoLoadOriginal || key in loadedOriginalKeys) return true
+        if (mediaCache?.peekHasCachedOriginal(key, item.file.url) == true) return true
+        if (isOversizedUnloadedGifFor(item)) return false
+        if (!allowOnDemandOriginal) return true
         val (resolvedMime, resolvedName) = resolvedMediaMetaFor(item)
         if (MediaVisualMetaCache.get(key, item.file.url)?.isAnimated == true ||
             ImageContainerInspector.isAnimatedMime(resolvedMime)
@@ -509,23 +525,38 @@ private fun BaseMediaViewer(
             loadOriginalByDefault = false,
             width = item.file.width,
             height = item.file.height,
+            fileSizeBytes = item.file.size,
+            maxAutoDownloadGifBytes = QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES,
         )
-        if (!canUseThumbnail) return true
-        if (loadOriginalByDefault || key in loadedOriginalKeys) return true
-        return mediaCache?.peekHasCachedOriginal(key, item.file.url) == true
+        return !canUseThumbnail
     }
 
-    LaunchedEffect(pagerState.currentPage, items, mediaCache, allowOnDemandOriginal) {
+    LaunchedEffect(pagerState.currentPage, items, mediaCache) {
         val mgr = mediaCache ?: return@LaunchedEffect
-        if (!allowOnDemandOriginal) return@LaunchedEffect
         val item = items.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
         val key = itemCacheKey(item)
-        if (key in loadedOriginalKeys || mgr.peekHasCachedOriginal(key, item.file.url)) return@LaunchedEffect
-        val foundOnDisk = withContext(Dispatchers.IO) {
-            mgr.hasCachedOriginal(key, item.file.url)
+        if (key !in loadedOriginalKeys && !mgr.peekHasCachedOriginal(key, item.file.url)) {
+            val (foundOnDisk, foundProbe) = withContext(Dispatchers.IO) {
+                mgr.hasCachedOriginal(key, item.file.url) to (mgr.getProbeInfo(item.file.url) != null)
+            }
+            if (foundOnDisk) {
+                loadedOriginalKeys = loadedOriginalKeys + key
+            }
+            if (foundProbe) {
+                probeRevision += 1
+            }
         }
-        if (foundOnDisk) {
-            loadedOriginalKeys = loadedOriginalKeys + key
+        coroutineScope {
+            launch {
+                mgr.observeOriginalCached(key, item.file.url).collect {
+                    loadedOriginalKeys = loadedOriginalKeys + key
+                }
+            }
+            launch {
+                mgr.observeProbeUpdated(item.file.url).collect {
+                    probeRevision += 1
+                }
+            }
         }
     }
 
@@ -632,11 +663,13 @@ private fun BaseMediaViewer(
             ) { page ->
                 val item = items.getOrNull(page) ?: return@HorizontalPager
                 val pageKey = itemCacheKey(item)
+                val pageOversizedGif = isOversizedUnloadedGifFor(item)
                 ZoomableGalleryImage(
                     item = item,
                     stagePadding = stagePadding,
-                    allowOnDemandOriginal = allowOnDemandOriginal,
+                    allowOnDemandOriginal = allowOnDemandOriginal || pageOversizedGif,
                     isOriginalReady = isOriginalReadyFor(item),
+                    isOversizedUnloadedGif = pageOversizedGif,
                     fallbackEmptyText = fallbackEmptyText,
                     isCurrentPage = pagerState.currentPage == page,
                     isPagerScrolling = pagerState.isScrollInProgress,
@@ -811,10 +844,14 @@ private fun BaseMediaViewer(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val currentOriginalReady = isOriginalReadyFor(currentItem)
-                            if (allowOnDemandOriginal && !currentOriginalReady && currentItem.file.url.isNotBlank()) {
+                            val currentOversizedGif = isOversizedUnloadedGifFor(currentItem)
+                            val currentProbeSize = mediaCache?.peekProbeInfo(currentItem.file.url)?.contentLengthBytes
+                            if ((allowOnDemandOriginal || currentOversizedGif) && !currentOriginalReady && currentItem.file.url.isNotBlank()) {
                                 val isLoadingOriginal = loadingOriginalKey == currentKey
                                 val originalLabel = if (isLoadingOriginal) {
                                     loadingOriginalProgress?.let { "原图 ${(it * 100).roundToInt()}%" } ?: "加载原图…"
+                                } else if (currentOversizedGif) {
+                                    currentProbeSize?.let { "加载 GIF (${formatStorageSize(it)})" } ?: "加载 GIF 原图"
                                 } else {
                                     "查看原图"
                                 }
@@ -836,11 +873,14 @@ private fun BaseMediaViewer(
                                                     cacheKey = currentKey,
                                                     roomId = currentItem.message.roomId,
                                                     messageId = currentItem.message.id,
-                                                    category = MediaCacheCategory.PHOTOS,
+                                                    category = MediaCacheKey.categoryForFile(currentItem.file),
                                                     url = currentItem.file.url,
                                                     suggestedName = currentItem.file.name,
                                                     mimeType = currentItem.file.type,
                                                     preferThumbnail = false,
+                                                    autoDownloadGifMaxBytes = null,
+                                                    probeOriginalForGif = false,
+                                                    fileSizeBytes = currentItem.file.size,
                                                     onProgress = { ratio ->
                                                         if (loadingOriginalKey == currentKey) {
                                                             loadingOriginalProgress = ratio
@@ -850,6 +890,7 @@ private fun BaseMediaViewer(
                                                 if (res.isSuccess) {
                                                     val memCache = SingletonImageLoader.get(context).memoryCache
                                                     memCache?.remove(MemoryCache.Key(MediaCacheKey.thumbnailKeyFor(currentKey)))
+                                                    memCache?.remove(MemoryCache.Key("${currentKey}:gifcap${QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES}"))
                                                     memCache?.remove(MemoryCache.Key(currentKey))
                                                     loadedOriginalKeys = loadedOriginalKeys + currentKey
                                                 } else {
@@ -882,6 +923,7 @@ private fun ZoomableGalleryImage(
     stagePadding: Dp,
     allowOnDemandOriginal: Boolean,
     isOriginalReady: Boolean,
+    isOversizedUnloadedGif: Boolean,
     fallbackEmptyText: String,
     isCurrentPage: Boolean,
     isPagerScrolling: Boolean,
@@ -934,21 +976,35 @@ private fun ZoomableGalleryImage(
     var activeGestureJob by remember { mutableStateOf<Job?>(null) }
     val context = LocalContext.current
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
-    val animatedMediaHint = remember(cacheKey, file.url, file.type, file.name, mediaCache, baseLoadedNonce) {
-        val cachedMime = mediaCache?.peekCachedEntry(cacheKey)?.mimeType
-            ?: mediaCache?.peekCachedEntryByUrl(file.url)?.mimeType
-        val resolvedMime = cachedMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" } ?: file.type
-        fun hasAnimatedExtension(nameOrUrl: String?): Boolean {
-            val ext = nameOrUrl?.substringBefore('?')?.substringBefore('#')
-                ?.substringAfterLast('.', "")
-                ?.lowercase(java.util.Locale.US)
-                .orEmpty()
-            return ext == "gif" || ext == "apng"
+    val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+    val animatedMediaHint = remember(
+        cacheKey,
+        file.url,
+        file.type,
+        file.name,
+        mediaCache,
+        baseLoadedNonce,
+        isOriginalReady,
+        isOversizedUnloadedGif,
+    ) {
+        if (isOversizedUnloadedGif && !isOriginalReady) {
+            false
+        } else {
+            val cachedMime = mediaCache?.peekCachedEntry(cacheKey)?.mimeType
+                ?: mediaCache?.peekCachedEntryByUrl(file.url)?.mimeType
+            val resolvedMime = cachedMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" } ?: file.type
+            fun hasAnimatedExtension(nameOrUrl: String?): Boolean {
+                val ext = nameOrUrl?.substringBefore('?')?.substringBefore('#')
+                    ?.substringAfterLast('.', "")
+                    ?.lowercase(java.util.Locale.US)
+                    .orEmpty()
+                return ext == "gif" || ext == "apng"
+            }
+            MediaVisualMetaCache.get(cacheKey, file.url)?.isAnimated == true ||
+                ImageContainerInspector.isAnimatedMime(resolvedMime) ||
+                hasAnimatedExtension(file.name) ||
+                hasAnimatedExtension(file.url)
         }
-        MediaVisualMetaCache.get(cacheKey, file.url)?.isAnimated == true ||
-            ImageContainerInspector.isAnimatedMime(resolvedMime) ||
-            hasAnimatedExtension(file.name) ||
-            hasAnimatedExtension(file.url)
     }
     val downloadProgress by if (isLoading && !loadFailed && mediaCache != null) {
         remember(mediaCache, cacheKey, isOriginalReady, manualRetryNonce) {
@@ -1401,6 +1457,11 @@ private fun ZoomableGalleryImage(
         contentAlignment = Alignment.Center,
     ) {
         if (!loadFailed) {
+            val autoDownloadGifMaxBytes = if (isOriginalReady || loadOriginalByDefault) {
+                null
+            } else {
+                QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
+            }
             val requestModel = remember(
                 context,
                 cacheKey,
@@ -1409,6 +1470,8 @@ private fun ZoomableGalleryImage(
                 file,
                 allowOnDemandOriginal,
                 isOriginalReady,
+                isOversizedUnloadedGif,
+                autoDownloadGifMaxBytes,
                 animatedMediaHint,
                 manualRetryNonce,
             ) {
@@ -1423,6 +1486,9 @@ private fun ZoomableGalleryImage(
                             fileName = file.name,
                             mimeType = file.type,
                             preferThumbnail = !isOriginalReady,
+                            autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
+                            probeOriginalForGif = !isOriginalReady && !isOversizedUnloadedGif && autoDownloadGifMaxBytes != null,
+                            fileSizeBytes = file.size,
                         ),
                     )
                     .apply {

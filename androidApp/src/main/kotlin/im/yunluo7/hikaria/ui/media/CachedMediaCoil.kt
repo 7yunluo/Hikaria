@@ -34,11 +34,18 @@ data class CachedMediaImage(
     val fileName: String? = null,
     val mimeType: String = "image/jpeg",
     val preferThumbnail: Boolean = false,
+    val autoDownloadGifMaxBytes: Long? = null,
+    val probeOriginalForGif: Boolean = false,
+    val fileSizeBytes: Long? = null,
+    val fallbackThumbnailUrl: String? = null,
 )
 
 class CachedMediaImageKeyer : Keyer<CachedMediaImage> {
-    override fun key(data: CachedMediaImage, options: Options): String =
-        if (data.preferThumbnail) "${data.cacheKey}:thumb720" else data.cacheKey
+    override fun key(data: CachedMediaImage, options: Options): String = when {
+        data.preferThumbnail -> "${data.cacheKey}:thumb720"
+        data.autoDownloadGifMaxBytes != null -> "${data.cacheKey}:gifcap${data.autoDownloadGifMaxBytes}"
+        else -> data.cacheKey
+    }
 }
 
 private data class ResolvedCachedMedia(
@@ -107,27 +114,60 @@ class CachedMediaImageFetcher(
 ) : Fetcher {
 
     override suspend fun fetch(): FetchResult {
-        val dedupKey = if (data.preferThumbnail) {
-            "${data.cacheKey}:thumb720:${data.url}"
-        } else {
-            "${data.cacheKey}:${data.url}"
+        val dedupKey = when {
+            data.preferThumbnail -> "${data.cacheKey}:thumb720:${data.probeOriginalForGif}:${data.autoDownloadGifMaxBytes}:${data.url}"
+            data.autoDownloadGifMaxBytes != null -> "${data.cacheKey}:gifcap${data.autoDownloadGifMaxBytes}:${data.url}"
+            else -> "${data.cacheKey}:${data.url}"
         }
         val resolved = CachedMediaFetchCoordinator.resolveDedup(dedupKey) {
             withContext(Dispatchers.IO) {
-                val existing = mediaCache.getCachedOriginalFile(data.cacheKey, data.url, touchAccess = true)
-                    ?: if (data.preferThumbnail) {
-                        mediaCache.getCachedThumbnailFile(data.cacheKey, data.url, touchAccess = true)
-                    } else {
-                        null
-                    }
-                if (existing != null) {
-                    val resolvedMime = CachedMediaFetchCoordinator.sniffMimeCached(existing, data.mimeType)
+                val existingOriginal = mediaCache.getCachedOriginalFile(data.cacheKey, data.url, touchAccess = true)
+                if (existingOriginal != null) {
+                    val resolvedMime = CachedMediaFetchCoordinator.sniffMimeCached(existingOriginal, data.mimeType)
                     return@withContext ResolvedCachedMedia(
-                        file = existing,
+                        file = existingOriginal,
                         mimeType = resolvedMime,
                         dataSource = DataSource.DISK,
                     )
                 }
+
+                val knownOversizedGif = data.autoDownloadGifMaxBytes != null &&
+                    mediaCache.getProbeInfo(data.url)?.let { probe ->
+                        val probeLen = probe.contentLengthBytes
+                        probe.isGif && (probe.exceedsAutoDownloadGifLimit ||
+                            (probeLen != null && probeLen > data.autoDownloadGifMaxBytes))
+                    } == true
+                val canReturnCachedThumb = data.preferThumbnail || knownOversizedGif
+                val existingThumb = if (canReturnCachedThumb) {
+                    mediaCache.getCachedThumbnailFile(data.cacheKey, data.url, touchAccess = true)
+                        ?: data.fallbackThumbnailUrl?.takeIf { it.isNotBlank() && it != data.url }?.let { fb ->
+                            mediaCache.getCachedOriginalFile(null, fb, touchAccess = true)
+                        }
+                } else {
+                    null
+                }
+                if (existingThumb != null) {
+                    if (data.probeOriginalForGif && data.autoDownloadGifMaxBytes != null && !knownOversizedGif) {
+                        mediaCache.scheduleBackgroundGifUpgradeIfNeeded(
+                            cacheKey = data.cacheKey,
+                            roomId = data.roomId,
+                            messageId = data.messageId,
+                            category = data.category,
+                            url = data.url,
+                            suggestedName = data.fileName,
+                            mimeType = data.mimeType,
+                            autoDownloadGifMaxBytes = data.autoDownloadGifMaxBytes,
+                            fileSizeBytes = data.fileSizeBytes,
+                        )
+                    }
+                    val resolvedMime = CachedMediaFetchCoordinator.sniffMimeCached(existingThumb, data.mimeType)
+                    return@withContext ResolvedCachedMedia(
+                        file = existingThumb,
+                        mimeType = resolvedMime,
+                        dataSource = DataSource.DISK,
+                    )
+                }
+
                 if (data.url.isBlank()) {
                     throw IOException("Empty media URL")
                 }
@@ -140,6 +180,10 @@ class CachedMediaImageFetcher(
                     suggestedName = data.fileName,
                     mimeType = data.mimeType,
                     preferThumbnail = data.preferThumbnail,
+                    autoDownloadGifMaxBytes = data.autoDownloadGifMaxBytes,
+                    probeOriginalForGif = data.probeOriginalForGif,
+                    fileSizeBytes = data.fileSizeBytes,
+                    fallbackThumbnailUrl = data.fallbackThumbnailUrl,
                 ).getOrThrow()
 
                 val resolvedMime = CachedMediaFetchCoordinator.sniffMimeCached(downloaded, data.mimeType)

@@ -3,10 +3,15 @@
 
 package im.yunluo7.hikaria
 
+import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MediaCacheKeyTest {
@@ -78,6 +83,76 @@ class MediaCacheKeyTest {
         assertNotEquals(
             MediaCacheKey.forMessageFile(-1001L, "m-4", genericA),
             MediaCacheKey.forMessageFile(-1001L, "m-4", genericDifferent),
+        )
+    }
+
+    @Test
+    fun stickerCacheKeyIsStableAcrossVolatileUrlTokens() {
+        val u1 = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=STK_1&rkey=rkey_old&spec=0"
+        val u2 = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=STK_1&rkey=rkey_new&spec=720"
+        assertEquals(MediaCacheKey.forSticker(u1), MediaCacheKey.forSticker(u2))
+
+        val q1 = "https://gchat.qpic.cn/gchatpic_new/0/0-0-ABCD/0?term=2"
+        val q2 = "https://gchat.qpic.cn/gchatpic_new/0/0-0-ABCD/720?term=3"
+        assertEquals(MediaCacheKey.forSticker(q1), MediaCacheKey.forSticker(q2))
+    }
+
+    @Test
+    fun gifAutoDownloadLimitAndContentRangeParsingWork() {
+        val limit = QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
+        assertEquals(3L * 1024L * 1024L, limit)
+
+        assertTrue(QqImageUrlPolicy.shouldAutoDownloadGifOriginal(null))
+        assertTrue(QqImageUrlPolicy.shouldAutoDownloadGifOriginal(limit))
+        assertFalse(QqImageUrlPolicy.shouldAutoDownloadGifOriginal(limit + 1L))
+        assertFalse(QqImageUrlPolicy.exceedsAutoDownloadGifLimit(limit))
+        assertTrue(QqImageUrlPolicy.exceedsAutoDownloadGifLimit(limit + 1L))
+
+        assertEquals(2_457_600L, QqImageUrlPolicy.parseContentRangeTotalLength("bytes 0-31/2457600"))
+        assertEquals(4_194_304L, QqImageUrlPolicy.parseContentRangeTotalLength("bytes */4194304"))
+        assertNull(QqImageUrlPolicy.parseContentRangeTotalLength("bytes 0-31/*"))
+        assertNull(QqImageUrlPolicy.parseContentRangeTotalLength(null))
+
+        val ntUrl = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=GIF1&rkey=r1&spec=0"
+        assertFalse(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntUrl,
+                category = MediaCacheCategory.PHOTOS,
+                mimeType = "image/gif",
+                loadOriginalByDefault = false,
+                fileSizeBytes = limit,
+                maxAutoDownloadGifBytes = limit,
+            ),
+        )
+        assertTrue(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntUrl,
+                category = MediaCacheCategory.PHOTOS,
+                mimeType = "image/gif",
+                loadOriginalByDefault = false,
+                fileSizeBytes = limit + 1L,
+                maxAutoDownloadGifBytes = limit,
+            ),
+        )
+        assertTrue(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntUrl,
+                category = MediaCacheCategory.STICKERS,
+                mimeType = "image/gif",
+                loadOriginalByDefault = false,
+                fileSizeBytes = limit + 1L,
+                maxAutoDownloadGifBytes = limit,
+            ),
+        )
+        assertFalse(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntUrl,
+                category = MediaCacheCategory.STICKERS,
+                mimeType = "image/gif",
+                loadOriginalByDefault = true,
+                fileSizeBytes = limit + 1L,
+                maxAutoDownloadGifBytes = limit,
+            ),
         )
     }
 }

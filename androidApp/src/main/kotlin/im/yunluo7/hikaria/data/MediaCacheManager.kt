@@ -32,6 +32,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -153,6 +154,27 @@ internal class SingleFlightDownloadCoordinator(
     }
 }
 
+class GifAutoDownloadSkippedException(
+    val contentLengthBytes: Long?,
+    message: String = if (contentLengthBytes != null && contentLengthBytes > 0L) {
+        "GIF 大小 ${formatStorageSize(contentLengthBytes)} 超过自动下载限制"
+    } else {
+        "GIF 超过自动下载大小限制"
+    },
+) : IOException(message)
+
+internal enum class ProbeHttpOutcome {
+    DEFINITIVE,
+    RETRY_URL_REFRESH,
+    TRANSIENT_FAILURE,
+}
+
+internal data class RemoteProbeHttpResult(
+    val outcome: ProbeHttpOutcome,
+    val isGif: Boolean = false,
+    val contentLengthBytes: Long? = null,
+)
+
 class MediaCacheManager(
     context: Context,
     private val store: LocalCacheStore,
@@ -168,6 +190,11 @@ class MediaCacheManager(
 
     private val memoryIndex = ConcurrentHashMap<String, MediaCacheEntry>()
     private val urlToCacheKey = ConcurrentHashMap<String, String>()
+    private val originalIdentityToCacheKey = ConcurrentHashMap<String, String>()
+    private val thumbnailIdentityToCacheKey = ConcurrentHashMap<String, String>()
+    private val probeCache = ConcurrentHashMap<String, RemoteImageProbeInfo>()
+    private val inFlightProbes = ConcurrentHashMap<String, CompletableDeferred<RemoteImageProbeInfo?>>()
+    private val inFlightAutoGifUpgrades = ConcurrentHashMap<String, Job>()
     private val localPathRefCounts = ConcurrentHashMap<String, Int>()
     private val verifiedFilePaths = ConcurrentHashMap<String, Long>()
     private val pendingTouchUpdates = ConcurrentHashMap<String, Long>()
@@ -183,6 +210,10 @@ class MediaCacheManager(
     )
     private val originalCachedBus = MutableSharedFlow<Pair<String, String>>(
         extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    private val probeUpdatedBus = MutableSharedFlow<String>(
+        extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
@@ -261,6 +292,31 @@ class MediaCacheManager(
         return drained
     }
 
+    private fun stableIdentityForUrl(url: String): String {
+        if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return ""
+        return MediaCacheKey.stableUrlIdentity(url)
+    }
+
+    private fun indexEntryByIdentity(entry: MediaCacheEntry) {
+        val identity = stableIdentityForUrl(entry.sourceUrl)
+        if (identity.isEmpty()) return
+        if (entry.cacheKey.endsWith(":thumb720")) {
+            thumbnailIdentityToCacheKey[identity] = entry.cacheKey
+        } else if (!entry.cacheKey.endsWith(":vposter")) {
+            originalIdentityToCacheKey[identity] = entry.cacheKey
+        }
+    }
+
+    private fun unindexEntryByIdentity(entry: MediaCacheEntry) {
+        val identity = stableIdentityForUrl(entry.sourceUrl)
+        if (identity.isEmpty()) return
+        if (entry.cacheKey.endsWith(":thumb720")) {
+            thumbnailIdentityToCacheKey.remove(identity, entry.cacheKey)
+        } else if (!entry.cacheKey.endsWith(":vposter")) {
+            originalIdentityToCacheKey.remove(identity, entry.cacheKey)
+        }
+    }
+
     private fun ensureIndexLoaded() {
         if (indexLoaded) return
         synchronized(indexLoadLock) {
@@ -278,6 +334,13 @@ class MediaCacheManager(
                 }
                 if (cleanUrl.isNotBlank()) {
                     urlToCacheKey[cleanUrl] = tracked.cacheKey
+                }
+                indexEntryByIdentity(tracked)
+            }
+            val probes = store.listAllMediaProbes()
+            for (probe in probes) {
+                if (probe.identity.isNotBlank()) {
+                    probeCache.putIfAbsent(probe.identity, probe)
                 }
             }
             indexLoaded = true
@@ -297,7 +360,25 @@ class MediaCacheManager(
         if (cleanUrl.isNotBlank()) {
             urlToCacheKey[cleanUrl] = tracked.cacheKey
         }
+        indexEntryByIdentity(tracked)
         if (!tracked.cacheKey.endsWith(":thumb720") && !tracked.cacheKey.endsWith(":vposter")) {
+            val identity = stableIdentityForUrl(cleanUrl)
+            if (identity.isNotEmpty() && isHashIndexedImageCategory(tracked.category)) {
+                val isGif = tracked.mimeType.equals("image/gif", ignoreCase = true)
+                val existingProbe = probeCache[identity]
+                if (isGif && (existingProbe == null || !existingProbe.isGif || existingProbe.exceedsAutoDownloadGifLimit)) {
+                    val updated = RemoteImageProbeInfo(
+                        identity = identity,
+                        isGif = true,
+                        contentLengthBytes = tracked.sizeBytes.takeIf { it > 0L } ?: existingProbe?.contentLengthBytes,
+                        exceedsAutoDownloadGifLimit = false,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    probeCache[identity] = updated
+                    bgScope.launch { store.upsertMediaProbe(updated) }
+                    probeUpdatedBus.tryEmit(identity)
+                }
+            }
             originalCachedBus.tryEmit(tracked.cacheKey to tracked.sourceUrl)
         }
     }
@@ -310,6 +391,7 @@ class MediaCacheManager(
             if (removed.sourceUrl.isNotBlank()) {
                 urlToCacheKey.remove(removed.sourceUrl, cacheKey)
             }
+            unindexEntryByIdentity(removed)
         }
     }
 
@@ -385,12 +467,58 @@ class MediaCacheManager(
             ensureIndexLoaded()
         }
         val memHit = urlToCacheKey[url]?.let { memoryIndex[it] }?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+            ?: stableIdentityForUrl(url).takeIf { it.isNotEmpty() }
+                ?.let { originalIdentityToCacheKey[it] }
+                ?.let { memoryIndex[it] }
+                ?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
         val entry = memHit ?: if (!indexLoaded && !onMain) {
             store.getMediaEntryByUrl(url)?.also { trackMemoryEntry(it) }?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
         } else {
             null
         } ?: return null
         return getCachedFile(entry.cacheKey, touchAccess = touchAccess)
+    }
+
+    private fun findCachedOriginalEntryByUrl(url: String): MediaCacheEntry? {
+        if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
+        ensureIndexLoaded()
+        val orig = QqImageUrlPolicy.toOriginalUrl(url)
+        val candidates = if (orig != url) listOf(orig, url) else listOf(url)
+        for (candidate in candidates) {
+            val hit = urlToCacheKey[candidate]?.let { memoryIndex[it] }?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+            if (hit != null && getCachedFile(hit.cacheKey, touchAccess = false) != null) {
+                return hit
+            }
+        }
+        val identity = stableIdentityForUrl(url)
+        if (identity.isNotEmpty()) {
+            val idHit = originalIdentityToCacheKey[identity]?.let { memoryIndex[it] }
+                ?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+            if (idHit != null && getCachedFile(idHit.cacheKey, touchAccess = false) != null) {
+                return idHit
+            }
+        }
+        return null
+    }
+
+    private fun findCachedThumbnailEntryByUrl(url: String): MediaCacheEntry? {
+        if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
+        ensureIndexLoaded()
+        val thumb = QqImageUrlPolicy.toThumbnailUrl(url)
+        if (thumb != url) {
+            val hit = urlToCacheKey[thumb]?.let { memoryIndex[it] }
+            if (hit != null && getCachedFile(hit.cacheKey, touchAccess = false) != null) {
+                return hit
+            }
+        }
+        val identity = stableIdentityForUrl(url)
+        if (identity.isNotEmpty()) {
+            val idHit = thumbnailIdentityToCacheKey[identity]?.let { memoryIndex[it] }
+            if (idHit != null && getCachedFile(idHit.cacheKey, touchAccess = false) != null) {
+                return idHit
+            }
+        }
+        return null
     }
 
     fun getCachedOriginalFile(cacheKey: String?, url: String, touchAccess: Boolean = false): File? {
@@ -414,6 +542,15 @@ class MediaCacheManager(
         if (thumb != url) {
             getCachedFileByUrl(thumb, touchAccess = touchAccess)?.let { return it }
         }
+        val identity = stableIdentityForUrl(url)
+        if (identity.isNotEmpty()) {
+            val onMain = isOnMainThread()
+            if (!onMain) ensureIndexLoaded()
+            val idKey = thumbnailIdentityToCacheKey[identity]
+            if (idKey != null) {
+                getCachedFile(idKey, touchAccess = touchAccess)?.let { return it }
+            }
+        }
         return null
     }
 
@@ -429,7 +566,11 @@ class MediaCacheManager(
         if (targetUrl.isBlank() || isInlineDataUri(targetUrl) || targetUrl.length > MAX_SOURCE_URL_LENGTH) {
             return false
         }
-        val entry = urlToCacheKey[targetUrl]?.let { memoryIndex[it] } ?: return false
+        val entry = urlToCacheKey[targetUrl]?.let { memoryIndex[it] }
+            ?: stableIdentityForUrl(targetUrl).takeIf { it.isNotEmpty() }
+                ?.let { originalIdentityToCacheKey[it] }
+                ?.let { memoryIndex[it] }
+            ?: return false
         return !isDerivedPreviewCacheKey(entry.cacheKey) && entry.sizeBytes > 0L
     }
 
@@ -440,12 +581,67 @@ class MediaCacheManager(
         if (orig != url) {
             urlToCacheKey[orig]?.let { memoryIndex[it] }?.let { return it }
         }
+        val identity = stableIdentityForUrl(url)
+        if (identity.isNotEmpty()) {
+            originalIdentityToCacheKey[identity]?.let { memoryIndex[it] }?.let { return it }
+            thumbnailIdentityToCacheKey[identity]?.let { memoryIndex[it] }?.let { return it }
+        }
         return null
     }
 
     fun peekCachedEntry(cacheKey: String): MediaCacheEntry? {
         if (cacheKey.isBlank()) return null
         return memoryIndex[cacheKey]
+    }
+
+    fun peekProbeInfo(url: String): RemoteImageProbeInfo? {
+        val identity = stableIdentityForUrl(url)
+        if (identity.isEmpty()) return null
+        return probeCache[identity]
+    }
+
+    fun getProbeInfo(url: String): RemoteImageProbeInfo? {
+        val identity = stableIdentityForUrl(url)
+        if (identity.isEmpty()) return null
+        ensureIndexLoaded()
+        return probeCache[identity]
+    }
+
+    fun observeProbeUpdated(url: String): Flow<Unit> = flow {
+        val targetIdentity = stableIdentityForUrl(url)
+        if (targetIdentity.isEmpty()) return@flow
+        probeUpdatedBus.collect { updatedIdentity ->
+            if (updatedIdentity == targetIdentity) {
+                emit(Unit)
+            }
+        }
+    }
+
+    private fun recordProbeInfo(
+        url: String,
+        isGif: Boolean,
+        contentLengthBytes: Long?,
+        exceedsAutoDownloadGifLimit: Boolean,
+    ): RemoteImageProbeInfo? {
+        val identity = stableIdentityForUrl(url)
+        if (identity.isEmpty()) return null
+        val info = RemoteImageProbeInfo(
+            identity = identity,
+            isGif = isGif,
+            contentLengthBytes = contentLengthBytes?.takeIf { it > 0L },
+            exceedsAutoDownloadGifLimit = exceedsAutoDownloadGifLimit,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        val prev = probeCache.put(identity, info)
+        if (prev == null ||
+            prev.isGif != info.isGif ||
+            prev.contentLengthBytes != info.contentLengthBytes ||
+            prev.exceedsAutoDownloadGifLimit != info.exceedsAutoDownloadGifLimit
+        ) {
+            bgScope.launch { store.upsertMediaProbe(info) }
+            probeUpdatedBus.tryEmit(identity)
+        }
+        return info
     }
 
     fun getCachedEntryByUrl(url: String): MediaCacheEntry? {
@@ -456,6 +652,11 @@ class MediaCacheManager(
         val orig = QqImageUrlPolicy.toOriginalUrl(url)
         if (orig != url) {
             urlToCacheKey[orig]?.let { memoryIndex[it] }?.let { return it }
+        }
+        val identity = stableIdentityForUrl(url)
+        if (identity.isNotEmpty()) {
+            originalIdentityToCacheKey[identity]?.let { memoryIndex[it] }?.let { return it }
+            thumbnailIdentityToCacheKey[identity]?.let { memoryIndex[it] }?.let { return it }
         }
         return if (!indexLoaded) {
             store.getMediaEntryByUrl(url)?.also(::trackMemoryEntry)
@@ -608,9 +809,16 @@ class MediaCacheManager(
     fun observeOriginalCached(cacheKey: String, url: String): Flow<Unit> = flow {
         val cleanUrl = sanitizeSourceUrl(url)
         val origUrl = QqImageUrlPolicy.toOriginalUrl(cleanUrl)
+        val targetIdentity = stableIdentityForUrl(cleanUrl)
         originalCachedBus.collect { (cachedKey, cachedUrl) ->
+            val cachedIdentity = if (targetIdentity.isNotEmpty() && cachedUrl.isNotBlank()) {
+                stableIdentityForUrl(cachedUrl)
+            } else {
+                ""
+            }
             if (cachedKey == cacheKey ||
-                (cachedUrl.isNotBlank() && (cachedUrl == cleanUrl || cachedUrl == origUrl))
+                (cachedUrl.isNotBlank() && (cachedUrl == cleanUrl || cachedUrl == origUrl)) ||
+                (targetIdentity.isNotEmpty() && cachedIdentity == targetIdentity)
             ) {
                 emit(Unit)
             }
@@ -679,6 +887,158 @@ class MediaCacheManager(
         }
     }
 
+    private suspend fun probeOriginalImageMeta(
+        url: String,
+        roomId: Long,
+        autoDownloadGifMaxBytes: Long,
+    ): RemoteImageProbeInfo? {
+        val identity = stableIdentityForUrl(url)
+        if (identity.isEmpty()) return null
+        ensureIndexLoaded()
+        probeCache[identity]?.let { return it }
+
+        val created = CompletableDeferred<RemoteImageProbeInfo?>()
+        val existing = inFlightProbes.putIfAbsent(identity, created)
+        if (existing != null) {
+            return existing.await()
+        }
+
+        return try {
+            val resolved = withContext(Dispatchers.IO) {
+                val defaultAppId = if (roomId > 0L) "1406" else "1407"
+                val initialUrl = lookupFreshNtUrl(url, roomId)
+                val targetUrl = if (QqImageUrlPolicy.supportsThumbnailVariant(initialUrl)) {
+                    QqImageUrlPolicy.toOriginalUrl(initialUrl)
+                } else {
+                    initialUrl
+                }
+                var probeRes = probeRemoteImageFormat(
+                    client = if (BridgeHealthClient.isLocalAddress(targetUrl)) localHttpClient else defaultHttpClient,
+                    url = targetUrl,
+                )
+                if (probeRes.outcome == ProbeHttpOutcome.RETRY_URL_REFRESH && ntPicUrlRefresher != null) {
+                    val ntParams = BridgeJsonMapper.extractNtPicParams(initialUrl, defaultAppId = defaultAppId)
+                        ?: BridgeJsonMapper.extractNtPicParams(url, defaultAppId = defaultAppId)
+                    if (ntParams != null) {
+                        val freshUrl = refreshNtPicUrl(ntParams.fileId, ntParams.appid)
+                        if (!freshUrl.isNullOrBlank() && freshUrl != initialUrl && freshUrl != url) {
+                            val freshOrig = if (QqImageUrlPolicy.supportsThumbnailVariant(freshUrl)) {
+                                QqImageUrlPolicy.toOriginalUrl(freshUrl)
+                            } else {
+                                freshUrl
+                            }
+                            probeRes = probeRemoteImageFormat(
+                                client = if (BridgeHealthClient.isLocalAddress(freshOrig)) localHttpClient else defaultHttpClient,
+                                url = freshOrig,
+                            )
+                        }
+                    }
+                }
+                if (probeRes.outcome == ProbeHttpOutcome.DEFINITIVE) {
+                    val exceeds = probeRes.isGif &&
+                        QqImageUrlPolicy.exceedsAutoDownloadGifLimit(probeRes.contentLengthBytes, autoDownloadGifMaxBytes)
+                    recordProbeInfo(
+                        url = url,
+                        isGif = probeRes.isGif,
+                        contentLengthBytes = probeRes.contentLengthBytes,
+                        exceedsAutoDownloadGifLimit = exceeds,
+                    )
+                } else {
+                    null
+                }
+            }
+            created.complete(resolved)
+            resolved
+        } catch (ce: CancellationException) {
+            inFlightProbes.remove(identity, created)
+            created.complete(null)
+            throw ce
+        } catch (_: Throwable) {
+            created.complete(null)
+            null
+        } finally {
+            inFlightProbes.remove(identity, created)
+        }
+    }
+
+    fun scheduleBackgroundGifUpgradeIfNeeded(
+        cacheKey: String,
+        roomId: Long,
+        messageId: String,
+        category: MediaCacheCategory,
+        url: String,
+        suggestedName: String? = null,
+        mimeType: String = "",
+        autoDownloadGifMaxBytes: Long = QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES,
+        fileSizeBytes: Long? = null,
+    ) {
+        if (!bgScope.isActive) return
+        if (url.isBlank() || isInlineDataUri(url)) return
+        if (!QqImageUrlPolicy.supportsThumbnailVariant(url)) return
+        if (peekHasCachedOriginal(cacheKey, url)) return
+        val identity = stableIdentityForUrl(url)
+        if (identity.isEmpty()) return
+        val cachedProbe = probeCache[identity]
+        if (cachedProbe != null && (!cachedProbe.isGif || cachedProbe.exceedsAutoDownloadGifLimit)) {
+            return
+        }
+        if (inFlightAutoGifUpgrades.containsKey(identity)) return
+
+        val job = bgScope.launch {
+            try {
+                if (hasCachedOriginal(cacheKey, url)) return@launch
+                if (fileSizeBytes != null &&
+                    fileSizeBytes > autoDownloadGifMaxBytes &&
+                    QqImageUrlPolicy.isLikelyGifHint(url = url, mimeType = mimeType, fileName = suggestedName)
+                ) {
+                    recordProbeInfo(
+                        url = url,
+                        isGif = true,
+                        contentLengthBytes = fileSizeBytes,
+                        exceedsAutoDownloadGifLimit = true,
+                    )
+                    return@launch
+                }
+                val probe = getProbeInfo(url)
+                    ?: probeOriginalImageMeta(
+                        url = url,
+                        roomId = roomId,
+                        autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
+                    )
+                    ?: return@launch
+                if (!probe.isGif || probe.exceedsAutoDownloadGifLimit) return@launch
+                if (!QqImageUrlPolicy.shouldAutoDownloadGifOriginal(probe.contentLengthBytes, autoDownloadGifMaxBytes)) {
+                    recordProbeInfo(
+                        url = url,
+                        isGif = true,
+                        contentLengthBytes = probe.contentLengthBytes,
+                        exceedsAutoDownloadGifLimit = true,
+                    )
+                    return@launch
+                }
+                downloadAndCache(
+                    cacheKey = cacheKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    category = category,
+                    url = url,
+                    suggestedName = suggestedName,
+                    mimeType = "image/gif",
+                    preferThumbnail = false,
+                    autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
+                    probeOriginalForGif = false,
+                    fileSizeBytes = probe.contentLengthBytes ?: fileSizeBytes,
+                )
+            } finally {
+                inFlightAutoGifUpgrades.remove(identity)
+            }
+        }
+        val prev = inFlightAutoGifUpgrades.putIfAbsent(identity, job)
+        if (prev != null) {
+            job.cancel()
+        }
+    }
+
     suspend fun downloadAndCache(
         cacheKey: String,
         roomId: Long,
@@ -688,6 +1048,10 @@ class MediaCacheManager(
         suggestedName: String? = null,
         mimeType: String = "",
         preferThumbnail: Boolean = false,
+        autoDownloadGifMaxBytes: Long? = null,
+        probeOriginalForGif: Boolean = false,
+        fileSizeBytes: Long? = null,
+        fallbackThumbnailUrl: String? = null,
         onProgress: ((Float) -> Unit)? = null,
     ): Result<File> {
         val existing = getCachedFile(cacheKey, touchAccess = true)
@@ -721,13 +1085,97 @@ class MediaCacheManager(
             }
         }
 
-        val useThumb = preferThumbnail && QqImageUrlPolicy.shouldUseThumbnail(
+        // Reuse any already-cached original matching this URL or stable URL identity (across messages / rotated rkeys).
+        val existingOriginalEntry = withContext(Dispatchers.IO) {
+            findCachedOriginalEntryByUrl(url)
+        }
+        if (existingOriginalEntry != null) {
+            val existingOriginalFile = getCachedFile(existingOriginalEntry.cacheKey, touchAccess = true)
+            if (existingOriginalFile != null) {
+                if (existingOriginalEntry.cacheKey != cacheKey) {
+                    aliasCachedEntry(
+                        fromKey = existingOriginalEntry.cacheKey,
+                        toKey = cacheKey,
+                        roomId = roomId,
+                        messageId = messageId,
+                        sourceUrl = url,
+                    )
+                }
+                if (isHashIndexedImageCategory(category)) {
+                    scheduleLazyContentHash(cacheKey, url, existingOriginalFile)
+                }
+                onProgress?.invoke(1f)
+                return Result.success(existingOriginalFile)
+            }
+        }
+
+        val identity = stableIdentityForUrl(url)
+        var useThumb = preferThumbnail && QqImageUrlPolicy.shouldUseThumbnail(
             url = url,
             category = category,
             mimeType = mimeType,
             fileName = suggestedName,
             loadOriginalByDefault = false,
+            fileSizeBytes = fileSizeBytes,
+            maxAutoDownloadGifBytes = autoDownloadGifMaxBytes,
         )
+
+        if (autoDownloadGifMaxBytes != null && isHashIndexedImageCategory(category)) {
+            val knownProbe = withContext(Dispatchers.IO) { getProbeInfo(url) }
+            if (knownProbe != null && knownProbe.isGif) {
+                if (knownProbe.exceedsAutoDownloadGifLimit ||
+                    QqImageUrlPolicy.exceedsAutoDownloadGifLimit(knownProbe.contentLengthBytes, autoDownloadGifMaxBytes)
+                ) {
+                    return downloadFallbackThumbnailOrSkip(
+                        cacheKey = cacheKey,
+                        roomId = roomId,
+                        messageId = messageId,
+                        category = category,
+                        url = url,
+                        suggestedName = suggestedName,
+                        mimeType = mimeType,
+                        fallbackThumbnailUrl = fallbackThumbnailUrl,
+                        skippedSizeBytes = knownProbe.contentLengthBytes,
+                        onProgress = onProgress,
+                    )
+                } else {
+                    useThumb = false
+                }
+            } else if (knownProbe == null &&
+                fileSizeBytes != null &&
+                fileSizeBytes > autoDownloadGifMaxBytes &&
+                QqImageUrlPolicy.isLikelyGifHint(url = url, mimeType = mimeType, fileName = suggestedName)
+            ) {
+                recordProbeInfo(
+                    url = url,
+                    isGif = true,
+                    contentLengthBytes = fileSizeBytes,
+                    exceedsAutoDownloadGifLimit = true,
+                )
+                return downloadFallbackThumbnailOrSkip(
+                    cacheKey = cacheKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    category = category,
+                    url = url,
+                    suggestedName = suggestedName,
+                    mimeType = mimeType,
+                    fallbackThumbnailUrl = fallbackThumbnailUrl,
+                    skippedSizeBytes = fileSizeBytes,
+                    onProgress = onProgress,
+                )
+            } else if (useThumb && probeOriginalForGif && knownProbe == null && QqImageUrlPolicy.supportsThumbnailVariant(url)) {
+                val probed = probeOriginalImageMeta(
+                    url = url,
+                    roomId = roomId,
+                    autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
+                )
+                if (probed != null && probed.isGif && !probed.exceedsAutoDownloadGifLimit) {
+                    useThumb = false
+                }
+            }
+        }
+
         val defaultAppId = if (roomId > 0L) "1406" else "1407"
         if (!useThumb) {
             val initialUrl = lookupFreshNtUrl(url, roomId)
@@ -736,18 +1184,26 @@ class MediaCacheManager(
             } else {
                 initialUrl
             }
-            return downloadCoordinator.run(
-                key = cacheKey,
-                onProgress = onProgress,
-            ) { listeners ->
+            val flightKey = if (identity.isNotEmpty()) "orig:$identity" else cacheKey
+            val waiterProgressObserver: (Float) -> Unit = { ratio ->
+                activeProgress[cacheKey] = ratio
+                progressBus.tryEmit(cacheKey to ratio)
+                onProgress?.invoke(ratio)
+            }
+            val originalResult = try {
                 activeProgress[cacheKey] = 0f
                 progressBus.tryEmit(cacheKey to 0f)
-                val progressObserver: (Float) -> Unit = { ratio ->
-                    activeProgress[cacheKey] = ratio
-                    progressBus.tryEmit(cacheKey to ratio)
-                }
-                listeners.add(progressObserver)
-                try {
+                downloadCoordinator.run(
+                    key = flightKey,
+                    onProgress = waiterProgressObserver,
+                ) { listeners ->
+                    // Re-check cache in case an earlier flight for the same identity just completed.
+                    findCachedOriginalEntryByUrl(url)?.let { alreadyEntry ->
+                        getCachedFile(alreadyEntry.cacheKey, touchAccess = true)?.let { alreadyFile ->
+                            listeners.forEach { it(1f) }
+                            return@run Result.success(alreadyFile)
+                        }
+                    }
                     var result = executeDownload(
                         cacheKey = cacheKey,
                         roomId = roomId,
@@ -756,9 +1212,10 @@ class MediaCacheManager(
                         url = originalUrl,
                         suggestedName = suggestedName,
                         mimeType = mimeType,
+                        autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
                         listeners = listeners,
                     )
-                    if (result.isFailure && originalUrl != initialUrl) {
+                    if (result.isFailure && result.exceptionOrNull() !is GifAutoDownloadSkippedException && originalUrl != initialUrl) {
                         result = executeDownload(
                             cacheKey = cacheKey,
                             roomId = roomId,
@@ -767,10 +1224,11 @@ class MediaCacheManager(
                             url = initialUrl,
                             suggestedName = suggestedName,
                             mimeType = mimeType,
+                            autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
                             listeners = listeners,
                         )
                     }
-                    if (result.isFailure && ntPicUrlRefresher != null) {
+                    if (result.isFailure && result.exceptionOrNull() !is GifAutoDownloadSkippedException && ntPicUrlRefresher != null) {
                         val ntParams = BridgeJsonMapper.extractNtPicParams(initialUrl, defaultAppId = defaultAppId)
                             ?: BridgeJsonMapper.extractNtPicParams(url, defaultAppId = defaultAppId)
                         if (ntParams != null) {
@@ -789,6 +1247,7 @@ class MediaCacheManager(
                                     url = normalizedFreshUrl,
                                     suggestedName = suggestedName,
                                     mimeType = mimeType,
+                                    autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
                                     listeners = listeners,
                                 )
                                 if (result.isSuccess) {
@@ -800,14 +1259,138 @@ class MediaCacheManager(
                         onMediaUrlRefreshed?.invoke(roomId, messageId, url, originalUrl)
                     }
                     result
-                } finally {
-                    listeners.remove(progressObserver)
-                    activeProgress.remove(cacheKey)
-                    progressBus.tryEmit(cacheKey to null)
                 }
+            } finally {
+                activeProgress.remove(cacheKey)
+                progressBus.tryEmit(cacheKey to null)
             }
+
+            if (originalResult.isSuccess) {
+                // If another message's flight downloaded this identity, alias our cacheKey to share the same localPath.
+                if (memoryIndex[cacheKey] == null) {
+                    val canonical = findCachedOriginalEntryByUrl(url)
+                    if (canonical != null && canonical.cacheKey != cacheKey) {
+                        aliasCachedEntry(
+                            fromKey = canonical.cacheKey,
+                            toKey = cacheKey,
+                            roomId = roomId,
+                            messageId = messageId,
+                            sourceUrl = url,
+                        )
+                    }
+                }
+                return originalResult
+            }
+
+            val skipped = originalResult.exceptionOrNull() as? GifAutoDownloadSkippedException
+            if (skipped != null) {
+                recordProbeInfo(
+                    url = url,
+                    isGif = true,
+                    contentLengthBytes = skipped.contentLengthBytes,
+                    exceedsAutoDownloadGifLimit = true,
+                )
+                return downloadFallbackThumbnailOrSkip(
+                    cacheKey = cacheKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    category = category,
+                    url = url,
+                    suggestedName = suggestedName,
+                    mimeType = mimeType,
+                    fallbackThumbnailUrl = fallbackThumbnailUrl,
+                    skippedSizeBytes = skipped.contentLengthBytes,
+                    onProgress = onProgress,
+                )
+            }
+            return originalResult
         }
 
+        return downloadThumbnailVariant(
+            cacheKey = cacheKey,
+            roomId = roomId,
+            messageId = messageId,
+            category = category,
+            url = url,
+            suggestedName = suggestedName,
+            mimeType = mimeType,
+            autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
+            allowOriginalFallback = true,
+            onProgress = onProgress,
+        )
+    }
+
+    private suspend fun downloadFallbackThumbnailOrSkip(
+        cacheKey: String,
+        roomId: Long,
+        messageId: String,
+        category: MediaCacheCategory,
+        url: String,
+        suggestedName: String?,
+        mimeType: String,
+        fallbackThumbnailUrl: String?,
+        skippedSizeBytes: Long?,
+        onProgress: ((Float) -> Unit)?,
+    ): Result<File> {
+        if (QqImageUrlPolicy.supportsThumbnailVariant(url)) {
+            val thumbRes = downloadThumbnailVariant(
+                cacheKey = cacheKey,
+                roomId = roomId,
+                messageId = messageId,
+                category = category,
+                url = url,
+                suggestedName = suggestedName,
+                mimeType = mimeType,
+                autoDownloadGifMaxBytes = null,
+                allowOriginalFallback = false,
+                onProgress = onProgress,
+            )
+            if (thumbRes.isSuccess) return thumbRes
+        }
+        val cleanFallback = fallbackThumbnailUrl?.trim()?.takeIf { it.isNotEmpty() && it != url }
+        if (cleanFallback != null) {
+            val thumbKey = MediaCacheKey.thumbnailKeyFor(cacheKey)
+            val existingFallback = getCachedFile(thumbKey, touchAccess = true)
+                ?: getCachedOriginalFile(null, cleanFallback, touchAccess = true)
+            if (existingFallback != null) {
+                onProgress?.invoke(1f)
+                return Result.success(existingFallback)
+            }
+            val fallbackIdentity = stableIdentityForUrl(cleanFallback)
+            val flightKey = if (fallbackIdentity.isNotEmpty()) "thumb720:$fallbackIdentity" else thumbKey
+            val fallbackRes = downloadCoordinator.run(
+                key = flightKey,
+                onProgress = onProgress,
+            ) { listeners ->
+                executeDownload(
+                    cacheKey = thumbKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    category = category,
+                    url = cleanFallback,
+                    suggestedName = suggestedName,
+                    mimeType = "image/jpeg",
+                    autoDownloadGifMaxBytes = null,
+                    listeners = listeners,
+                )
+            }
+            if (fallbackRes.isSuccess) return fallbackRes
+        }
+        return Result.failure(GifAutoDownloadSkippedException(skippedSizeBytes))
+    }
+
+    private suspend fun downloadThumbnailVariant(
+        cacheKey: String,
+        roomId: Long,
+        messageId: String,
+        category: MediaCacheCategory,
+        url: String,
+        suggestedName: String?,
+        mimeType: String,
+        autoDownloadGifMaxBytes: Long?,
+        allowOriginalFallback: Boolean,
+        onProgress: ((Float) -> Unit)?,
+    ): Result<File> {
         val thumbKey = MediaCacheKey.thumbnailKeyFor(cacheKey)
         val existingThumb = getCachedFile(thumbKey, touchAccess = true)
         if (existingThumb != null) {
@@ -817,21 +1400,52 @@ class MediaCacheManager(
             onProgress?.invoke(1f)
             return Result.success(existingThumb)
         }
+        val existingThumbEntry = withContext(Dispatchers.IO) {
+            findCachedThumbnailEntryByUrl(url)
+        }
+        if (existingThumbEntry != null) {
+            val existingThumbFile = getCachedFile(existingThumbEntry.cacheKey, touchAccess = true)
+            if (existingThumbFile != null) {
+                if (existingThumbEntry.cacheKey != thumbKey) {
+                    aliasCachedEntry(
+                        fromKey = existingThumbEntry.cacheKey,
+                        toKey = thumbKey,
+                        roomId = roomId,
+                        messageId = messageId,
+                        sourceUrl = QqImageUrlPolicy.toThumbnailUrl(url),
+                    )
+                }
+                if (isHashIndexedImageCategory(category)) {
+                    scheduleLazyContentHash(thumbKey, url, existingThumbFile)
+                }
+                onProgress?.invoke(1f)
+                return Result.success(existingThumbFile)
+            }
+        }
 
+        val defaultAppId = if (roomId > 0L) "1406" else "1407"
+        val identity = stableIdentityForUrl(url)
         val baseOriginalUrl = lookupFreshNtUrl(url, roomId)
         val initialThumbUrl = QqImageUrlPolicy.toThumbnailUrl(baseOriginalUrl)
-        return downloadCoordinator.run(
-            key = thumbKey,
-            onProgress = onProgress,
-        ) { listeners ->
+        val thumbFlightKey = if (identity.isNotEmpty()) "thumb720:$identity" else thumbKey
+        val waiterProgressObserver: (Float) -> Unit = { ratio ->
+            activeProgress[thumbKey] = ratio
+            progressBus.tryEmit(thumbKey to ratio)
+            onProgress?.invoke(ratio)
+        }
+        val thumbResult = try {
             activeProgress[thumbKey] = 0f
             progressBus.tryEmit(thumbKey to 0f)
-            val progressObserver: (Float) -> Unit = { ratio ->
-                activeProgress[thumbKey] = ratio
-                progressBus.tryEmit(thumbKey to ratio)
-            }
-            listeners.add(progressObserver)
-            try {
+            downloadCoordinator.run(
+                key = thumbFlightKey,
+                onProgress = waiterProgressObserver,
+            ) { listeners ->
+                findCachedThumbnailEntryByUrl(url)?.let { alreadyEntry ->
+                    getCachedFile(alreadyEntry.cacheKey, touchAccess = true)?.let { alreadyFile ->
+                        listeners.forEach { it(1f) }
+                        return@run Result.success(alreadyFile)
+                    }
+                }
                 var effectiveOriginalUrl = baseOriginalUrl
                 var result = executeDownload(
                     cacheKey = thumbKey,
@@ -841,6 +1455,7 @@ class MediaCacheManager(
                     url = initialThumbUrl,
                     suggestedName = suggestedName,
                     mimeType = mimeType,
+                    autoDownloadGifMaxBytes = null,
                     listeners = listeners,
                 )
                 if (result.isFailure && ntPicUrlRefresher != null) {
@@ -859,6 +1474,7 @@ class MediaCacheManager(
                                 url = freshThumbUrl,
                                 suggestedName = suggestedName,
                                 mimeType = mimeType,
+                                autoDownloadGifMaxBytes = null,
                                 listeners = listeners,
                             )
                             if (result.isSuccess) {
@@ -869,7 +1485,7 @@ class MediaCacheManager(
                 } else if (result.isSuccess && baseOriginalUrl != url) {
                     onMediaUrlRefreshed?.invoke(roomId, messageId, url, baseOriginalUrl)
                 }
-                if (result.isFailure) {
+                if (result.isFailure && allowOriginalFallback) {
                     val fallbackOriginalUrl = if (QqImageUrlPolicy.supportsThumbnailVariant(effectiveOriginalUrl)) {
                         QqImageUrlPolicy.toOriginalUrl(effectiveOriginalUrl)
                     } else {
@@ -883,19 +1499,41 @@ class MediaCacheManager(
                         url = fallbackOriginalUrl,
                         suggestedName = suggestedName,
                         mimeType = mimeType,
+                        autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
                         listeners = listeners,
                     )
                     if (result.isSuccess && fallbackOriginalUrl != url) {
                         onMediaUrlRefreshed?.invoke(roomId, messageId, url, fallbackOriginalUrl)
+                    } else if (result.exceptionOrNull() is GifAutoDownloadSkippedException) {
+                        val ex = result.exceptionOrNull() as GifAutoDownloadSkippedException
+                        recordProbeInfo(
+                            url = url,
+                            isGif = true,
+                            contentLengthBytes = ex.contentLengthBytes,
+                            exceedsAutoDownloadGifLimit = true,
+                        )
                     }
                 }
                 result
-            } finally {
-                listeners.remove(progressObserver)
-                activeProgress.remove(thumbKey)
-                progressBus.tryEmit(thumbKey to null)
+            }
+        } finally {
+            activeProgress.remove(thumbKey)
+            progressBus.tryEmit(thumbKey to null)
+        }
+
+        if (thumbResult.isSuccess && memoryIndex[thumbKey] == null) {
+            val canonical = findCachedThumbnailEntryByUrl(url)
+            if (canonical != null && canonical.cacheKey != thumbKey) {
+                aliasCachedEntry(
+                    fromKey = canonical.cacheKey,
+                    toKey = thumbKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    sourceUrl = initialThumbUrl,
+                )
             }
         }
+        return thumbResult
     }
 
     suspend fun refreshAvatar(entityId: Long, url: String): Boolean {
@@ -1104,6 +1742,7 @@ class MediaCacheManager(
         url: String,
         suggestedName: String?,
         mimeType: String,
+        autoDownloadGifMaxBytes: Long? = null,
         listeners: CopyOnWriteArrayList<(Float) -> Unit>,
     ): Result<File> = runCatching {
         val catDir = File(mediaRootDir, category.dirName).apply { mkdirs() }
@@ -1111,7 +1750,7 @@ class MediaCacheManager(
             category == MediaCacheCategory.STICKERS ||
             category == MediaCacheCategory.AVATARS
 
-        fun executeRequest(targetUrl: String): Response {
+        fun executeRequest(targetUrl: String): Pair<Call, Response> {
             val client = if (BridgeHealthClient.isLocalAddress(targetUrl)) localHttpClient else defaultHttpClient
             val requestBuilder = Request.Builder()
                 .url(targetUrl)
@@ -1123,10 +1762,11 @@ class MediaCacheManager(
                     requestBuilder.header("Referer", referer)
                 }
             }
-            return client.newCall(requestBuilder.build()).execute()
+            val call = client.newCall(requestBuilder.build())
+            return call to call.execute()
         }
 
-        val response = try {
+        val (activeCall, response) = try {
             executeRequest(url)
         } catch (sslErr: SSLException) {
             val fallbackUrl = QqImageUrlPolicy.toHttpFallbackOnSslError(url) ?: throw sslErr
@@ -1146,6 +1786,17 @@ class MediaCacheManager(
             if (isImageCategory && isLikelyInvalidImageContentType(headerMime)) {
                 throw IOException("非图片响应 ($headerMime)")
             }
+            val totalBytes = body.contentLength()
+            val headerIsGif = headerMime == "image/gif"
+            if (isImageCategory &&
+                autoDownloadGifMaxBytes != null &&
+                headerIsGif &&
+                totalBytes > autoDownloadGifMaxBytes
+            ) {
+                activeCall.cancel()
+                throw GifAutoDownloadSkippedException(totalBytes)
+            }
+
             val effectiveMime = mimeType.takeIf { it.isNotBlank() && it != "application/octet-stream" }
                 ?: headerMime.ifBlank { mimeType.ifBlank { "application/octet-stream" } }
 
@@ -1159,7 +1810,6 @@ class MediaCacheManager(
             val tmpFile = File.createTempFile("$fileName.", ".tmp", catDir)
 
             try {
-                val totalBytes = body.contentLength()
                 var downloadedBytes = 0L
                 var lastEmitted = -1f
                 val buffer = ByteArray(32 * 1024)
@@ -1170,6 +1820,7 @@ class MediaCacheManager(
                 var prefixBuf: ByteArray? = null
                 var prefixLen = 0
                 var checkedPrefixNeed = false
+                var detectedGifStream = headerIsGif
 
                 body.byteStream().use { input ->
                     BufferedOutputStream(FileOutputStream(tmpFile), 32 * 1024).use { output ->
@@ -1177,13 +1828,21 @@ class MediaCacheManager(
                             val read = input.read(buffer)
                             if (read < 0) break
                             if (read == 0) continue
-                            output.write(buffer, 0, read)
-                            md5Digest?.update(buffer, 0, read)
                             if (headBuf != null) {
                                 if (headLen < headBuf.size) {
                                     val copyHead = minOf(read, headBuf.size - headLen)
                                     System.arraycopy(buffer, 0, headBuf, headLen, copyHead)
                                     headLen += copyHead
+                                }
+                                if (!detectedGifStream && headLen >= 6 && ImageContainerInspector.isGifHeader(headBuf, headLen)) {
+                                    detectedGifStream = true
+                                }
+                                if (detectedGifStream &&
+                                    autoDownloadGifMaxBytes != null &&
+                                    (totalBytes > autoDownloadGifMaxBytes || downloadedBytes + read > autoDownloadGifMaxBytes)
+                                ) {
+                                    activeCall.cancel()
+                                    throw GifAutoDownloadSkippedException(totalBytes.takeIf { it > 0L })
                                 }
                                 if (!checkedPrefixNeed && headLen >= 12) {
                                     checkedPrefixNeed = true
@@ -1209,6 +1868,8 @@ class MediaCacheManager(
                                     }
                                 }
                             }
+                            output.write(buffer, 0, read)
+                            md5Digest?.update(buffer, 0, read)
                             downloadedBytes += read
                             if (totalBytes > 0L) {
                                 val ratio = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -1602,6 +2263,7 @@ class MediaCacheManager(
                 runCatching { appContext.imageLoader.diskCache?.clear() }
             }
         }
+        store.pruneMediaProbesIfNeeded()
         return toEvict.size
     }
 
@@ -1647,6 +2309,9 @@ class MediaCacheManager(
         synchronized(indexLoadLock) {
             memoryIndex.clear()
             urlToCacheKey.clear()
+            originalIdentityToCacheKey.clear()
+            thumbnailIdentityToCacheKey.clear()
+            probeCache.clear()
             localPathRefCounts.clear()
             verifiedFilePaths.clear()
             pendingTouchUpdates.clear()
@@ -1754,6 +2419,134 @@ class MediaCacheManager(
 
         fun sanitizeSourceUrl(url: String): String =
             if (isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) "" else url
+
+        internal fun probeRemoteImageFormat(
+            client: OkHttpClient,
+            url: String,
+        ): RemoteProbeHttpResult {
+            fun buildBaseRequest(targetUrl: String): Request.Builder {
+                val builder = Request.Builder()
+                    .url(targetUrl)
+                    .header("User-Agent", BROWSER_USER_AGENT)
+                    .header("Accept", IMAGE_ACCEPT_HEADER)
+                QqImageUrlPolicy.resolveImageReferer(targetUrl)?.let { referer ->
+                    builder.header("Referer", referer)
+                }
+                return builder
+            }
+
+            fun executeWithSslFallback(builderFactory: (String) -> Request): Pair<Call, Response> {
+                return try {
+                    val call = client.newCall(builderFactory(url))
+                    call to call.execute()
+                } catch (sslErr: SSLException) {
+                    val fallbackUrl = QqImageUrlPolicy.toHttpFallbackOnSslError(url) ?: throw sslErr
+                    val call = client.newCall(builderFactory(fallbackUrl))
+                    call to call.execute()
+                }
+            }
+
+            val rangeRes = runCatching {
+                val (call, resp) = executeWithSslFallback { target ->
+                    buildBaseRequest(target)
+                        .header("Range", "bytes=0-31")
+                        .get()
+                        .build()
+                }
+                resp.use { r ->
+                    when (r.code) {
+                        206, 200 -> {
+                            val headerMime = r.header("Content-Type")
+                                ?.substringBefore(';')
+                                ?.trim()
+                                ?.lowercase()
+                                .orEmpty()
+                            if (isLikelyInvalidImageContentType(headerMime)) {
+                                if (r.code == 200) call.cancel()
+                                return@use RemoteProbeHttpResult(ProbeHttpOutcome.TRANSIENT_FAILURE)
+                            }
+                            val body = r.body
+                            val buf = ByteArray(32)
+                            var readTotal = 0
+                            if (body != null) {
+                                body.byteStream().use { input ->
+                                    while (readTotal < buf.size) {
+                                        val n = input.read(buf, readTotal, buf.size - readTotal)
+                                        if (n <= 0) break
+                                        readTotal += n
+                                    }
+                                }
+                            }
+                            if (r.code == 200) {
+                                call.cancel()
+                            }
+                            if (readTotal <= 0 || isLikelyInvalidImageBytes(buf, readTotal)) {
+                                return@use RemoteProbeHttpResult(ProbeHttpOutcome.TRANSIENT_FAILURE)
+                            }
+                            val isGif = ImageContainerInspector.isGifHeader(buf, readTotal)
+                            val totalLength = if (r.code == 206) {
+                                QqImageUrlPolicy.parseContentRangeTotalLength(r.header("Content-Range"))
+                            } else {
+                                body?.contentLength()?.takeIf { it > 0L }
+                            }
+                            RemoteProbeHttpResult(
+                                outcome = ProbeHttpOutcome.DEFINITIVE,
+                                isGif = isGif,
+                                contentLengthBytes = totalLength,
+                            )
+                        }
+                        403, 404, 410 -> RemoteProbeHttpResult(ProbeHttpOutcome.RETRY_URL_REFRESH)
+                        else -> null
+                    }
+                }
+            }.getOrNull()
+
+            if (rangeRes != null) {
+                return rangeRes
+            }
+
+            // Fallback to HEAD when a server rejects Range requests (e.g. HTTP 400/405/416/501).
+            return runCatching {
+                val (_, resp) = executeWithSslFallback { target ->
+                    buildBaseRequest(target).head().build()
+                }
+                resp.use { r ->
+                    when {
+                        r.isSuccessful -> {
+                            val headerMime = r.header("Content-Type")
+                                ?.substringBefore(';')
+                                ?.trim()
+                                ?.lowercase()
+                                .orEmpty()
+                            val contentLength = r.header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+                            when {
+                                headerMime == "image/gif" -> RemoteProbeHttpResult(
+                                    outcome = ProbeHttpOutcome.DEFINITIVE,
+                                    isGif = true,
+                                    contentLengthBytes = contentLength,
+                                )
+                                headerMime == "image/jpeg" ||
+                                    headerMime == "image/jpg" ||
+                                    headerMime == "image/png" ||
+                                    headerMime == "image/webp" ||
+                                    headerMime == "image/bmp" ||
+                                    headerMime == "image/heif" ||
+                                    headerMime == "image/heic" ||
+                                    headerMime == "image/avif" -> RemoteProbeHttpResult(
+                                    outcome = ProbeHttpOutcome.DEFINITIVE,
+                                    isGif = false,
+                                    contentLengthBytes = contentLength,
+                                )
+                                else -> RemoteProbeHttpResult(ProbeHttpOutcome.TRANSIENT_FAILURE)
+                            }
+                        }
+                        r.code == 403 || r.code == 404 || r.code == 410 ->
+                            RemoteProbeHttpResult(ProbeHttpOutcome.RETRY_URL_REFRESH)
+                        else -> RemoteProbeHttpResult(ProbeHttpOutcome.TRANSIENT_FAILURE)
+                    }
+                }
+            }.getOrDefault(RemoteProbeHttpResult(ProbeHttpOutcome.TRANSIENT_FAILURE))
+        }
 
         internal fun isLikelyInvalidImageContentType(mimeType: String): Boolean {
             val normalized = mimeType.substringBefore(';').trim().lowercase()

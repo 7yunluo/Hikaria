@@ -9,6 +9,7 @@ import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheEntry
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
+import im.yunluo7.hikaria.data.ProbeHttpOutcome
 import im.yunluo7.hikaria.data.SingleFlightDownloadCoordinator
 import im.yunluo7.hikaria.data.BoundedReadLimitException
 import im.yunluo7.hikaria.data.copyBoundedStreamToFile
@@ -28,8 +29,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.sun.net.httpserver.HttpServer
+import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
+import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
 
 class CachePolicyTest {
@@ -409,6 +413,91 @@ class CachePolicyTest {
             assertFalse(overLimitFile.exists())
         } finally {
             tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun probeRemoteImageFormatDetectsGifMagicAndSizeAcrossRangeAndHead() {
+        val gifPayload = ByteArray(64).also { arr ->
+            val hdr = "GIF89a".toByteArray(Charsets.US_ASCII)
+            System.arraycopy(hdr, 0, arr, 0, hdr.size)
+        }
+        val jpegPayload = ByteArray(64).also { arr ->
+            arr[0] = 0xFF.toByte()
+            arr[1] = 0xD8.toByte()
+            arr[2] = 0xFF.toByte()
+            arr[3] = 0xE0.toByte()
+        }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        // 1. Range 206 with GIF magic bytes even though Content-Type lies ("image/jpeg"), total 1.5 MB
+        server.createContext("/gif-small") { ex ->
+            ex.responseHeaders.add("Content-Type", "image/jpeg")
+            ex.responseHeaders.add("Content-Range", "bytes 0-31/1572864")
+            ex.sendResponseHeaders(206, 32L)
+            ex.responseBody.use { it.write(gifPayload, 0, 32) }
+        }
+        // 2. Range 206 with GIF magic bytes, total 4 MB (> 3 MB)
+        server.createContext("/gif-large") { ex ->
+            ex.responseHeaders.add("Content-Type", "application/octet-stream")
+            ex.responseHeaders.add("Content-Range", "bytes 0-31/4194304")
+            ex.sendResponseHeaders(206, 32L)
+            ex.responseBody.use { it.write(gifPayload, 0, 32) }
+        }
+        // 3. Range 206 with JPEG magic bytes
+        server.createContext("/static-jpg") { ex ->
+            ex.responseHeaders.add("Content-Type", "application/octet-stream")
+            ex.responseHeaders.add("Content-Range", "bytes 0-31/500000")
+            ex.sendResponseHeaders(206, 32L)
+            ex.responseBody.use { it.write(jpegPayload, 0, 32) }
+        }
+        // 4. Rejects Range GET with 405, responds to HEAD with image/gif + Content-Length
+        server.createContext("/head-only-gif") { ex ->
+            if (ex.requestMethod.equals("HEAD", ignoreCase = true)) {
+                ex.responseHeaders.add("Content-Type", "image/gif")
+                ex.responseHeaders.add("Content-Length", "1048576")
+                ex.sendResponseHeaders(200, -1L)
+                ex.close()
+            } else {
+                ex.sendResponseHeaders(405, -1L)
+                ex.close()
+            }
+        }
+        // 5. Expired URL returns 403 -> RETRY_URL_REFRESH
+        server.createContext("/expired") { ex ->
+            ex.sendResponseHeaders(403, -1L)
+            ex.close()
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val client = OkHttpClient.Builder().build()
+
+            val smallGif = MediaCacheManager.probeRemoteImageFormat(client, "$base/gif-small")
+            assertEquals(ProbeHttpOutcome.DEFINITIVE, smallGif.outcome)
+            assertTrue(smallGif.isGif)
+            assertEquals(1_572_864L, smallGif.contentLengthBytes)
+            assertTrue(QqImageUrlPolicy.shouldAutoDownloadGifOriginal(smallGif.contentLengthBytes))
+
+            val largeGif = MediaCacheManager.probeRemoteImageFormat(client, "$base/gif-large")
+            assertEquals(ProbeHttpOutcome.DEFINITIVE, largeGif.outcome)
+            assertTrue(largeGif.isGif)
+            assertEquals(4_194_304L, largeGif.contentLengthBytes)
+            assertTrue(QqImageUrlPolicy.exceedsAutoDownloadGifLimit(largeGif.contentLengthBytes))
+
+            val staticJpg = MediaCacheManager.probeRemoteImageFormat(client, "$base/static-jpg")
+            assertEquals(ProbeHttpOutcome.DEFINITIVE, staticJpg.outcome)
+            assertFalse(staticJpg.isGif)
+            assertEquals(500_000L, staticJpg.contentLengthBytes)
+
+            val headGif = MediaCacheManager.probeRemoteImageFormat(client, "$base/head-only-gif")
+            assertEquals(ProbeHttpOutcome.DEFINITIVE, headGif.outcome)
+            assertTrue(headGif.isGif)
+            assertEquals(1_048_576L, headGif.contentLengthBytes)
+
+            val expired = MediaCacheManager.probeRemoteImageFormat(client, "$base/expired")
+            assertEquals(ProbeHttpOutcome.RETRY_URL_REFRESH, expired.outcome)
+        } finally {
+            server.stop(0)
         }
     }
 

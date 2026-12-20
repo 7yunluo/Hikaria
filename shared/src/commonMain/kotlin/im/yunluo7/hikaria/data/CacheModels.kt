@@ -210,6 +210,15 @@ data class MediaCacheEntry(
 )
 
 @Immutable
+data class RemoteImageProbeInfo(
+    val identity: String,
+    val isGif: Boolean,
+    val contentLengthBytes: Long? = null,
+    val exceedsAutoDownloadGifLimit: Boolean = false,
+    val updatedAtMs: Long = 0L,
+)
+
+@Immutable
 data class CategoryStorageInfo(
     val category: MediaCacheCategory,
     val bytes: Long,
@@ -387,8 +396,10 @@ object MediaCacheKey {
     fun forAvatar(entityId: Long, url: String): String =
         "avatar:$entityId:${sha256Short(url)}"
 
-    fun forSticker(url: String): String =
-        "sticker:${sha256Short(url)}"
+    fun forSticker(url: String): String {
+        val identity = stableUrlIdentity(url).ifBlank { url.trim() }
+        return "sticker:${sha256Short(identity)}"
+    }
 
     fun forUrl(url: String): String =
         "url:${sha256Short(url)}"

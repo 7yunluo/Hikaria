@@ -648,6 +648,24 @@ class LocalCacheStore(
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_room_category ON media_cache_index(room_id, category)")
             }
         }
+        if (oldVersion < 7) {
+            runCatching { createMediaProbeTable(db) }
+        }
+    }
+
+    private fun createMediaProbeTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS media_probe_cache (
+                identity TEXT PRIMARY KEY,
+                is_gif INTEGER NOT NULL DEFAULT 0,
+                content_length INTEGER NOT NULL DEFAULT -1,
+                exceeds_limit INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_probe_updated_at ON media_probe_cache(updated_at ASC)")
     }
 
     private fun repairOversizedRows(db: SQLiteDatabase) {
@@ -709,6 +727,7 @@ class LocalCacheStore(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_category ON media_cache_index(category)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_lru ON media_cache_index(last_accessed_at ASC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source_url_lru ON media_cache_index(source_url, last_accessed_at DESC)")
+        createMediaProbeTable(db)
     }
 
     fun loadFastStartupSnapshot(): FastStartupSnapshot = runCatching {
@@ -1587,6 +1606,7 @@ class LocalCacheStore(
             db.delete("kv_cache", null, null)
             db.delete("messages", null, null)
             db.delete("media_cache_index", null, null)
+            db.delete("media_probe_cache", null, null)
             runCatching { db.execSQL("VACUUM") }
         }
     }
@@ -1743,6 +1763,63 @@ class LocalCacheStore(
     fun clearAllMediaEntries() {
         runCatching {
             writableDatabase.delete("media_cache_index", null, null)
+            writableDatabase.delete("media_probe_cache", null, null)
+        }
+    }
+
+    fun upsertMediaProbe(info: RemoteImageProbeInfo) {
+        if (info.identity.isBlank()) return
+        runCatching {
+            val values = ContentValues(5).apply {
+                put("identity", info.identity)
+                put("is_gif", if (info.isGif) 1 else 0)
+                put("content_length", info.contentLengthBytes ?: -1L)
+                put("exceeds_limit", if (info.exceedsAutoDownloadGifLimit) 1 else 0)
+                put("updated_at", info.updatedAtMs)
+            }
+            writableDatabase.insertWithOnConflict("media_probe_cache", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun listAllMediaProbes(limit: Int = MAX_MEDIA_PROBE_ROWS): List<RemoteImageProbeInfo> = runCatching {
+        val list = ArrayList<RemoteImageProbeInfo>()
+        readableDatabase.rawQuery(
+            "SELECT identity, is_gif, content_length, exceeds_limit, updated_at FROM media_probe_cache ORDER BY updated_at DESC LIMIT ?",
+            arrayOf(limit.coerceAtLeast(1).toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val rawLen = cursor.getLong(2)
+                list.add(
+                    RemoteImageProbeInfo(
+                        identity = cursor.getString(0),
+                        isGif = cursor.getInt(1) != 0,
+                        contentLengthBytes = rawLen.takeIf { it > 0L },
+                        exceedsAutoDownloadGifLimit = cursor.getInt(3) != 0,
+                        updatedAtMs = cursor.getLong(4),
+                    ),
+                )
+            }
+        }
+        list
+    }.getOrDefault(emptyList())
+
+    fun pruneMediaProbesIfNeeded(maxRows: Int = MAX_MEDIA_PROBE_ROWS) {
+        runCatching {
+            writableDatabase.execSQL(
+                """
+                DELETE FROM media_probe_cache
+                WHERE identity NOT IN (
+                    SELECT identity FROM media_probe_cache ORDER BY updated_at DESC LIMIT ?
+                )
+                """.trimIndent(),
+                arrayOf(maxRows.coerceAtLeast(100)),
+            )
+        }
+    }
+
+    fun clearAllMediaProbes() {
+        runCatching {
+            writableDatabase.delete("media_probe_cache", null, null)
         }
     }
 
@@ -1828,7 +1905,8 @@ class LocalCacheStore(
 
     companion object {
         const val DB_NAME = "hikaria_cache.db"
-        private const val DB_VERSION = 6
+        private const val DB_VERSION = 7
+        private const val MAX_MEDIA_PROBE_ROWS = 4096
         private const val MAX_MESSAGE_PAYLOAD_LENGTH = 524_288
         private const val KEY_ROOMS = "rooms"
         private const val KEY_CHAT_GROUPS = "chat_groups"

@@ -587,6 +587,7 @@ fun RoomMediaGalleryDialog(
                                                 },
                                         ) {
                                             var thumbLoading by remember(msg.id, file.url) { mutableStateOf(false) }
+                                            val autoGifLimit = if (loadOriginalByDefault) null else QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
                                             val preferThumb = !isSticker && QqImageUrlPolicy.shouldUseThumbnail(
                                                 url = file.url,
                                                 category = MediaCacheKey.categoryForFile(file),
@@ -595,6 +596,8 @@ fun RoomMediaGalleryDialog(
                                                 loadOriginalByDefault = loadOriginalByDefault,
                                                 width = file.width,
                                                 height = file.height,
+                                                fileSizeBytes = file.size,
+                                                maxAutoDownloadGifBytes = autoGifLimit,
                                             )
                                             AsyncImage(
                                                 model = CachedMediaImage(
@@ -606,6 +609,8 @@ fun RoomMediaGalleryDialog(
                                                     fileName = file.name,
                                                     mimeType = file.type,
                                                     preferThumbnail = preferThumb,
+                                                    autoDownloadGifMaxBytes = if (isSticker) autoGifLimit else null,
+                                                    fileSizeBytes = file.size,
                                                 ),
                                                 contentDescription = file.name ?: if (isSticker) "表情" else "图片",
                                                 contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,

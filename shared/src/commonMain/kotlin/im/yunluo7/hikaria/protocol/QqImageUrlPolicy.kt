@@ -11,8 +11,28 @@ object QqImageUrlPolicy {
     const val THUMBNAIL_SPEC = "720"
     const val ORIGINAL_SPEC = "0"
     const val THUMBNAIL_MAX_SIDE_PX = 720
+    const val MAX_AUTO_DOWNLOAD_GIF_BYTES: Long = 3L * 1024L * 1024L
 
     private val LEGACY_QPIC_SPEC_REGEX = Regex("""/(0|720|198)$""")
+
+    fun exceedsAutoDownloadGifLimit(
+        sizeBytes: Long?,
+        maxBytes: Long = MAX_AUTO_DOWNLOAD_GIF_BYTES,
+    ): Boolean = sizeBytes != null && sizeBytes > maxBytes
+
+    fun shouldAutoDownloadGifOriginal(
+        sizeBytes: Long?,
+        maxBytes: Long = MAX_AUTO_DOWNLOAD_GIF_BYTES,
+    ): Boolean = sizeBytes == null || sizeBytes <= maxBytes
+
+    fun parseContentRangeTotalLength(contentRange: String?): Long? {
+        val raw = contentRange?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val slashIdx = raw.lastIndexOf('/')
+        if (slashIdx < 0 || slashIdx >= raw.lastIndex) return null
+        val totalStr = raw.substring(slashIdx + 1).trim()
+        if (totalStr == "*") return null
+        return totalStr.toLongOrNull()?.takeIf { it > 0L }
+    }
 
     fun supportsThumbnailVariant(url: String): Boolean {
         val clean = url.trim()
@@ -37,14 +57,40 @@ object QqImageUrlPolicy {
         loadOriginalByDefault: Boolean,
         width: Int? = null,
         height: Int? = null,
+        fileSizeBytes: Long? = null,
+        maxAutoDownloadGifBytes: Long? = null,
     ): Boolean {
         if (loadOriginalByDefault) return false
+        if (maxAutoDownloadGifBytes != null &&
+            isLikelyGifHint(url = url, mimeType = mimeType, fileName = fileName) &&
+            exceedsAutoDownloadGifLimit(fileSizeBytes, maxAutoDownloadGifBytes)
+        ) {
+            return supportsThumbnailVariant(url)
+        }
         if (category != MediaCacheCategory.PHOTOS) return false
         if (isLikelyAnimatedHint(url = url, mimeType = mimeType, fileName = fileName)) return false
         if (width != null && height != null && width > 0 && height > 0 && maxOf(width, height) <= THUMBNAIL_MAX_SIDE_PX) {
             return false
         }
         return supportsThumbnailVariant(url)
+    }
+
+    fun isLikelyGifHint(
+        url: String = "",
+        mimeType: String = "",
+        fileName: String? = null,
+    ): Boolean {
+        if (mimeType.isNotEmpty()) {
+            val semi = mimeType.indexOf(';')
+            val cleanMime = (if (semi >= 0) mimeType.substring(0, semi) else mimeType).trim()
+            if (cleanMime.equals("image/gif", ignoreCase = true)) {
+                return true
+            }
+        }
+        if (!fileName.isNullOrEmpty() && fileName.trim().endsWith(".gif", ignoreCase = true)) {
+            return true
+        }
+        return inferAnimatedFormatFromUrl(url) == "gif"
     }
 
     fun isLikelyAnimatedHint(
