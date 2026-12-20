@@ -1045,24 +1045,27 @@ class DesktopVoiceRecorder {
             val worker = Thread {
                 val chunkFrames = (fmt.sampleRate.toInt() / 25).coerceAtLeast(320)
                 val readBuf = ByteArray(chunkFrames * fmt.channels * 2)
+                val resampler = VoiceWaveformCodec.StreamingPcm16MonoResampler(fmt.sampleRate.toInt())
                 var lastUiPush = 0L
                 try {
                     line.start()
                     while (!stopFlag.get() && captureSession == mySession) {
                         val read = line.read(readBuf, 0, readBuf.size)
                         if (read <= 0) continue
-                        val mono24k = VoiceWaveformCodec.decodeRawCapturedChunkTo24kMonoBytes(
+                        val mono = VoiceWaveformCodec.decodeRawCapturedChunkToMonoPcm16(
                             rawBytes = readBuf,
                             bytesRead = read,
-                            sampleRate = fmt.sampleRate.toInt(),
                             channels = fmt.channels,
                         )
+                        val mono24k = resampler.process(mono)
+                        if (mono24k.isEmpty()) continue
+                        val mono24kBytes = VoiceWaveformCodec.pcm16ShortsToBytes(mono24k)
                         val totalBytes = synchronized(pcmLock) {
-                            pcmBuffer.write(mono24k)
+                            pcmBuffer.write(mono24kBytes)
                             pcmBuffer.size()
                         }
                         val totalDurationMs = (totalBytes.toLong() * 1000L) / (VOICE_SAMPLE_RATE * 2L)
-                        val amp = VoiceWaveformCodec.computeRmsNormalized(mono24k)
+                        val amp = VoiceWaveformCodec.computeRmsNormalized(mono24kBytes)
                         val now = System.currentTimeMillis()
                         if (now - lastUiPush >= 35L) {
                             lastUiPush = now
@@ -1087,6 +1090,12 @@ class DesktopVoiceRecorder {
                     }
                 } catch (_: Throwable) {
                 } finally {
+                    val tail = resampler.finish()
+                    if (tail.isNotEmpty()) {
+                        synchronized(pcmLock) {
+                            pcmBuffer.write(VoiceWaveformCodec.pcm16ShortsToBytes(tail))
+                        }
+                    }
                     runCatching {
                         line.stop()
                         line.close()

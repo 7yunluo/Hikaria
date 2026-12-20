@@ -353,6 +353,81 @@ object VoiceWaveformCodec {
         return out
     }
 
+    /**
+     * Keeps the fractional resampling position across captured audio chunks.
+     * Per-chunk resampling rounds every chunk independently and can accumulate
+     * timing drift when the input device does not provide 24 kHz PCM.
+     */
+    class StreamingPcm16MonoResampler(
+        private val fromRate: Int,
+        private val toRate: Int = VOICE_SAMPLE_RATE,
+    ) {
+        private var totalInputSamples = 0L
+        private var nextOutputIndex = 0L
+        private var previousSample = 0
+        private var hasPreviousSample = false
+        private var finished = false
+
+        fun process(samples: ShortArray, sampleCount: Int = samples.size): ShortArray {
+            if (finished || sampleCount <= 0 || samples.isEmpty()) return ShortArray(0)
+            val count = sampleCount.coerceIn(0, samples.size)
+            if (count == 0) return ShortArray(0)
+            if (fromRate <= 0 || toRate <= 0 || fromRate == toRate) {
+                totalInputSamples += count.toLong()
+                previousSample = samples[count - 1].toInt()
+                hasPreviousSample = true
+                return if (count == samples.size) samples else samples.copyOf(count)
+            }
+
+            val chunkStart = totalInputSamples
+            val chunkEnd = chunkStart + count
+            val estimate = ((count.toLong() * toRate) / fromRate).toInt() + 2
+            val output = ShortArray(estimate.coerceAtLeast(1))
+            var outputCount = 0
+            while (nextOutputIndex * fromRate.toLong() < (chunkEnd - 1L) * toRate.toLong()) {
+                val sourceNumerator = nextOutputIndex * fromRate.toLong()
+                val sourceIndex = sourceNumerator / toRate.toLong()
+                val fractionNumerator = sourceNumerator % toRate.toLong()
+                val left = sampleAt(samples, chunkStart, sourceIndex)
+                val right = sampleAt(samples, chunkStart, sourceIndex + 1L)
+                val fraction = fractionNumerator.toDouble() / toRate.toDouble()
+                val interpolated = (left * (1.0 - fraction) + right * fraction).roundToInt()
+                if (outputCount == output.size) break
+                output[outputCount++] = interpolated.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                nextOutputIndex++
+            }
+            totalInputSamples = chunkEnd
+            previousSample = samples[count - 1].toInt()
+            hasPreviousSample = true
+            return if (outputCount == output.size) output else output.copyOf(outputCount)
+        }
+
+        fun finish(): ShortArray {
+            if (finished) return ShortArray(0)
+            finished = true
+            if (totalInputSamples <= 0L || fromRate <= 0 || toRate <= 0 || fromRate == toRate) {
+                return ShortArray(0)
+            }
+            val targetCount = totalInputSamples * toRate.toLong() / fromRate.toLong()
+            val remaining = (targetCount - nextOutputIndex).coerceAtLeast(0L)
+            if (remaining == 0L || !hasPreviousSample) return ShortArray(0)
+            val output = ShortArray(remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            for (i in output.indices) {
+                output[i] = previousSample.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                nextOutputIndex++
+            }
+            return output
+        }
+
+        private fun sampleAt(samples: ShortArray, chunkStart: Long, sourceIndex: Long): Int {
+            if (sourceIndex < chunkStart) {
+                return previousSample
+            }
+            val offset = (sourceIndex - chunkStart).toInt()
+            return samples[offset.coerceIn(0, samples.lastIndex)].toInt()
+        }
+    }
+
     fun pcm16ShortsToBytes(samples: ShortArray): ByteArray {
         val out = ByteArray(samples.size * 2)
         for (i in samples.indices) {
@@ -501,10 +576,23 @@ object VoiceWaveformCodec {
     ): ByteArray {
         val validBytes = min(bytesRead, rawBytes.size)
         if (validBytes <= 1) return ByteArray(0)
+        val mono = decodeRawCapturedChunkToMonoPcm16(rawBytes, validBytes, channels)
+        if (mono.isEmpty()) return ByteArray(0)
+        val resampled = resamplePcm16Mono(mono, fromRate = sampleRate, toRate = VOICE_SAMPLE_RATE)
+        return pcm16ShortsToBytes(resampled)
+    }
+
+    fun decodeRawCapturedChunkToMonoPcm16(
+        rawBytes: ByteArray,
+        bytesRead: Int,
+        channels: Int,
+    ): ShortArray {
+        val validBytes = min(bytesRead, rawBytes.size)
+        if (validBytes <= 1) return ShortArray(0)
         val clampedChannels = channels.coerceIn(1, 2)
         val frameSize = 2 * clampedChannels
         val frames = validBytes / frameSize
-        if (frames <= 0) return ByteArray(0)
+        if (frames <= 0) return ShortArray(0)
         val mono = ShortArray(frames)
         if (clampedChannels == 1) {
             var off = 0
@@ -521,8 +609,7 @@ object VoiceWaveformCodec {
                 off += 4
             }
         }
-        val resampled = resamplePcm16Mono(mono, fromRate = sampleRate, toRate = VOICE_SAMPLE_RATE)
-        return pcm16ShortsToBytes(resampled)
+        return mono
     }
 
     private const val WAV_TAG_FMT = 0x20746D66 // "fmt " little-endian

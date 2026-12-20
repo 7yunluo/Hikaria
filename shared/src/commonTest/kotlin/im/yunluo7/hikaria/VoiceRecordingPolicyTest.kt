@@ -160,4 +160,29 @@ class VoiceRecordingPolicyTest {
         assertEquals(1000.toShort(), parsed.samples[0])
         assertEquals((-2000).toShort(), parsed.samples[3])
     }
+
+    @Test
+    fun streamingResamplerPreservesContinuousChunkTiming() {
+        val samples = ShortArray(4_410) { index ->
+            ((index * 37) % 20_000 - 10_000).toShort()
+        }
+        val expected = VoiceWaveformCodec.resamplePcm16Mono(samples, fromRate = 44_100, toRate = 24_000)
+        val resampler = VoiceWaveformCodec.StreamingPcm16MonoResampler(44_100, 24_000)
+        val actual = ArrayList<Short>(expected.size)
+        var offset = 0
+        while (offset < samples.size) {
+            val end = (offset + 441).coerceAtMost(samples.size)
+            resampler.process(samples.copyOfRange(offset, end)).forEach(actual::add)
+            offset = end
+        }
+        resampler.finish().forEach(actual::add)
+
+        val actualArray = actual.toShortArray()
+        val firstDifferent = expected.indices.firstOrNull { it >= actualArray.size || expected[it] != actualArray[it] } ?:
+            actualArray.indices.firstOrNull { it >= expected.size }
+        assertTrue(
+            expected.contentEquals(actualArray),
+            "expected=${expected.size}, actual=${actualArray.size}, firstDifferent=$firstDifferent",
+        )
+    }
 }
