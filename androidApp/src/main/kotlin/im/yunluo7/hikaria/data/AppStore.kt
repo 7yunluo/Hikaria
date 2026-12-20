@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.data
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -23,6 +24,11 @@ import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ConnectionState
 import im.yunluo7.hikaria.data.BridgeEndpointPolicy
 import im.yunluo7.hikaria.data.ContactAlphabetIndex
+import im.yunluo7.hikaria.data.GroupFileUploadStatus
+import im.yunluo7.hikaria.data.GroupFileUploadTask
+import im.yunluo7.hikaria.data.MAX_CONCURRENT_GROUP_FILE_UPLOADS
+import im.yunluo7.hikaria.data.copyStreamToFileWithSha256
+import im.yunluo7.hikaria.data.shouldEmitGroupFileUploadProgress
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.DeviceVerifyChallenge
 import im.yunluo7.hikaria.model.FileUploadProgress
@@ -132,7 +138,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -152,6 +160,7 @@ import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
@@ -638,6 +647,18 @@ class AppStore(
 
     var pendingFileProgress by mutableStateOf<Map<String, Float?>>(emptyMap())
         private set
+
+    var groupFileUploadTasks by mutableStateOf<List<GroupFileUploadTask>>(emptyList())
+        private set
+
+    private val _groupFileUploadCompleted = MutableSharedFlow<Pair<Long, String>>(extraBufferCapacity = 32)
+    val groupFileUploadCompleted = _groupFileUploadCompleted.asSharedFlow()
+
+    private val groupFileUploadSemaphore = Semaphore(MAX_CONCURRENT_GROUP_FILE_UPLOADS)
+    private val groupFileUploadJobs = ConcurrentHashMap<String, Job>()
+    private val groupFileUploadUris = ConcurrentHashMap<String, Uri>()
+    private val groupFileUploadProgressClock = ConcurrentHashMap<String, Pair<Long, Float>>()
+    private val groupFileUploadTempCleaned = AtomicBoolean(false)
 
     var remoteSearchResults by mutableStateOf<List<Message>?>(null)
         private set
@@ -11740,13 +11761,362 @@ class AppStore(
         groupId: Long,
         pid: String,
         fileName: String,
-        fileBytes: ByteArray,
+        file: File,
+        precomputedSha256: String? = null,
+        onCommitStart: (() -> Unit)? = null,
         onProgress: (Float) -> Unit,
     ): Result<Unit> {
         if (!bridgeClient.isConnected) {
             return Result.failure(IllegalStateException("Bridge 未连接，无法上传群文件"))
         }
-        return bridgeClient.uploadGroupFile(groupId, pid, fileName, fileBytes, onProgress)
+        return bridgeClient.uploadGroupFile(
+            groupId = groupId,
+            pid = pid,
+            fileName = fileName,
+            file = file,
+            precomputedSha256 = precomputedSha256,
+            onCommitStart = onCommitStart,
+            onProgress = onProgress,
+        )
+    }
+
+    fun enqueueGroupFileUploads(
+        groupId: Long,
+        pid: String,
+        uris: List<Uri>,
+    ) {
+        if (uris.isEmpty()) return
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法上传群文件")
+            return
+        }
+        val ctx = appContext ?: run {
+            emitToast("当前环境不支持读取本地文件")
+            return
+        }
+        val targetPid = pid.ifBlank { "/" }
+        val now = System.currentTimeMillis()
+        val newTasks = ArrayList<Pair<GroupFileUploadTask, Uri>>(uris.size)
+        for (uri in uris) {
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val taskId = UUID.randomUUID().toString()
+            val fallbackName = uri.lastPathSegment
+                ?.substringAfterLast('/')
+                ?.takeIf { it.isNotBlank() }
+                ?: "待上传文件"
+            val task = GroupFileUploadTask(
+                taskId = taskId,
+                groupId = groupId,
+                roomId = -groupId,
+                pid = targetPid,
+                fileName = fallbackName,
+                fileSize = 0L,
+                progress = 0f,
+                status = GroupFileUploadStatus.QUEUED,
+                createdAtMs = now,
+                canRetry = true,
+                attemptId = 1,
+            )
+            groupFileUploadUris[taskId] = uri
+            newTasks.add(task to uri)
+        }
+        onMain {
+            groupFileUploadTasks = groupFileUploadTasks + newTasks.map { it.first }
+        }
+        emitToast(
+            if (newTasks.size == 1) "已加入群文件后台上传"
+            else "已加入 ${newTasks.size} 个群文件后台上传",
+        )
+        for ((task, uri) in newTasks) {
+            launchGroupFileUpload(task.taskId, groupId, targetPid, uri, task.attemptId)
+        }
+    }
+
+    fun cancelGroupFileUpload(taskId: String) {
+        groupFileUploadJobs.remove(taskId)?.cancel()
+        groupFileUploadProgressClock.remove(taskId)
+        val now = System.currentTimeMillis()
+        val canRetry = groupFileUploadUris.containsKey(taskId)
+        onMain {
+            groupFileUploadTasks = groupFileUploadTasks.map { task ->
+                if (task.taskId == taskId && task.isActive) {
+                    task.copy(
+                        status = GroupFileUploadStatus.CANCELLED,
+                        finishedAtMs = now,
+                        canRetry = canRetry,
+                    )
+                } else {
+                    task
+                }
+            }
+        }
+    }
+
+    fun retryGroupFileUpload(taskId: String) {
+        if (!bridgeClient.isConnected) {
+            emitToast("Bridge 未连接，无法上传群文件")
+            return
+        }
+        val uri = groupFileUploadUris[taskId] ?: run {
+            emitToast("原文件引用已失效，请重新选择上传")
+            return
+        }
+        onMain {
+            val existing = groupFileUploadTasks.firstOrNull { it.taskId == taskId } ?: return@onMain
+            if (existing.isActive) return@onMain
+            val nextAttempt = existing.attemptId + 1
+            groupFileUploadTasks = groupFileUploadTasks.map { task ->
+                if (task.taskId == taskId) {
+                    task.copy(
+                        status = GroupFileUploadStatus.QUEUED,
+                        progress = 0f,
+                        errorMessage = null,
+                        finishedAtMs = null,
+                        canRetry = true,
+                        attemptId = nextAttempt,
+                    )
+                } else {
+                    task
+                }
+            }
+            groupFileUploadProgressClock.remove(taskId)
+            launchGroupFileUpload(taskId, existing.groupId, existing.pid, uri, nextAttempt)
+        }
+    }
+
+    fun removeGroupFileUploadTask(taskId: String) {
+        groupFileUploadJobs.remove(taskId)?.cancel()
+        groupFileUploadUris.remove(taskId)
+        groupFileUploadProgressClock.remove(taskId)
+        onMain {
+            groupFileUploadTasks = groupFileUploadTasks.filterNot { it.taskId == taskId }
+        }
+    }
+
+    fun clearFinishedGroupFileUploads(groupId: Long? = null) {
+        onMain {
+            val removedIds = groupFileUploadTasks
+                .filter { it.isFinished && (groupId == null || it.groupId == groupId) }
+                .map { it.taskId }
+                .toSet()
+            if (removedIds.isEmpty()) return@onMain
+            removedIds.forEach { id ->
+                groupFileUploadUris.remove(id)
+                groupFileUploadProgressClock.remove(id)
+            }
+            groupFileUploadTasks = groupFileUploadTasks.filterNot { it.taskId in removedIds }
+        }
+    }
+
+    private fun updateGroupFileUploadTask(
+        taskId: String,
+        attemptId: Int,
+        allowFinishedOverride: Boolean = false,
+        transform: (GroupFileUploadTask) -> GroupFileUploadTask,
+    ) {
+        onMain {
+            val current = groupFileUploadTasks
+            val idx = current.indexOfFirst { it.taskId == taskId }
+            if (idx < 0) return@onMain
+            val existing = current[idx]
+            if (existing.attemptId != attemptId) return@onMain
+            if (!allowFinishedOverride && existing.isFinished) return@onMain
+            val updated = transform(existing)
+            if (updated == existing) return@onMain
+            val copy = current.toMutableList()
+            copy[idx] = updated
+            groupFileUploadTasks = copy
+        }
+    }
+
+    private fun resolveGroupFileNameAndSize(
+        resolver: android.content.ContentResolver,
+        uri: Uri,
+    ): Pair<String, Long> {
+        var name = uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() }
+            ?: "upload_${System.currentTimeMillis()}"
+        var size = 0L
+        runCatching {
+            resolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                    }
+                }
+            }
+        }
+        return name to size
+    }
+
+    private fun launchGroupFileUpload(
+        taskId: String,
+        groupId: Long,
+        pid: String,
+        uri: Uri,
+        attemptId: Int,
+    ) {
+        val ctx = appContext ?: return
+        groupFileUploadJobs.remove(taskId)?.cancel()
+        val job = ioScope.launch {
+            var effectiveName = "待上传文件"
+            val stagingDir = File(ctx.cacheDir, "gfs_upload").apply { mkdirs() }
+            if (groupFileUploadTempCleaned.compareAndSet(false, true)) {
+                runCatching {
+                    stagingDir.listFiles()?.forEach { orphan ->
+                        if (orphan.isFile &&
+                            orphan.name.startsWith("gfs_") &&
+                            groupFileUploadJobs.keys.none { id -> orphan.name.startsWith("gfs_${id}_") }
+                        ) {
+                            orphan.delete()
+                        }
+                    }
+                }
+            }
+            val tempFile = File(stagingDir, "gfs_${taskId}_${attemptId}.bin")
+            try {
+                val (resolvedName, declaredSize) = resolveGroupFileNameAndSize(ctx.contentResolver, uri)
+                effectiveName = resolvedName
+                updateGroupFileUploadTask(taskId, attemptId) { task ->
+                    task.copy(fileName = resolvedName, fileSize = declaredSize)
+                }
+
+                groupFileUploadSemaphore.withPermit {
+                    val coroutineCtx = currentCoroutineContext()
+                    coroutineCtx.ensureActive()
+                    if (!bridgeClient.isConnected) {
+                        throw IllegalStateException("Bridge 未连接，无法上传群文件")
+                    }
+                    groupFileUploadProgressClock.remove(taskId)
+                    updateGroupFileUploadTask(taskId, attemptId) { task ->
+                        task.copy(
+                            status = GroupFileUploadStatus.PREPARING,
+                            progress = 0f,
+                            errorMessage = null,
+                        )
+                    }
+
+                    val (actualSize, sha256) = ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                        copyStreamToFileWithSha256(stream, tempFile) { copiedBytes ->
+                            coroutineCtx.ensureActive()
+                            if (declaredSize > 0L) {
+                                val ratio = (copiedBytes.toDouble() / declaredSize.toDouble()).toFloat().coerceIn(0f, 1f)
+                                val now = System.currentTimeMillis()
+                                val prev = groupFileUploadProgressClock[taskId]
+                                if (shouldEmitGroupFileUploadProgress(prev?.second ?: -1f, prev?.first ?: 0L, ratio, now)) {
+                                    groupFileUploadProgressClock[taskId] = now to ratio
+                                    updateGroupFileUploadTask(taskId, attemptId) { task ->
+                                        if (task.status == GroupFileUploadStatus.PREPARING) {
+                                            task.copy(progress = ratio)
+                                        } else {
+                                            task
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } ?: throw IllegalStateException("无法读取文件内容，权限可能已失效，请重新选择上传")
+
+                    coroutineCtx.ensureActive()
+                    groupFileUploadProgressClock.remove(taskId)
+                    updateGroupFileUploadTask(taskId, attemptId) { task ->
+                        task.copy(
+                            fileName = effectiveName,
+                            fileSize = actualSize,
+                            status = GroupFileUploadStatus.UPLOADING,
+                            progress = 0f,
+                        )
+                    }
+
+                    val res = bridgeClient.uploadGroupFile(
+                        groupId = groupId,
+                        pid = pid,
+                        fileName = effectiveName,
+                        file = tempFile,
+                        precomputedSha256 = sha256,
+                        onCommitStart = {
+                            updateGroupFileUploadTask(taskId, attemptId) { task ->
+                                task.copy(
+                                    status = GroupFileUploadStatus.COMMITTING,
+                                    progress = 1f,
+                                )
+                            }
+                        },
+                        onProgress = { ratio ->
+                            val clamped = ratio.coerceIn(0f, 1f)
+                            val now = System.currentTimeMillis()
+                            val prev = groupFileUploadProgressClock[taskId]
+                            if (shouldEmitGroupFileUploadProgress(prev?.second ?: -1f, prev?.first ?: 0L, clamped, now)) {
+                                groupFileUploadProgressClock[taskId] = now to clamped
+                                updateGroupFileUploadTask(taskId, attemptId) { task ->
+                                    if (task.status == GroupFileUploadStatus.UPLOADING) {
+                                        task.copy(progress = clamped)
+                                    } else {
+                                        task
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    res.getOrThrow()
+
+                    val doneAt = System.currentTimeMillis()
+                    groupFileUploadUris.remove(taskId)
+                    groupFileUploadProgressClock.remove(taskId)
+                    updateGroupFileUploadTask(taskId, attemptId, allowFinishedOverride = false) { task ->
+                        task.copy(
+                            status = GroupFileUploadStatus.SUCCEEDED,
+                            progress = 1f,
+                            errorMessage = null,
+                            finishedAtMs = doneAt,
+                            canRetry = false,
+                        )
+                    }
+                    _groupFileUploadCompleted.tryEmit(groupId to pid)
+                    emitToast("已上传群文件：$effectiveName")
+                }
+            } catch (ce: CancellationException) {
+                groupFileUploadProgressClock.remove(taskId)
+                updateGroupFileUploadTask(taskId, attemptId) { task ->
+                    task.copy(
+                        status = GroupFileUploadStatus.CANCELLED,
+                        finishedAtMs = System.currentTimeMillis(),
+                        canRetry = groupFileUploadUris.containsKey(taskId),
+                    )
+                }
+                throw ce
+            } catch (t: Throwable) {
+                groupFileUploadProgressClock.remove(taskId)
+                val msg = t.message?.takeIf { it.isNotBlank() } ?: "上传群文件失败"
+                updateGroupFileUploadTask(taskId, attemptId) { task ->
+                    task.copy(
+                        status = GroupFileUploadStatus.FAILED,
+                        errorMessage = msg,
+                        finishedAtMs = System.currentTimeMillis(),
+                        canRetry = groupFileUploadUris.containsKey(taskId),
+                    )
+                }
+                emitToast("上传群文件失败：$effectiveName")
+            } finally {
+                runCatching { tempFile.delete() }
+                groupFileUploadJobs.remove(taskId, currentCoroutineContext()[Job])
+            }
+        }
+        groupFileUploadJobs[taskId] = job
     }
 
     fun downloadGfsFile(

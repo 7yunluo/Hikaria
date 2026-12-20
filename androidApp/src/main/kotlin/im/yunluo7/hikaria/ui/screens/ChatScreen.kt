@@ -327,7 +327,6 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.hypot
 
-internal const val MAX_FILE_UPLOAD_BYTES = 100L * 1024L * 1024L
 
 private val ChatRevealEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 

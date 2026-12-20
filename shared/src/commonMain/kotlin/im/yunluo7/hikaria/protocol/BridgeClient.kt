@@ -15,6 +15,7 @@ import im.yunluo7.hikaria.data.StickerSyncFileMeta
 import im.yunluo7.hikaria.data.StickerSyncManifest
 import im.yunluo7.hikaria.data.StickerSyncTransport
 import im.yunluo7.hikaria.data.VoiceSignalingTransport
+import im.yunluo7.hikaria.data.computeGroupFileCommitTimeoutMs
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.VoiceCallJsonCodec
 import im.yunluo7.hikaria.model.VoiceIceServer
@@ -52,7 +53,9 @@ import io.socket.engineio.client.transports.Polling
 import io.socket.engineio.client.transports.WebSocket
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1110,6 +1113,7 @@ class BridgeClient(
         file: File,
         onProgress: (Float) -> Unit,
         onCacheHit: (() -> Unit)? = null,
+        precomputedSha256: String? = null,
     ): Result<String> {
         if (!file.exists() || !file.isFile) {
             return Result.failure(IllegalStateException("待上传文件不存在"))
@@ -1120,7 +1124,7 @@ class BridgeClient(
         }
         val initialSocket = waitForSocketConnected(10_000L)
             ?: return Result.failure(IllegalStateException("Bridge 未连接"))
-        val fileHash = computeFileSha256Hex(file)
+        val fileHash = precomputedSha256?.takeIf { it.length == 64 } ?: computeFileSha256Hex(file)
         val chunkSize = 512 * 1024
 
         val initialInit = requestUploadInit(initialSocket, fileName, fileHash, totalSize)
@@ -1136,6 +1140,7 @@ class BridgeClient(
             val raf = withContext(Dispatchers.IO) { RandomAccessFile(file, "r") }
             try {
                 while (offset < totalSize) {
+                    currentCoroutineContext().ensureActive()
                     val end = minOf(offset + chunkSize.toLong(), totalSize)
                     val len = (end - offset).toInt()
                     var rewound = false
@@ -1149,6 +1154,7 @@ class BridgeClient(
                         var uploaded = false
                         var needReinit = false
                         for (attempt in 0..4) {
+                            currentCoroutineContext().ensureActive()
                             val activeSocket = waitForSocketConnected(15_000L)
                                 ?: return Result.failure(IllegalStateException("上传中断：Bridge 连接已断开"))
                             if (needReinit) {
@@ -1211,7 +1217,7 @@ class BridgeClient(
                             return Result.failure(IllegalStateException("分片上传失败（offset=$offset）"))
                         }
                     }
-                    onProgress(end.toFloat() / totalSize.toFloat())
+                    onProgress((end.toDouble() / totalSize.toDouble()).toFloat().coerceIn(0f, 1f))
                     offset = end
                 }
             } finally {
@@ -1431,16 +1437,26 @@ class BridgeClient(
         groupId: Long,
         pid: String,
         fileName: String,
-        fileBytes: ByteArray,
+        file: File,
+        precomputedSha256: String? = null,
+        onCommitStart: (() -> Unit)? = null,
         onProgress: (Float) -> Unit,
     ): Result<Unit> {
-        val fileHash = uploadBytesToBridge(fileName, fileBytes, onProgress).getOrElse {
+        val fileHash = uploadFileToBridge(
+            fileName = fileName,
+            file = file,
+            onProgress = onProgress,
+            precomputedSha256 = precomputedSha256,
+        ).getOrElse {
             return Result.failure(it)
         }
-        val activeSocket = socket?.takeIf { it.connected() }
+        currentCoroutineContext().ensureActive()
+        val activeSocket = waitForSocketConnected(15_000L)
             ?: return Result.failure(IllegalStateException("Bridge 连接已断开"))
         val targetPid = pid.ifBlank { "/" }
-        val resp = withTimeoutOrNull(120_000L) {
+        onCommitStart?.invoke()
+        val commitTimeoutMs = computeGroupFileCommitTimeoutMs(file.length())
+        val resp = withTimeoutOrNull(commitTimeoutMs) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 activeSocket.emit(
                     "uploadGroupFile",

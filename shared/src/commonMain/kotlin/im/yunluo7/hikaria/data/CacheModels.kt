@@ -54,6 +54,32 @@ fun copyBoundedStreamToFile(
     destFile: File,
     maxBytes: Long,
     tooLargeMessage: String,
+): Pair<Long, String> = copyStreamToFileInternal(
+    input = input,
+    destFile = destFile,
+    maxBytes = maxBytes,
+    tooLargeMessage = tooLargeMessage,
+    onBytesCopied = null,
+)
+
+fun copyStreamToFileWithSha256(
+    input: InputStream,
+    destFile: File,
+    onBytesCopied: ((Long) -> Unit)? = null,
+): Pair<Long, String> = copyStreamToFileInternal(
+    input = input,
+    destFile = destFile,
+    maxBytes = null,
+    tooLargeMessage = "",
+    onBytesCopied = onBytesCopied,
+)
+
+private fun copyStreamToFileInternal(
+    input: InputStream,
+    destFile: File,
+    maxBytes: Long?,
+    tooLargeMessage: String,
+    onBytesCopied: ((Long) -> Unit)?,
 ): Pair<Long, String> {
     destFile.parentFile?.mkdirs()
     val digest = SHA256_THREAD_LOCAL.get() ?: MessageDigest.getInstance("SHA-256")
@@ -67,9 +93,10 @@ fun copyBoundedStreamToFile(
                 if (read < 0) break
                 if (read == 0) continue
                 total += read
-                if (total > maxBytes) throw BoundedReadLimitException(tooLargeMessage)
+                if (maxBytes != null && total > maxBytes) throw BoundedReadLimitException(tooLargeMessage)
                 digest.update(buffer, 0, read)
                 output.write(buffer, 0, read)
+                onBytesCopied?.invoke(total)
             }
             output.fd.sync()
         }

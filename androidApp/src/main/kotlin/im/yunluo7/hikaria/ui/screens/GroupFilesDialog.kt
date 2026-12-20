@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,7 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppStore
-import im.yunluo7.hikaria.data.readBoundedBytesOrThrow
+import im.yunluo7.hikaria.data.GroupFileUploadStatus
+import im.yunluo7.hikaria.data.GroupFileUploadTask
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.model.GfsEntry
 import im.yunluo7.hikaria.protocol.GfsClient
@@ -105,8 +107,11 @@ fun GroupFilesDialog(
     var rootFolders by remember(groupId) { mutableStateOf<List<GfsEntry>>(emptyList()) }
     var isLoading by remember(groupId) { mutableStateOf(true) }
     var errorText by remember(groupId) { mutableStateOf<String?>(null) }
-    var uploadProgress by remember(groupId) { mutableStateOf<Float?>(null) }
-    var uploadingName by remember(groupId) { mutableStateOf<String?>(null) }
+    val groupUploadTasks = remember(store.groupFileUploadTasks, groupId) {
+        store.groupFileUploadTasks.filter { it.groupId == groupId }.asReversed()
+    }
+    val activeUploadCount = remember(groupUploadTasks) { groupUploadTasks.count { it.isActive } }
+    val finishedUploadCount = remember(groupUploadTasks) { groupUploadTasks.count { it.isFinished } }
     var downloadProgressByFid by remember(groupId) { mutableStateOf<Map<String, Float>>(emptyMap()) }
 
     var showMkdirDialog by remember(groupId) { mutableStateOf(false) }
@@ -150,6 +155,14 @@ fun GroupFilesDialog(
         }.onFailure { err ->
             isLoading = false
             errorText = err.message ?: "连接群文件服务失败"
+        }
+    }
+
+    LaunchedEffect(groupId, currentFid) {
+        store.groupFileUploadCompleted.collect { (doneGroupId, donePid) ->
+            if (!disposedFlag && doneGroupId == groupId && donePid == currentFid) {
+                gfsClient?.let { loadDirectory(it, currentFid) }
+            }
         }
     }
 
@@ -210,51 +223,16 @@ fun GroupFilesDialog(
     }
 
     val uploadPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        if (uploadProgress != null) {
-            Toast.makeText(context, "当前已有文件正在上传", Toast.LENGTH_SHORT).show()
-            return@rememberLauncherForActivityResult
-        }
-        scope.launch {
-            val readRes = withContext(Dispatchers.IO) {
-                runCatching {
-                    val (fileName, fileSize) = queryDisplayNameAndSize(context, uri)
-                    if (fileSize > MAX_FILE_UPLOAD_BYTES) {
-                        error("移动端暂限上传 100 MB 以内文件")
-                    }
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        readBoundedBytesOrThrow(stream, MAX_FILE_UPLOAD_BYTES, "移动端暂限上传 100 MB 以内文件")
-                    } ?: error("无法读取文件内容")
-                    fileName to bytes
-                }
-            }
-            readRes.onFailure { err ->
-                Toast.makeText(context, err.message ?: "读取文件失败", Toast.LENGTH_SHORT).show()
-            }.onSuccess { (fileName, bytes) ->
-                uploadingName = fileName
-                uploadProgress = 0f
-                val targetPid = currentFid
-                val res = store.uploadGroupFile(groupId, targetPid, fileName, bytes) { ratio ->
-                    uploadProgress = ratio.coerceIn(0f, 1f)
-                }
-                uploadProgress = null
-                uploadingName = null
-                res.onSuccess {
-                    Toast.makeText(context, "已上传群文件：$fileName", Toast.LENGTH_SHORT).show()
-                    gfsClient?.let { loadDirectory(it, currentFid) }
-                }.onFailure { err ->
-                    Toast.makeText(context, err.message ?: "上传群文件失败", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        store.enqueueGroupFileUploads(groupId, currentFid, uris)
     }
 
     CenteredDialog(
         show = true,
         title = "群文件 · $groupName",
-        summary = "点击文件夹进入目录，点击文件下载打开，长按可重命名/移动/删除",
+        summary = "点击文件夹进入目录，长按可管理；上传支持多选并在后台继续",
         onDismissRequest = {
             if (dirStack.size > 1) {
                 val nextStack = dirStack.dropLast(1)
@@ -354,13 +332,13 @@ fun GroupFilesDialog(
                 },
             )
             GfsToolbarChip(
-                label = if (uploadProgress != null) "上传中 ${(uploadProgress!! * 100).toInt()}%" else "上传文件",
-                enabled = uploadProgress == null && store.isBridgeConnected,
+                label = if (activeUploadCount > 0) "上传文件 ($activeUploadCount)" else "上传文件",
+                enabled = store.isBridgeConnected,
                 onClick = { uploadPickerLauncher.launch(arrayOf("*/*")) },
             )
         }
 
-        if (uploadProgress != null && uploadingName != null) {
+        if (groupUploadTasks.isNotEmpty()) {
             Spacer(modifier = Modifier.height(8.dp))
             Column(
                 modifier = Modifier
@@ -368,41 +346,53 @@ fun GroupFilesDialog(
                     .clip(RoundedCornerShape(10.dp))
                     .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "正在上传：$uploadingName",
-                        fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurface,
+                        text = if (activeUploadCount > 0) {
+                            "后台上传（进行中 $activeUploadCount，关闭窗口后继续）"
+                        } else {
+                            "上传任务"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "${(uploadProgress!! * 100).toInt()}%",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MiuixTheme.colorScheme.primary,
-                    )
+                    if (finishedUploadCount > 0) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "清理已完成",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { store.clearFinishedGroupFileUploads(groupId) },
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-                Box(
+                val taskScrollState = rememberScrollState()
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(MiuixTheme.colorScheme.dividerLine),
+                        .heightIn(max = 160.dp)
+                        .verticalScroll(taskScrollState),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(uploadProgress!!.coerceIn(0f, 1f))
-                            .height(4.dp)
-                            .background(MiuixTheme.colorScheme.primary),
-                    )
+                    groupUploadTasks.forEach { task ->
+                        AndroidGfsUploadTaskRow(
+                            task = task,
+                            onCancel = { store.cancelGroupFileUpload(task.taskId) },
+                            onRetry = { store.retryGroupFileUpload(task.taskId) },
+                            onRemove = { store.removeGroupFileUploadTask(task.taskId) },
+                        )
+                    }
                 }
             }
         }
@@ -795,6 +785,131 @@ fun GroupFilesDialog(
                 )
             },
         )
+    }
+}
+
+@Composable
+private fun AndroidGfsUploadTaskRow(
+    task: GroupFileUploadTask,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val statusText = when (task.status) {
+        GroupFileUploadStatus.QUEUED -> "等待上传"
+        GroupFileUploadStatus.PREPARING -> if (task.fileSize > 0L) {
+            "准备文件 ${(task.progress * 100).toInt()}%"
+        } else {
+            "正在准备文件…"
+        }
+        GroupFileUploadStatus.UPLOADING -> "上传到中继 ${(task.progress * 100).toInt()}%"
+        GroupFileUploadStatus.COMMITTING -> "正在同步到 QQ 群…"
+        GroupFileUploadStatus.SUCCEEDED -> "上传成功"
+        GroupFileUploadStatus.FAILED -> "失败：${task.errorMessage ?: "未知错误"}"
+        GroupFileUploadStatus.CANCELLED -> "已取消"
+    }
+    val subText = if (task.fileSize > 0L && task.status != GroupFileUploadStatus.FAILED) {
+        "${formatStorageSize(task.fileSize)} · $statusText"
+    } else {
+        statusText
+    }
+    val showBar = task.status == GroupFileUploadStatus.UPLOADING ||
+        task.status == GroupFileUploadStatus.COMMITTING ||
+        (task.status == GroupFileUploadStatus.PREPARING && task.fileSize > 0L)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MiuixTheme.colorScheme.surfaceContainer)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = task.fileName,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subText,
+                    fontSize = 11.sp,
+                    color = if (task.status == GroupFileUploadStatus.FAILED) {
+                        MiuixTheme.colorScheme.error
+                    } else {
+                        MiuixTheme.colorScheme.onBackgroundVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (task.isActive) {
+                Text(
+                    text = "取消",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onCancel)
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                )
+            } else {
+                if (task.canRetry) {
+                    Text(
+                        text = "重试",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onRetry)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+                Text(
+                    text = "移除",
+                    fontSize = 11.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onRemove)
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                )
+            }
+        }
+        if (showBar) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(MiuixTheme.colorScheme.dividerLine),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(
+                            if (task.status == GroupFileUploadStatus.COMMITTING) 1f
+                            else task.progress.coerceIn(0.02f, 1f),
+                        )
+                        .height(3.dp)
+                        .background(
+                            if (task.status == GroupFileUploadStatus.COMMITTING) {
+                                MiuixTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            } else {
+                                MiuixTheme.colorScheme.primary
+                            },
+                        ),
+                )
+            }
+        }
     }
 }
 
