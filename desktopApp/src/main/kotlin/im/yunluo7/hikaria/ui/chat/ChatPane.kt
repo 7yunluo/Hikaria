@@ -161,6 +161,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -619,6 +620,10 @@ fun WindowScope.ChatPane(
         val bOff = computeDesktopBottomOffset(store.windowStateFor(room.roomId))
         val lazyIdx = ChatListScrollMath.chronoToLazyIndex(idx, currentMsgs.size, bOff)
         if (highlight) {
+            if (highlightedMessageIdState.value == resolvedMsg.id) {
+                highlightedMessageIdState.value = null
+                withFrameNanos { }
+            }
             highlightedMessageIdState.value = resolvedMsg.id
         }
         scrollToLazyIndexDistanceAware(
@@ -1843,9 +1848,6 @@ private fun ChatRoomEffectsHost(
     val deferredMentions by remember(store, roomId) {
         derivedStateOf { store.deferredMentionsByRoom[roomId].orEmpty() }
     }
-    val pendingJumpTargetForRoom by remember(store, roomId) {
-        derivedStateOf { store.pendingJumpTarget?.takeIf { it.first == roomId } }
-    }
     val readyRoomId = readyRoomIdState.value
     val isProgrammaticScrolling = isProgrammaticScrollingState.value
 
@@ -2074,30 +2076,37 @@ private fun ChatRoomEffectsHost(
         scrollRefs.wasDetachedWindow = windowState.hasMoreNewer
     }
 
-    // 处理从全局搜索或外部打开的跳转目标
-    LaunchedEffect(roomId, pendingJumpTargetForRoom) {
-        val targetId = store.consumePendingJumpTarget(roomId) ?: return@LaunchedEffect
-        val reqSeq = ++scrollRefs.jumpRequestSeq
-        val token = ++scrollRefs.activeScrollToken
-        scrollRefs.activeScrollJob?.cancel()
-        isNavigatingJumpState.value = true
-        isProgrammaticScrollingState.value = true
-        try {
-            val localMatch = store.messagesFor(roomId).firstOrNull {
-                MessageIdMatcher.isEquivalent(it.id, targetId)
+    // 处理从全局搜索或外部打开的跳转目标（仅以 roomId 为 key，避免 consumePendingJumpTarget 触发自身取消）
+    LaunchedEffect(roomId) {
+        snapshotFlow { store.pendingJumpTarget?.takeIf { it.first == roomId } }
+            .filterNotNull()
+            .collect {
+                val targetId = store.consumePendingJumpTarget(roomId) ?: return@collect
+                val reqSeq = ++scrollRefs.jumpRequestSeq
+                val token = ++scrollRefs.activeScrollToken
+                scrollRefs.activeScrollJob?.cancel()
+                isNavigatingJumpState.value = true
+                isProgrammaticScrollingState.value = true
+                try {
+                    val localMatch = store.messagesFor(roomId).firstOrNull {
+                        MessageIdMatcher.isEquivalent(it.id, targetId)
+                    }
+                    if (localMatch != null) {
+                        scrollToTargetAfterWindowUpdate(localMatch.id, true)
+                    } else if (store.loadMessagesAround(roomId, targetId) && scrollRefs.jumpRequestSeq == reqSeq) {
+                        withFrameNanos { }
+                        scrollToTargetAfterWindowUpdate(targetId, true)
+                    } else if (scrollRefs.jumpRequestSeq == reqSeq) {
+                        store.emitLocalToast("未能定位该历史消息")
+                    }
+                } finally {
+                    readyRoomIdState.value = roomId
+                    if (scrollRefs.activeScrollToken == token) {
+                        isProgrammaticScrollingState.value = false
+                        isNavigatingJumpState.value = false
+                    }
+                }
             }
-            if (localMatch != null) {
-                scrollToTargetAfterWindowUpdate(localMatch.id, false)
-            } else if (store.loadMessagesAround(roomId, targetId) && scrollRefs.jumpRequestSeq == reqSeq) {
-                scrollToTargetAfterWindowUpdate(targetId, true)
-            }
-        } finally {
-            readyRoomIdState.value = roomId
-            if (scrollRefs.activeScrollToken == token) {
-                isProgrammaticScrollingState.value = false
-                isNavigatingJumpState.value = false
-            }
-        }
     }
 
     // 高亮闪烁自动消失
@@ -2106,7 +2115,7 @@ private fun ChatRoomEffectsHost(
             .distinctUntilChanged()
             .collectLatest { id ->
                 if (id != null) {
-                    delay(2000L)
+                    delay(2600L)
                     if (highlightedMessageIdState.value == id) {
                         highlightedMessageIdState.value = null
                     }

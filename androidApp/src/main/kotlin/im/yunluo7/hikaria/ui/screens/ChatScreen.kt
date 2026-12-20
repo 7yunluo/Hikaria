@@ -308,6 +308,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1396,45 +1397,49 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(room.roomId, store.pendingJumpTarget) {
-        val targetId = store.consumePendingJumpTarget(room.roomId) ?: return@LaunchedEffect
-        exitSearchMode()
-        val curAll = allMessagesState.value
-        val exists = curAll.any { MessageIdMatcher.isEquivalent(it.id, targetId) }
-        if (exists) {
-            jumpRequestSeq++
-            scrolledRoomId = room.roomId
-            val curTail = curAll.lastOrNull()
-            lastNewestMsgId = curTail?.id
-            lastNewestStableKey = curTail?.let(store::stableMessageKey)
-            lastNewestNonSendingMsgId = curAll.lastOrNull { !MessageWindowReducer.isActivelySendingPending(it) }?.id
-            knownMessageIds = curAll.mapTo(HashSet()) { it.id }
-            wasDetachedWindow = store.windowStateFor(room.roomId).hasMoreNewer
-            previousTailMsgId = curTail?.id
-            prevBottomOffset = bottomOffset
-            pendingScrollAnimated = true
-            pendingScrollMessageId = targetId
-        } else {
-            loadAroundAndScheduleScroll(
-                targetId = targetId,
-                beforeSchedule = {
+    LaunchedEffect(room.roomId) {
+        snapshotFlow { store.pendingJumpTarget?.takeIf { it.first == room.roomId } }
+            .filterNotNull()
+            .collect {
+                val targetId = store.consumePendingJumpTarget(room.roomId) ?: return@collect
+                exitSearchMode()
+                val curAll = allMessagesState.value
+                val exists = curAll.any { MessageIdMatcher.isEquivalent(it.id, targetId) }
+                if (exists) {
+                    jumpRequestSeq++
                     scrolledRoomId = room.roomId
-                    val win = store.windowStateFor(room.roomId)
-                    wasDetachedWindow = win.hasMoreNewer
-                    val refreshed = store.messagesFor(room.roomId)
-                    val refreshedTail = refreshed.lastOrNull()
-                    lastNewestMsgId = refreshedTail?.id
-                    lastNewestStableKey = refreshedTail?.let(store::stableMessageKey)
-                    lastNewestNonSendingMsgId = refreshed.lastOrNull { !MessageWindowReducer.isActivelySendingPending(it) }?.id
-                    previousTailMsgId = refreshedTail?.id
-                    prevBottomOffset = computeAndroidBottomOffset(win.hasMoreNewer || win.isLoadingNewer || win.newerLoadError != null)
-                    knownMessageIds = refreshed.mapTo(HashSet()) { it.id }
-                },
-                onFailure = {
-                    Toast.makeText(context, "未能定位该历史消息", Toast.LENGTH_SHORT).show()
-                },
-            )
-        }
+                    val curTail = curAll.lastOrNull()
+                    lastNewestMsgId = curTail?.id
+                    lastNewestStableKey = curTail?.let(store::stableMessageKey)
+                    lastNewestNonSendingMsgId = curAll.lastOrNull { !MessageWindowReducer.isActivelySendingPending(it) }?.id
+                    knownMessageIds = curAll.mapTo(HashSet()) { it.id }
+                    wasDetachedWindow = store.windowStateFor(room.roomId).hasMoreNewer
+                    previousTailMsgId = curTail?.id
+                    prevBottomOffset = bottomOffset
+                    pendingScrollAnimated = true
+                    pendingScrollMessageId = targetId
+                } else {
+                    loadAroundAndScheduleScroll(
+                        targetId = targetId,
+                        beforeSchedule = {
+                            scrolledRoomId = room.roomId
+                            val win = store.windowStateFor(room.roomId)
+                            wasDetachedWindow = win.hasMoreNewer
+                            val refreshed = store.messagesFor(room.roomId)
+                            val refreshedTail = refreshed.lastOrNull()
+                            lastNewestMsgId = refreshedTail?.id
+                            lastNewestStableKey = refreshedTail?.let(store::stableMessageKey)
+                            lastNewestNonSendingMsgId = refreshed.lastOrNull { !MessageWindowReducer.isActivelySendingPending(it) }?.id
+                            previousTailMsgId = refreshedTail?.id
+                            prevBottomOffset = computeAndroidBottomOffset(win.hasMoreNewer || win.isLoadingNewer || win.newerLoadError != null)
+                            knownMessageIds = refreshed.mapTo(HashSet()) { it.id }
+                        },
+                        onFailure = {
+                            Toast.makeText(context, "未能定位该历史消息", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
+            }
     }
 
     LaunchedEffect(pendingScrollMessageId, isRemoteSearchMode) {
