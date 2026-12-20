@@ -331,6 +331,9 @@ class MessageEnterTransitionController {
         return active.progress.value < 1f
     }
 
+    val hasActiveReplyTransition: Boolean
+        get() = activeTransitions.any { it is ActiveMessageTransition.Text && it.replySnapshot != null }
+
     val composerFieldAlpha: Float
         get() {
             for (i in activeTransitions.lastIndex downTo 0) {

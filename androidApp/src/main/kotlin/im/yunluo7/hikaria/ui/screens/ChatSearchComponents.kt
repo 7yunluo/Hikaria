@@ -3,7 +3,6 @@
 
 package im.yunluo7.hikaria.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -51,7 +50,10 @@ import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.SearchTimeRange
+import im.yunluo7.hikaria.ui.animation.ComposerDropletStyle
+import im.yunluo7.hikaria.ui.animation.ComposerDropletVisibility
 import im.yunluo7.hikaria.ui.components.BackButton
+import im.yunluo7.hikaria.ui.components.ComposerGlassSurface
 import im.yunluo7.hikaria.ui.components.edgeFadeBackground
 import im.yunluo7.hikaria.ui.components.glassPillSurface
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
@@ -470,40 +472,48 @@ internal fun ChatSearchBottomBar(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        AnimatedVisibility(visible = showTimeRangeBar) {
+        ComposerDropletVisibility(
+            visible = showTimeRangeBar,
+            style = ComposerDropletStyle.CAPSULE,
+            pivotX = 0.20f,
+            pivotY = 1f,
+            shadowBleed = 16.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             val rangeScrollState = rememberScrollState()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .glassPillSurface(
-                        shape = SearchTimeRangeBarShape,
-                        backdrop = backdrop,
-                    )
-                    .clip(SearchTimeRangeBarShape)
-                    .horizontalScrollbar(rangeScrollState, compact = true)
-                    .horizontalScroll(rangeScrollState)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            ComposerGlassSurface(
+                shape = SearchTimeRangeBarShape,
+                backdrop = backdrop,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                SearchTimeRange.entries.forEach { range ->
-                    val active = range == selectedTimeRange
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(
-                                if (active) primary else MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScrollbar(rangeScrollState, compact = true)
+                        .horizontalScroll(rangeScrollState)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SearchTimeRange.entries.forEach { range ->
+                        val active = range == selectedTimeRange
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (active) primary else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                )
+                                .clickable { onSelectTimeRange(range) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = range.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+                                maxLines = 1,
                             )
-                            .clickable { onSelectTimeRange(range) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = range.label,
-                            fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (active) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                        )
+                        }
                     }
                 }
             }

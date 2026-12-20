@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -387,6 +388,38 @@ fun Modifier.glassPillSurface(
                 }
             },
         )
+}
+
+/**
+ * 悬浮在输入框上方的统一玻璃浮窗容器（回复胶囊、媒体附件预览、更多菜单、@提及、上传进度、表情面板等）。
+ * 将玻璃采样背景层与内容子树解耦，避免 `drawBackdrop` 将滚动/动画子树整体拉入离屏合成，
+ * 并自动遵循当前手机端主题（液态玻璃折射或毛玻璃模糊）。
+ */
+@Composable
+fun ComposerGlassSurface(
+    shape: Shape,
+    backdrop: LayerBackdrop?,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier,
+        propagateMinConstraints = true,
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .glassPillSurface(
+                    shape = shape,
+                    backdrop = backdrop,
+                ),
+        )
+        Box(
+            modifier = Modifier.clip(shape),
+            propagateMinConstraints = true,
+            content = content,
+        )
+    }
 }
 
 private val TopEdgeFadeMaskBrush = Brush.verticalGradient(

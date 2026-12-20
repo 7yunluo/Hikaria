@@ -112,6 +112,7 @@ import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.components.CenteredDialog
+import im.yunluo7.hikaria.ui.components.ComposerGlassSurface
 import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
@@ -130,6 +131,7 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Add
 import top.yukonga.miuix.kmp.icon.extended.AddCircle
@@ -160,6 +162,7 @@ internal const val EMOJI_PANEL_BOTTOM_PADDING_DP = 8
 private const val MAX_PICKER_STICKER_DECODE_PX = 240
 private const val MAX_PREVIEW_STICKER_DECODE_PX = 360
 private val StickerCellShape = RoundedCornerShape(10.dp)
+private val EmojiStickerPanelShape = RoundedCornerShape(22.dp)
 private val FaceCellShape = RoundedCornerShape(8.dp)
 private val TabCoverShape = RoundedCornerShape(6.dp)
 private val PanelDialogRowShape = RoundedCornerShape(12.dp)
@@ -614,6 +617,7 @@ internal fun EmojiStickerPanel(
     resolveLocalStickerFile: (String, String) -> File?,
     initialTabKey: String = EMOJI_PANEL_TAB_QQ_FACE,
     isVisible: Boolean = true,
+    backdrop: LayerBackdrop? = null,
     panelHeightDp: Float = DEFAULT_EMOJI_PANEL_HEIGHT_DP,
     minHeightDp: Float = MIN_EMOJI_PANEL_HEIGHT_DP,
     maxHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
@@ -744,11 +748,7 @@ internal fun EmojiStickerPanel(
     val effectiveMaxHeight = maxHeightDp.coerceAtLeast(minHeightDp)
     val effectivePanelHeightDp = panelHeightDp.coerceIn(minHeightDp, effectiveMaxHeight)
 
-    GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = EMOJI_PANEL_BOTTOM_PADDING_DP.dp),
-    ) {
+    val panelBody: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1131,6 +1131,26 @@ internal fun EmojiStickerPanel(
                     }
                 }
             }
+        }
+    }
+
+    if (backdrop != null) {
+        ComposerGlassSurface(
+            shape = EmojiStickerPanelShape,
+            backdrop = backdrop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = EMOJI_PANEL_BOTTOM_PADDING_DP.dp),
+        ) {
+            panelBody()
+        }
+    } else {
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = EMOJI_PANEL_BOTTOM_PADDING_DP.dp),
+        ) {
+            panelBody()
         }
     }
 
@@ -1865,7 +1885,7 @@ private fun RecentStickersPage(
                             modifier = Modifier
                                 .aspectRatio(1f)
                                 .clip(StickerCellShape)
-                                .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.065f))
                                 .combinedClickable(
                                     onClick = { onTapRemote(entry) },
                                     onLongClick = { onLongPressEntry(entry) },
@@ -1909,7 +1929,7 @@ private fun RecentStickersPage(
                             modifier = Modifier
                                 .aspectRatio(1f)
                                 .clip(StickerCellShape)
-                                .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.065f))
                                 .combinedClickable(
                                     onClick = { onTapLocal(entry) },
                                     onLongClick = { onLongPressEntry(entry) },
@@ -1980,7 +2000,7 @@ private fun RemoteStickerGridPage(
                     modifier = Modifier
                         .aspectRatio(1f)
                         .clip(StickerCellShape)
-                        .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.065f))
                         .combinedClickable(
                             onClick = { onTapSticker(sticker) },
                             onLongClick = { onLongPressSticker(sticker) },
@@ -2201,7 +2221,7 @@ private fun LocalStickerPackPage(
                         modifier = Modifier
                             .aspectRatio(1f)
                             .clip(StickerCellShape)
-                            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.065f))
                             .combinedClickable(
                                 onClick = { onTapSticker(entry) },
                                 onLongClick = { onLongPressSticker(entry) },
@@ -2229,7 +2249,7 @@ private fun SmallPackChip(label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
@@ -2291,7 +2311,7 @@ private fun AndroidPinChipButton(
                 if (pinned) {
                     MiuixTheme.colorScheme.primaryContainer
                 } else {
-                    MiuixTheme.colorScheme.surfaceContainerHigh
+                    MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                 },
             )
             .then(
@@ -2335,7 +2355,7 @@ private fun StickerSearchHeader(
         modifier = modifier
             .height(36.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -27,12 +27,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -123,7 +121,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.dropShadow
@@ -223,12 +220,15 @@ import im.yunluo7.hikaria.model.MessageReaction
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.QqWebAppTarget
 import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.ui.animation.ComposerDropletStyle
+import im.yunluo7.hikaria.ui.animation.ComposerDropletVisibility
 import im.yunluo7.hikaria.ui.animation.MessageDissolveController
 import im.yunluo7.hikaria.ui.animation.MessageDissolveOverlay
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
 import im.yunluo7.hikaria.ui.animation.ReplyTransitionSnapshot
 import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
+import im.yunluo7.hikaria.ui.animation.WarmComposerDropletHost
 import androidx.compose.runtime.collectAsState
 import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
@@ -281,6 +281,7 @@ import im.yunluo7.hikaria.ui.components.CompactChatTopBar
 import im.yunluo7.hikaria.ui.components.ComposerAttachAction
 import im.yunluo7.hikaria.ui.components.ComposerAttachActionGrid
 import im.yunluo7.hikaria.ui.components.ComposerAttachActionKind
+import im.yunluo7.hikaria.ui.components.ComposerGlassSurface
 import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.LocalChatWallpaperStyle
@@ -3571,11 +3572,16 @@ fun ChatScreen(
                     val sendAnimTextOptions = store.prefsState.chatTextDisplayOptions
                     val replySnapshot = store.replyingTo?.takeIf { it.roomId == room.roomId }?.let { src ->
                         val info = ReplyPreviewFormatter.resolve(ReplyPreview.fromMessage(src))
+                        val replyFromBg = if (backdrop != null) {
+                            if (sendAnimColors.isDark) sendAnimSurface.copy(alpha = 0.62f) else Color.White.copy(alpha = 0.76f)
+                        } else {
+                            sendAnimSurface
+                        }
                         ReplyTransitionSnapshot(
                             senderName = info.username,
                             previewText = MessageTextPostProcessor.processPlainPreviewText(info.text, sendAnimTextOptions),
                             fromRect = Rect.Zero,
-                            fromBgColor = sendAnimSurface,
+                            fromBgColor = replyFromBg,
                             fromAccentColor = sendAnimPrimary,
                             fromNameColor = sendAnimPrimary,
                             fromTextColor = sendAnimOnVariant,
@@ -5558,11 +5564,11 @@ private val MessagePlacementAnimSpec = tween<IntOffset>(
 
 private val ChatBadgePillShape = RoundedCornerShape(5.dp)
 private val ReEditChipShape = RoundedCornerShape(4.dp)
-private val ComposerBannerShape = RoundedCornerShape(14.dp)
-private val ComposerMentionListShape = RoundedCornerShape(16.dp)
+private val ComposerFloatingWindowShape = RoundedCornerShape(22.dp)
 private val ComposerPillShape = RoundedCornerShape(24.dp)
 private val ComposerMediaChipShape = RoundedCornerShape(10.dp)
 private val ComposerVoicePreviewPillShape = RoundedCornerShape(17.dp)
+private val ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED = 16.dp
 private const val COMPOSER_EXPANSION_TRIGGER_LINES = 3
 
 @Composable
@@ -6856,6 +6862,12 @@ private data class MentionCandidate(
     val subtitle: String = "",
 )
 
+@Immutable
+private data class MentionPopupSnapshot(
+    val candidates: List<MentionCandidate>,
+    val isLoading: Boolean,
+)
+
 @Composable
 private fun WarmAnimatedEmojiPanelHost(
     roomId: Long,
@@ -6868,19 +6880,10 @@ private fun WarmAnimatedEmojiPanelHost(
     onLayoutHeightChanged: (Dp) -> Unit,
     content: @Composable (isVisible: Boolean) -> Unit,
 ) {
-    var hasMounted by remember(roomId) { mutableStateOf(visible || premount || isInLayout) }
-    val effectiveMounted = hasMounted || visible || premount || isInLayout
-    val effectiveInLayout = isInLayout || (visible && !dismissImmediately)
-
-    SideEffect {
-        if ((visible || premount || isInLayout) && !hasMounted) {
-            hasMounted = true
-        }
-    }
-
     val density = LocalDensity.current
     val currentOnLayoutHeightChanged by rememberUpdatedState(onLayoutHeightChanged)
     var lastReportedHeightPx by remember(roomId) { mutableIntStateOf(-1) }
+    val effectiveInLayout = isInLayout || (visible && !dismissImmediately)
 
     DisposableEffect(roomId) {
         onDispose {
@@ -6889,73 +6892,31 @@ private fun WarmAnimatedEmojiPanelHost(
     }
 
     LaunchedEffect(effectiveInLayout) {
-        if (!effectiveInLayout) {
-            if (lastReportedHeightPx != 0) {
-                lastReportedHeightPx = 0
-                currentOnLayoutHeightChanged(0.dp)
-            }
+        if (!effectiveInLayout && lastReportedHeightPx != 0) {
+            lastReportedHeightPx = 0
+            currentOnLayoutHeightChanged(0.dp)
         }
     }
 
-    if (effectiveMounted) {
-        Layout(
-            content = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (!isSettledOpen) Modifier.clipToBounds() else Modifier),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                val p = panelProgress.value
-                                translationY = size.height * (1f - p)
-                                alpha = (p * 3.5f).coerceIn(0f, 1f)
-                            }
-                            .then(
-                                if (visible) {
-                                    Modifier
-                                } else {
-                                    Modifier.pointerInput(Unit) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                event.changes.forEach { it.consume() }
-                                            }
-                                        }
-                                    }
-                                },
-                            ),
-                    ) {
-                        content(visible)
-                    }
-                }
-            },
-        ) { measurables, constraints ->
-            if (!effectiveInLayout) {
-                if (lastReportedHeightPx != 0) {
-                    lastReportedHeightPx = 0
-                    currentOnLayoutHeightChanged(0.dp)
-                }
-                layout(0, 0) {}
-            } else {
-                val measurable = measurables.firstOrNull()
-                if (measurable == null) {
-                    layout(0, 0) {}
-                } else {
-                    val placeable = measurable.measure(constraints)
-                    if (lastReportedHeightPx != placeable.height) {
-                        lastReportedHeightPx = placeable.height
-                        currentOnLayoutHeightChanged(with(density) { placeable.height.toDp() })
-                    }
-                    layout(placeable.width, placeable.height) {
-                        placeable.placeRelative(0, 0)
-                    }
-                }
+    WarmComposerDropletHost(
+        visible = visible,
+        resetKey = roomId,
+        premount = premount,
+        dismissImmediately = dismissImmediately,
+        externalInLayout = isInLayout,
+        style = ComposerDropletStyle.PANEL,
+        pivotX = 0.12f,
+        pivotY = 1f,
+        shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
+        modifier = Modifier.fillMaxWidth(),
+        onMeasuredHeightPx = { measuredPx ->
+            if (lastReportedHeightPx != measuredPx) {
+                lastReportedHeightPx = measuredPx
+                currentOnLayoutHeightChanged(with(density) { measuredPx.toDp() })
             }
-        }
-    }
+        },
+        content = content,
+    )
 }
 
 internal fun computeAndroidBottomOffset(hasLoadNewerRow: Boolean): Int =
@@ -7036,6 +6997,7 @@ private fun ChatComposer(
             ComposerUploadProgressSection(
                 store = store,
                 roomId = roomId,
+                backdrop = backdrop,
             )
 
             ComposerMentionPopupSection(
@@ -7043,17 +7005,21 @@ private fun ChatComposer(
                 roomId = roomId,
                 isGroup = isGroup,
                 groupMembers = groupMembers,
+                backdrop = backdrop,
                 onAddPendingMention = onAddPendingMention,
             )
 
             ComposerReplyBannerSection(
                 store = store,
                 roomId = roomId,
+                backdrop = backdrop,
                 transitionController = transitionController,
                 onCancelReply = onCancelReply,
             )
 
             ComposerPendingAttachmentsSection(
+                roomId = roomId,
+                backdrop = backdrop,
                 pendingAttachments = pendingAttachments,
                 sendOriginalImages = sendOriginalImages,
                 sendOriginalVideos = sendOriginalVideos,
@@ -7069,6 +7035,7 @@ private fun ChatComposer(
         ComposerStickerPanelSection(
             store = store,
             roomId = roomId,
+            backdrop = backdrop,
             showStickerPanel = showStickerPanel,
             premountStickerPanel = premountStickerPanel,
             dismissStickerPanelImmediately = dismissStickerPanelImmediately,
@@ -7088,6 +7055,7 @@ private fun ChatComposer(
         )
 
         ComposerAttachPanelSection(
+            roomId = roomId,
             showAttachPanel = showAttachPanel,
             backdrop = backdrop,
             voiceRecorder = voiceRecorder,
@@ -7128,19 +7096,31 @@ private fun ChatComposer(
 private fun ComposerUploadProgressSection(
     store: AppStore,
     roomId: Long,
+    backdrop: LayerBackdrop?,
 ) {
     val uploadProgress by remember(store, roomId) {
         derivedStateOf { store.fileUploadProgress?.takeIf { it.roomId == roomId } }
     }
-    AnimatedVisibility(visible = uploadProgress != null) {
-        uploadProgress?.let { progress ->
+    ComposerDropletVisibility(
+        targetState = uploadProgress,
+        resetKey = roomId,
+        style = ComposerDropletStyle.CAPSULE,
+        pivotX = 0.5f,
+        pivotY = 1f,
+        shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
+        modifier = Modifier.fillMaxWidth(),
+    ) { progress ->
+        ComposerGlassSurface(
+            shape = ComposerFloatingWindowShape,
+            backdrop = backdrop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 6.dp)
-                    .clip(ComposerBannerShape)
-                    .background(MiuixTheme.colorScheme.surfaceContainer)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -7168,7 +7148,7 @@ private fun ComposerUploadProgressSection(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(MiuixTheme.colorScheme.surfaceContainerHighest),
+                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f)),
                 ) {
                     Box(
                         modifier = Modifier
@@ -7188,6 +7168,7 @@ private fun ComposerMentionPopupSection(
     roomId: Long,
     isGroup: Boolean,
     groupMembers: List<GroupMember>,
+    backdrop: LayerBackdrop?,
     onAddPendingMention: (AtMention) -> Unit,
 ) {
     if (!isGroup) return
@@ -7241,94 +7222,118 @@ private fun ComposerMentionPopupSection(
             hasMentionToken && groupMembers.isEmpty() && (roomId in store.loadingGroupMemberRoomIds)
         }
     }
-    AnimatedVisibility(visible = mentionCandidates.isNotEmpty() || isLoadingMentionCandidates) {
+    val popupSnapshot = if (mentionCandidates.isNotEmpty() || isLoadingMentionCandidates) {
+        MentionPopupSnapshot(
+            candidates = mentionCandidates,
+            isLoading = isLoadingMentionCandidates,
+        )
+    } else {
+        null
+    }
+    ComposerDropletVisibility(
+        targetState = popupSnapshot,
+        resetKey = roomId,
+        style = ComposerDropletStyle.PANEL,
+        pivotX = 0.16f,
+        pivotY = 1f,
+        shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
+        modifier = Modifier.fillMaxWidth(),
+    ) { snapshot ->
         val mentionListState = rememberLazyListState()
-        LazyColumn(
-            state = mentionListState,
+        ComposerGlassSurface(
+            shape = ComposerFloatingWindowShape,
+            backdrop = backdrop,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 6.dp)
-                .clip(ComposerMentionListShape)
-                .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                .heightIn(max = 220.dp)
-                .verticalScrollbar(mentionListState, compact = true),
+                .padding(bottom = 8.dp),
         ) {
-            itemsIndexed(
-                items = mentionCandidates,
-                key = { index, item -> item.mention.userId ?: -(index.toLong() + 1L) },
-                contentType = { _, item -> if (item.mention.isAll) "mention_all" else "mention_member" },
-            ) { index, candidate ->
-                val member = candidate.mention
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            val token = mentionToken ?: return@clickable
-                            val currentDraft = store.draftFor(roomId)
-                            val safeStart = token.startIndex.coerceIn(0, currentDraft.length)
-                            store.updateDraft(roomId, currentDraft.substring(0, safeStart) + member.text + " ")
-                            onAddPendingMention(member)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val memberUserId = member.userId
-                    if (member.isAll || memberUserId == null) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "@",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MiuixTheme.colorScheme.primary,
+            LazyColumn(
+                state = mentionListState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .verticalScrollbar(mentionListState, compact = true),
+            ) {
+                itemsIndexed(
+                    items = snapshot.candidates,
+                    key = { index, item -> item.mention.userId ?: -(index.toLong() + 1L) },
+                    contentType = { _, item -> if (item.mention.isAll) "mention_all" else "mention_member" },
+                ) { index, candidate ->
+                    val member = candidate.mention
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val token = mentionToken ?: return@clickable
+                                val currentDraft = store.draftFor(roomId)
+                                val safeStart = token.startIndex.coerceIn(0, currentDraft.length)
+                                store.updateDraft(roomId, currentDraft.substring(0, safeStart) + member.text + " ")
+                                onAddPendingMention(member)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val memberUserId = member.userId
+                        if (member.isAll || memberUserId == null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "@",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MiuixTheme.colorScheme.primary,
+                                )
+                            }
+                        } else {
+                            ChatAvatar(
+                                id = memberUserId,
+                                name = candidate.displayName,
+                                isGroup = false,
+                                size = 32.dp,
                             )
                         }
-                    } else {
-                        ChatAvatar(
-                            id = memberUserId,
-                            name = candidate.displayName,
-                            isGroup = false,
-                            size = 32.dp,
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = candidate.displayName,
-                            fontSize = 14.sp,
-                            fontWeight = if (member.isAll) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (member.isAll) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (candidate.subtitle.isNotBlank()) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = candidate.subtitle,
-                                fontSize = 11.5.sp,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                text = candidate.displayName,
+                                fontSize = 14.sp,
+                                fontWeight = if (member.isAll) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (member.isAll) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (candidate.subtitle.isNotBlank()) {
+                                Text(
+                                    text = candidate.subtitle,
+                                    fontSize = 11.5.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
+                    if (index < snapshot.candidates.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 56.dp, end = 12.dp),
+                            color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.45f),
+                        )
+                    }
                 }
-                if (index < mentionCandidates.lastIndex) {
-                    HorizontalDivider(modifier = Modifier.padding(start = 54.dp))
-                }
-            }
-            if (mentionCandidates.isEmpty() && isLoadingMentionCandidates) {
-                item(key = "mention_loading", contentType = "mention_loading") {
-                    Text(
-                        text = "正在加载群成员...",
-                        fontSize = 13.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    )
+                if (snapshot.candidates.isEmpty() && snapshot.isLoading) {
+                    item(key = "mention_loading", contentType = "mention_loading") {
+                        Text(
+                            text = "正在加载群成员...",
+                            fontSize = 13.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        )
+                    }
                 }
             }
         }
@@ -7339,6 +7344,7 @@ private fun ComposerMentionPopupSection(
 private fun ComposerReplyBannerSection(
     store: AppStore,
     roomId: Long,
+    backdrop: LayerBackdrop?,
     transitionController: MessageEnterTransitionController,
     onCancelReply: () -> Unit,
 ) {
@@ -7350,22 +7356,34 @@ private fun ComposerReplyBannerSection(
     LaunchedEffect(replyTo == null) {
         if (replyTo == null) transitionController.clearReplyBannerRect()
     }
-    AnimatedVisibility(visible = replyTo != null) {
-        replyTo?.let { reply ->
-            val cacheRevision = store.cacheRevision
-            val textOptions = LocalChatTextDisplayOptions.current
-            val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
-            val previewText = remember(displayInfo.text, textOptions) {
-                MessageTextPostProcessor.processPlainPreviewText(displayInfo.text, textOptions)
-            }
+    ComposerDropletVisibility(
+        targetState = replyTo,
+        resetKey = roomId,
+        style = ComposerDropletStyle.CAPSULE,
+        pivotX = 0.5f,
+        pivotY = 1f,
+        shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
+        dismissImmediately = transitionController.hasActiveReplyTransition,
+        modifier = Modifier.fillMaxWidth(),
+    ) { reply ->
+        val cacheRevision = store.cacheRevision
+        val textOptions = LocalChatTextDisplayOptions.current
+        val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+        val previewText = remember(displayInfo.text, textOptions) {
+            MessageTextPostProcessor.processPlainPreviewText(displayInfo.text, textOptions)
+        }
+        ComposerGlassSurface(
+            shape = ComposerFloatingWindowShape,
+            backdrop = backdrop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+                .onGloballyPositioned { transitionController.updateReplyBannerRect(it) },
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 6.dp)
-                    .onGloballyPositioned { transitionController.updateReplyBannerRect(it) }
-                    .clip(ComposerBannerShape)
-                    .background(MiuixTheme.colorScheme.surfaceContainer)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -7389,7 +7407,7 @@ private fun ComposerReplyBannerSection(
                             displayInfo = displayInfo,
                             cacheRevision = cacheRevision,
                             tintColor = MiuixTheme.colorScheme.onSurface,
-                            containerColor = MiuixTheme.colorScheme.surfaceContainerHighest,
+                            containerColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f),
                             size = 34.dp,
                         )
                     }
@@ -7430,6 +7448,8 @@ private fun ComposerReplyBannerSection(
 
 @Composable
 private fun ComposerPendingAttachmentsSection(
+    roomId: Long,
+    backdrop: LayerBackdrop?,
     pendingAttachments: List<PendingMediaPreviewItem>,
     sendOriginalImages: Boolean,
     sendOriginalVideos: Boolean,
@@ -7440,198 +7460,211 @@ private fun ComposerPendingAttachmentsSection(
     onClearPendingAttachments: () -> Unit,
     onPickImage: () -> Unit,
 ) {
-    AnimatedVisibility(visible = pendingAttachments.isNotEmpty()) {
+    ComposerDropletVisibility(
+        targetState = pendingAttachments.takeIf { it.isNotEmpty() },
+        resetKey = roomId,
+        style = ComposerDropletStyle.CAPSULE,
+        pivotX = 0.5f,
+        pivotY = 1f,
+        shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
+        modifier = Modifier.fillMaxWidth(),
+    ) { items ->
         val stripContext = LocalContext.current
         val stripRowState = rememberLazyListState()
-        val hasStagedImages = remember(pendingAttachments) { pendingAttachments.any { !it.isVideo } }
-        val hasStagedVideos = remember(pendingAttachments) { pendingAttachments.any { it.isVideo } }
-        val stagedImageBytes = remember(pendingAttachments) {
-            pendingAttachments.filter { !it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val hasStagedImages = remember(items) { items.any { !it.isVideo } }
+        val hasStagedVideos = remember(items) { items.any { it.isVideo } }
+        val stagedImageBytes = remember(items) {
+            items.filter { !it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         }
-        val stagedVideoBytes = remember(pendingAttachments) {
-            pendingAttachments.filter { it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val stagedVideoBytes = remember(items) {
+            items.filter { it.isVideo }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         }
 
-        Column(
+        ComposerGlassSurface(
+            shape = ComposerFloatingWindowShape,
+            backdrop = backdrop,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 6.dp)
-                .clip(ComposerBannerShape)
-                .background(MiuixTheme.colorScheme.surfaceContainer)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(bottom = 8.dp),
         ) {
-            LazyRow(
-                state = stripRowState,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScrollbar(stripRowState, compact = true, bottomPadding = 0.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(
-                    items = pendingAttachments,
-                    key = { idx, item -> "${idx}_${item.uri}" },
-                    contentType = { _, item -> if (item.isVideo) "pending_video" else "pending_image" },
-                ) { idx, item ->
-                    val thumbRequest = remember(stripContext, item.uri, item.isVideo) {
-                        val data: Any = if (item.isVideo) {
-                            LocalVideoThumbnail(item.uri)
-                        } else {
-                            item.uri
-                        }
-                        ImageRequest.Builder(stripContext)
-                            .data(data)
-                            .size(180)
-                            .precision(Precision.INEXACT)
-                            .crossfade(false)
-                            .build()
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(ComposerMediaChipShape)
-                            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                            .border(
-                                width = 1.dp,
-                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                                shape = ComposerMediaChipShape,
-                            )
-                            .clickable { onPreviewPendingAttachment(idx) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AsyncImage(
-                            model = thumbRequest,
-                            contentDescription = item.displayName.ifBlank { "待发送媒体" },
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        if (item.isVideo) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.56f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(text = "▶", fontSize = 9.5.sp, color = Color.White)
+                LazyRow(
+                    state = stripRowState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScrollbar(stripRowState, compact = true, bottomPadding = 0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    itemsIndexed(
+                        items = items,
+                        key = { idx, item -> "${idx}_${item.uri}" },
+                        contentType = { _, item -> if (item.isVideo) "pending_video" else "pending_image" },
+                    ) { idx, item ->
+                        val thumbRequest = remember(stripContext, item.uri, item.isVideo) {
+                            val data: Any = if (item.isVideo) {
+                                LocalVideoThumbnail(item.uri)
+                            } else {
+                                item.uri
                             }
-                            if (item.durationMs > 0L) {
-                                Text(
-                                    text = formatVideoDuration(item.durationMs),
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(3.dp)
-                                        .clip(ReEditChipShape)
-                                        .background(Color.Black.copy(alpha = 0.64f))
-                                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                                )
-                            }
-                        } else if (item.isEdited) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(4.dp)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(MiuixTheme.colorScheme.primary),
-                            )
+                            ImageRequest.Builder(stripContext)
+                                .data(data)
+                                .size(180)
+                                .precision(Precision.INEXACT)
+                                .crossfade(false)
+                                .build()
                         }
-
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(3.dp)
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.66f))
-                                .clickable { onRemovePendingAttachment(idx) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = MiuixIcons.Close,
-                                contentDescription = "移除",
-                                tint = Color.White,
-                                modifier = Modifier.size(11.dp),
-                            )
-                        }
-                    }
-                }
-
-                if (pendingAttachments.size < OutgoingMediaPolicy.MAX_PREVIEW_IMAGES) {
-                    item(key = "add_more_pending_media", contentType = "add_more_pending_media") {
                         Box(
                             modifier = Modifier
                                 .size(58.dp)
                                 .clip(ComposerMediaChipShape)
-                                .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                                 .border(
                                     width = 1.dp,
-                                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.16f),
+                                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f),
                                     shape = ComposerMediaChipShape,
                                 )
-                                .clickable(onClick = onPickImage),
+                                .clickable { onPreviewPendingAttachment(idx) },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = MiuixIcons.Add,
-                                contentDescription = "继续选择媒体",
-                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                modifier = Modifier.size(20.dp),
+                            AsyncImage(
+                                model = thumbRequest,
+                                contentDescription = item.displayName.ifBlank { "待发送媒体" },
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (item.isVideo) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.56f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(text = "▶", fontSize = 9.5.sp, color = Color.White)
+                                }
+                                if (item.durationMs > 0L) {
+                                    Text(
+                                        text = formatVideoDuration(item.durationMs),
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(3.dp)
+                                            .clip(ReEditChipShape)
+                                            .background(Color.Black.copy(alpha = 0.64f))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    )
+                                }
+                            } else if (item.isEdited) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(4.dp)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MiuixTheme.colorScheme.primary),
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(3.dp)
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.66f))
+                                    .clickable { onRemovePendingAttachment(idx) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Close,
+                                    contentDescription = "移除",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    if (items.size < OutgoingMediaPolicy.MAX_PREVIEW_IMAGES) {
+                        item(key = "add_more_pending_media", contentType = "add_more_pending_media") {
+                            Box(
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(ComposerMediaChipShape)
+                                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.16f),
+                                        shape = ComposerMediaChipShape,
+                                    )
+                                    .clickable(onClick = onPickImage),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Add,
+                                    contentDescription = "继续选择媒体",
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (hasStagedImages) {
+                            val imgSizeSuffix = if (sendOriginalImages && stagedImageBytes > 0L) {
+                                " · ${formatStorageSize(stagedImageBytes)}"
+                            } else {
+                                ""
+                            }
+                            ComposerOriginalToggleChip(
+                                label = "原图$imgSizeSuffix",
+                                checked = sendOriginalImages,
+                                onClick = onToggleSendOriginalImages,
+                            )
+                        }
+                        if (hasStagedVideos) {
+                            val vidSizeSuffix = if (sendOriginalVideos && stagedVideoBytes > 0L) {
+                                " · ${formatStorageSize(stagedVideoBytes)}"
+                            } else {
+                                ""
+                            }
+                            ComposerOriginalToggleChip(
+                                label = "原视频$vidSizeSuffix",
+                                checked = sendOriginalVideos,
+                                onClick = onToggleSendOriginalVideos,
                             )
                         }
                     }
-                }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (hasStagedImages) {
-                        val imgSizeSuffix = if (sendOriginalImages && stagedImageBytes > 0L) {
-                            " · ${formatStorageSize(stagedImageBytes)}"
-                        } else {
-                            ""
-                        }
-                        ComposerOriginalToggleChip(
-                            label = "原图$imgSizeSuffix",
-                            checked = sendOriginalImages,
-                            onClick = onToggleSendOriginalImages,
-                        )
-                    }
-                    if (hasStagedVideos) {
-                        val vidSizeSuffix = if (sendOriginalVideos && stagedVideoBytes > 0L) {
-                            " · ${formatStorageSize(stagedVideoBytes)}"
-                        } else {
-                            ""
-                        }
-                        ComposerOriginalToggleChip(
-                            label = "原视频$vidSizeSuffix",
-                            checked = sendOriginalVideos,
-                            onClick = onToggleSendOriginalVideos,
-                        )
-                    }
+                    Text(
+                        text = "清空",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onClearPendingAttachments)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
                 }
-
-                Text(
-                    text = "清空",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MiuixTheme.colorScheme.onBackgroundVariant,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onClearPendingAttachments)
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                )
             }
         }
     }
@@ -7641,6 +7674,7 @@ private fun ComposerPendingAttachmentsSection(
 private fun ComposerStickerPanelSection(
     store: AppStore,
     roomId: Long,
+    backdrop: LayerBackdrop?,
     showStickerPanel: Boolean,
     premountStickerPanel: Boolean,
     dismissStickerPanelImmediately: Boolean,
@@ -7756,6 +7790,7 @@ private fun ComposerStickerPanelSection(
             resolveLocalStickerFile = resolveLocalStickerFile,
             initialTabKey = stickerIndex.lastPanelTabKey,
             isVisible = panelVisible,
+            backdrop = backdrop,
             panelHeightDp = emojiPanelHeightDp,
             minHeightDp = minEmojiPanelHeightDp,
             maxHeightDp = maxEmojiPanelHeightDp,
@@ -7786,10 +7821,9 @@ private fun ComposerStickerPanelSection(
     }
 }
 
-private val ComposerAttachPanelShape = RoundedCornerShape(24.dp)
-
 @Composable
 private fun ComposerAttachPanelSection(
+    roomId: Long,
     showAttachPanel: Boolean,
     backdrop: LayerBackdrop?,
     voiceRecorder: VoiceRecorderController,
@@ -7804,30 +7838,14 @@ private fun ComposerAttachPanelSection(
     val isVoiceIdle by remember(voiceRecorder) {
         derivedStateOf { voiceRecorder.mode == VoiceRecordingMode.IDLE }
     }
-    AnimatedVisibility(
+    ComposerDropletVisibility(
         visible = showAttachPanel && isVoiceIdle,
-        enter = fadeIn(animationSpec = tween(150)) +
-            scaleIn(
-                initialScale = 0.92f,
-                transformOrigin = TransformOrigin(0.84f, 1f),
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f),
-            ) +
-            expandVertically(
-                expandFrom = Alignment.Bottom,
-                clip = false,
-                animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
-            ),
-        exit = fadeOut(animationSpec = tween(110)) +
-            scaleOut(
-                targetScale = 0.94f,
-                transformOrigin = TransformOrigin(0.84f, 1f),
-                animationSpec = tween(110),
-            ) +
-            shrinkVertically(
-                shrinkTowards = Alignment.Bottom,
-                clip = false,
-                animationSpec = tween(120),
-            ),
+        resetKey = roomId,
+        style = ComposerDropletStyle.CAPSULE,
+        pivotX = 0.84f,
+        pivotY = 1f,
+        shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         val actions = remember(
             isGroup,
@@ -7874,13 +7892,10 @@ private fun ComposerAttachPanelSection(
             } else {
                 Modifier.fillMaxWidth()
             }
-            Box(
-                modifier = panelModifier
-                    .glassPillSurface(
-                        shape = ComposerAttachPanelShape,
-                        backdrop = backdrop,
-                    )
-                    .clip(ComposerAttachPanelShape),
+            ComposerGlassSurface(
+                shape = ComposerFloatingWindowShape,
+                backdrop = backdrop,
+                modifier = panelModifier,
             ) {
                 ComposerAttachActionGrid(
                     actions = actions,
@@ -8697,7 +8712,7 @@ private fun ComposerOriginalToggleChip(
                 if (checked) {
                     MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)
                 } else {
-                    MiuixTheme.colorScheme.surfaceContainerHigh
+                    MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                 },
             )
             .clickable(onClick = onClick)

@@ -37,6 +37,10 @@ import com.kyant.backdrop.backdrops.rememberCombinedBackdrop as rememberKyantCom
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantLayerBackdrop
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.ChatWallpaperType
+import im.yunluo7.hikaria.ui.animation.ComposerDropletStyle
+import im.yunluo7.hikaria.ui.animation.ComposerDropletVisibility
+import im.yunluo7.hikaria.ui.animation.WarmComposerDropletHost
+import im.yunluo7.hikaria.ui.chat.ComposerOverlayPanelShape
 import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.liquid.CombinedBackdrop
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
@@ -414,6 +418,46 @@ private fun GlassRenderFixture(glassSettings: LiuliGlassSettings) {
                         modifier = Modifier.size(46.dp),
                     ) {
                         Text("+", color = liuli.onBrand, modifier = Modifier.align(Alignment.Center))
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 24.dp, end = 24.dp, bottom = 104.dp)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ComposerDropletVisibility(
+                        targetState = "Reply droplet preview",
+                        style = ComposerDropletStyle.CAPSULE,
+                        pivotX = 0.5f,
+                        pivotY = 1f,
+                        shadowBleed = 20.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { text ->
+                        GlassPanel(
+                            role = GlassPanelRole.PANEL,
+                            shape = ComposerOverlayPanelShape,
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) {
+                            Text(text, color = liuli.onGlass, modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 14.dp))
+                        }
+                    }
+                    WarmComposerDropletHost(
+                        visible = true,
+                        style = ComposerDropletStyle.PANEL,
+                        pivotX = 0.12f,
+                        pivotY = 1f,
+                        shadowBleed = 20.dp,
+                    ) {
+                        GlassPanel(
+                            role = GlassPanelRole.PANEL,
+                            shape = ComposerOverlayPanelShape,
+                            modifier = Modifier.width(220.dp).height(64.dp),
+                        ) {
+                            Text("Warm panel droplet", color = liuli.onGlass, modifier = Modifier.align(Alignment.Center))
+                        }
                     }
                 }
             }
