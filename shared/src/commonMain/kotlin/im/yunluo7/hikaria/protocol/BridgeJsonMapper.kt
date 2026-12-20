@@ -303,6 +303,7 @@ object BridgeJsonMapper {
             category = "群聊",
             isGroup = true,
             memberCount = obj.optInt("member_count", 0),
+            signature = if (remark.isNotBlank() && groupName.isNotBlank() && remark != groupName) "群名: $groupName" else "",
         )
     }
 
@@ -404,6 +405,13 @@ object BridgeJsonMapper {
 
     fun extractNicknameFromContact(contact: ContactItem): String = when {
         contact.signature.startsWith("昵称: ") -> contact.signature.removePrefix("昵称: ").trim()
+        !contact.isGroup && contact.remark.isBlank() -> contact.name
+        else -> ""
+    }
+
+    fun extractOriginalGroupNameFromContact(contact: ContactItem): String = when {
+        !contact.isGroup -> ""
+        contact.signature.startsWith("群名: ") -> contact.signature.removePrefix("群名: ").trim()
         contact.remark.isBlank() -> contact.name
         else -> ""
     }

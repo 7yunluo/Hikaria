@@ -80,6 +80,7 @@ object ContactAlphabetIndex {
     const val OTHER_SECTION: String = "#"
     private const val OTHER_RANK: Int = 26
     private const val NICKNAME_PREFIX: String = "昵称: "
+    private const val GROUP_NAME_PREFIX: String = "群名: "
     private const val MAX_SORT_KEY_CACHE_SIZE = 8192
     private const val MAX_HAN_PINYIN_CACHE_SIZE = 8192
 
@@ -387,6 +388,14 @@ object ContactAlphabetIndex {
             if (nick.isNotEmpty()) {
                 val nickKey = computeSortKey(nick)
                 if (nickKey.compactPinyin.contains(compactAsciiQuery) || nickKey.initials.contains(compactAsciiQuery)) {
+                    return true
+                }
+            }
+        } else if (contact.signature.startsWith(GROUP_NAME_PREFIX)) {
+            val groupName = contact.signature.substring(GROUP_NAME_PREFIX.length).trim()
+            if (groupName.isNotEmpty()) {
+                val groupKey = computeSortKey(groupName)
+                if (groupKey.compactPinyin.contains(compactAsciiQuery) || groupKey.initials.contains(compactAsciiQuery)) {
                     return true
                 }
             }

@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,6 +75,7 @@ import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -86,12 +88,16 @@ import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.RoomListEntry
+import im.yunluo7.hikaria.data.RoomListSearchEngine
+import im.yunluo7.hikaria.data.RoomListSearchEntry
+import im.yunluo7.hikaria.data.RoomListSearchResults
 import im.yunluo7.hikaria.data.buildRoomListEntries
 import im.yunluo7.hikaria.data.filterAssistantRoomsForList
 import im.yunluo7.hikaria.data.formatDraftRoomPreviewBody
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.HistorySyncProgress
 import im.yunluo7.hikaria.model.MentionType
+import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
@@ -147,6 +153,8 @@ import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 
 private val PanelEaseOutQuint = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 private val RoomsPanelShape = RoundedCornerShape(14.dp)
@@ -292,6 +300,48 @@ fun WindowScope.RoomsPane(
         }
     }.value
 
+    val isSearchMode by remember(store) {
+        derivedStateOf { store.roomQuery.isNotBlank() }
+    }
+    val roomListSearchResults = remember(store) {
+        derivedStateOf {
+            if (store.roomQuery.isBlank()) {
+                RoomListSearchResults.EMPTY
+            } else {
+                RoomListSearchEngine.search(
+                    query = store.roomQuery,
+                    rooms = store.rooms,
+                    contacts = store.contacts,
+                )
+            }
+        }
+    }.value
+    var searchTriggerSeq by remember { mutableStateOf(0) }
+    var lastImmediateSearchSeq by remember { mutableStateOf(0) }
+    var hadInlineRoomSearch by remember { mutableStateOf(false) }
+    LaunchedEffect(store.roomQuery, searchTriggerSeq) {
+        val kw = store.roomQuery.trim()
+        if (kw.isEmpty()) {
+            if (hadInlineRoomSearch) {
+                hadInlineRoomSearch = false
+                store.clearGlobalSearch()
+            }
+            return@LaunchedEffect
+        }
+        hadInlineRoomSearch = true
+        val isImmediate = searchTriggerSeq != lastImmediateSearchSeq
+        lastImmediateSearchSeq = searchTriggerSeq
+        if (!isImmediate) {
+            delay(300L)
+        }
+        store.searchMessagesGlobal(
+            keyword = kw,
+            roomId = 0L,
+            loadMore = false,
+            silentEmptyToast = true,
+        )
+    }
+
     val listState = rememberLazyListState()
     LaunchedEffect(listState) {
         snapshotFlow {
@@ -374,11 +424,16 @@ fun WindowScope.RoomsPane(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    RoomsSearchFieldHost(store = store)
+                    RoomsSearchFieldHost(
+                        store = store,
+                        onSubmit = { searchTriggerSeq += 1 },
+                    )
 
                     RoomsHistorySyncBannerHost(store = store)
 
-                    RoomsActiveFilterChipHost(store = store)
+                    if (!isSearchMode) {
+                        RoomsActiveFilterChipHost(store = store)
+                    }
 
                     if (store.supportsVoiceCall) {
                         val pinnedVoiceState by store.voiceCallController.state.collectAsState()
@@ -412,7 +467,14 @@ fun WindowScope.RoomsPane(
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        if (entries.isEmpty()) {
+                        if (isSearchMode) {
+                            DesktopRoomsSearchResultsList(
+                                store = store,
+                                searchResults = roomListSearchResults,
+                                activeKeyword = store.roomQuery.trim(),
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else if (entries.isEmpty()) {
                             RoomsEmptyPlaceholder(
                                 store = store,
                                 onOpenBridgeConfig = onOpenBridgeConfig,
@@ -478,20 +540,22 @@ fun WindowScope.RoomsPane(
                             DesktopVerticalScrollbarOverlay(listState = listState)
                         }
 
-                        RoomsNotificationBannerOverlay(
-                            store = store,
-                            entries = entries,
-                            listState = listState,
-                            onJumpToEntry = { entryKey, targetLazyIdx ->
-                                if (entries.isNotEmpty()) {
-                                    highlightedEntryKey = entryKey
-                                    highlightSeq += 1
-                                    coroutineScope.launch {
-                                        listState.animateScrollToItem(targetLazyIdx)
+                        if (!isSearchMode) {
+                            RoomsNotificationBannerOverlay(
+                                store = store,
+                                entries = entries,
+                                listState = listState,
+                                onJumpToEntry = { entryKey, targetLazyIdx ->
+                                    if (entries.isNotEmpty()) {
+                                        highlightedEntryKey = entryKey
+                                        highlightSeq += 1
+                                        coroutineScope.launch {
+                                            listState.animateScrollToItem(targetLazyIdx)
+                                        }
                                     }
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -623,13 +687,17 @@ private fun WindowScope.RoomsHeaderBar(
 }
 
 @Composable
-private fun RoomsSearchFieldHost(store: AppStore) {
+private fun RoomsSearchFieldHost(
+    store: AppStore,
+    onSubmit: () -> Unit = {},
+) {
     val query = store.roomQuery
     val onQueryChange = remember(store) { { next: String -> store.updateRoomQuery(next) } }
     DesktopSearchField(
         query = query,
         onQueryChange = onQueryChange,
-        placeholder = "搜索会话",
+        placeholder = "搜索联系人、群聊或聊天记录",
+        onSubmit = onSubmit,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp),
@@ -1907,6 +1975,462 @@ private fun RenameRoomDialog(
                     )
                 }
             }
+        }
+    }
+}
+
+private val DESKTOP_SEARCH_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MM/dd HH:mm")
+
+private fun formatDesktopSearchMessageTime(epochMs: Long, date: String, timestamp: String): String {
+    if (epochMs > 0L) {
+        val normalized = if (epochMs < 10_000_000_000L) epochMs * 1000L else epochMs
+        return Instant.ofEpochMilli(normalized)
+            .atZone(ZoneId.systemDefault())
+            .format(DESKTOP_SEARCH_TIME_FORMATTER)
+    }
+    return listOf(date, timestamp).filter { it.isNotBlank() }.joinToString(" ")
+}
+
+private fun buildDesktopSearchHighlightedText(
+    source: String,
+    keyword: String,
+    highlightColor: Color,
+    highlightBackground: Color = Color.Transparent,
+): AnnotatedString {
+    val cleanKw = keyword.trim()
+    if (cleanKw.isEmpty()) return AnnotatedString(source)
+    val lowerSrc = source.lowercase()
+    val lowerKw = cleanKw.lowercase()
+    return buildAnnotatedString {
+        var cursor = 0
+        while (cursor < source.length) {
+            val idx = lowerSrc.indexOf(lowerKw, startIndex = cursor)
+            if (idx < 0) {
+                append(source.substring(cursor))
+                break
+            }
+            if (idx > cursor) {
+                append(source.substring(cursor, idx))
+            }
+            val end = (idx + cleanKw.length).coerceAtMost(source.length)
+            withStyle(
+                SpanStyle(
+                    color = highlightColor,
+                    fontWeight = FontWeight.Bold,
+                    background = highlightBackground,
+                ),
+            ) {
+                append(source.substring(idx, end))
+            }
+            cursor = end
+        }
+    }
+}
+
+@Composable
+private fun DesktopRoomsSearchResultsList(
+    store: AppStore,
+    searchResults: RoomListSearchResults,
+    activeKeyword: String,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val searchListState = rememberLazyListState()
+    LaunchedEffect(activeKeyword) {
+        searchListState.scrollToItem(0)
+    }
+    val messageResults = store.globalSearchResults
+    val roomNameById = remember(store.rooms, store.contacts) {
+        buildMap<Long, String>(store.rooms.size + store.contacts.size) {
+            for (r in store.rooms) {
+                if (r.roomName.isNotBlank()) putIfAbsent(r.roomId, r.roomName)
+            }
+            for (c in store.contacts) {
+                if (c.name.isNotBlank()) putIfAbsent(c.id, c.name)
+            }
+        }
+    }
+    val matchedContacts = searchResults.contacts
+    val matchedGroups = searchResults.groups
+
+    Box(modifier = modifier) {
+        LazyColumn(
+            state = searchListState,
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (matchedContacts.isNotEmpty()) {
+                item(key = "desktop_search_contacts_header", contentType = "search_header") {
+                    DesktopSearchSectionHeader(
+                        title = "联系人",
+                        count = matchedContacts.size,
+                    )
+                }
+                items(
+                    items = matchedContacts,
+                    key = { it.key },
+                    contentType = { "search_contact" },
+                ) { entry ->
+                    DesktopRoomSearchEntryRow(
+                        entry = entry,
+                        activeKeyword = activeKeyword,
+                        selected = store.selectedRoomId == entry.id,
+                        onClick = {
+                            val existingRoom = entry.room
+                            val contactItem = entry.contact
+                            when {
+                                existingRoom != null -> store.openRoom(existingRoom.roomId)
+                                contactItem != null -> store.openContact(contactItem)
+                            }
+                        },
+                    )
+                }
+            }
+
+            if (matchedGroups.isNotEmpty()) {
+                item(key = "desktop_search_groups_header", contentType = "search_header") {
+                    DesktopSearchSectionHeader(
+                        title = "群聊",
+                        count = matchedGroups.size,
+                        topPadding = if (matchedContacts.isNotEmpty()) 8.dp else 2.dp,
+                    )
+                }
+                items(
+                    items = matchedGroups,
+                    key = { it.key },
+                    contentType = { "search_group" },
+                ) { entry ->
+                    DesktopRoomSearchEntryRow(
+                        entry = entry,
+                        activeKeyword = activeKeyword,
+                        selected = store.selectedRoomId == entry.id,
+                        onClick = {
+                            val existingRoom = entry.room
+                            val contactItem = entry.contact
+                            when {
+                                existingRoom != null -> store.openRoom(existingRoom.roomId)
+                                contactItem != null -> store.openContact(contactItem)
+                            }
+                        },
+                    )
+                }
+            }
+
+            item(key = "desktop_search_messages_header", contentType = "search_header") {
+                DesktopSearchSectionHeader(
+                    title = "聊天记录",
+                    count = messageResults.size.takeIf { it > 0 },
+                    topPadding = if (matchedContacts.isNotEmpty() || matchedGroups.isNotEmpty()) 8.dp else 2.dp,
+                )
+            }
+
+            when {
+                store.isGlobalSearching && messageResults.isEmpty() -> {
+                    item(key = "desktop_search_messages_loading", contentType = "search_status") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "正在检索聊天记录…",
+                                fontSize = 12.sp,
+                                color = liuli.onGlassSecondary,
+                            )
+                        }
+                    }
+                }
+                messageResults.isEmpty() -> {
+                    item(key = "desktop_search_messages_empty", contentType = "search_status") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "未找到匹配的历史消息",
+                                fontSize = 12.sp,
+                                color = liuli.onGlassSecondary,
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    itemsIndexed(
+                        items = messageResults,
+                        key = { index, msg ->
+                            if (msg.id.isNotBlank()) {
+                                "desktop_search_msg_${msg.roomId}_${msg.id}"
+                            } else {
+                                "desktop_search_msg_blank_${index}_${msg.roomId}_${msg.time}"
+                            }
+                        },
+                        contentType = { _, _ -> "search_message" },
+                    ) { _, msg ->
+                        val resolvedRoomName = remember(msg.roomId, msg.roomName, roomNameById) {
+                            msg.roomName?.takeIf { it.isNotBlank() }
+                                ?: roomNameById[msg.roomId]
+                                ?: if (msg.roomId == 0L) "未知会话"
+                                else if (msg.roomId < 0L) "群聊 ${abs(msg.roomId)}"
+                                else "QQ ${msg.roomId}"
+                        }
+                        DesktopRoomSearchMessageRow(
+                            msg = msg,
+                            roomLabel = resolvedRoomName,
+                            activeKeyword = activeKeyword,
+                            onClick = {
+                                store.openRoomAndJumpToMessage(msg.roomId, msg.id, resolvedRoomName)
+                            },
+                        )
+                    }
+                    if (store.globalSearchHasMore) {
+                        item(key = "desktop_search_messages_load_more", contentType = "search_load_more") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                TextButton(
+                                    text = if (store.isGlobalSearching) "加载中…" else "加载更多结果",
+                                    enabled = !store.isGlobalSearching,
+                                    onClick = {
+                                        store.searchMessagesGlobal(
+                                            keyword = activeKeyword,
+                                            roomId = 0L,
+                                            loadMore = true,
+                                            silentEmptyToast = true,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        DesktopVerticalScrollbarOverlay(listState = searchListState)
+    }
+}
+
+@Composable
+private fun DesktopSearchSectionHeader(
+    title: String,
+    count: Int? = null,
+    topPadding: androidx.compose.ui.unit.Dp = 2.dp,
+) {
+    val liuli = LocalLiuliPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 8.dp, end = 8.dp, top = topPadding, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = title,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = liuli.onGlassSecondary,
+        )
+        if (count != null) {
+            Text(
+                text = count.toString(),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = liuli.brand,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopRoomSearchEntryRow(
+    entry: RoomListSearchEntry,
+    activeKeyword: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val chatColors = LocalChatColors.current
+    var hovered by remember { mutableStateOf(false) }
+    val bgColor = when {
+        selected -> liuli.selectedContainer
+        hovered -> liuli.hoverOverlay
+        else -> Color.Transparent
+    }
+    val titleColor = if (selected) liuli.onSelectedContainer else liuli.onGlass
+    val subtitleColor = if (selected) liuli.onSelectedContainer.copy(alpha = 0.78f) else liuli.onGlassSecondary
+    val annotatedTitle = remember(entry.displayName, activeKeyword, liuli.brand) {
+        buildDesktopSearchHighlightedText(entry.displayName, activeKeyword, liuli.brand)
+    }
+    val annotatedSubtitle = remember(entry.subtitle, activeKeyword, liuli.brand) {
+        buildDesktopSearchHighlightedText(entry.subtitle, activeKeyword, liuli.brand)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .clip(RoomRowShape)
+            .background(bgColor)
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ChatAvatar(
+            id = entry.id,
+            name = entry.displayName,
+            isGroup = entry.isGroup,
+            size = 38.dp,
+            online = entry.online,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = annotatedTitle,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (entry.subtitle.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = annotatedSubtitle,
+                    fontSize = 11.5.sp,
+                    color = subtitleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (entry.unreadCount > 0) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(chatColors.unreadBadge)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (entry.unreadCount > 99) "99+" else entry.unreadCount.toString(),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = chatColors.onUnreadBadge,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopRoomSearchMessageRow(
+    msg: Message,
+    roomLabel: String,
+    activeKeyword: String,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val textOptions = LocalChatTextDisplayOptions.current
+    var hovered by remember { mutableStateOf(false) }
+    val previewText = remember(msg.id, msg.content, msg.code, msg.isMarkdown, msg.files, textOptions) {
+        MessageTextPostProcessor.processPlainPreviewText(
+            MessageFormatter.toPlainPreviewText(msg.content, msg.code, msg.isMarkdown),
+            textOptions,
+        ).trim().ifBlank {
+            when {
+                msg.files.any { it.isImage } -> "[图片]"
+                msg.files.any { it.isAudio } -> "[语音]"
+                msg.files.any { it.isVideo } -> "[视频]"
+                msg.files.isNotEmpty() -> "[文件]"
+                else -> "[消息]"
+            }
+        }
+    }
+    val highlightedPreview = remember(previewText, activeKeyword, liuli.brand) {
+        buildDesktopSearchHighlightedText(
+            source = previewText,
+            keyword = activeKeyword,
+            highlightColor = liuli.brand,
+            highlightBackground = liuli.brand.copy(alpha = 0.14f),
+        )
+    }
+    val timeLabel = remember(msg.time, msg.date, msg.timestamp) {
+        formatDesktopSearchMessageTime(msg.time, msg.date, msg.timestamp)
+    }
+    val senderLabel = msg.username.ifBlank { msg.senderId.toString() }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .clip(RoomRowShape)
+            .background(if (hovered) liuli.hoverOverlay else Color.Transparent)
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        ChatAvatar(
+            id = msg.roomId,
+            name = roomLabel,
+            isGroup = msg.roomId < 0L,
+            size = 34.dp,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = roomLabel,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = liuli.onGlass,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (timeLabel.isNotBlank()) {
+                    Text(
+                        text = timeLabel,
+                        fontSize = 10.5.sp,
+                        color = liuli.onGlassSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (msg.roomId < 0L && senderLabel.isNotBlank()) {
+                Text(
+                    text = senderLabel,
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = highlightedPreview,
+                fontSize = 12.sp,
+                color = liuli.onGlass.copy(alpha = 0.88f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

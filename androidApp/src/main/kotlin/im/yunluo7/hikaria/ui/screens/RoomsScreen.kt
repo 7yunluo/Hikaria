@@ -95,6 +95,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.RoomListSearchEngine
+import im.yunluo7.hikaria.data.RoomListSearchEntry
+import im.yunluo7.hikaria.data.RoomListSearchResults
 import im.yunluo7.hikaria.data.UserSearchCandidate
 import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.data.formatDraftRoomPreviewBody
@@ -520,6 +523,17 @@ fun RoomsScreen(
             }
         }
     }
+    val roomListSearchResults = remember(isSearchMode, store.roomQuery, store.rooms, store.contacts) {
+        if (!isSearchMode || store.roomQuery.isBlank()) {
+            RoomListSearchResults.EMPTY
+        } else {
+            RoomListSearchEngine.search(
+                query = store.roomQuery,
+                rooms = store.rooms,
+                contacts = store.contacts,
+            )
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
     NonBlockingPullToRefresh(
@@ -556,7 +570,7 @@ fun RoomsScreen(
                     }
                 },
                 onSearch = { searchTriggerSeq++ },
-                label = "搜索会话或聊天记录",
+                label = "搜索联系人、群聊或聊天记录",
                 enabled = searchEnabled,
                 modifier = Modifier
                     .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -752,15 +766,9 @@ fun RoomsScreen(
             }
         }
 
-        if (entries.isNotEmpty()) {
-            if (isSearchMode) {
-                item(key = "rooms_title", contentType = "section_header") {
-                    SmallTitle(text = "相关会话")
-                }
-            } else {
-                item(key = "rooms_top_spacer", contentType = "spacer") {
-                    Spacer(modifier = Modifier.height(4.dp))
-                }
+        if (!isSearchMode && entries.isNotEmpty()) {
+            item(key = "rooms_top_spacer", contentType = "spacer") {
+                Spacer(modifier = Modifier.height(4.dp))
             }
             itemsIndexed(
                 items = entries,
@@ -822,8 +830,78 @@ fun RoomsScreen(
         }
 
         if (isSearchMode) {
-            val searchResults = store.globalSearchResults
             val activeKw = store.roomQuery.trim()
+            val matchedContacts = roomListSearchResults.contacts
+            val matchedGroups = roomListSearchResults.groups
+            if (matchedContacts.isNotEmpty()) {
+                item(key = "search_contacts_title", contentType = "section_header") {
+                    SmallTitle(text = "联系人 (${matchedContacts.size})")
+                }
+                itemsIndexed(
+                    items = matchedContacts,
+                    key = { _, entry -> entry.key },
+                    contentType = { _, _ -> "search_contact_row" },
+                ) { index, entry ->
+                    GroupedListRowContainer(
+                        isFirst = index == 0,
+                        isLast = index == matchedContacts.lastIndex,
+                    ) {
+                        RoomListSearchEntryRow(
+                            entry = entry,
+                            activeKeyword = activeKw,
+                            selected = entry.id == selectedRoomId,
+                            onClick = {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                val existingRoom = entry.room
+                                val contactItem = entry.contact
+                                when {
+                                    existingRoom != null -> onOpenRoom(existingRoom.roomId)
+                                    contactItem != null -> store.openContact(contactItem)
+                                }
+                            },
+                            onLongClick = entry.room?.let { existingRoom ->
+                                { onLongClickRoom(existingRoom.roomId) }
+                            },
+                        )
+                    }
+                }
+            }
+            if (matchedGroups.isNotEmpty()) {
+                item(key = "search_groups_title", contentType = "section_header") {
+                    SmallTitle(text = "群聊 (${matchedGroups.size})")
+                }
+                itemsIndexed(
+                    items = matchedGroups,
+                    key = { _, entry -> entry.key },
+                    contentType = { _, _ -> "search_group_row" },
+                ) { index, entry ->
+                    GroupedListRowContainer(
+                        isFirst = index == 0,
+                        isLast = index == matchedGroups.lastIndex,
+                    ) {
+                        RoomListSearchEntryRow(
+                            entry = entry,
+                            activeKeyword = activeKw,
+                            selected = entry.id == selectedRoomId,
+                            onClick = {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                val existingRoom = entry.room
+                                val contactItem = entry.contact
+                                when {
+                                    existingRoom != null -> onOpenRoom(existingRoom.roomId)
+                                    contactItem != null -> store.openContact(contactItem)
+                                }
+                            },
+                            onLongClick = entry.room?.let { existingRoom ->
+                                { onLongClickRoom(existingRoom.roomId) }
+                            },
+                        )
+                    }
+                }
+            }
+            val searchResults = store.globalSearchResults
             item(key = "search_messages_title", contentType = "section_header") {
                 SmallTitle(
                     text = if (searchResults.isNotEmpty()) "聊天记录 (${searchResults.size})" else "聊天记录",
@@ -2285,6 +2363,88 @@ private fun RoomNotificationJumpPill(
                 tint = MiuixTheme.colorScheme.onBackgroundVariant,
                 modifier = Modifier.size(14.dp),
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RoomListSearchEntryRow(
+    entry: RoomListSearchEntry,
+    activeKeyword: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val chatColors = LocalChatColors.current
+    val highlightColor = MiuixTheme.colorScheme.primary
+    val annotatedTitle = remember(entry.displayName, activeKeyword, highlightColor) {
+        buildSearchHighlightedText(entry.displayName, activeKeyword, highlightColor)
+    }
+    val annotatedSubtitle = remember(entry.subtitle, activeKeyword, highlightColor) {
+        buildSearchHighlightedText(entry.subtitle, activeKeyword, highlightColor)
+    }
+    val rowBg = if (selected) {
+        MiuixTheme.colorScheme.primary.copy(alpha = 0.12f)
+    } else {
+        Color.Transparent
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(rowBg)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChatAvatar(
+            id = entry.id,
+            name = entry.displayName,
+            isGroup = entry.isGroup,
+            size = 44.dp,
+            online = entry.online,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = annotatedTitle,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (entry.subtitle.isNotBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = annotatedSubtitle,
+                    fontSize = 12.5.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (entry.unreadCount > 0) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(chatColors.unreadBadge)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (entry.unreadCount > 99) "99+" else entry.unreadCount.toString(),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = chatColors.onUnreadBadge,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
