@@ -19,7 +19,10 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.PendingShareItem
 import im.yunluo7.hikaria.data.PendingSharePayload
 import im.yunluo7.hikaria.data.isValidAccountId
+import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.service.BridgeNotificationManager
+import im.yunluo7.hikaria.voice.VoiceCallForegroundService
+import im.yunluo7.hikaria.voice.VoiceSystemFloatingWindow
 import im.yunluo7.hikaria.ui.media.AnimatedDrawableLifecycle
 import im.yunluo7.hikaria.ui.screens.MainScreen
 import im.yunluo7.hikaria.ui.theme.HikariaTheme
@@ -91,11 +94,27 @@ class MainActivity : ComponentActivity() {
             activeCtx.store
         }
         store.setAppInForeground(true)
+        VoiceSystemFloatingWindow.dismiss()
+        if (intent?.getBooleanExtra(VoiceCallForegroundService.EXTRA_EXPAND_VOICE_CALL, false) == true) {
+            store.voiceCallController?.expandFromFloating()
+            intent.removeExtra(VoiceCallForegroundService.EXTRA_EXPAND_VOICE_CALL)
+        }
     }
 
     override fun onStop() {
         AnimatedDrawableLifecycle.setAppResumed(false)
         currentStore.setAppInForeground(false)
+        val vc = currentStore.voiceCallController
+        val phase = vc?.state?.value?.phase
+        if (vc != null &&
+            (phase == VoiceCallPhase.DIALING ||
+                phase == VoiceCallPhase.RINGING ||
+                phase == VoiceCallPhase.CONNECTING ||
+                phase == VoiceCallPhase.ACTIVE) &&
+            VoiceSystemFloatingWindow.canDrawOverlays(this)
+        ) {
+            VoiceSystemFloatingWindow.show(this, vc)
+        }
         super.onStop()
     }
 
@@ -124,6 +143,10 @@ class MainActivity : ComponentActivity() {
         }
 
         val store = currentStore
+        if (intent.getBooleanExtra(VoiceCallForegroundService.EXTRA_EXPAND_VOICE_CALL, false)) {
+            store.voiceCallController?.expandFromFloating()
+            intent.removeExtra(VoiceCallForegroundService.EXTRA_EXPAND_VOICE_CALL)
+        }
         if (intent.getBooleanExtra(BridgeNotificationManager.EXTRA_OPEN_SYSTEM_REQUESTS, false)) {
             store.openSystemRequestsFromNotification()
             intent.removeExtra(BridgeNotificationManager.EXTRA_OPEN_SYSTEM_REQUESTS)

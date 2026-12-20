@@ -208,6 +208,7 @@ import im.yunluo7.hikaria.ui.theme.LiuliGlassSettings
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import im.yunluo7.hikaria.ui.theme.ThemeMode
 import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
+import im.yunluo7.hikaria.voice.DesktopVoiceCallWindows
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -1136,6 +1137,8 @@ fun main() {
         onShowMainWindow = { showMainWindow() },
         onDispatchTrayAction = { dispatchTrayAction(it) },
     )
+
+    DesktopVoiceCallWindows(controller = store.voiceCallController)
 
     LaunchedEffect(isMacOs) {
         if (isMacOs) {

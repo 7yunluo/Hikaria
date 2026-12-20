@@ -1,0 +1,174 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.voice
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.window.WindowDraggableArea
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.ApplicationScope
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.rememberWindowState
+import im.yunluo7.hikaria.data.VoiceCallController
+import im.yunluo7.hikaria.model.VoiceCallPhase
+import im.yunluo7.hikaria.model.VoicePresentationMode
+import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.voice.VoiceCallScreenContent
+import im.yunluo7.hikaria.ui.voice.VoiceFloatingPill
+import java.io.ByteArrayInputStream
+import java.util.Base64
+import javax.imageio.ImageIO
+
+private val StandaloneCallShape = RoundedCornerShape(22.dp)
+
+/**
+ * Hosts Desktop standalone call window and always-on-top transparent draggable mini floating capsule window.
+ */
+@Composable
+fun ApplicationScope.DesktopVoiceCallWindows(
+    controller: VoiceCallController,
+) {
+    val state by controller.state.collectAsState()
+    if (state.phase == VoiceCallPhase.IDLE) return
+
+    val fullWindowState = rememberWindowState(
+        size = DpSize(width = 396.dp, height = 604.dp),
+        position = WindowPosition(Alignment.Center),
+    )
+    val floatingWindowState = rememberWindowState(
+        size = DpSize(width = 320.dp, height = 98.dp),
+        position = WindowPosition(Alignment.TopEnd),
+    )
+
+    if (state.presentationMode == VoicePresentationMode.FULL) {
+        Window(
+            onCloseRequest = { controller.minimizeToFloating() },
+            state = fullWindowState,
+            undecorated = true,
+            transparent = true,
+            resizable = false,
+            title = "Hikaria 语音通话",
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(10.dp)
+                    .shadow(18.dp, StandaloneCallShape)
+                    .clip(StandaloneCallShape)
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.36f),
+                                Color.White.copy(alpha = 0.10f),
+                            ),
+                        ),
+                        shape = StandaloneCallShape,
+                    ),
+            ) {
+                WindowDraggableArea(modifier = Modifier.fillMaxSize()) {
+                    VoiceCallScreenContent(
+                        state = state,
+                        onMinimizeToFloating = { controller.minimizeToFloating() },
+                        onAccept = { controller.accept() },
+                        onReject = { controller.reject() },
+                        onHangup = { controller.hangup() },
+                        onToggleMute = { controller.toggleMute() },
+                        onCycleAudioRoute = { controller.cycleAudioRoute() },
+                        onSelectInputDevice = { controller.selectInputDevice(it) },
+                        onSelectOutputDevice = { controller.selectOutputDevice(it) },
+                        onRefreshDevices = { controller.refreshAudioDevices() },
+                        onDismissQr = { controller.dismissQrOverlay() },
+                        avatarSize = 152.dp,
+                        topContentPadding = 12.dp,
+                        bottomContentPadding = 32.dp,
+                        qrContent = { b64 ->
+                            val bitmap = remember(b64) {
+                                runCatching {
+                                    val raw = Base64.getDecoder().decode(b64.substringAfter("base64,"))
+                                    ImageIO.read(ByteArrayInputStream(raw))?.toComposeImageBitmap()
+                                }.getOrNull()
+                            }
+                            if (bitmap != null) {
+                                Image(
+                                    bitmap = bitmap,
+                                    contentDescription = "NTQQ 登录二维码",
+                                    modifier = Modifier
+                                        .size(188.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White)
+                                        .padding(6.dp),
+                                )
+                            }
+                        },
+                    ) {
+                        ChatAvatar(
+                            id = state.peerUin,
+                            name = state.peerName.ifBlank { state.peerUin.toString() },
+                            isGroup = false,
+                            size = 152.dp,
+                            avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (state.presentationMode == VoicePresentationMode.FLOATING) {
+        Window(
+            onCloseRequest = { controller.expandFromFloating() },
+            state = floatingWindowState,
+            undecorated = true,
+            transparent = true,
+            alwaysOnTop = true,
+            resizable = false,
+            focusable = true,
+            title = "Hikaria 通话悬浮窗",
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                WindowDraggableArea {
+                    VoiceFloatingPill(
+                        state = state,
+                        onExpand = { controller.expandFromFloating() },
+                        onToggleMute = { controller.toggleMute() },
+                        onAccept = { controller.accept() },
+                        onReject = { controller.reject() },
+                        onHangup = { controller.hangup() },
+                    ) {
+                        ChatAvatar(
+                            id = state.peerUin,
+                            name = state.peerName.ifBlank { state.peerUin.toString() },
+                            isGroup = false,
+                            size = 42.dp,
+                            avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

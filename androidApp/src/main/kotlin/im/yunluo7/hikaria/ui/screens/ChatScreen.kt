@@ -218,6 +218,7 @@ import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
 import im.yunluo7.hikaria.ui.animation.ReplyTransitionSnapshot
 import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
+import im.yunluo7.hikaria.ui.voice.VoiceCallIcons
 import im.yunluo7.hikaria.ui.animation.isFreshOutgoingMessage
 import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
 import im.yunluo7.hikaria.ui.animation.rememberMessageBottomEnterModifier
@@ -3103,6 +3104,8 @@ fun ChatScreen(
                         onTitleClick = onTopBarTitleClick,
                         onSearchClick = onTopBarSearchClick,
                         onInfoClick = onTopBarInfoClick,
+                        showVoiceCallButton = !room.isGroup && store.supportsVoiceCall,
+                        onVoiceCallClick = { store.startVoiceCall(room.roomId, room.roomName) },
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                 }
@@ -5377,6 +5380,8 @@ private fun ChatCompactTopBarHost(
     onTitleClick: () -> Unit,
     onSearchClick: () -> Unit,
     onInfoClick: () -> Unit,
+    showVoiceCallButton: Boolean = false,
+    onVoiceCallClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     CompactChatTopBar(
@@ -5389,6 +5394,19 @@ private fun ChatCompactTopBarHost(
             { BackButton(onClick = onBack, backdrop = backdrop) }
         } else null,
         actions = {
+            if (showVoiceCallButton) {
+                IconButton(
+                    onClick = onVoiceCallClick,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Icon(
+                        imageVector = VoiceCallIcons.Phone,
+                        contentDescription = "语音通话",
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
             IconButton(
                 onClick = onSearchClick,
                 modifier = Modifier.size(38.dp),

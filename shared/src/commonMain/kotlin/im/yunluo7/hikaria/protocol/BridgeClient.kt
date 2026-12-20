@@ -14,7 +14,14 @@ import im.yunluo7.hikaria.data.DraftSyncUpdateEvent
 import im.yunluo7.hikaria.data.StickerSyncFileMeta
 import im.yunluo7.hikaria.data.StickerSyncManifest
 import im.yunluo7.hikaria.data.StickerSyncTransport
+import im.yunluo7.hikaria.data.VoiceSignalingTransport
 import im.yunluo7.hikaria.model.AtMention
+import im.yunluo7.hikaria.model.VoiceCallJsonCodec
+import im.yunluo7.hikaria.model.VoiceIceServer
+import im.yunluo7.hikaria.model.VoiceIncomingCall
+import im.yunluo7.hikaria.model.VoiceSidecarStatus
+import im.yunluo7.hikaria.model.VoiceSignalMessage
+import im.yunluo7.hikaria.model.VoiceStateEvent
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeNotifyEvent
@@ -121,6 +128,11 @@ interface BridgeCallbacks {
     fun onStickerSyncUpdated(revision: Long) = Unit
     fun onDraftSyncCapabilityChanged(supported: Boolean) = Unit
     fun onDraftSyncUpdated(event: DraftSyncUpdateEvent) = Unit
+    fun onVoiceCallCapabilityChanged(supported: Boolean) = Unit
+    fun onVoiceStatusUpdated(status: VoiceSidecarStatus) = Unit
+    fun onVoiceIncomingCall(incoming: VoiceIncomingCall) = Unit
+    fun onVoiceStateChanged(event: VoiceStateEvent) = Unit
+    fun onVoiceSignalReceived(signal: VoiceSignalMessage) = Unit
     fun onAuthFailed(reason: String)
     fun onConnectionError(reason: String)
     fun onDisconnected()
@@ -226,6 +238,11 @@ class BridgeClient(
 
     @Volatile
     private var historyCursor: Boolean = false
+
+    @Volatile
+    private var voiceCall: Boolean = false
+
+    fun supportsVoiceCall(): Boolean = voiceCall
 
     @Volatile
     private var stickerSync: Boolean = false
@@ -418,6 +435,7 @@ class BridgeClient(
             val nextHistorySyncProgress = cap?.optBoolean("historySyncProgress", false) == true
             val nextAccountConfig = cap?.optBoolean("accountConfig", false) == true
             val nextMessageCalendar = cap?.optBoolean("messageCalendar", false) == true
+            val nextVoiceCall = cap?.optBoolean("voiceCall", false) == true
             val disableIdLogin = if (cap?.has("disabledFeatures") == true) {
                 val features = cap.optJSONArray("disabledFeatures")
                 var disabled = false
@@ -442,12 +460,14 @@ class BridgeClient(
             supportsHistorySyncProgress = nextHistorySyncProgress
             supportsAccountConfig = nextAccountConfig
             supportsMessageCalendar = nextMessageCalendar
+            voiceCall = nextVoiceCall
             dispatchInbound(s, gen) {
                 callbacks.onAuthSucceeded(disableIdLogin)
                 callbacks.onStickerSyncCapabilityChanged(nextStickerSync)
                 callbacks.onDraftSyncCapabilityChanged(nextDraftSync)
                 callbacks.onNotificationCapabilitiesChanged(nextNotifyMode, nextNotificationSync)
                 callbacks.onHistorySyncCapabilityChanged(nextHistorySyncProgress)
+                callbacks.onVoiceCallCapabilityChanged(nextVoiceCall)
             }
         }
 
@@ -768,6 +788,44 @@ class BridgeClient(
                 val progress = BridgeJsonMapper.parseRoomHistoryFetchProgress(obj)
                 if (progress.roomId != 0L) {
                     callbacks.onRoomHistoryProgress(progress)
+                }
+            }
+        }
+
+        s.on("voice:status") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                callbacks.onVoiceStatusUpdated(VoiceCallJsonCodec.parseStatus(obj))
+            }
+        }
+
+        s.on("voice:incoming") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                VoiceCallJsonCodec.parseIncoming(obj)?.let { incoming ->
+                    callbacks.onVoiceIncomingCall(incoming)
+                }
+            }
+        }
+
+        s.on("voice:stateChanged") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                VoiceCallJsonCodec.parseStateEvent(obj, s.id())?.let { evt ->
+                    callbacks.onVoiceStateChanged(evt)
+                }
+            }
+        }
+
+        s.on("voice:webrtcSignal") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                VoiceCallJsonCodec.parseSignal(obj)?.let { signal ->
+                    callbacks.onVoiceSignalReceived(signal)
                 }
             }
         }
@@ -3162,6 +3220,112 @@ class BridgeClient(
             return Result.failure(IllegalStateException(err))
         }
         return Result.success(obj.optLong("updatedAt", System.currentTimeMillis()))
+    }
+
+    private suspend fun emitVoiceAck(event: String, payload: JSONObject? = null, timeoutMs: Long = 12_000L): JSONObject? {
+        val s = socket?.takeIf { it.connected() } ?: return null
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                val ack = Ack { ackArgs ->
+                    if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                }
+                if (payload != null) {
+                    s.emit(event, payload, ack)
+                } else {
+                    s.emit(event, ack)
+                }
+            }
+        }
+    }
+
+    fun createVoiceSignalingTransport(): VoiceSignalingTransport = object : VoiceSignalingTransport {
+        override suspend fun getStatus(): VoiceSidecarStatus? {
+            val obj = emitVoiceAck("voice:getStatus") ?: return null
+            if (!obj.optBoolean("ok", false)) return null
+            return VoiceCallJsonCodec.parseStatus(obj.optJSONObject("data"))
+        }
+
+        override suspend fun getIceServers(): List<VoiceIceServer> {
+            val obj = emitVoiceAck("voice:getIceServers") ?: return listOf(
+                VoiceIceServer(urls = listOf("stun:stun.miwifi.com:3478", "stun:stun.l.google.com:19302")),
+            )
+            val parsed = VoiceCallJsonCodec.parseIceServers(obj.optJSONArray("iceServers"))
+            return parsed.ifEmpty {
+                listOf(VoiceIceServer(urls = listOf("stun:stun.miwifi.com:3478", "stun:stun.l.google.com:19302")))
+            }
+        }
+
+        override suspend fun getLoginQr(): Pair<Boolean, String?> {
+            val obj = emitVoiceAck("voice:getLoginQr") ?: return false to null
+            val loggedIn = obj.optBoolean("loggedIn", false)
+            val qr = obj.optString("qrBase64", "").takeIf { it.isNotEmpty() }
+            return loggedIn to qr
+        }
+
+        override suspend fun dial(peerUin: Long): Result<String> {
+            val payload = JSONObject().put("peerUin", peerUin).put("mode", "audio")
+            val obj = emitVoiceAck("voice:dial", payload)
+                ?: return Result.failure(IllegalStateException("voice_dial_timeout"))
+            if (!obj.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(obj.optString("error", "dial_failed")))
+            }
+            return Result.success(obj.optString("callId", ""))
+        }
+
+        override suspend fun accept(callId: String): Result<String> {
+            val payload = JSONObject().put("callId", callId)
+            val obj = emitVoiceAck("voice:accept", payload)
+                ?: return Result.failure(IllegalStateException("voice_accept_timeout"))
+            if (!obj.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(obj.optString("error", "accept_failed")))
+            }
+            return Result.success(obj.optString("callId", callId))
+        }
+
+        override suspend fun reject(callId: String): Result<Unit> {
+            val payload = JSONObject().put("callId", callId)
+            val obj = emitVoiceAck("voice:reject", payload)
+                ?: return Result.failure(IllegalStateException("voice_reject_timeout"))
+            return if (obj.optBoolean("ok", false)) {
+                Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException(obj.optString("error", "reject_failed")))
+            }
+        }
+
+        override suspend fun hangup(callId: String?): Result<Unit> {
+            val payload = JSONObject().apply {
+                if (!callId.isNullOrEmpty()) put("callId", callId)
+            }
+            val obj = emitVoiceAck("voice:hangup", payload)
+                ?: return Result.failure(IllegalStateException("voice_hangup_timeout"))
+            return if (obj.optBoolean("ok", false)) {
+                Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException(obj.optString("error", "hangup_failed")))
+            }
+        }
+
+        override suspend fun setMute(muted: Boolean): Result<Boolean> {
+            val payload = JSONObject().put("muted", muted)
+            val obj = emitVoiceAck("voice:setMute", payload)
+                ?: return Result.failure(IllegalStateException("voice_mute_timeout"))
+            return if (obj.optBoolean("ok", false)) {
+                Result.success(obj.optBoolean("muted", muted))
+            } else {
+                Result.failure(IllegalStateException(obj.optString("error", "mute_failed")))
+            }
+        }
+
+        override suspend fun sendSignal(signal: VoiceSignalMessage): Result<Unit> {
+            val obj = emitVoiceAck("voice:webrtcSignal", VoiceCallJsonCodec.encodeSignal(signal), timeoutMs = 6_000L)
+                ?: return Result.failure(IllegalStateException("voice_signal_timeout"))
+            return if (obj.optBoolean("ok", false)) {
+                Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException(obj.optString("error", "signal_failed")))
+            }
+        }
     }
 
     companion object {

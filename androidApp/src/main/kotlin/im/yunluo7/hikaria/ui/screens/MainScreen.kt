@@ -116,6 +116,7 @@ import im.yunluo7.hikaria.ui.liquid.NAVIGATION_BAR_THICKNESS
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
+import im.yunluo7.hikaria.voice.AndroidVoiceCallHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -1296,6 +1297,11 @@ fun MainScreen(store: AppStore) {
                 },
                 onDismiss = { accountMenuAnchorBounds = null },
             )
+        }
+
+        val voiceController = store.voiceCallController
+        if (voiceController != null) {
+            AndroidVoiceCallHost(controller = voiceController)
         }
     }
 

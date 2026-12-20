@@ -5,6 +5,10 @@
 -keep class io.socket.** { *; }
 -dontwarn io.socket.**
 
+# WebRTC JNI bindings and reflection callbacks
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+
 # WorkManager instantiates ListenableWorker subclasses via reflection
 -keep class im.yunluo7.hikaria.service.BridgeKeepAliveWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);

@@ -57,7 +57,12 @@ import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.model.SystemRequest
 import im.yunluo7.hikaria.model.UserProfile
 import im.yunluo7.hikaria.model.UserProfileTarget
+import im.yunluo7.hikaria.model.VoiceIncomingCall
+import im.yunluo7.hikaria.model.VoiceSidecarStatus
+import im.yunluo7.hikaria.model.VoiceSignalMessage
+import im.yunluo7.hikaria.model.VoiceStateEvent
 import im.yunluo7.hikaria.model.buildQqAvatarUrl
+import im.yunluo7.hikaria.voice.DesktopVoiceCallEngine
 import im.yunluo7.hikaria.platform.DesktopImageProcessor
 import im.yunluo7.hikaria.platform.DesktopNotificationPolicy
 import im.yunluo7.hikaria.platform.DesktopPaths
@@ -459,6 +464,26 @@ class AppStore(
 
     var supportsBridgeDraftSync by mutableStateOf(false)
         private set
+
+    var supportsVoiceCall by mutableStateOf(false)
+        private set
+
+    val voiceCallController: VoiceCallController by lazy {
+        VoiceCallController(
+            scope = ioScope,
+            transport = bridgeClient.createVoiceSignalingTransport(),
+            mediaEngine = DesktopVoiceCallEngine(),
+        )
+    }
+
+    fun startVoiceCall(peerUin: Long, peerName: String) {
+        if (!supportsVoiceCall || peerUin <= 0L) return
+        voiceCallController.dial(
+            peerUin = peerUin,
+            peerName = peerName,
+            avatarUrl = buildQqAvatarUrl(peerUin),
+        )
+    }
 
     var isSyncingDrafts by mutableStateOf(false)
         private set
@@ -1544,6 +1569,35 @@ class AppStore(
                     applyRemoteDraftUpdate(event)
                 }
 
+                override fun onVoiceCallCapabilityChanged(supported: Boolean) = onMain {
+                    supportsVoiceCall = supported
+                    if (supported) {
+                        voiceCallController.refreshStatus()
+                    }
+                }
+
+                override fun onVoiceStatusUpdated(status: VoiceSidecarStatus) = onMain {
+                    voiceCallController.updateSidecarStatus(status)
+                }
+
+                override fun onVoiceIncomingCall(incoming: VoiceIncomingCall) = onMain {
+                    val room = rooms.firstOrNull { it.roomId == incoming.peerUin && !it.isGroup }
+                    val resolvedName = room?.roomName?.takeIf { it.isNotBlank() } ?: incoming.peerName
+                    voiceCallController.onIncoming(
+                        incoming = incoming,
+                        resolvedName = resolvedName,
+                        resolvedAvatar = buildQqAvatarUrl(incoming.peerUin),
+                    )
+                }
+
+                override fun onVoiceStateChanged(event: VoiceStateEvent) = onMain {
+                    voiceCallController.onStateChanged(event)
+                }
+
+                override fun onVoiceSignalReceived(signal: VoiceSignalMessage) = onMain {
+                    voiceCallController.onSignal(signal)
+                }
+
                 override fun onDisconnected() = onMain {
                     cachedCookiesByDomain.clear()
                     groupMembersRefreshedAtMs.clear()
@@ -1581,6 +1635,8 @@ class AppStore(
                     if (sessionState !is BridgeSessionState.AuthFailed) {
                         sessionState = BridgeSessionState.Disconnected
                     }
+                    supportsVoiceCall = false
+                    voiceCallController.onBridgeDisconnected()
                     syncForegroundService()
                 }
             },

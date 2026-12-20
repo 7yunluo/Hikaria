@@ -1,0 +1,257 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.voice
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import im.yunluo7.hikaria.data.VoiceCallController
+import im.yunluo7.hikaria.model.VoiceCallPhase
+import im.yunluo7.hikaria.model.VoicePresentationMode
+import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.voice.VoiceCallScreenContent
+import im.yunluo7.hikaria.ui.voice.VoiceFloatingPill
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/**
+ * Hosts the Android full-screen call overlay, in-app draggable floating capsule, runtime mic permission request,
+ * foreground service synchronization, and one-tap system overlay permission hint.
+ */
+@Composable
+fun AndroidVoiceCallHost(
+    controller: VoiceCallController,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val state by controller.state.collectAsState()
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    var overlayHintDismissed by remember { mutableStateOf(false) }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (!granted && state.phase == VoiceCallPhase.ACTIVE) {
+            controller.setMuted(true)
+        }
+    }
+
+    LaunchedEffect(state.phase, state.peerName, state.statusText) {
+        val active = state.phase != VoiceCallPhase.IDLE && state.phase != VoiceCallPhase.ENDED
+        VoiceCallForegroundService.sync(
+            context = context,
+            active = active,
+            peerName = state.peerName.ifBlank { state.peerUin.toString() },
+            statusText = state.statusText.ifBlank { "语音通话" },
+            isIncoming = state.phase == VoiceCallPhase.RINGING,
+        )
+        if (!active) {
+            VoiceSystemFloatingWindow.dismiss()
+        }
+        if (state.phase == VoiceCallPhase.DIALING || state.phase == VoiceCallPhase.CONNECTING) {
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    val isVisible = state.phase != VoiceCallPhase.IDLE
+    val showFull = isVisible && state.presentationMode == VoicePresentationMode.FULL
+    val showFloating = isVisible && state.presentationMode == VoicePresentationMode.FLOATING
+
+    if (showFull) {
+        BackHandler {
+            controller.minimizeToFloating()
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = showFull,
+            enter = fadeIn(tween(240)) + scaleIn(initialScale = 0.94f, animationSpec = tween(260)),
+            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180)),
+        ) {
+            val sysInsets = WindowInsets.systemBars.asPaddingValues()
+            VoiceCallScreenContent(
+                state = state,
+                onMinimizeToFloating = { controller.minimizeToFloating() },
+                onAccept = {
+                    val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                    if (!hasMic) {
+                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                    controller.accept()
+                },
+                onReject = { controller.reject() },
+                onHangup = { controller.hangup() },
+                onToggleMute = { controller.toggleMute() },
+                onCycleAudioRoute = { controller.cycleAudioRoute() },
+                onDismissQr = { controller.dismissQrOverlay() },
+                topContentPadding = sysInsets.calculateTopPadding() + 8.dp,
+                bottomContentPadding = sysInsets.calculateBottomPadding() + 34.dp,
+                qrContent = { b64 ->
+                    val bmp = remember(b64) {
+                        runCatching {
+                            val bytes = Base64.decode(b64.substringAfter("base64,"), Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        }.getOrNull()
+                    }
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = "NTQQ 登录二维码",
+                            modifier = Modifier
+                                .size(192.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White)
+                                .padding(6.dp),
+                        )
+                    }
+                },
+            ) {
+                ChatAvatar(
+                    id = state.peerUin,
+                    name = state.peerName.ifBlank { state.peerUin.toString() },
+                    isGroup = false,
+                    size = 144.dp,
+                    avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
+                )
+            }
+        }
+
+        if (showFloating) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val sysInsets = WindowInsets.systemBars.asPaddingValues()
+                val marginPx = with(density) { 12.dp.toPx() }
+                val pillWidthPx = with(density) { 296.dp.toPx() }
+                val pillHeightPx = with(density) { 74.dp.toPx() }
+                val topBoundPx = with(density) { (sysInsets.calculateTopPadding() + 12.dp).toPx() }
+                val bottomBoundPx = with(density) {
+                    (maxHeight - sysInsets.calculateBottomPadding() - 12.dp).toPx() - pillHeightPx
+                }.coerceAtLeast(topBoundPx)
+                val maxXPx = with(density) { maxWidth.toPx() - pillWidthPx - marginPx }.coerceAtLeast(marginPx)
+
+                val offsetX = remember { Animatable(maxXPx) }
+                val offsetY = remember { Animatable(topBoundPx + with(density) { 44.dp.toPx() }) }
+
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(offsetX.value.roundToInt(), offsetY.value.roundToInt()) }
+                        .pointerInput(maxXPx, topBoundPx, bottomBoundPx) {
+                            detectDragGestures(
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    scope.launch {
+                                        offsetX.snapTo((offsetX.value + dragAmount.x).coerceIn(marginPx, maxXPx))
+                                        offsetY.snapTo((offsetY.value + dragAmount.y).coerceIn(topBoundPx, bottomBoundPx))
+                                    }
+                                },
+                                onDragEnd = {
+                                    val mid = offsetX.value + pillWidthPx / 2f
+                                    val target = if (mid < (maxXPx + pillWidthPx + marginPx) / 2f) marginPx else maxXPx
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            target,
+                                            spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+                                        )
+                                    }
+                                },
+                            )
+                        },
+                ) {
+                    VoiceFloatingPill(
+                        state = state,
+                        onExpand = { controller.expandFromFloating() },
+                        onToggleMute = { controller.toggleMute() },
+                        onAccept = { controller.accept() },
+                        onReject = { controller.reject() },
+                        onHangup = { controller.hangup() },
+                    ) {
+                        ChatAvatar(
+                            id = state.peerUin,
+                            name = state.peerName.ifBlank { state.peerUin.toString() },
+                            isGroup = false,
+                            size = 42.dp,
+                            avatarUrl = state.avatarUrl.takeIf { it.isNotEmpty() },
+                        )
+                    }
+                }
+
+                if (!VoiceSystemFloatingWindow.canDrawOverlays(context) && !overlayHintDismissed) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = sysInsets.calculateBottomPadding() + 86.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xD91A222C))
+                            .clickable {
+                                overlayHintDismissed = true
+                                VoiceSystemFloatingWindow.openOverlayPermissionSettings(context)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        BasicText(
+                            text = "开启悬浮窗权限以支持切后台全局悬浮",
+                            style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

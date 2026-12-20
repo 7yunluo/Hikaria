@@ -47,6 +47,17 @@ if (!isAtLeastJdkVersion(jdk25Metadata.jvmVersion, minPatchedJdk25)) {
 val hostOs = System.getProperty("os.name").lowercase()
 val isLinuxHost = hostOs.contains("linux") || hostOs.contains("nix")
 val isMacHost = hostOs.contains("mac") || hostOs.contains("darwin")
+val isWindowsHost = hostOs.contains("win")
+val hostArch = System.getProperty("os.arch").lowercase()
+val isArm64Host = hostArch.contains("aarch64") || hostArch.contains("arm64")
+val webrtcNativeClassifier = when {
+    isWindowsHost && isArm64Host -> "windows-aarch64"
+    isWindowsHost -> "windows-x86_64"
+    isMacHost && isArm64Host -> "macos-aarch64"
+    isMacHost -> "macos-x86_64"
+    isLinuxHost && isArm64Host -> "linux-aarch64"
+    else -> "linux-x86_64"
+}
 
 dependencies {
     implementation(project(":shared"))
@@ -76,6 +87,8 @@ dependencies {
     implementation(libs.jna)
     implementation(libs.jna.platform)
     implementation(libs.slf4j.nop)
+    implementation(libs.webrtc.java)
+    runtimeOnly("dev.onvoid.webrtc:webrtc-java:${libs.versions.webrtcJava.get()}:$webrtcNativeClassifier")
 
     testImplementation(libs.junit)
 }

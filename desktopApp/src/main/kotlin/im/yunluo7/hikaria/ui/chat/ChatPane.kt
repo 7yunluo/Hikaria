@@ -147,6 +147,11 @@ import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.detectImageExtension
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBytes
 import im.yunluo7.hikaria.ui.media.prewarmBundledQqFaceBitmaps
+import androidx.compose.runtime.collectAsState
+import im.yunluo7.hikaria.model.VoiceCallPhase
+import im.yunluo7.hikaria.model.VoicePresentationMode
+import im.yunluo7.hikaria.ui.voice.VoiceCallIcons
+import im.yunluo7.hikaria.ui.voice.VoiceCallTopBanner
 import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
 import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -1481,7 +1486,24 @@ fun WindowScope.ChatPane(
                         onOpenRoomProfile = onOpenRoomProfileCallback,
                         onToggleSearch = onToggleSessionSearchCallback,
                         onToggleRightPanel = onToggleRightPanel,
+                        showVoiceCallButton = !room.isGroup && store.supportsVoiceCall,
+                        onVoiceCallClick = { store.startVoiceCall(room.roomId, room.roomName) },
                     )
+
+                    val voiceState by store.voiceCallController.state.collectAsState()
+                    if (voiceState.phase != VoiceCallPhase.IDLE &&
+                        voiceState.presentationMode == VoicePresentationMode.FLOATING
+                    ) {
+                        VoiceCallTopBanner(
+                            state = voiceState,
+                            onExpand = { store.voiceCallController.expandFromFloating() },
+                            onToggleMute = { store.voiceCallController.toggleMute() },
+                            onHangup = { store.voiceCallController.hangup() },
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                                .clip(ChatBannerShape),
+                        )
+                    }
 
                     ChatSessionSearchBarHost(
                         roomId = room.roomId,
@@ -3324,6 +3346,8 @@ private fun WindowScope.TransparentChatHeader(
     onOpenRoomProfile: () -> Unit = {},
     onToggleSearch: () -> Unit,
     onToggleRightPanel: () -> Unit,
+    showVoiceCallButton: Boolean = false,
+    onVoiceCallClick: () -> Unit = {},
 ) {
     val liuli = LocalLiuliPalette.current
     val isCustomTitleBar = titleBarMode != WindowTitleBarMode.NATIVE || DesktopPlatform.isMacOs()
@@ -3380,6 +3404,13 @@ private fun WindowScope.TransparentChatHeader(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (showVoiceCallButton) {
+                                HeaderGhostButton(
+                                    icon = VoiceCallIcons.Phone,
+                                    contentDescription = "发起语音通话",
+                                    onClick = onVoiceCallClick,
+                                )
+                            }
                             HeaderGhostButton(
                                 icon = MiuixIcons.Search,
                                 contentDescription = "搜索本会话 (${DesktopPlatform.shortcutLabel("F")})",
