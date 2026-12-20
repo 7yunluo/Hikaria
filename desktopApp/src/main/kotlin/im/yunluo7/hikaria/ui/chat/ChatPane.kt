@@ -127,7 +127,6 @@ import im.yunluo7.hikaria.ui.dialogs.DesktopCardSourceDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopChatDateCalendarDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopSaveToStickerPackDialog
-import im.yunluo7.hikaria.ui.dialogs.DesktopSenderMessagesDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardTargetRequest
 import com.kyant.backdrop.Backdrop as KyantBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop as rememberKyantCombinedBackdrop
@@ -191,13 +190,13 @@ private val StickerPanelExitSpec = tween<Float>(durationMillis = 130, easing = C
 private val StickerPanelTransformOrigin = TransformOrigin(0.15f, 1f)
 
 private val ChatEmptyCardShape = RoundedCornerShape(16.dp)
-private val ChatLoadButtonShape = RoundedCornerShape(8.dp)
+internal val ChatLoadButtonShape = RoundedCornerShape(8.dp)
 private val ChatBannerShape = RoundedCornerShape(12.dp)
-private val ChatJumpButtonShape = RoundedCornerShape(16.dp)
+internal val ChatJumpButtonShape = RoundedCornerShape(16.dp)
 private val ChatCloudPillShape = RoundedCornerShape(14.dp)
 private val ChatSelectionBarShape = RoundedCornerShape(14.dp)
-private val ChatHeaderPillShape = RoundedCornerShape(24.dp)
-private val ChatHeaderTitleShape = RoundedCornerShape(18.dp)
+internal val ChatHeaderPillShape = RoundedCornerShape(24.dp)
+internal val ChatHeaderTitleShape = RoundedCornerShape(18.dp)
 private val ChatSearchBarShape = RoundedCornerShape(12.dp)
 
 private data class DesktopViewportTick(
@@ -1125,6 +1124,52 @@ fun WindowScope.ChatPane(
             }
         }
 
+        val activeSenderHistory = senderHistoryTargetState.value
+        LaunchedEffect(activeSenderHistory) {
+            menuAnchorState.value = null
+        }
+
+        if (activeSenderHistory != null) {
+            val (targetSenderId, targetSenderName) = activeSenderHistory
+            DesktopSenderMessagesSubView(
+                store = store,
+                room = room,
+                senderId = targetSenderId,
+                senderName = targetSenderName,
+                rowRenderPrefs = rowRenderPrefs,
+                roomMessagesById = roomMessagesById,
+                groupMembersById = groupMembersById,
+                selfGroupRole = selfGroupRole,
+                titleBarMode = titleBarMode,
+                isRightPanelExpanded = isRightPanelExpanded,
+                topSafeInsetDp = topSafeInsetDp,
+                bottomSafeInsetDp = bottomSafeInsetDp,
+                hasActiveOverlay = menuAnchorState.value != null ||
+                    viewingCardSourceState.value != null ||
+                    pendingSaveStickerTargetState.value != null,
+                onBack = {
+                    menuAnchorState.value = null
+                    senderHistoryTargetState.value = null
+                },
+                onLocateMessage = { targetId ->
+                    menuAnchorState.value = null
+                    senderHistoryTargetState.value = null
+                    onJumpToMessageCallback(targetId)
+                },
+                onToggleRightPanel = onToggleRightPanel,
+                onToggleWindowMaximize = onToggleWindowMaximize,
+                onRestoreBeforeDrag = onRestoreBeforeDrag,
+                onOpenImageViewer = onOpenImageViewer,
+                onOpenVideoViewer = onOpenVideoViewer,
+                onOpenForward = onOpenForward,
+                onOpenForwardTargets = onOpenForwardTargets,
+                onOpenUserProfile = onOpenUserProfile,
+                onOpenContextMenu = onOpenContextMenuFromRow,
+                onViewCardSource = onViewCardSourceFromRow,
+                onHandleActionUrl = onHandleActionUrlFromRow,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
         Box(modifier = Modifier.fillMaxSize()) {
             // 第一层：全铺滚动消息列表（单趟录制完整清晰消息到 chatContentBackdrop，并以分带紧边界 saveLayer 执行边缘淡出）
             Box(
@@ -1579,6 +1624,8 @@ fun WindowScope.ChatPane(
             }
         }
 
+        }
+
         MessageEnterTransitionOverlay(
             controller = transitionController,
             fontFamily = im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily.current,
@@ -1622,6 +1669,16 @@ fun WindowScope.ChatPane(
             senderHistoryTargetState = senderHistoryTargetState,
             viewingCardSourceState = viewingCardSourceState,
             pendingSaveStickerTargetState = pendingSaveStickerTargetState,
+            readOnlyMode = activeSenderHistory != null,
+            onLocateMessage = if (activeSenderHistory != null) {
+                { msg ->
+                    menuAnchorState.value = null
+                    senderHistoryTargetState.value = null
+                    onJumpToMessageCallback(msg.id)
+                }
+            } else {
+                null
+            },
             onReply = onDoubleClickReplyFromRow,
             onMentionMember = onMentionMemberFromRow,
             onOpenVideoViewer = currentOnOpenVideoViewer,
@@ -1638,7 +1695,6 @@ fun WindowScope.ChatPane(
             densityPx = density.density,
             selectionModeState = selectionModeState,
             selectedIdsState = selectedIdsState,
-            senderHistoryTargetState = senderHistoryTargetState,
             viewingCardSourceState = viewingCardSourceState,
             pendingSaveStickerTargetState = pendingSaveStickerTargetState,
             preferPrependOnSaveState = preferPrependOnSaveState,
@@ -1646,7 +1702,6 @@ fun WindowScope.ChatPane(
             pendingDeleteMessagesState = pendingDeleteMessagesState,
             showDateCalendarState = showDateCalendarState,
             calendarInitialEpochDayState = calendarInitialEpochDayState,
-            onJumpToMessage = onJumpToMessageCallback,
             onJumpToCalendarMessage = onJumpToCalendarMessageCallback,
         )
     }
@@ -2854,6 +2909,8 @@ private fun ChatMessageContextMenuHost(
     senderHistoryTargetState: MutableState<Pair<Long, String>?>,
     viewingCardSourceState: MutableState<String?>,
     pendingSaveStickerTargetState: MutableState<Triple<String, String?, java.io.File?>?>,
+    readOnlyMode: Boolean = false,
+    onLocateMessage: ((Message) -> Unit)? = null,
     onReply: (Message) -> Unit,
     onMentionMember: (GroupMember) -> Unit,
     onOpenVideoViewer: (DesktopVideoViewerTarget) -> Unit,
@@ -2875,7 +2932,8 @@ private fun ChatMessageContextMenuHost(
         anchor = menuAnchor,
         isGroup = isGroup,
         antiRecallEnabled = store.prefsState.antiRecallEnabled,
-        canSetMessageReaction = store.canSetMessageReaction,
+        canSetMessageReaction = !readOnlyMode && store.canSetMessageReaction,
+        readOnlyMode = readOnlyMode,
         recentReactionKeys = store.prefsState.recentReactionKeys,
         selfRole = selfGroupRole,
         groupMembersById = groupMembersById,
@@ -3148,6 +3206,7 @@ private fun ChatMessageContextMenuHost(
             menuAnchorState.value = null
             senderHistoryTargetState.value = msg.senderId to msg.username
         },
+        onLocateMessage = onLocateMessage,
         onViewCardSource = { msg ->
             menuAnchorState.value = null
             viewingCardSourceState.value = msg.code
@@ -3197,7 +3256,6 @@ private fun ChatRoomDialogsHost(
     densityPx: Float,
     selectionModeState: MutableState<Boolean>,
     selectedIdsState: MutableState<Set<String>>,
-    senderHistoryTargetState: MutableState<Pair<Long, String>?>,
     viewingCardSourceState: MutableState<String?>,
     pendingSaveStickerTargetState: MutableState<Triple<String, String?, java.io.File?>?>,
     preferPrependOnSaveState: MutableState<Boolean>,
@@ -3205,7 +3263,6 @@ private fun ChatRoomDialogsHost(
     pendingDeleteMessagesState: MutableState<List<Message>?>,
     showDateCalendarState: MutableState<Boolean>,
     calendarInitialEpochDayState: MutableState<Long?>,
-    onJumpToMessage: (String) -> Unit,
     onJumpToCalendarMessage: (String, Long) -> Unit,
 ) {
     if (showDateCalendarState.value) {
@@ -3216,17 +3273,6 @@ private fun ChatRoomDialogsHost(
             store = store,
             onJumpToMessage = onJumpToCalendarMessage,
             onDismiss = { showDateCalendarState.value = false },
-        )
-    }
-
-    senderHistoryTargetState.value?.let { (senderId, senderName) ->
-        DesktopSenderMessagesDialog(
-            roomId = room.roomId,
-            senderId = senderId,
-            senderName = senderName,
-            store = store,
-            onLocateMessage = onJumpToMessage,
-            onDismiss = { senderHistoryTargetState.value = null },
         )
     }
 
@@ -3509,7 +3555,7 @@ private fun WindowScope.TransparentChatHeaderTitleButton(
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun HeaderGhostButton(
+internal fun HeaderGhostButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     active: Boolean = false,
@@ -3611,7 +3657,7 @@ internal object MessageDayLabelFormatter {
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun DesktopInlineDateDivider(
+internal fun DesktopInlineDateDivider(
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,

@@ -107,6 +107,7 @@ import top.yukonga.miuix.kmp.icon.extended.Favorites
 import top.yukonga.miuix.kmp.icon.extended.Filter
 import top.yukonga.miuix.kmp.icon.extended.Forward
 import top.yukonga.miuix.kmp.icon.extended.Info
+import top.yukonga.miuix.kmp.icon.extended.Messages
 import top.yukonga.miuix.kmp.icon.extended.Reply
 import top.yukonga.miuix.kmp.icon.extended.SelectAll
 import top.yukonga.miuix.kmp.icon.extended.Undo
@@ -197,6 +198,7 @@ internal fun MessageContextMenu(
     onForward: (Message) -> Unit,
     onMultiSelect: (Message) -> Unit,
     onFilterBySender: (Message) -> Unit,
+    onLocateMessage: ((Message) -> Unit)? = null,
     onViewCardSource: ((Message) -> Unit)? = null,
     onSetEssence: ((Message, Boolean) -> Unit)? = null,
     onRecall: (Message) -> Unit,
@@ -619,6 +621,13 @@ internal fun MessageContextMenu(
                             .border(0.5.dp, MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.65f), menuShape),
                     ) {
                         if (msg.system) {
+                            if (onLocateMessage != null) {
+                                MessageMenuRow(
+                                    icon = MiuixIcons.Messages,
+                                    label = "定位到聊天上下文",
+                                    onClick = { if (anchor != null) onLocateMessage(msg) },
+                                )
+                            }
                             if (hasCopyableText) {
                                 MessageMenuRow(
                                     icon = MiuixIcons.Copy,
@@ -648,6 +657,13 @@ internal fun MessageContextMenu(
                                 }
                             }
                         } else {
+                            if (onLocateMessage != null) {
+                                MessageMenuRow(
+                                    icon = MiuixIcons.Messages,
+                                    label = "定位到聊天上下文",
+                                    onClick = { if (anchor != null) onLocateMessage(msg) },
+                                )
+                            }
                             if (!readOnlyMode && !msg.deleted) {
                                 MessageMenuRow(
                                     icon = MiuixIcons.Reply,

@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
@@ -28,7 +29,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -116,6 +119,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
@@ -269,7 +273,10 @@ import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
 import im.yunluo7.hikaria.ui.components.CHAT_BUBBLE_TAIL_WIDTH_DP
 import im.yunluo7.hikaria.ui.components.computeMessageGrouping
+import im.yunluo7.hikaria.ui.components.drawSwipeBackEdgeShadow
 import im.yunluo7.hikaria.ui.components.rememberChatWallpaperStyle
+import im.yunluo7.hikaria.ui.components.rememberSwipeBackState
+import im.yunluo7.hikaria.ui.components.swipeBackGesture
 import im.yunluo7.hikaria.ui.components.edgeFadeBackground
 import im.yunluo7.hikaria.ui.components.glassPillSurface
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
@@ -593,7 +600,13 @@ fun ChatScreen(
     var showGroupActiveDataDialog by remember { mutableStateOf(false) }
     var showGroupFilesDialog by remember { mutableStateOf(false) }
     var activeWebAppTarget by remember { mutableStateOf<QqWebAppTarget?>(null) }
-    var senderHistoryTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var senderHistoryTarget by remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
+    var cachedSenderHistoryTarget by remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
+    if (senderHistoryTarget != null) {
+        cachedSenderHistoryTarget = senderHistoryTarget
+    }
+    val senderHistorySwipeState = rememberSwipeBackState()
+    var skipNextSenderHistoryExitAnim by remember(room.roomId) { mutableStateOf(false) }
     var showDateCalendar by remember(room.roomId) { mutableStateOf(false) }
     var calendarInitialEpochDay by remember(room.roomId) { mutableStateOf<Long?>(null) }
     var floatingDateJumpPulseSeq by remember(room.roomId) { mutableIntStateOf(0) }
@@ -771,6 +784,7 @@ fun ChatScreen(
         snapshotFlow {
             !multiSelectMode &&
                 !showSearch &&
+                senderHistoryTarget == null &&
                 voiceRecorder.mode == VoiceRecordingMode.IDLE &&
                 menuAnchorState.value == null &&
                 galleryState == null &&
@@ -5066,40 +5080,95 @@ fun ChatScreen(
             )
         }
 
-        senderHistoryTarget?.let { (targetUid, targetName) ->
-            SenderMessagesDialog(
-                roomId = room.roomId,
-                senderId = targetUid,
-                senderName = targetName,
-                store = store,
-                onLocateMessage = { targetId ->
-                    val preOrigin = captureJumpOrigin()
-                    val exists = allMessagesState.value.any { MessageIdMatcher.isEquivalent(it.id, targetId) }
-                    if (exists) {
-                        jumpRequestSeq++
-                        jumpNavigator.pushOrigin(preOrigin)
-                        jumpStateVersion++
-                        exitSearchMode()
-                        pendingScrollAnimated = true
-                        pendingScrollMessageId = targetId
-                    } else {
-                        scope.launch {
-                            loadAroundAndScheduleScroll(
-                                targetId = targetId,
-                                beforeSchedule = {
-                                    jumpNavigator.pushOrigin(preOrigin)
-                                    jumpStateVersion++
-                                    exitSearchMode()
-                                },
-                                onFailure = {
-                                    Toast.makeText(context, "未能定位该消息上下文", Toast.LENGTH_SHORT).show()
-                                },
-                            )
+        LaunchedEffect(senderHistoryTarget != null) {
+            if (senderHistoryTarget != null) {
+                skipNextSenderHistoryExitAnim = false
+                dismissInputPanels()
+            }
+        }
+
+        AnimatedVisibility(
+            visible = senderHistoryTarget != null,
+            enter = slideInHorizontally(animationSpec = tween(260, easing = ChatRevealEasing)) { it },
+            exit = if (skipNextSenderHistoryExitAnim) {
+                ExitTransition.None
+            } else {
+                slideOutHorizontally(animationSpec = tween(210, easing = CubicBezierEasing(0.2f, 0f, 0.6f, 1f))) { (it * 1.04f).toInt() }
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            DisposableEffect(Unit) {
+                onDispose {
+                    senderHistorySwipeState.reset()
+                }
+            }
+            val activeTarget = senderHistoryTarget ?: cachedSenderHistoryTarget
+            if (activeTarget != null) {
+                val (targetUid, targetName) = activeTarget
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .swipeBackGesture(
+                            state = senderHistorySwipeState,
+                            enabled = { senderHistoryTarget != null },
+                            onBeginSlide = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            },
+                            onDismissComplete = {
+                                skipNextSenderHistoryExitAnim = true
+                                senderHistoryTarget = null
+                            },
+                        )
+                        .drawBehind {
+                            drawSwipeBackEdgeShadow(senderHistorySwipeState.progress)
                         }
-                    }
-                },
-                onDismiss = { senderHistoryTarget = null },
-            )
+                        .graphicsLayer {
+                            val swipeP = senderHistorySwipeState.progress.coerceIn(0f, 1f)
+                            if (swipeP > 0.001f) {
+                                translationX = size.width * swipeP
+                            }
+                        },
+                ) {
+                    SenderMessagesSubScreen(
+                        room = room,
+                        senderId = targetUid,
+                        senderName = targetName,
+                        store = store,
+                        insets = insets,
+                        effectiveWallpaper = effectiveWallpaper,
+                        roomMessagesById = roomMessagesById,
+                        groupMembersById = groupMembersById,
+                        onLocateMessage = { targetId ->
+                            val preOrigin = captureJumpOrigin()
+                            val exists = allMessagesState.value.any { MessageIdMatcher.isEquivalent(it.id, targetId) }
+                            if (exists) {
+                                jumpRequestSeq++
+                                jumpNavigator.pushOrigin(preOrigin)
+                                jumpStateVersion++
+                                exitSearchMode()
+                                pendingScrollAnimated = true
+                                pendingScrollMessageId = targetId
+                            } else {
+                                scope.launch {
+                                    loadAroundAndScheduleScroll(
+                                        targetId = targetId,
+                                        beforeSchedule = {
+                                            jumpNavigator.pushOrigin(preOrigin)
+                                            jumpStateVersion++
+                                            exitSearchMode()
+                                        },
+                                        onFailure = {
+                                            Toast.makeText(context, "未能定位该消息上下文", Toast.LENGTH_SHORT).show()
+                                        },
+                                    )
+                                }
+                            }
+                        },
+                        onDismiss = { senderHistoryTarget = null },
+                    )
+                }
+            }
         }
 
         activeVideo?.let { (videoMsg, videoFile, videoUrl) ->

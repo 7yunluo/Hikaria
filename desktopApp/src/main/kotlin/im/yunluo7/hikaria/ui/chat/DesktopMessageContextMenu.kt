@@ -113,6 +113,7 @@ import top.yukonga.miuix.kmp.icon.extended.Filter
 import top.yukonga.miuix.kmp.icon.extended.Folder
 import top.yukonga.miuix.kmp.icon.extended.Forward
 import top.yukonga.miuix.kmp.icon.extended.Info
+import top.yukonga.miuix.kmp.icon.extended.Messages
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Reply
 import top.yukonga.miuix.kmp.icon.extended.SelectAll
@@ -449,6 +450,7 @@ internal fun DesktopMessageContextMenu(
     onForward: (Message) -> Unit,
     onMultiSelect: (Message) -> Unit,
     onFilterBySender: (Message) -> Unit,
+    onLocateMessage: ((Message) -> Unit)? = null,
     onViewCardSource: (Message) -> Unit,
     onRecall: (Message) -> Unit,
     onDelete: (Message) -> Unit = {},
@@ -899,6 +901,15 @@ internal fun DesktopMessageContextMenu(
                                 )
                             }
                         } else if (msg.system) {
+                            if (onLocateMessage != null) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.Messages,
+                                    label = "定位到聊天上下文",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onLocateMessage(msg) },
+                                )
+                            }
                             if (hasCopyableText) {
                                 DesktopContextMenuRow(
                                     icon = MiuixIcons.Copy,
@@ -978,6 +989,15 @@ internal fun DesktopMessageContextMenu(
                                 }
                                 DesktopContextMenuDivider(liuli.hairline)
                             }
+                        if (onLocateMessage != null) {
+                            DesktopContextMenuRow(
+                                icon = MiuixIcons.Messages,
+                                label = "定位到聊天上下文",
+                                textColor = liuli.onGlass,
+                                hoverBg = liuli.hoverOverlay,
+                                onClick = { if (anchor != null) onLocateMessage(msg) },
+                            )
+                        }
                         if (!readOnlyMode && !msg.deleted) {
                             DesktopContextMenuRow(
                                 icon = MiuixIcons.Reply,
