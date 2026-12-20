@@ -392,6 +392,9 @@ private val ComposerMentionRowShape = RoundedCornerShape(8.dp)
 private val ComposerAttachmentThumbShape = RoundedCornerShape(7.dp)
 private val ComposerAttachmentBadgeShape = RoundedCornerShape(4.dp)
 private val ComposerVoicePreviewPillShape = RoundedCornerShape(17.dp)
+private const val DESKTOP_COMPOSER_EXPANSION_TRIGGER_LINES = 3
+private const val DESKTOP_COMPOSER_MAX_VISIBLE_LINES = 12
+private val DesktopComposerMaxHeight = 320.dp
 private const val DESKTOP_ATTACH_POPOVER_WIDTH_DP = 248f
 private const val DESKTOP_ATTACH_POPOVER_END_PADDING_DP = 54f
 private val DESKTOP_ATTACH_POPOVER_SHADOW_BLEED = 24.dp
@@ -1627,6 +1630,17 @@ fun ChatComposer(
                             .then(capsuleBorderModifier),
                     ) {
                         Box(modifier = Modifier.fillMaxWidth()) {
+                            var inputLayoutLineCount by remember(room.roomId) { mutableIntStateOf(1) }
+                            val inputLineHeight = with(density) {
+                                (chatFontSizeSp * 1.38f).sp.toDp()
+                            }
+                            val inputMaxHeight = if (
+                                inputLayoutLineCount > DESKTOP_COMPOSER_EXPANSION_TRIGGER_LINES
+                            ) {
+                                DesktopComposerMaxHeight
+                            } else {
+                                inputLineHeight * DESKTOP_COMPOSER_EXPANSION_TRIGGER_LINES + 2.dp
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1658,7 +1672,7 @@ fun ChatComposer(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 38.dp, max = 148.dp)
+                                        .heightIn(min = 38.dp, max = inputMaxHeight)
                                         .pointerInput(Unit) {
                                             detectTapGestures {
                                                 if (showAttachPanel) showAttachPanel = false
@@ -1686,7 +1700,15 @@ fun ChatComposer(
                                         state = textState,
                                         textStyle = inputTextStyle,
                                         cursorBrush = inputCursorBrush,
-                                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
+                                        lineLimits = TextFieldLineLimits.MultiLine(
+                                            maxHeightInLines = DESKTOP_COMPOSER_MAX_VISIBLE_LINES,
+                                        ),
+                                        onTextLayout = { getResult ->
+                                            val nextLineCount = getResult()?.lineCount?.coerceAtLeast(1) ?: 1
+                                            if (inputLayoutLineCount != nextLineCount) {
+                                                inputLayoutLineCount = nextLineCount
+                                            }
+                                        },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .focusRequester(inputFocusRequester)

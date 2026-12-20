@@ -165,6 +165,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -5562,6 +5563,7 @@ private val ComposerMentionListShape = RoundedCornerShape(16.dp)
 private val ComposerPillShape = RoundedCornerShape(24.dp)
 private val ComposerMediaChipShape = RoundedCornerShape(10.dp)
 private val ComposerVoicePreviewPillShape = RoundedCornerShape(17.dp)
+private const val COMPOSER_EXPANSION_TRIGGER_LINES = 3
 
 @Composable
 private fun ChatCompactTopBarHost(
@@ -8188,9 +8190,25 @@ private fun ComposerDraftTextField(
             },
         )
     }
-    Box(
+    BoxWithConstraints(
         modifier = modifier.padding(horizontal = 4.dp, vertical = 8.dp),
     ) {
+        val configuration = LocalConfiguration.current
+        val availableHeight = maxHeight
+            .takeIf { it.value.isFinite() && it > 0.dp }
+            ?: configuration.screenHeightDp.dp
+        val lineHeight = with(LocalDensity.current) {
+            textStyle.lineHeight.takeIf { it.isSp }?.toDp()
+                ?: (chatFontSizeSp * 1.38f).sp.toDp()
+        }
+        val collapsedMaxHeight = lineHeight * COMPOSER_EXPANSION_TRIGGER_LINES + 2.dp
+        var layoutLineCount by remember(roomId) { mutableIntStateOf(1) }
+        val isExpanded = layoutLineCount > COMPOSER_EXPANSION_TRIGGER_LINES
+        val maxTextFieldHeight = if (isExpanded) {
+            availableHeight
+        } else {
+            collapsedMaxHeight
+        }
         var textFieldValueState by remember(roomId) {
             mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
         }
@@ -8212,13 +8230,20 @@ private fun ComposerDraftTextField(
                 textFieldValueState = next
                 onDraftChange(next.text)
             },
-            maxLines = 4,
+            maxLines = Int.MAX_VALUE,
+            onTextLayout = { layout ->
+                val nextLineCount = layout.lineCount.coerceAtLeast(1)
+                if (layoutLineCount != nextLineCount) {
+                    layoutLineCount = nextLineCount
+                }
+            },
             textStyle = textStyle,
             cursorBrush = cursorBrush,
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = maxTextFieldHeight)
                 .focusRequester(inputFocusRequester)
                 .onGloballyPositioned { transitionController.updateInputFieldRect(it) }
                 .graphicsLayer { alpha = transitionController.composerFieldAlpha }
