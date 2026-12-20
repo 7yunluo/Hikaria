@@ -179,10 +179,11 @@ class RoomPreviewReconcilerTest {
         assertEquals(2, roomProgress.pages)
 
         val syncAck = BridgeJsonMapper.parseHistorySyncAck(
-            JSONObject("""{"ok":true,"totalRooms":5,"updatedRooms":2,"syncedMessages":19,"joinedExisting":true}"""),
+            JSONObject("""{"ok":true,"totalRooms":5,"updatedRooms":2,"syncedMessages":19,"joinedExisting":true,"stopped":true}"""),
         )
         assertTrue(syncAck.ok)
         assertTrue(syncAck.joinedExisting)
+        assertTrue(syncAck.stopped)
         assertEquals(19, syncAck.syncedMessages)
 
         val roomAck = BridgeJsonMapper.parseRoomHistoryFetchAck(

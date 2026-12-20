@@ -1857,6 +1857,7 @@ object BridgeJsonMapper {
         updatedRooms = obj.optInt("updatedRooms", 0).coerceAtLeast(0),
         syncedMessages = obj.optInt("syncedMessages", 0).coerceAtLeast(0),
         joinedExisting = obj.optTruthyBoolean("joinedExisting", false),
+        stopped = obj.optTruthyBoolean("stopped", false),
         error = obj.optNullableString("error"),
     )
 

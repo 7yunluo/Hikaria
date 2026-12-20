@@ -105,4 +105,38 @@ class RightSidePanelActionsTest {
         )
         assertEquals(listOf(listOf(StretchedActionItem(index = 0, widthPx = 180))), rows)
     }
+
+    @Test
+    fun `cloud history action switches to cancel and stopping states while fetching`() {
+        var fetchCalls = 0
+        var stopCalls = 0
+
+        val fetching = buildRightPanelActions(
+            isGroup = false,
+            isPinned = false,
+            notifyLabel = "正常提醒",
+            isFetchingCloudHistory = true,
+            isStoppingCloudHistory = false,
+            onFetchCloudHistory = { fetchCalls += 1 },
+            onStopCloudHistory = { stopCalls += 1 },
+        )
+        val cancelAction = fetching.primary.first { it.label == "取消拉取" }
+        cancelAction.onClick()
+        assertEquals(0, fetchCalls)
+        assertEquals(1, stopCalls)
+
+        val stopping = buildRightPanelActions(
+            isGroup = true,
+            isPinned = false,
+            notifyLabel = "正常提醒",
+            isFetchingCloudHistory = true,
+            isStoppingCloudHistory = true,
+            onFetchCloudHistory = { fetchCalls += 1 },
+            onStopCloudHistory = { stopCalls += 1 },
+        )
+        val stoppingAction = stopping.secondary.first { it.label == "停止中…" }
+        stoppingAction.onClick()
+        assertEquals(0, fetchCalls)
+        assertEquals(1, stopCalls)
+    }
 }

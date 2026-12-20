@@ -187,6 +187,7 @@ fun RoomInfoDialog(
     notificationMode: NotificationMode,
     wallpaperSummary: String,
     isFetchingCloudHistory: Boolean,
+    isStoppingCloudHistory: Boolean = false,
     isGroupOwner: Boolean,
     onDismiss: () -> Unit,
     onOpenProfile: (() -> Unit)? = null,
@@ -196,6 +197,7 @@ fun RoomInfoDialog(
     onOpenWallpaper: () -> Unit,
     onOpenMediaWall: () -> Unit,
     onFetchCloudHistory: () -> Unit,
+    onStopCloudHistory: () -> Unit = {},
     onRemoveFromList: () -> Unit,
     onIgnoreRoom: () -> Unit,
     onLeaveOrDismissGroup: () -> Unit = {},
@@ -383,9 +385,23 @@ fun RoomInfoDialog(
                             )
                             RoomInfoQuickCard(
                                 icon = MiuixIcons.CloudFill,
-                                title = if (isFetchingCloudHistory) "拉取中…" else "补拉历史",
-                                subtitle = "同步云端消息",
-                                onClick = onFetchCloudHistory,
+                                title = when {
+                                    isStoppingCloudHistory -> "停止中…"
+                                    isFetchingCloudHistory -> "取消拉取"
+                                    else -> "补拉历史"
+                                },
+                                subtitle = when {
+                                    isStoppingCloudHistory -> "等待当前页完成"
+                                    isFetchingCloudHistory -> "点击停止拉取历史"
+                                    else -> "同步云端消息"
+                                },
+                                onClick = {
+                                    if (isFetchingCloudHistory) {
+                                        if (!isStoppingCloudHistory) onStopCloudHistory()
+                                    } else {
+                                        onFetchCloudHistory()
+                                    }
+                                },
                                 modifier = Modifier.weight(1f),
                             )
                         }

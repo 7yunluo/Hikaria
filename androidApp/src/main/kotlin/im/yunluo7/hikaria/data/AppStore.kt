@@ -620,7 +620,13 @@ class AppStore(
     var fetchingCloudHistoryRoomIds by mutableStateOf<Set<Long>>(emptySet())
         private set
 
+    var stoppingCloudHistoryRoomIds by mutableStateOf<Set<Long>>(emptySet())
+        private set
+
     var historySyncProgress by mutableStateOf<HistorySyncProgress?>(null)
+        private set
+
+    var isStoppingHistorySync by mutableStateOf(false)
         private set
 
     var roomHistoryProgressByRoom by mutableStateOf<Map<Long, RoomHistoryFetchProgress>>(emptyMap())
@@ -1024,6 +1030,10 @@ class AppStore(
     private val pendingCloudHistoryByRoom = mutableMapOf<Long, PendingCloudHistoryFetch>()
     private val activeRoomCloudFetchJobs = mutableMapOf<Long, Job>()
     private var activeHistorySyncJob: Job? = null
+    private var historySyncCancelTimeoutJob: Job? = null
+    private var suppressHistorySyncProgressUntilInactive = false
+    internal var historySyncStopper: (() -> Boolean)? = null
+    internal var roomHistoryStopper: ((Long) -> Boolean)? = null
     private val pendingNotifyByRoom = mutableMapOf<Long, ArrayDeque<PendingNotifyRecord>>()
     private val reactionStateLock = Any()
     private val inFlightReactionKeys = mutableSetOf<String>()
@@ -2375,6 +2385,10 @@ class AppStore(
             return
         }
         isRefreshingRooms = true
+        suppressHistorySyncProgressUntilInactive = false
+        isStoppingHistorySync = false
+        historySyncCancelTimeoutJob?.cancel()
+        historySyncCancelTimeoutJob = null
         refreshContactsFromBridge()
         val activeRoomId = selectedRoomId
         activeRoomId?.let { loadInitialMessages(it) }
@@ -2397,12 +2411,27 @@ class AppStore(
                     val remaining = 350L - (System.currentTimeMillis() - startedAt)
                     if (remaining > 0L) delay(remaining)
                     onMain {
+                        historySyncCancelTimeoutJob?.cancel()
+                        historySyncCancelTimeoutJob = null
+                        isStoppingHistorySync = false
+                        suppressHistorySyncProgressUntilInactive = false
                         isRefreshingRooms = false
                         historySyncProgress = null
                         syncRes.onSuccess { ack ->
                             if (!ack.ok) {
                                 val errText = ack.error?.takeIf { it.isNotBlank() }
                                 emitToast(errText ?: "同步历史消息失败")
+                            } else if (ack.stopped) {
+                                if (ack.syncedMessages > 0 || ack.updatedRooms > 0) {
+                                    reloadSelectedRoomIfTailAttached()
+                                }
+                                emitToast(
+                                    if (ack.syncedMessages > 0) {
+                                        "已停止同步历史，已保存 ${ack.syncedMessages} 条新消息"
+                                    } else {
+                                        "已停止同步历史"
+                                    },
+                                )
                             } else {
                                 if (ack.syncedMessages > 0) {
                                     reloadSelectedRoomIfTailAttached()
@@ -2420,6 +2449,9 @@ class AppStore(
                     }
                 } finally {
                     onMain {
+                        historySyncCancelTimeoutJob?.cancel()
+                        historySyncCancelTimeoutJob = null
+                        if (isStoppingHistorySync) isStoppingHistorySync = false
                         if (isRefreshingRooms) isRefreshingRooms = false
                         if (historySyncProgress?.active == true) historySyncProgress = null
                     }
@@ -4580,15 +4612,22 @@ class AppStore(
 
     internal fun applyHistorySyncProgress(progress: HistorySyncProgress) {
         if (progress.active) {
+            if (suppressHistorySyncProgressUntilInactive) return
             if (progress.syncedMessages > 0 && historySyncProgress != progress) {
                 historySyncProgress = progress
             }
         } else {
+            val wasStopping = isStoppingHistorySync
+            val hadActiveManualJob = activeHistorySyncJob?.isActive == true
+            historySyncCancelTimeoutJob?.cancel()
+            historySyncCancelTimeoutJob = null
+            suppressHistorySyncProgressUntilInactive = false
+            if (isStoppingHistorySync) isStoppingHistorySync = false
             if (historySyncProgress != null) {
                 historySyncProgress = null
             }
             if (isRefreshingRooms) isRefreshingRooms = false
-            if (progress.phase == "done") {
+            if (progress.phase == "done" || progress.phase == "stopped") {
                 val rid = selectedRoomId
                 if (rid != null) {
                     val roomUtime = roomById(rid)?.utime ?: 0L
@@ -4598,6 +4637,51 @@ class AppStore(
                     if (roomUtime > latestLoaded) {
                         reloadSelectedRoomIfTailAttached()
                     }
+                }
+            }
+            if (progress.phase == "stopped" && wasStopping && !hadActiveManualJob) {
+                emitToast(
+                    if (progress.syncedMessages > 0) {
+                        "已停止同步历史，已保存 ${progress.syncedMessages} 条新消息"
+                    } else {
+                        "已停止同步历史"
+                    },
+                )
+            }
+        }
+    }
+
+    fun stopHistorySync() {
+        if (!isRefreshingRooms && historySyncProgress?.active != true) return
+        if (isStoppingHistorySync) return
+        val sent = historySyncStopper?.invoke() ?: bridgeClient.stopHistorySync()
+        if (!sent) {
+            historySyncCancelTimeoutJob?.cancel()
+            historySyncCancelTimeoutJob = null
+            activeHistorySyncJob?.cancel()
+            activeHistorySyncJob = null
+            isRefreshingRooms = false
+            historySyncProgress = null
+            isStoppingHistorySync = false
+            suppressHistorySyncProgressUntilInactive = false
+            emitToast("已取消同步历史")
+            return
+        }
+        isStoppingHistorySync = true
+        emitToast("正在取消同步历史…")
+        historySyncCancelTimeoutJob?.cancel()
+        historySyncCancelTimeoutJob = ioScope.launch {
+            delay(4_000L)
+            onMain {
+                if (isStoppingHistorySync) {
+                    historySyncCancelTimeoutJob = null
+                    activeHistorySyncJob?.cancel()
+                    activeHistorySyncJob = null
+                    isRefreshingRooms = false
+                    historySyncProgress = null
+                    isStoppingHistorySync = false
+                    suppressHistorySyncProgressUntilInactive = true
+                    emitToast("已取消本次历史同步")
                 }
             }
         }
@@ -4616,11 +4700,22 @@ class AppStore(
                 }
             }
         } else {
+            val wasStopping = rid in stoppingCloudHistoryRoomIds
+            val hadLocalJob = activeRoomCloudFetchJobs.containsKey(rid)
             if (roomHistoryProgressByRoom.containsKey(rid)) {
                 roomHistoryProgressByRoom = roomHistoryProgressByRoom - rid
             }
-            if (!pendingCloudHistoryByRoom.containsKey(rid) && !activeRoomCloudFetchJobs.containsKey(rid) && rid in fetchingCloudHistoryRoomIds) {
+            if (wasStopping) {
+                stoppingCloudHistoryRoomIds = stoppingCloudHistoryRoomIds - rid
+            }
+            if (!pendingCloudHistoryByRoom.containsKey(rid) && !hadLocalJob && rid in fetchingCloudHistoryRoomIds) {
                 fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds - rid
+            }
+            if (progress.phase == "stopped" && wasStopping && !hadLocalJob) {
+                emitToast(
+                    if (progress.fetchedCount > 0) "已停止拉取，已保存 ${progress.fetchedCount} 条新消息"
+                    else "已停止拉取历史",
+                )
             }
         }
     }
@@ -4630,6 +4725,9 @@ class AppStore(
         activeRoomCloudFetchJobs.remove(roomId)?.cancel()
         if (roomHistoryProgressByRoom.containsKey(roomId)) {
             roomHistoryProgressByRoom = roomHistoryProgressByRoom - roomId
+        }
+        if (roomId in stoppingCloudHistoryRoomIds) {
+            stoppingCloudHistoryRoomIds = stoppingCloudHistoryRoomIds - roomId
         }
         if (roomId in fetchingCloudHistoryRoomIds) {
             fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds - roomId
@@ -4643,9 +4741,14 @@ class AppStore(
         activeRoomCloudFetchJobs.clear()
         activeHistorySyncJob?.cancel()
         activeHistorySyncJob = null
+        historySyncCancelTimeoutJob?.cancel()
+        historySyncCancelTimeoutJob = null
+        suppressHistorySyncProgressUntilInactive = false
+        if (isStoppingHistorySync) isStoppingHistorySync = false
         if (historySyncProgress != null) historySyncProgress = null
         if (isRefreshingRooms) isRefreshingRooms = false
         if (roomHistoryProgressByRoom.isNotEmpty()) roomHistoryProgressByRoom = emptyMap()
+        if (stoppingCloudHistoryRoomIds.isNotEmpty()) stoppingCloudHistoryRoomIds = emptySet()
         if (fetchingCloudHistoryRoomIds.isNotEmpty()) {
             fetchingCloudHistoryRoomIds = emptySet()
         }
@@ -4809,6 +4912,7 @@ class AppStore(
         pendingFetch?.timeoutJob?.cancel()
         if (roomId in fetchingCloudHistoryRoomIds && !activeRoomCloudFetchJobs.containsKey(roomId)) {
             fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds - roomId
+            stoppingCloudHistoryRoomIds = stoppingCloudHistoryRoomIds - roomId
             roomHistoryProgressByRoom = roomHistoryProgressByRoom - roomId
         }
         val existingAll = messagesByRoom[roomId].orEmpty()
@@ -4920,7 +5024,16 @@ class AppStore(
 
     fun stopRoomCloudHistory(roomId: Long) {
         if (roomId == 0L) return
-        bridgeClient.stopFetchingHistory(roomId)
+        if (roomId !in fetchingCloudHistoryRoomIds && !roomHistoryProgressByRoom.containsKey(roomId)) return
+        if (roomId in stoppingCloudHistoryRoomIds) return
+        val sent = roomHistoryStopper?.invoke(roomId) ?: bridgeClient.stopFetchingHistory(roomId)
+        val trackRemoteStop = supportsBridgeHistorySyncProgress || roomHistoryProgressByRoom.containsKey(roomId)
+        if (!sent || !trackRemoteStop) {
+            clearCloudHistoryFetch(roomId)
+            emitToast("已停止拉取历史")
+            return
+        }
+        stoppingCloudHistoryRoomIds = stoppingCloudHistoryRoomIds + roomId
         emitToast("正在停止拉取…")
     }
 
@@ -4960,19 +5073,24 @@ class AppStore(
         val requestedLimit = loadedCount + CloudHistoryPolicy.BRIDGE_FETCH_EXTRA_COUNT
 
         if (supportsBridgeHistorySyncProgress) {
+            stoppingCloudHistoryRoomIds = stoppingCloudHistoryRoomIds - roomId
             fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds + roomId
             val job = ioScope.launch {
                 val res = bridgeClient.fetchHistoryWithAck(resolvedAnchor, roomId, loadedCount)
                 onMain {
                     activeRoomCloudFetchJobs.remove(roomId)
                     roomHistoryProgressByRoom = roomHistoryProgressByRoom - roomId
+                    stoppingCloudHistoryRoomIds = stoppingCloudHistoryRoomIds - roomId
                     fetchingCloudHistoryRoomIds = fetchingCloudHistoryRoomIds - roomId
                     res.onSuccess { ack ->
                         if (!ack.ok) {
                             val errText = ack.error?.takeIf { it.isNotBlank() }
                             emitToast(errText ?: "拉取云端历史消息失败")
                         } else if (ack.stopped) {
-                            emitToast("已停止拉取，已保存 ${ack.fetchedCount} 条新消息")
+                            emitToast(
+                                if (ack.fetchedCount > 0) "已停止拉取，已保存 ${ack.fetchedCount} 条新消息"
+                                else "已停止拉取历史",
+                            )
                         } else if (ack.fetchedCount > 0) {
                             emitToast("已补拉 ${ack.fetchedCount} 条新消息")
                         } else {

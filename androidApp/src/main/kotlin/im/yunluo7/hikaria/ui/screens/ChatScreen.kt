@@ -4713,12 +4713,16 @@ fun ChatScreen(
             val isRoomFetchingCloudHistory by remember(store, room.roomId) {
                 derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
             }
+            val isRoomStoppingCloudHistory by remember(store, room.roomId) {
+                derivedStateOf { room.roomId in store.stoppingCloudHistoryRoomIds }
+            }
             RoomInfoDialog(
                 room = room,
                 effectiveMemberCount = effectiveMemberCount,
                 notificationMode = store.effectiveNotificationMode,
                 wallpaperSummary = wallpaperSummary,
                 isFetchingCloudHistory = isRoomFetchingCloudHistory,
+                isStoppingCloudHistory = isRoomStoppingCloudHistory,
                 isGroupOwner = isOwnerInRoom,
                 onDismiss = { showRoomInfo = false },
                 onOpenProfile = when {
@@ -4756,6 +4760,10 @@ fun ChatScreen(
                         roomId = room.roomId,
                         mode = CloudHistoryFetchMode.LATEST,
                     )
+                },
+                onStopCloudHistory = {
+                    showRoomInfo = false
+                    store.stopRoomCloudHistory(room.roomId)
                 },
                 onRemoveFromList = {
                     store.removeRoom(room.roomId)
@@ -5692,13 +5700,11 @@ private fun ChatCloudHistoryProgressOverlay(
     val isFetchingCloudHistory by remember(store, roomId) {
         derivedStateOf { roomId in store.fetchingCloudHistoryRoomIds }
     }
-    val supportsBridgeProgress = store.supportsBridgeHistorySyncProgress
-    val progress = activeCloudHistoryProgress
-    val showCloudHistoryPill = if (supportsBridgeProgress) {
-        progress?.active == true && progress.fetchedCount > 0
-    } else {
-        isFetchingCloudHistory
+    val isStoppingCloudHistory by remember(store, roomId) {
+        derivedStateOf { roomId in store.stoppingCloudHistoryRoomIds }
     }
+    val progress = activeCloudHistoryProgress
+    val showCloudHistoryPill = isFetchingCloudHistory || (progress?.active == true && progress.fetchedCount > 0)
     AnimatedVisibility(
         visible = showCloudHistoryPill,
         enter = fadeIn() + slideInVertically { -it / 2 },
@@ -5717,7 +5723,7 @@ private fun ChatCloudHistoryProgressOverlay(
                     backdrop = backdrop,
                 )
                 .clip(CircleShape)
-                .padding(horizontal = 14.dp, vertical = 7.dp),
+                .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -5736,16 +5742,24 @@ private fun ChatCloudHistoryProgressOverlay(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (supportsBridgeProgress) {
-                Text(
-                    text = "停止",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MiuixTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { store.stopRoomCloudHistory(roomId) }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !isStoppingCloudHistory) {
+                        store.stopRoomCloudHistory(roomId)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Close,
+                    contentDescription = "停止拉取历史",
+                    tint = if (isStoppingCloudHistory) {
+                        MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.45f)
+                    } else {
+                        MiuixTheme.colorScheme.onBackgroundVariant
+                    },
+                    modifier = Modifier.size(14.dp),
                 )
             }
         }
@@ -6009,27 +6023,63 @@ private fun CloudBackfillActionButton(
     val isFetching by remember(store, roomId) {
         derivedStateOf { roomId in store.fetchingCloudHistoryRoomIds }
     }
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(MiuixTheme.colorScheme.surfaceContainer)
-            .clickable(enabled = !isFetching) {
-                store.fetchRoomCloudHistory(
-                    roomId = roomId,
-                    mode = fetchMode,
+    val isStopping by remember(store, roomId) {
+        derivedStateOf { roomId in store.stoppingCloudHistoryRoomIds }
+    }
+    if (isFetching) {
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(MiuixTheme.colorScheme.surfaceContainer)
+                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "正在从云端补拉历史…",
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.onBackgroundVariant,
+            )
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !isStopping) {
+                        store.stopRoomCloudHistory(roomId)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Close,
+                    contentDescription = "停止拉取历史",
+                    tint = if (isStopping) {
+                        MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.45f)
+                    } else {
+                        MiuixTheme.colorScheme.onBackgroundVariant
+                    },
+                    modifier = Modifier.size(13.dp),
                 )
             }
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-    ) {
-        Text(
-            text = if (isFetching) "正在从云端补拉历史…" else idleText,
-            fontSize = 12.sp,
-            color = if (isFetching) {
-                MiuixTheme.colorScheme.onBackgroundVariant
-            } else {
-                MiuixTheme.colorScheme.primary
-            },
-        )
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(MiuixTheme.colorScheme.surfaceContainer)
+                .clickable {
+                    store.fetchRoomCloudHistory(
+                        roomId = roomId,
+                        mode = fetchMode,
+                    )
+                }
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = idleText,
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.primary,
+            )
+        }
     }
 }
 

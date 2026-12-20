@@ -2029,6 +2029,12 @@ class BridgeClient(
         return Result.success(BridgeJsonMapper.parseRoomHistoryFetchAck(obj))
     }
 
+    fun stopHistorySync(): Boolean {
+        val s = socket?.takeIf { it.connected() } ?: return false
+        s.emit("stopHistorySync")
+        return true
+    }
+
     fun stopFetchingHistory(roomId: Long? = null): Boolean {
         val s = socket?.takeIf { it.connected() } ?: return false
         if (roomId != null && roomId != 0L) {

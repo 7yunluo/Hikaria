@@ -1121,8 +1121,13 @@ private fun HistorySyncProgressBannerHost(
     modifier: Modifier = Modifier,
 ) {
     val progress = store.historySyncProgress?.takeIf { it.active && it.syncedMessages > 0 } ?: return
+    val isStopping by remember(store) {
+        derivedStateOf { store.isStoppingHistorySync }
+    }
     HistorySyncProgressBanner(
         progress = progress,
+        isStopping = isStopping,
+        onStop = { store.stopHistorySync() },
         modifier = modifier,
     )
 }
@@ -1140,6 +1145,9 @@ private fun RoomActionDialogHost(
     } ?: return
     val isFetchingCloudHistory by remember(store, room.roomId) {
         derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
+    }
+    val isStoppingCloudHistory by remember(store, room.roomId) {
+        derivedStateOf { room.roomId in store.stoppingCloudHistoryRoomIds }
     }
     RoomActionDialog(
         room = room,
@@ -1168,8 +1176,13 @@ private fun RoomActionDialogHost(
             store.toggleRoomInChatGroup(groupName, room.roomId)
         },
         isFetchingCloudHistory = isFetchingCloudHistory,
+        isStoppingCloudHistory = isStoppingCloudHistory,
         onFetchCloudHistory = {
             store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST)
+            onDismiss()
+        },
+        onStopCloudHistory = {
+            store.stopRoomCloudHistory(room.roomId)
             onDismiss()
         },
         onIgnoreRoom = {
@@ -2114,6 +2127,8 @@ internal fun RoomPrioritySection(
 @Composable
 private fun HistorySyncProgressBanner(
     progress: HistorySyncProgress,
+    isStopping: Boolean = false,
+    onStop: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val fraction = if (progress.totalRooms > 0) {
@@ -2171,6 +2186,24 @@ private fun HistorySyncProgressBanner(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !isStopping, onClick = onStop),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = MiuixIcons.Close,
+                        contentDescription = "停止拉取历史",
+                        tint = if (isStopping) {
+                            MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.45f)
+                        } else {
+                            MiuixTheme.colorScheme.onBackgroundVariant
+                        },
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
             if (fraction != null) {
                 val animatedFraction by animateFloatAsState(
@@ -2205,6 +2238,7 @@ private fun RoomActionDialog(
     chatGroups: List<ChatGroup>,
     notificationMode: NotificationMode,
     isFetchingCloudHistory: Boolean = false,
+    isStoppingCloudHistory: Boolean = false,
     onDismiss: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleRead: () -> Unit,
@@ -2212,6 +2246,7 @@ private fun RoomActionDialog(
     onSetPriority: (Int) -> Unit,
     onToggleGroup: (String) -> Unit,
     onFetchCloudHistory: () -> Unit = {},
+    onStopCloudHistory: () -> Unit = {},
     onIgnoreRoom: () -> Unit,
 ) {
     CenteredDialog(
@@ -2292,9 +2327,23 @@ private fun RoomActionDialog(
             }
             GroupDivider()
             BasicComponent(
-                title = if (isFetchingCloudHistory) "正在拉取云端历史…" else "拉取云端历史消息",
-                summary = "从 QQ 服务器同步本会话漏收的历史消息",
-                onClick = onFetchCloudHistory,
+                title = when {
+                    isStoppingCloudHistory -> "正在停止拉取…"
+                    isFetchingCloudHistory -> "取消拉取云端历史"
+                    else -> "拉取云端历史消息"
+                },
+                summary = if (isFetchingCloudHistory) {
+                    "正在拉取该会话历史记录，点击停止"
+                } else {
+                    "从 QQ 服务器同步本会话漏收的历史消息"
+                },
+                onClick = {
+                    if (isFetchingCloudHistory) {
+                        if (!isStoppingCloudHistory) onStopCloudHistory()
+                    } else {
+                        onFetchCloudHistory()
+                    }
+                },
             )
             GroupDivider()
             BasicComponent(

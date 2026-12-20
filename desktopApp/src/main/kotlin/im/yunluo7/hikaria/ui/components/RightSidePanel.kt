@@ -132,6 +132,9 @@ fun WindowScope.RightSidePanel(
     val isFetchingCloudHistory by remember(store, room.roomId) {
         derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
     }
+    val isStoppingCloudHistory by remember(store, room.roomId) {
+        derivedStateOf { room.roomId in store.stoppingCloudHistoryRoomIds }
+    }
     val effectiveNotifyMode by remember(store) {
         derivedStateOf { store.effectiveNotificationMode }
     }
@@ -234,6 +237,7 @@ fun WindowScope.RightSidePanel(
                 notifyPriorityThreshold,
                 notifyLabel,
                 isFetchingCloudHistory,
+                isStoppingCloudHistory,
             ) {
                 val onToggleNotify: () -> Unit = if (effectiveNotifyMode == NotificationMode.QQ_NATIVE) {
                     {
@@ -273,8 +277,12 @@ fun WindowScope.RightSidePanel(
                     },
                     onOpenMediaGallery = { onOpenMediaGallery(room.roomId) },
                     isFetchingCloudHistory = isFetchingCloudHistory,
+                    isStoppingCloudHistory = isStoppingCloudHistory,
                     onFetchCloudHistory = {
                         store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST)
+                    },
+                    onStopCloudHistory = {
+                        store.stopRoomCloudHistory(room.roomId)
                     },
                     onTogglePin = { store.togglePinRoom(room.roomId) },
                     onToggleNotify = onToggleNotify,
@@ -776,11 +784,22 @@ internal fun buildRightPanelActions(
     onOpenGroupLuckyWord: () -> Unit = {},
     onOpenMediaGallery: () -> Unit = {},
     isFetchingCloudHistory: Boolean = false,
+    isStoppingCloudHistory: Boolean = false,
     onFetchCloudHistory: () -> Unit = {},
+    onStopCloudHistory: () -> Unit = {},
     onTogglePin: () -> Unit = {},
     onToggleNotify: () -> Unit = {},
 ): PartitionedPanelActions {
-    val fetchHistoryLabel = if (isFetchingCloudHistory) "拉取中…" else "拉取历史"
+    val fetchHistoryLabel = when {
+        isStoppingCloudHistory -> "停止中…"
+        isFetchingCloudHistory -> "取消拉取"
+        else -> "拉取历史"
+    }
+    val fetchHistoryAction: () -> Unit = if (isFetchingCloudHistory) {
+        { if (!isStoppingCloudHistory) onStopCloudHistory() }
+    } else {
+        onFetchCloudHistory
+    }
     val pinLabel = if (isPinned) "取消置顶" else "置顶"
     val primary = if (isGroup) {
         listOf(
@@ -791,7 +810,7 @@ internal fun buildRightPanelActions(
     } else {
         listOf(
             PanelActionSpec("图片墙", onOpenMediaGallery),
-            PanelActionSpec(fetchHistoryLabel, onFetchCloudHistory),
+            PanelActionSpec(fetchHistoryLabel, fetchHistoryAction),
             PanelActionSpec(pinLabel, onTogglePin),
             PanelActionSpec(notifyLabel, onToggleNotify),
         )
@@ -806,7 +825,7 @@ internal fun buildRightPanelActions(
             PanelActionSpec("群作业", onOpenGroupHomework),
             PanelActionSpec("幸运字符", onOpenGroupLuckyWord),
             PanelActionSpec("图片墙", onOpenMediaGallery),
-            PanelActionSpec(fetchHistoryLabel, onFetchCloudHistory),
+            PanelActionSpec(fetchHistoryLabel, fetchHistoryAction),
             PanelActionSpec(pinLabel, onTogglePin),
             PanelActionSpec(notifyLabel, onToggleNotify),
         )

@@ -708,6 +708,9 @@ private fun RoomsHistorySyncBannerHost(store: AppStore) {
     val activeSyncProgress by remember(store) {
         derivedStateOf { store.historySyncProgress?.takeIf { it.active && it.syncedMessages > 0 } }
     }
+    val isStopping by remember(store) {
+        derivedStateOf { store.isStoppingHistorySync }
+    }
     AnimatedVisibility(
         visible = activeSyncProgress != null,
         enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
@@ -717,7 +720,11 @@ private fun RoomsHistorySyncBannerHost(store: AppStore) {
         if (progress != null) {
             Column {
                 Spacer(modifier = Modifier.height(6.dp))
-                DesktopHistorySyncBanner(progress = progress)
+                DesktopHistorySyncBanner(
+                    progress = progress,
+                    isStopping = isStopping,
+                    onStop = { store.stopHistorySync() },
+                )
             }
         }
     }
@@ -1010,6 +1017,8 @@ private fun WindowScope.ConnectionBadgeButton(
 @Composable
 private fun DesktopHistorySyncBanner(
     progress: HistorySyncProgress,
+    isStopping: Boolean = false,
+    onStop: () -> Unit = {},
 ) {
     val liuli = LocalLiuliPalette.current
     val fraction = if (progress.totalRooms > 0) {
@@ -1065,6 +1074,24 @@ private fun DesktopHistorySyncBanner(
                     color = liuli.onGlassSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !isStopping, onClick = onStop),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Close,
+                    contentDescription = "停止拉取历史",
+                    tint = if (isStopping) {
+                        liuli.onGlassSecondary.copy(alpha = 0.45f)
+                    } else {
+                        liuli.onGlassSecondary
+                    },
+                    modifier = Modifier.size(13.dp),
                 )
             }
         }
@@ -1178,11 +1205,23 @@ private fun RoomContextMenuRow(
                     add(LiuliContextMenuItem(label = "标为未读", icon = MiuixIcons.Messages) { store.markRoomUnread(room.roomId) })
                 }
                 add(LiuliContextMenuItem(label = "修改备注名", icon = MiuixIcons.Edit) { onEditRemark() })
+                val isFetchingRoomCloud = room.roomId in store.fetchingCloudHistoryRoomIds
+                val isStoppingRoomCloud = room.roomId in store.stoppingCloudHistoryRoomIds
                 add(
                     LiuliContextMenuItem(
-                        label = if (room.roomId in store.fetchingCloudHistoryRoomIds) "正在拉取历史…" else "拉取云端历史消息",
-                        icon = MiuixIcons.Refresh,
-                    ) { store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST) },
+                        label = when {
+                            isStoppingRoomCloud -> "正在停止拉取…"
+                            isFetchingRoomCloud -> "取消拉取云端历史"
+                            else -> "拉取云端历史消息"
+                        },
+                        icon = if (isFetchingRoomCloud) MiuixIcons.Close else MiuixIcons.Refresh,
+                    ) {
+                        if (isFetchingRoomCloud) {
+                            if (!isStoppingRoomCloud) store.stopRoomCloudHistory(room.roomId)
+                        } else {
+                            store.fetchRoomCloudHistory(room.roomId, CloudHistoryFetchMode.LATEST)
+                        }
+                    },
                 )
                 if (store.effectiveNotificationMode == NotificationMode.QQ_NATIVE) {
                     RoomNotifyMode.optionsFor(room.isGroup).forEachIndexed { idx, mode ->

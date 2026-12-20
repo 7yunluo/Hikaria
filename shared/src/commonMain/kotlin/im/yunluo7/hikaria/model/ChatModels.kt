@@ -975,6 +975,7 @@ data class HistorySyncAck(
     val updatedRooms: Int = 0,
     val syncedMessages: Int = 0,
     val joinedExisting: Boolean = false,
+    val stopped: Boolean = false,
     val error: String? = null,
 )
 

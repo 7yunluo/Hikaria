@@ -1654,6 +1654,112 @@ class AppStoreTest {
     }
 
     @Test
+    fun stopHistorySyncAndRoomCloudHistoryTransitionAndClearCleanly() {
+        val store = AppStore()
+        val roomId = -654321L
+        var batchStopCalls = 0
+        var roomStopCalls = 0
+        store.historySyncStopper = {
+            batchStopCalls += 1
+            true
+        }
+        store.roomHistoryStopper = { rid ->
+            assertEquals(roomId, rid)
+            roomStopCalls += 1
+            true
+        }
+
+        store.applyHistorySyncProgress(
+            HistorySyncProgress(
+                active = true,
+                phase = "syncing",
+                reason = "manual",
+                completedRooms = 1,
+                totalRooms = 4,
+                syncedMessages = 10,
+            ),
+        )
+        assertTrue(store.historySyncProgress?.active == true)
+        assertFalse(store.isStoppingHistorySync)
+
+        store.stopHistorySync()
+        assertEquals(1, batchStopCalls)
+        assertTrue(store.isStoppingHistorySync)
+
+        // Duplicate clicks while already stopping should be ignored.
+        store.stopHistorySync()
+        assertEquals(1, batchStopCalls)
+
+        store.applyHistorySyncProgress(
+            HistorySyncProgress(
+                active = false,
+                phase = "stopped",
+                reason = "manual",
+                completedRooms = 1,
+                totalRooms = 4,
+                syncedMessages = 10,
+                updatedRooms = 1,
+            ),
+        )
+        assertFalse(store.isStoppingHistorySync)
+        assertNull(store.historySyncProgress)
+
+        // Single-room cloud fetch cancel path.
+        store.applyRoomHistoryProgress(
+            RoomHistoryFetchProgress(
+                roomId = roomId,
+                roomName = "测试群",
+                active = true,
+                phase = "fetching",
+                fetchedCount = 8,
+                scannedCount = 20,
+                pages = 1,
+            ),
+        )
+        assertTrue(roomId in store.fetchingCloudHistoryRoomIds)
+        assertFalse(roomId in store.stoppingCloudHistoryRoomIds)
+
+        store.stopRoomCloudHistory(roomId)
+        assertEquals(1, roomStopCalls)
+        assertTrue(roomId in store.stoppingCloudHistoryRoomIds)
+
+        // Duplicate stop click while stopping should be ignored.
+        store.stopRoomCloudHistory(roomId)
+        assertEquals(1, roomStopCalls)
+
+        store.applyRoomHistoryProgress(
+            RoomHistoryFetchProgress(
+                roomId = roomId,
+                roomName = "测试群",
+                active = false,
+                phase = "stopped",
+                fetchedCount = 8,
+                scannedCount = 20,
+                pages = 1,
+            ),
+        )
+        assertFalse(roomId in store.stoppingCloudHistoryRoomIds)
+        assertFalse(roomId in store.fetchingCloudHistoryRoomIds)
+        assertFalse(store.roomHistoryProgressByRoom.containsKey(roomId))
+
+        // Disconnected/not-sent fallback clears local progress immediately.
+        store.historySyncStopper = { false }
+        store.applyHistorySyncProgress(
+            HistorySyncProgress(
+                active = true,
+                phase = "syncing",
+                reason = "reconnect",
+                completedRooms = 2,
+                totalRooms = 6,
+                syncedMessages = 5,
+            ),
+        )
+        store.stopHistorySync()
+        assertFalse(store.isStoppingHistorySync)
+        assertNull(store.historySyncProgress)
+    }
+
+    @Test
     fun sendVideoTasksRunsCompressedUploadWhenMainDispatcherIsAsynchronous() = runBlocking {
         val mainExecutor = Executors.newSingleThreadExecutor()
         val firstDispatch = AtomicBoolean(true)

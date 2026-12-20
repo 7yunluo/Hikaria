@@ -491,6 +491,9 @@ fun WindowScope.ChatPane(
     val isFetchingCloudForRoom = remember(store, room.roomId) {
         derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
     }.value
+    val isStoppingCloudForRoom = remember(store, room.roomId) {
+        derivedStateOf { room.roomId in store.stoppingCloudHistoryRoomIds }
+    }.value
     val mediaCache = LocalMediaCache.current
     val plusOneMessageIdsState = remember(room.roomId) {
         mutableStateOf(
@@ -1369,29 +1372,66 @@ fun WindowScope.ChatPane(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = when {
-                                        isFetchingCloudForRoom -> "正在从云端补拉历史…"
-                                        messages.isNotEmpty() -> "从 QQ 云端补拉更早历史"
-                                        else -> "补拉 QQ 云端历史"
-                                    },
-                                    fontSize = 11.sp,
-                                    color = if (isFetchingCloudForRoom) liuli.onGlassSecondary else liuli.brand,
-                                    modifier = Modifier
-                                        .clip(ChatLoadButtonShape)
-                                        .background(liuli.acrylicBase.copy(alpha = 0.65f))
-                                        .clickable(enabled = !isFetchingCloudForRoom) {
-                                            store.fetchRoomCloudHistory(
-                                                roomId = room.roomId,
-                                                mode = if (messages.isNotEmpty()) {
-                                                    CloudHistoryFetchMode.OLDER_FROM_EARLIEST
-                                                } else {
-                                                    CloudHistoryFetchMode.LATEST
+                                if (isFetchingCloudForRoom) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(ChatLoadButtonShape)
+                                            .background(liuli.acrylicBase.copy(alpha = 0.65f))
+                                            .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = "正在从云端补拉历史…",
+                                            fontSize = 11.sp,
+                                            color = liuli.onGlassSecondary,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .clickable(enabled = !isStoppingCloudForRoom) {
+                                                    store.stopRoomCloudHistory(room.roomId)
                                                 },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = MiuixIcons.Close,
+                                                contentDescription = "停止拉取历史",
+                                                tint = if (isStoppingCloudForRoom) {
+                                                    liuli.onGlassSecondary.copy(alpha = 0.45f)
+                                                } else {
+                                                    liuli.onGlassSecondary
+                                                },
+                                                modifier = Modifier.size(12.dp),
                                             )
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
+                                    }
+                                } else {
+                                    Text(
+                                        text = if (messages.isNotEmpty()) {
+                                            "从 QQ 云端补拉更早历史"
+                                        } else {
+                                            "补拉 QQ 云端历史"
+                                        },
+                                        fontSize = 11.sp,
+                                        color = liuli.brand,
+                                        modifier = Modifier
+                                            .clip(ChatLoadButtonShape)
+                                            .background(liuli.acrylicBase.copy(alpha = 0.65f))
+                                            .clickable {
+                                                store.fetchRoomCloudHistory(
+                                                    roomId = room.roomId,
+                                                    mode = if (messages.isNotEmpty()) {
+                                                        CloudHistoryFetchMode.OLDER_FROM_EARLIEST
+                                                    } else {
+                                                        CloudHistoryFetchMode.LATEST
+                                                    },
+                                                )
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -2729,17 +2769,14 @@ private fun ChatRoomCloudProgressHost(
     val activeRoomProgress by remember(store, roomId) {
         derivedStateOf { store.roomHistoryProgressByRoom[roomId] }
     }
-    val supportsBridgeProgress by remember(store) {
-        derivedStateOf { store.supportsBridgeHistorySyncProgress }
+    val isStoppingRoomCloud by remember(store, roomId) {
+        derivedStateOf { roomId in store.stoppingCloudHistoryRoomIds }
     }
     val isFetchingRoomCloud by remember(store, roomId) {
         derivedStateOf {
             val progress = store.roomHistoryProgressByRoom[roomId]
-            if (store.supportsBridgeHistorySyncProgress) {
-                progress?.active == true && progress.fetchedCount > 0
-            } else {
-                roomId in store.fetchingCloudHistoryRoomIds
-            }
+            (roomId in store.fetchingCloudHistoryRoomIds) ||
+                (progress?.active == true && progress.fetchedCount > 0)
         }
     }
     AnimatedVisibility(visible = isFetchingRoomCloud) {
@@ -2761,7 +2798,7 @@ private fun ChatRoomCloudProgressHost(
                 shape = ChatCloudPillShape,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -2780,16 +2817,24 @@ private fun ChatRoomCloudProgressHost(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (supportsBridgeProgress) {
-                        Text(
-                            text = "停止",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = liuli.brand,
-                            modifier = Modifier
-                                .clip(ChatLoadButtonShape)
-                                .clickable { store.stopRoomCloudHistory(roomId) }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !isStoppingRoomCloud) {
+                                store.stopRoomCloudHistory(roomId)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = MiuixIcons.Close,
+                            contentDescription = "停止拉取历史",
+                            tint = if (isStoppingRoomCloud) {
+                                liuli.onGlassSecondary.copy(alpha = 0.45f)
+                            } else {
+                                liuli.onGlassSecondary
+                            },
+                            modifier = Modifier.size(12.dp),
                         )
                     }
                 }
