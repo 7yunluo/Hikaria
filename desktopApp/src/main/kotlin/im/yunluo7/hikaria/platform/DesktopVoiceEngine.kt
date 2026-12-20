@@ -907,6 +907,7 @@ class DesktopVoiceRecorder {
 
     private val pcmLock = Any()
     private var pcmBuffer = ByteArrayOutputStream()
+    private var pcmBufferGeneration = 0L
     private val stopFlag = AtomicBoolean(false)
     private var captureThread: Thread? = null
 
@@ -945,6 +946,7 @@ class DesktopVoiceRecorder {
         stopCaptureLoop()
         synchronized(pcmLock) {
             pcmBuffer.reset()
+            pcmBufferGeneration++
         }
         previewPcm = null
         previewWaveform = emptyList()
@@ -1024,6 +1026,7 @@ class DesktopVoiceRecorder {
     private fun resetStateTo(targetMode: VoiceRecordingMode) {
         synchronized(pcmLock) {
             pcmBuffer = ByteArrayOutputStream()
+            pcmBufferGeneration++
         }
         previewPcm = null
         previewWaveform = emptyList()
@@ -1036,6 +1039,7 @@ class DesktopVoiceRecorder {
 
     private fun startCaptureLoop(): Result<Unit> {
         val mySession = ++captureSession
+        val myBufferGeneration = synchronized(pcmLock) { pcmBufferGeneration }
         stopFlag.set(false)
 
         val linePair = openBestTargetDataLine()
@@ -1061,9 +1065,12 @@ class DesktopVoiceRecorder {
                         if (mono24k.isEmpty()) continue
                         val mono24kBytes = VoiceWaveformCodec.pcm16ShortsToBytes(mono24k)
                         val totalBytes = synchronized(pcmLock) {
-                            pcmBuffer.write(mono24kBytes)
-                            pcmBuffer.size()
+                            if (pcmBufferGeneration != myBufferGeneration) -1 else {
+                                pcmBuffer.write(mono24kBytes)
+                                pcmBuffer.size()
+                            }
                         }
+                        if (totalBytes < 0) break
                         val totalDurationMs = (totalBytes.toLong() * 1000L) / (VOICE_SAMPLE_RATE * 2L)
                         val amp = VoiceWaveformCodec.computeRmsNormalized(mono24kBytes)
                         val now = System.currentTimeMillis()
@@ -1093,7 +1100,9 @@ class DesktopVoiceRecorder {
                     val tail = resampler.finish()
                     if (tail.isNotEmpty()) {
                         synchronized(pcmLock) {
-                            pcmBuffer.write(VoiceWaveformCodec.pcm16ShortsToBytes(tail))
+                            if (pcmBufferGeneration == myBufferGeneration) {
+                                pcmBuffer.write(VoiceWaveformCodec.pcm16ShortsToBytes(tail))
+                            }
                         }
                     }
                     runCatching {
@@ -1126,9 +1135,12 @@ class DesktopVoiceRecorder {
                     val evenRead = aligner.alignInto(readBuf, read, alignedBuf)
                     if (evenRead <= 0) continue
                     val totalBytes = synchronized(pcmLock) {
-                        pcmBuffer.write(alignedBuf, 0, evenRead)
-                        pcmBuffer.size()
+                        if (pcmBufferGeneration != myBufferGeneration) -1 else {
+                            pcmBuffer.write(alignedBuf, 0, evenRead)
+                            pcmBuffer.size()
+                        }
                     }
+                    if (totalBytes < 0) break
                     val totalDurationMs = (totalBytes.toLong() * 1000L) / (VOICE_SAMPLE_RATE * 2L)
                     val amp = VoiceWaveformCodec.computeRmsNormalized(alignedBuf, evenRead)
                     val now = System.currentTimeMillis()

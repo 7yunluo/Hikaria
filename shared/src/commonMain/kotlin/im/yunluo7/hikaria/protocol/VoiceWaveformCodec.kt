@@ -381,18 +381,26 @@ object VoiceWaveformCodec {
 
             val chunkStart = totalInputSamples
             val chunkEnd = chunkStart + count
-            val estimate = ((count.toLong() * toRate) / fromRate).toInt() + 2
-            val output = ShortArray(estimate.coerceAtLeast(1))
+            val from = fromRate.toLong()
+            val to = toRate.toLong()
+            val limit = (chunkEnd - 1L) * to
+            val startNumerator = nextOutputIndex * from
+            val exactCount = if (startNumerator < limit) {
+                val endOutputIndex = (limit + from - 1L) / from
+                (endOutputIndex - nextOutputIndex).coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            } else {
+                0
+            }
+            val output = if (exactCount > 0) ShortArray(exactCount) else ShortArray(0)
             var outputCount = 0
-            while (nextOutputIndex * fromRate.toLong() < (chunkEnd - 1L) * toRate.toLong()) {
-                val sourceNumerator = nextOutputIndex * fromRate.toLong()
-                val sourceIndex = sourceNumerator / toRate.toLong()
-                val fractionNumerator = sourceNumerator % toRate.toLong()
-                val left = sampleAt(samples, chunkStart, sourceIndex)
-                val right = sampleAt(samples, chunkStart, sourceIndex + 1L)
+            while (outputCount < exactCount && nextOutputIndex * from < limit) {
+                val sourceNumerator = nextOutputIndex * from
+                val sourceIndex = sourceNumerator / to
+                val fractionNumerator = sourceNumerator % to
+                val left = sampleAt(samples, count, chunkStart, sourceIndex)
+                val right = sampleAt(samples, count, chunkStart, sourceIndex + 1L)
                 val fraction = fractionNumerator.toDouble() / toRate.toDouble()
                 val interpolated = (left * (1.0 - fraction) + right * fraction).roundToInt()
-                if (outputCount == output.size) break
                 output[outputCount++] = interpolated.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                 nextOutputIndex++
             }
@@ -419,12 +427,12 @@ object VoiceWaveformCodec {
             return output
         }
 
-        private fun sampleAt(samples: ShortArray, chunkStart: Long, sourceIndex: Long): Int {
+        private fun sampleAt(samples: ShortArray, count: Int, chunkStart: Long, sourceIndex: Long): Int {
             if (sourceIndex < chunkStart) {
                 return previousSample
             }
             val offset = (sourceIndex - chunkStart).toInt()
-            return samples[offset.coerceIn(0, samples.lastIndex)].toInt()
+            return samples[offset.coerceIn(0, count - 1)].toInt()
         }
     }
 

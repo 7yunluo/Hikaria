@@ -185,4 +185,38 @@ class VoiceRecordingPolicyTest {
             "expected=${expected.size}, actual=${actualArray.size}, firstDifferent=$firstDifferent",
         )
     }
+
+    @Test
+    fun streamingResamplerHandlesUpsamplingAndIrregularChunks() {
+        val rates = listOf(16_000, 48_000, 44_100)
+        val chunkPattern = intArrayOf(1, 2, 1, 7, 13, 64, 1, 255)
+        for (fromRate in rates) {
+            val samples = ShortArray(2_003) { index ->
+                (((index * 91) % 30_000) - 15_000).toShort()
+            }
+            val expected = VoiceWaveformCodec.resamplePcm16Mono(samples, fromRate = fromRate, toRate = 24_000)
+            val resampler = VoiceWaveformCodec.StreamingPcm16MonoResampler(fromRate, 24_000)
+            val actual = ArrayList<Short>(expected.size)
+            var offset = 0
+            var patternIdx = 0
+            while (offset < samples.size) {
+                val len = chunkPattern[patternIdx % chunkPattern.size].coerceAtMost(samples.size - offset)
+                patternIdx++
+                // Pad chunk buffer with sentinel values beyond sampleCount to verify sampleCount bounds.
+                val padded = ShortArray(len + 3) { i ->
+                    if (i < len) samples[offset + i] else Short.MAX_VALUE
+                }
+                resampler.process(padded, sampleCount = len).forEach(actual::add)
+                offset += len
+            }
+            resampler.finish().forEach(actual::add)
+
+            val actualArray = actual.toShortArray()
+            assertEquals(expected.size, actualArray.size, "rate=$fromRate size mismatch")
+            for (i in expected.indices) {
+                val diff = kotlin.math.abs(expected[i].toInt() - actualArray[i].toInt())
+                assertTrue(diff <= 1, "rate=$fromRate idx=$i expected=${expected[i]} actual=${actualArray[i]}")
+            }
+        }
+    }
 }

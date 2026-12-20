@@ -984,6 +984,7 @@ class VoiceRecorderController(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pcmLock = Any()
     private val pcmBuffer = ByteArrayOutputStream()
+    private var pcmBufferGeneration = 0L
     private val stopFlag = AtomicBoolean(false)
     private val captureLock = Any()
     private var captureThread: Thread? = null
@@ -1008,6 +1009,7 @@ class VoiceRecorderController(private val context: Context) {
         stopCaptureLoop()
         synchronized(pcmLock) {
             pcmBuffer.reset()
+            pcmBufferGeneration++
         }
         deletePreviewFile()
         previewWaveform = emptyList()
@@ -1091,6 +1093,7 @@ class VoiceRecorderController(private val context: Context) {
     private fun resetStateTo(targetMode: VoiceRecordingMode) {
         synchronized(pcmLock) {
             pcmBuffer.reset()
+            pcmBufferGeneration++
         }
         deletePreviewFile()
         previewWaveform = emptyList()
@@ -1110,6 +1113,7 @@ class VoiceRecorderController(private val context: Context) {
     @SuppressLint("MissingPermission")
     private fun startCaptureLoop(): Result<Unit> {
         val mySession = ++captureSession
+        val myBufferGeneration = synchronized(pcmLock) { pcmBufferGeneration }
         stopFlag.set(false)
 
         val candidates = listOf(VOICE_SAMPLE_RATE, 16_000, 44_100, 48_000)
@@ -1166,9 +1170,12 @@ class VoiceRecorderController(private val context: Context) {
                     if (mono24k.isEmpty()) continue
                     val mono24kBytes = VoiceWaveformCodec.pcm16ShortsToBytes(mono24k)
                     val totalBytes = synchronized(pcmLock) {
-                        pcmBuffer.write(mono24kBytes)
-                        pcmBuffer.size()
+                        if (pcmBufferGeneration != myBufferGeneration) -1 else {
+                            pcmBuffer.write(mono24kBytes)
+                            pcmBuffer.size()
+                        }
                     }
+                    if (totalBytes < 0) break
                     val totalDurationMs = (totalBytes.toLong() * 1000L) / (VOICE_SAMPLE_RATE * 2L)
                     val amp = VoiceWaveformCodec.computeRmsNormalized(mono24kBytes)
                     val now = System.currentTimeMillis()
@@ -1203,7 +1210,9 @@ class VoiceRecorderController(private val context: Context) {
                 val tail = resampler.finish()
                 if (tail.isNotEmpty()) {
                     synchronized(pcmLock) {
-                        pcmBuffer.write(VoiceWaveformCodec.pcm16ShortsToBytes(tail))
+                        if (pcmBufferGeneration == myBufferGeneration) {
+                            pcmBuffer.write(VoiceWaveformCodec.pcm16ShortsToBytes(tail))
+                        }
                     }
                 }
                 runCatching { record.stop() }
