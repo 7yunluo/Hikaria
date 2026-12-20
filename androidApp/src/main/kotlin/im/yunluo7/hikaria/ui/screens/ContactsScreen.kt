@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -34,7 +36,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -72,7 +77,10 @@ fun ContactsScreen(
     searchEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var tabIndex by rememberSaveable { mutableIntStateOf(0) } // 0: 好友, 1: 群聊
+    var searchFieldFocused by remember { mutableStateOf(false) }
     var showRequestsDialog by remember { mutableStateOf(false) }
     var showAddFriendDialog by remember { mutableStateOf(false) }
     var profileTarget by remember { mutableStateOf<UserProfileTarget?>(null) }
@@ -90,6 +98,21 @@ fun ContactsScreen(
 
     val contactsListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val handleSearchBack = shouldHandleSearchBack(
+        searchEnabled = searchEnabled,
+        isSearchActive = store.contactQuery.isNotEmpty(),
+        searchFieldFocused = searchFieldFocused,
+    )
+    BackHandler(enabled = handleSearchBack) {
+        val wasQueryActive = store.contactQuery.isNotEmpty()
+        store.updateContactQuery("")
+        searchFieldFocused = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        if (wasQueryActive) {
+            collapse.reset()
+        }
+    }
     LaunchedEffect(tabIndex, store.contactQuery) {
         contactsListState.scrollToItem(0)
     }
@@ -132,12 +155,19 @@ fun ContactsScreen(
             contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomSpacer),
         ) {
             item(key = "contact_search") {
+                DisposableEffect(Unit) {
+                    onDispose {
+                        searchFieldFocused = false
+                    }
+                }
                 GlassSearchField(
                     query = store.contactQuery,
                     onQueryChange = store::updateContactQuery,
                     label = "搜索好友、群名、拼音或号码",
                     enabled = searchEnabled,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .onFocusChanged { searchFieldFocused = it.hasFocus },
                 )
             }
 

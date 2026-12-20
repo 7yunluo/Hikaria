@@ -14,6 +14,7 @@ import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.ui.screens.classifyMessageRowContentType
 import im.yunluo7.hikaria.ui.screens.computeRoomsEntryStartLazyIndex
+import im.yunluo7.hikaria.ui.screens.shouldHandleSearchBack
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,6 +55,15 @@ class RoomsAndChatPerfTest {
         assertEquals(4, computeRoomsEntryStartLazyIndex(showQqOfflineBanner = true, showHistorySyncBanner = false))
         assertEquals(4, computeRoomsEntryStartLazyIndex(showQqOfflineBanner = false, showHistorySyncBanner = true))
         assertEquals(5, computeRoomsEntryStartLazyIndex(showQqOfflineBanner = true, showHistorySyncBanner = true))
+    }
+
+    @Test
+    fun shouldHandleSearchBackRespectsOverlayAndSearchStates() {
+        assertFalse(shouldHandleSearchBack(searchEnabled = true, isSearchActive = false, searchFieldFocused = false))
+        assertTrue(shouldHandleSearchBack(searchEnabled = true, isSearchActive = true, searchFieldFocused = false))
+        assertTrue(shouldHandleSearchBack(searchEnabled = true, isSearchActive = false, searchFieldFocused = true))
+        assertTrue(shouldHandleSearchBack(searchEnabled = true, isSearchActive = true, searchFieldFocused = true))
+        assertFalse(shouldHandleSearchBack(searchEnabled = false, isSearchActive = true, searchFieldFocused = true))
     }
 
     @Test

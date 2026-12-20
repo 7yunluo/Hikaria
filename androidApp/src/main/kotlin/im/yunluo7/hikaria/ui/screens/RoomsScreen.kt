@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.text.format.DateFormat
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -66,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
@@ -175,6 +177,12 @@ internal fun computeRoomsEntryStartLazyIndex(
 ): Int = 3 +
     (if (showQqOfflineBanner) 1 else 0) +
     (if (showHistorySyncBanner) 1 else 0)
+
+internal fun shouldHandleSearchBack(
+    searchEnabled: Boolean,
+    isSearchActive: Boolean,
+    searchFieldFocused: Boolean,
+): Boolean = searchEnabled && (isSearchActive || searchFieldFocused)
 
 internal fun buildRoomListEntries(
     rooms: List<Room>,
@@ -292,6 +300,7 @@ fun RoomsScreen(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
     val clockState = rememberRoomListClockState()
     val notificationMode by remember(store) {
         derivedStateOf { store.effectiveNotificationMode }
@@ -335,6 +344,7 @@ fun RoomsScreen(
     var showSenderFilter by remember { mutableStateOf(false) }
     var searchSenderInput by remember { mutableStateOf("") }
     var selectedSearchSender by remember { mutableStateOf<UserSearchCandidate?>(null) }
+    var searchFieldFocused by remember { mutableStateOf(false) }
     var searchTriggerSeq by remember { mutableIntStateOf(0) }
     var lastImmediateSeq by remember { mutableIntStateOf(0) }
 
@@ -389,6 +399,14 @@ fun RoomsScreen(
         selectedSearchRange != SearchTimeRange.ALL ||
         resolvedSearchSenderId != null ||
         searchSenderInput.isNotBlank()
+    val isSearchActive = isSearchMode ||
+        store.roomQuery.isNotEmpty() ||
+        showSenderFilter
+    val handleSearchBack = shouldHandleSearchBack(
+        searchEnabled = searchEnabled,
+        isSearchActive = isSearchActive,
+        searchFieldFocused = searchFieldFocused,
+    )
 
     val showQqOfflineBanner by remember(store) {
         derivedStateOf {
@@ -411,6 +429,25 @@ fun RoomsScreen(
     val listState = rememberLazyListState()
     var highlightedEntryKey by remember { mutableStateOf<String?>(null) }
     var highlightSeq by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = handleSearchBack) {
+        val shouldScrollToTop = isSearchMode &&
+            (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+        store.updateRoomQuery("")
+        selectedSearchRange = SearchTimeRange.ALL
+        searchSenderInput = ""
+        selectedSearchSender = null
+        showSenderFilter = false
+        searchFieldFocused = false
+        store.clearGlobalSearch()
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        if (shouldScrollToTop) {
+            collapse.reset()
+            scope.launch {
+                listState.scrollToItem(0)
+            }
+        }
+    }
     LaunchedEffect(highlightSeq) {
         if (highlightSeq > 0) {
             delay(1400L)
@@ -484,6 +521,11 @@ fun RoomsScreen(
             contentPadding = PaddingValues(top = topPadding + 6.dp, bottom = bottomSpacer),
         ) {
         item(key = "search", contentType = "search") {
+            DisposableEffect(Unit) {
+                onDispose {
+                    searchFieldFocused = false
+                }
+            }
             GlassSearchField(
                 query = store.roomQuery,
                 onQueryChange = { next ->
@@ -498,7 +540,9 @@ fun RoomsScreen(
                 onSearch = { searchTriggerSeq++ },
                 label = "搜索会话或聊天记录",
                 enabled = searchEnabled,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .onFocusChanged { searchFieldFocused = it.hasFocus },
             )
         }
 
