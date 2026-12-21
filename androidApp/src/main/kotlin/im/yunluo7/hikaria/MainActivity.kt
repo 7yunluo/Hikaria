@@ -7,9 +7,14 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +25,7 @@ import im.yunluo7.hikaria.data.PendingShareItem
 import im.yunluo7.hikaria.data.PendingSharePayload
 import im.yunluo7.hikaria.data.isValidAccountId
 import im.yunluo7.hikaria.model.VoiceCallPhase
+import im.yunluo7.hikaria.service.BridgeForegroundService
 import im.yunluo7.hikaria.service.BridgeNotificationManager
 import im.yunluo7.hikaria.voice.VoiceCallForegroundService
 import im.yunluo7.hikaria.voice.VoiceSystemFloatingWindow
@@ -33,6 +39,12 @@ class MainActivity : ComponentActivity() {
 
     private val app: HikariaApplication
         get() = application as HikariaApplication
+
+    private val networkHandler = Handler(Looper.getMainLooper())
+    private var networkConnectivityManager: ConnectivityManager? = null
+    private var foregroundNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var pendingNetworkRunnable: Runnable? = null
+    private var lastActivityNetworkSignature: Long = 0L
 
     private val currentStore: AppStore
         get() = app.store
@@ -95,6 +107,7 @@ class MainActivity : ComponentActivity() {
             activeCtx.store
         }
         store.setAppInForeground(true)
+        registerForegroundNetworkMonitor()
         VoiceSystemFloatingWindow.dismiss()
         if (intent?.getBooleanExtra(VoiceCallForegroundService.EXTRA_EXPAND_VOICE_CALL, false) == true) {
             store.voiceCallController?.expandFromFloating()
@@ -103,6 +116,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        unregisterForegroundNetworkMonitor()
         AnimatedDrawableLifecycle.setAppResumed(false)
         currentStore.setAppInForeground(false)
         val vc = currentStore.voiceCallController
@@ -117,6 +131,76 @@ class MainActivity : ComponentActivity() {
             VoiceSystemFloatingWindow.show(this, vc)
         }
         super.onStop()
+    }
+
+    private fun scheduleForegroundNetworkUpdate(delayMs: Long, action: () -> Unit) {
+        pendingNetworkRunnable?.let { networkHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            pendingNetworkRunnable = null
+            action()
+        }
+        pendingNetworkRunnable = runnable
+        networkHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun registerForegroundNetworkMonitor() {
+        if (foregroundNetworkCallback != null) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        networkConnectivityManager = cm
+        val initialNet = cm.activeNetwork
+        val initialCaps = initialNet?.let { cm.getNetworkCapabilities(it) }
+        val initialSig = BridgeForegroundService.computeNetworkSignature(initialNet, initialCaps)
+        lastActivityNetworkSignature = initialSig
+        currentStore.onNetworkStateChanged(initialSig != 0L, initialSig)
+
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scheduleForegroundNetworkUpdate(delayMs = 1_000L) {
+                    val activeNet = cm.activeNetwork ?: network
+                    val activeCaps = cm.getNetworkCapabilities(activeNet)
+                    val sig = BridgeForegroundService.computeNetworkSignature(activeNet, activeCaps)
+                    lastActivityNetworkSignature = sig
+                    currentStore.onNetworkStateChanged(sig != 0L, sig)
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val sig = BridgeForegroundService.computeNetworkSignature(network, networkCapabilities)
+                if (sig != 0L && sig != lastActivityNetworkSignature) {
+                    scheduleForegroundNetworkUpdate(delayMs = 1_000L) {
+                        val activeNet = cm.activeNetwork ?: network
+                        val activeCaps = cm.getNetworkCapabilities(activeNet) ?: networkCapabilities
+                        val resolvedSig = BridgeForegroundService.computeNetworkSignature(activeNet, activeCaps)
+                        lastActivityNetworkSignature = resolvedSig
+                        currentStore.onNetworkStateChanged(resolvedSig != 0L, resolvedSig)
+                    }
+                }
+            }
+
+            override fun onLost(network: Network) {
+                scheduleForegroundNetworkUpdate(delayMs = 600L) {
+                    val activeNet = cm.activeNetwork
+                    val activeCaps = activeNet?.let { cm.getNetworkCapabilities(it) }
+                    val sig = BridgeForegroundService.computeNetworkSignature(activeNet, activeCaps)
+                    lastActivityNetworkSignature = sig
+                    currentStore.onNetworkStateChanged(sig != 0L, sig)
+                }
+            }
+        }
+        foregroundNetworkCallback = callback
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+        }
+    }
+
+    private fun unregisterForegroundNetworkMonitor() {
+        pendingNetworkRunnable?.let { networkHandler.removeCallbacks(it) }
+        pendingNetworkRunnable = null
+        foregroundNetworkCallback?.let { cb ->
+            runCatching { networkConnectivityManager?.unregisterNetworkCallback(cb) }
+        }
+        foregroundNetworkCallback = null
+        networkConnectivityManager = null
     }
 
     override fun onNewIntent(intent: Intent) {

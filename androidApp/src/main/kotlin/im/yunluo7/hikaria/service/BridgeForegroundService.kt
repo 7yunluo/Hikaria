@@ -42,6 +42,7 @@ class BridgeForegroundService : Service() {
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val networkDebounceJob = AtomicReference<Job?>(null)
+    private var lastReportedNetworkSignature: Long = 0L
     private var startedInForeground = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -173,31 +174,47 @@ class BridgeForegroundService : Service() {
     private fun registerNetworkMonitor(scope: CoroutineScope) {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         connectivityManager = cm
-        val initialCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-        val initialOnline = hasUsableNetwork(initialCaps)
+        val initialNet = cm.activeNetwork
+        val initialCaps = initialNet?.let { cm.getNetworkCapabilities(it) }
+        val initialSig = computeNetworkSignature(initialNet, initialCaps)
+        val initialOnline = initialSig != 0L
+        lastReportedNetworkSignature = initialSig
         setNetworkAvailable(initialOnline)
-        appStore()?.onNetworkStateChanged(initialOnline)
+        appStore()?.onNetworkStateChanged(initialOnline, initialSig)
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 setNetworkAvailable(true)
                 val nextJob = scope.launch {
-                    delay(1_500L)
+                    delay(1_000L)
+                    val activeNet = cm.activeNetwork ?: network
+                    val activeCaps = cm.getNetworkCapabilities(activeNet)
+                    val sig = computeNetworkSignature(activeNet, activeCaps)
+                    val online = sig != 0L
+                    lastReportedNetworkSignature = sig
+                    setNetworkAvailable(online)
                     withContext(Dispatchers.Main) {
-                        appStore()?.onNetworkStateChanged(true)
+                        appStore()?.onNetworkStateChanged(online, sig)
                     }
                 }
                 networkDebounceJob.getAndSet(nextJob)?.cancel()
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                if (!hasUsableNetwork(networkCapabilities)) return
-                if (!isNetworkAvailable) {
+                val sig = computeNetworkSignature(network, networkCapabilities)
+                if (sig == 0L) return
+                if (!isNetworkAvailable || sig != lastReportedNetworkSignature) {
                     setNetworkAvailable(true)
                     val nextJob = scope.launch {
-                        delay(1_500L)
+                        delay(1_000L)
+                        val activeNet = cm.activeNetwork ?: network
+                        val activeCaps = cm.getNetworkCapabilities(activeNet) ?: networkCapabilities
+                        val resolvedSig = computeNetworkSignature(activeNet, activeCaps)
+                        val online = resolvedSig != 0L
+                        lastReportedNetworkSignature = resolvedSig
+                        setNetworkAvailable(online)
                         withContext(Dispatchers.Main) {
-                            appStore()?.onNetworkStateChanged(true)
+                            appStore()?.onNetworkStateChanged(online, resolvedSig)
                         }
                     }
                     networkDebounceJob.getAndSet(nextJob)?.cancel()
@@ -207,11 +224,14 @@ class BridgeForegroundService : Service() {
             override fun onLost(network: Network) {
                 val nextJob = scope.launch {
                     delay(600L)
-                    val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-                    val stillOnline = hasUsableNetwork(activeCaps)
+                    val activeNet = cm.activeNetwork
+                    val activeCaps = activeNet?.let { cm.getNetworkCapabilities(it) }
+                    val sig = computeNetworkSignature(activeNet, activeCaps)
+                    val stillOnline = sig != 0L
+                    lastReportedNetworkSignature = sig
                     setNetworkAvailable(stillOnline)
                     withContext(Dispatchers.Main) {
-                        appStore()?.onNetworkStateChanged(stillOnline)
+                        appStore()?.onNetworkStateChanged(stillOnline, sig)
                     }
                 }
                 networkDebounceJob.getAndSet(nextJob)?.cancel()
@@ -326,6 +346,20 @@ class BridgeForegroundService : Service() {
         private fun setNetworkAvailable(available: Boolean) {
             isNetworkAvailable = available
             networkAvailableFlow.value = available
+        }
+
+        internal fun computeNetworkSignature(network: Network?, caps: NetworkCapabilities?): Long {
+            if (network == null || caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                return 0L
+            }
+            var transportMask = 0L
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) transportMask = transportMask or 1L
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) transportMask = transportMask or 2L
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) transportMask = transportMask or 4L
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) transportMask = transportMask or 8L
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) transportMask = transportMask or 16L
+            val sig = (network.networkHandle * 31L) xor transportMask
+            return if (sig == 0L) 1L else sig
         }
 
         internal fun shouldSkipStatusNotificationUpdate(status: KeepAliveStatus): Boolean =

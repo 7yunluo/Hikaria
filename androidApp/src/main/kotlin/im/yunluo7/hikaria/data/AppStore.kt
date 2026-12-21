@@ -3,12 +3,16 @@
 
 package im.yunluo7.hikaria.data
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -749,7 +753,7 @@ class AppStore(
     var supportsVoiceCall by mutableStateOf(false)
         private set
 
-    val voiceCallController: VoiceCallController? by lazy {
+    private val voiceCallControllerLazy = lazy {
         val ctx = appContext ?: return@lazy null
         VoiceCallController(
             scope = ioScope,
@@ -757,6 +761,9 @@ class AppStore(
             mediaEngine = AndroidVoiceCallEngine(ctx),
         )
     }
+
+    val voiceCallController: VoiceCallController?
+        get() = voiceCallControllerLazy.value
 
     fun startVoiceCall(peerUin: Long, peerName: String) {
         if (!supportsVoiceCall || peerUin <= 0L) return
@@ -1044,9 +1051,21 @@ class AppStore(
     internal var videoChunkSender: (suspend (Long, String, File, String, Boolean, Int?, Int?, Int?, (Float) -> Unit) -> Result<Unit>)? = null
     private var manuallyDisconnected = false
     private var endpointConnectJob: Job? = null
+    private var endpointReevaluateJob: Job? = null
+    private var endpointMonitorJob: Job? = null
+    private var endpointMonitorIntervalMs: Long = 0L
     private var endpointProbeSeq = 0
     private var fallbackEndpoints: List<String> = emptyList()
     private var socketConnectedInAttempt = false
+    private var lastEndpointProbeAtMs: Long = 0L
+    private var lastAutoEndpointSwitchAtMs: Long = 0L
+    private var lastOnlineNetworkSignature: Long? = null
+    internal var bridgeConnectedOverrideForTest: Boolean? = null
+    internal var endpointProbeOverride: (suspend (List<String>) -> Map<String, BridgePingResult>)? = null
+    internal var endpointConnectHandlerForTest: ((String) -> Unit)? = null
+    internal var endpointClockMs: () -> Long = System::currentTimeMillis
+    internal var endpointMonitorForegroundIntervalMs: Long = ENDPOINT_MONITOR_FOREGROUND_INTERVAL_MS
+    internal var endpointMonitorBackgroundIntervalMs: Long = ENDPOINT_MONITOR_BACKGROUND_INTERVAL_MS
     private var remoteSearchSessionToken = 0L
     private var globalSearchSessionToken = 0L
     private val nextMessageSeq = AtomicInteger(1000)
@@ -1137,9 +1156,9 @@ class AppStore(
                 .build(),
             localClient = SharedHttpClients.baseClient.newBuilder()
                 .proxy(java.net.Proxy.NO_PROXY)
-                .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                .connectTimeout(2, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(2500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .callTimeout(3500, java.util.concurrent.TimeUnit.MILLISECONDS)
                 .build(),
         )
     }
@@ -1373,6 +1392,7 @@ class AppStore(
                     if (activeEndpoint.isNotBlank()) {
                         endpointUnreachable = endpointUnreachable - activeEndpoint
                     }
+                    syncEndpointMonitorLoop()
                 }
 
                 override fun onAuthenticating(protocolVersion: String) = onMain {
@@ -1538,6 +1558,7 @@ class AppStore(
                     )
                     connectionState = ConnectionState.Reachable(0L, "已登录 ${account.nick} (${account.uin})")
                     syncForegroundService()
+                    syncEndpointMonitorLoop()
                     if (account.uin > 0L) {
                         scheduleAvatarRefresh(listOf(account.uin))
                     }
@@ -1754,6 +1775,7 @@ class AppStore(
                     cancelLoginSubmitTimeout()
                     stopQrPolling()
                     sessionState = BridgeSessionState.AuthFailed(reason)
+                    syncEndpointMonitorLoop()
                     syncForegroundService()
                     emitToast(reason)
                 }
@@ -1887,6 +1909,7 @@ class AppStore(
                         }
                         supportsVoiceCall = false
                         voiceCallController?.onBridgeDisconnected()
+                        syncEndpointMonitorLoop()
                         syncForegroundService()
                     },
                 )
@@ -2516,11 +2539,14 @@ class AppStore(
         }
         manuallyDisconnected = false
         endpointConnectJob?.cancel()
+        endpointReevaluateJob?.cancel()
+        endpointReevaluateJob = null
         val endpoints = cfg.serverUrls
         if (endpoints.size <= 1) {
             fallbackEndpoints = emptyList()
             isProbingEndpoints = false
             startEndpointConnect(endpoints.first())
+            syncEndpointMonitorLoop()
             syncForegroundService()
             return
         }
@@ -2529,6 +2555,7 @@ class AppStore(
             val ordered = BridgeEndpointPolicy.order(endpoints, endpointLatencies, endpointUnreachable, pinned)
             fallbackEndpoints = ordered.drop(1)
             startEndpointConnect(pinned)
+            syncEndpointMonitorLoop()
             syncForegroundService()
             ioScope.launch { probeBridgeEndpoints(endpoints) }
             return
@@ -2536,6 +2563,7 @@ class AppStore(
         bridgeClient.disconnect()
         sessionState = BridgeSessionState.Connecting
         isProbingEndpoints = true
+        syncEndpointMonitorLoop()
         syncForegroundService()
         val seq = ++endpointProbeSeq
         endpointConnectJob = ioScope.launch {
@@ -2545,15 +2573,226 @@ class AppStore(
                 if (manuallyDisconnected) return@onMain
                 fallbackEndpoints = ordered.drop(1)
                 startEndpointConnect(ordered.firstOrNull() ?: return@onMain)
+                syncEndpointMonitorLoop()
                 syncForegroundService()
             }
         }
     }
 
+    private fun isEndpointSocketConnected(): Boolean = bridgeConnectedOverrideForTest ?: bridgeClient.isConnected
+
+    private suspend fun pingAllEndpoints(endpoints: List<String>): Map<String, BridgePingResult> =
+        endpointProbeOverride?.invoke(endpoints) ?: healthClient.pingAll(endpoints)
+
+    private fun filterEndpointsForSilentProbe(endpoints: List<String>): List<String> {
+        if (endpointProbeOverride != null) return endpoints
+        val ctx = appContext ?: return endpoints
+        if (Build.VERSION.SDK_INT < 36) return endpoints
+        return endpoints.filter { url ->
+            !BridgeHealthClient.isLocalAddress(url) ||
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun hasActiveVoiceCall(): Boolean {
+        if (!voiceCallControllerLazy.isInitialized()) return false
+        val phase = voiceCallControllerLazy.value?.state?.value?.phase ?: return false
+        return phase == VoiceCallPhase.DIALING ||
+            phase == VoiceCallPhase.RINGING ||
+            phase == VoiceCallPhase.CONNECTING ||
+            phase == VoiceCallPhase.ACTIVE
+    }
+
+    private fun canSafelyOptimizeLiveEndpoint(force: Boolean): Boolean {
+        if (hasActiveVoiceCall()) return false
+        if (sessionState is BridgeSessionState.NeedSetup || showLoginDialog || manualLoginDialogState != null) {
+            return false
+        }
+        if (!force && (pendingOutgoingMeta.isNotEmpty() || isSyncingStickers || isRefreshingRooms)) {
+            return false
+        }
+        return true
+    }
+
+    private fun shouldRunEndpointMonitor(): Boolean {
+        val cfg = prefsState.bridgeConfig
+        return !closed &&
+            !manuallyDisconnected &&
+            cfg.autoSelectEndpoint &&
+            cfg.serverUrls.size > 1 &&
+            Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey) &&
+            sessionState !is BridgeSessionState.AuthFailed &&
+            (isEndpointSocketConnected() || sessionState is BridgeSessionState.Connected)
+    }
+
+    private fun syncEndpointMonitorLoop() {
+        if (!shouldRunEndpointMonitor()) {
+            endpointMonitorJob?.cancel()
+            endpointMonitorJob = null
+            endpointMonitorIntervalMs = 0L
+            return
+        }
+        val intervalMs = if (appForegroundState) {
+            endpointMonitorForegroundIntervalMs
+        } else {
+            endpointMonitorBackgroundIntervalMs
+        }.coerceAtLeast(10L)
+        if (endpointMonitorJob?.isActive == true && endpointMonitorIntervalMs == intervalMs) return
+        endpointMonitorJob?.cancel()
+        endpointMonitorIntervalMs = intervalMs
+        endpointMonitorJob = ioScope.launch {
+            while (isActive) {
+                delay(intervalMs)
+                if (!shouldRunEndpointMonitor()) break
+                reevaluateBridgeEndpoint(force = false, aggressive = false)
+            }
+        }
+    }
+
+    private fun scheduleAutoEndpointEvaluation(force: Boolean, aggressive: Boolean) {
+        val cfg = prefsState.bridgeConfig
+        if (closed ||
+            manuallyDisconnected ||
+            !cfg.autoSelectEndpoint ||
+            cfg.serverUrls.size <= 1 ||
+            !Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey) ||
+            sessionState is BridgeSessionState.AuthFailed
+        ) {
+            return
+        }
+        if (!force) {
+            if (isProbingEndpoints || endpointReevaluateJob?.isActive == true) return
+            if (endpointClockMs() - lastEndpointProbeAtMs < ENDPOINT_PROBE_MIN_INTERVAL_MS) return
+        } else {
+            endpointReevaluateJob?.cancel()
+        }
+        endpointReevaluateJob = ioScope.launch {
+            reevaluateBridgeEndpoint(force = force, aggressive = aggressive)
+        }
+    }
+
+    /** 静默重测所有可探测候选地址，在不断开当前连接的前提下按策略择优切换。 */
+    internal suspend fun reevaluateBridgeEndpoint(
+        force: Boolean = false,
+        aggressive: Boolean = false,
+    ): Boolean {
+        val cfg = prefsState.bridgeConfig
+        if (closed ||
+            manuallyDisconnected ||
+            !cfg.autoSelectEndpoint ||
+            cfg.serverUrls.size <= 1 ||
+            !Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey) ||
+            sessionState is BridgeSessionState.AuthFailed
+        ) {
+            return false
+        }
+        val probeTargets = filterEndpointsForSilentProbe(cfg.serverUrls)
+        if (probeTargets.size < 2) return false
+        val currentActive = activeEndpoint.trim()
+        val currentNorm = BridgeEndpointPolicy.normalizeUrl(currentActive)
+        val activeProbed = currentActive.isEmpty() || probeTargets.any { ep ->
+            ep.trim() == currentActive || (currentNorm != null && BridgeEndpointPolicy.normalizeUrl(ep) == currentNorm)
+        }
+        if (!activeProbed) return false
+
+        val seq = ++endpointProbeSeq
+        lastEndpointProbeAtMs = endpointClockMs()
+        val results = pingAllEndpoints(probeTargets)
+        val probedLatencies = results.filterValues { it.ok }.mapValues { it.value.latencyMs }
+        val probedUnreachable = results.filterValues { !it.ok }.keys
+        val switched = CompletableDeferred<Boolean>()
+        onMain {
+            val done = runCatching {
+                val liveCfg = prefsState.bridgeConfig
+                if (closed ||
+                    manuallyDisconnected ||
+                    seq != endpointProbeSeq ||
+                    !liveCfg.autoSelectEndpoint ||
+                    liveCfg.serverUrls != cfg.serverUrls ||
+                    sessionState is BridgeSessionState.AuthFailed
+                ) {
+                    return@runCatching false
+                }
+                val probedSet = probeTargets.toSet()
+                val nextLatencies = endpointLatencies
+                    .filterKeys { it in liveCfg.serverUrls && it !in probedSet } + probedLatencies
+                val nextUnreachable = endpointUnreachable
+                    .filterTo(mutableSetOf()) { it in liveCfg.serverUrls && it !in probedSet }
+                nextUnreachable.addAll(probedUnreachable)
+                endpointLatencies = nextLatencies
+                endpointUnreachable = nextUnreachable
+                lastEndpointProbeAtMs = endpointClockMs()
+                val ordered = BridgeEndpointPolicy.order(probeTargets, nextLatencies, nextUnreachable, pinned = "")
+                maybeApplyAutoSwitch(
+                    endpoints = probeTargets,
+                    latencies = nextLatencies,
+                    unreachable = nextUnreachable,
+                    ordered = ordered,
+                    force = force,
+                    aggressive = aggressive,
+                )
+            }.getOrDefault(false)
+            switched.complete(done)
+        }
+        return switched.await()
+    }
+
+    private fun maybeApplyAutoSwitch(
+        endpoints: List<String>,
+        latencies: Map<String, Long>,
+        unreachable: Set<String>,
+        ordered: List<String>,
+        force: Boolean,
+        aggressive: Boolean,
+    ): Boolean {
+        val cfg = prefsState.bridgeConfig
+        val target = BridgeEndpointPolicy.selectAutoSwitchTarget(
+            endpoints = endpoints,
+            activeEndpoint = activeEndpoint,
+            latencies = latencies,
+            unreachable = unreachable,
+            pinned = cfg.pinnedServerUrl,
+            aggressive = aggressive,
+        ) ?: return false
+        val current = activeEndpoint.trim()
+        val currentNorm = BridgeEndpointPolicy.normalizeUrl(current)
+        val currentLatency = latencies[current] ?: currentNorm?.let { latencies[it] }
+        val currentInEndpoints = current.isNotEmpty() && endpoints.any { ep ->
+            ep.trim() == current || (currentNorm != null && BridgeEndpointPolicy.normalizeUrl(ep) == currentNorm)
+        }
+        val currentUnreachable = current.isEmpty() ||
+            !currentInEndpoints ||
+            current in unreachable ||
+            (currentNorm != null && currentNorm in unreachable) ||
+            currentLatency == null
+        if (!currentUnreachable) {
+            if (!canSafelyOptimizeLiveEndpoint(force)) return false
+            if (!force && endpointClockMs() - lastAutoEndpointSwitchAtMs < AUTO_SWITCH_COOLDOWN_MS) {
+                return false
+            }
+        } else if (hasActiveVoiceCall() && isEndpointSocketConnected()) {
+            return false
+        }
+        endpointConnectJob?.cancel()
+        endpointConnectJob = null
+        fallbackEndpoints = ordered.filter { it != target }
+        lastAutoEndpointSwitchAtMs = endpointClockMs()
+        startEndpointConnect(target)
+        syncEndpointMonitorLoop()
+        syncForegroundService()
+        return true
+    }
+
     private fun startEndpointConnect(url: String) {
         socketConnectedInAttempt = false
         activeEndpoint = url
-        bridgeClient.connect(url, Ed25519Auth.normalizePrivateKeyHex(prefsState.bridgeConfig.privateKey))
+        val testHandler = endpointConnectHandlerForTest
+        if (testHandler != null) {
+            testHandler(url)
+        } else {
+            bridgeClient.connect(url, Ed25519Auth.normalizePrivateKeyHex(prefsState.bridgeConfig.privateKey))
+        }
     }
 
     /** 当前地址连不通时切到下一个候选地址。 */
@@ -2578,12 +2817,13 @@ class AppStore(
     /** 探测候选地址并返回连接顺序。 */
     private suspend fun probeEndpoints(endpoints: List<String>): List<String> {
         val pinned = prefsState.bridgeConfig.pinnedServerUrl
-        val results = healthClient.pingAll(endpoints)
+        val results = pingAllEndpoints(endpoints)
         val latencies = results.filterValues { it.ok }.mapValues { it.value.latencyMs }
         val unreachable = results.filterValues { !it.ok }.keys
         onMain {
             endpointLatencies = latencies
             endpointUnreachable = unreachable
+            lastEndpointProbeAtMs = endpointClockMs()
         }
         return BridgeEndpointPolicy.order(endpoints, latencies, unreachable, pinned)
     }
@@ -2606,11 +2846,21 @@ class AppStore(
     fun selectBridgeEndpoint(url: String) {
         val cfg = prefsState.bridgeConfig
         val pinned = url.trim().takeIf { it.isNotEmpty() && it in cfg.serverUrls }.orEmpty()
-        if (pinned == cfg.pinnedServerUrl) return
-        updatePrefs { it.copy(bridgeConfig = it.bridgeConfig.copy(pinnedServerUrl = pinned)) }
         val canConnect = !manuallyDisconnected &&
             sessionState !is BridgeSessionState.AuthFailed &&
             Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)
+        if (pinned == cfg.pinnedServerUrl) {
+            if (pinned.isEmpty() && canConnect && cfg.serverUrls.size > 1) {
+                if (isEndpointSocketConnected()) {
+                    scheduleAutoEndpointEvaluation(force = true, aggressive = true)
+                } else {
+                    connectBridge()
+                }
+            }
+            return
+        }
+        updatePrefs { it.copy(bridgeConfig = it.bridgeConfig.copy(pinnedServerUrl = pinned)) }
+        syncEndpointMonitorLoop()
         if (canConnect) {
             connectBridge()
         }
@@ -2620,6 +2870,11 @@ class AppStore(
         manuallyDisconnected = true
         endpointConnectJob?.cancel()
         endpointConnectJob = null
+        endpointReevaluateJob?.cancel()
+        endpointReevaluateJob = null
+        endpointMonitorJob?.cancel()
+        endpointMonitorJob = null
+        endpointMonitorIntervalMs = 0L
         endpointProbeSeq++
         isProbingEndpoints = false
         fallbackEndpoints = emptyList()
@@ -3168,6 +3423,13 @@ class AppStore(
                 }
             }
             connectIfConfigured()
+            syncEndpointMonitorLoop()
+            if (isEndpointSocketConnected() &&
+                prefsState.bridgeConfig.autoSelectEndpoint &&
+                prefsState.bridgeConfig.serverUrls.size > 1
+            ) {
+                scheduleAutoEndpointEvaluation(force = false, aggressive = false)
+            }
             syncForegroundService()
             val now = System.currentTimeMillis()
             if (now - lastForegroundStickerRefreshMs >= STICKER_FOREGROUND_COOLDOWN_MS) {
@@ -3181,6 +3443,7 @@ class AppStore(
                 scheduleDraftReconcile(250L)
             }
         } else {
+            syncEndpointMonitorLoop()
             flushPendingDraftSync()
         }
     }
@@ -10651,23 +10914,45 @@ class AppStore(
         appName = appContext?.getString(R.string.app_name) ?: "Hikaria",
     )
 
-    fun onNetworkStateChanged(available: Boolean) = onMain {
-        val changed = isNetworkAvailable != available
+    fun onNetworkStateChanged(available: Boolean, networkSignature: Long? = null) = onMain {
+        val availabilityChanged = isNetworkAvailable != available
         isNetworkAvailable = available
-        if (available && shouldMaintainBackgroundConnection() && !bridgeClient.isConnected) {
+        val validSig = networkSignature?.takeIf { it != 0L }
+        val prevOnlineSig = lastOnlineNetworkSignature
+        val networkChanged = available && validSig != null && prevOnlineSig != null && prevOnlineSig != validSig
+        val recoveredFromOffline = availabilityChanged && available
+        if (available && validSig != null) {
+            lastOnlineNetworkSignature = validSig
+        }
+        val cfg = prefsState.bridgeConfig
+        val canAutoManage = !manuallyDisconnected &&
+            cfg.serverUrl.isNotBlank() &&
+            Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey) &&
+            sessionState !is BridgeSessionState.AuthFailed
+        val hasMultiAuto = cfg.autoSelectEndpoint && cfg.serverUrls.size > 1
+        if (available && (networkChanged || recoveredFromOffline) && canAutoManage && hasMultiAuto) {
+            if (isEndpointSocketConnected()) {
+                scheduleAutoEndpointEvaluation(force = true, aggressive = false)
+            } else {
+                connectBridge()
+            }
+        } else if (available && shouldMaintainBackgroundConnection() && !isEndpointSocketConnected()) {
             ensureConnectedFromBackground()
         }
-        if (changed) {
+        if (availabilityChanged) {
             syncForegroundService()
         }
     }
 
     fun ensureConnectedFromBackground() = onMain {
-        if (!shouldMaintainBackgroundConnection() || bridgeClient.isConnected) return@onMain
+        if (!shouldMaintainBackgroundConnection() || isEndpointSocketConnected()) return@onMain
         if (sessionState is BridgeSessionState.Connecting || sessionState is BridgeSessionState.Authenticating) {
             return@onMain
         }
-        if (bridgeClient.hasActiveSocket) {
+        val cfg = prefsState.bridgeConfig
+        if (cfg.autoSelectEndpoint && cfg.serverUrls.size > 1) {
+            connectBridge()
+        } else if (bridgeClient.hasActiveSocket) {
             sessionState = BridgeSessionState.Connecting
             bridgeClient.reconnectIfDisconnected()
             syncForegroundService()
@@ -11347,7 +11632,16 @@ class AppStore(
             (sessionState is BridgeSessionState.Error || sessionState is BridgeSessionState.AuthFailed)
         applyBridgeEndpointMutation(mutation, reconnectIfActiveChanged = shouldReconnect, affectedOldUrl = null)
         if (!shouldReconnect) {
-            ioScope.launch { probeBridgeEndpoints(mutation.serverUrls) }
+            if (mutation.pinnedServerUrl.isEmpty() &&
+                mutation.serverUrls.size > 1 &&
+                !manuallyDisconnected &&
+                Ed25519Auth.isValidPrivateKeyHex(prefsState.bridgeConfig.privateKey) &&
+                activeEndpoint.isNotBlank()
+            ) {
+                scheduleAutoEndpointEvaluation(force = true, aggressive = false)
+            } else {
+                ioScope.launch { probeBridgeEndpoints(mutation.serverUrls) }
+            }
         }
         return Result.success(mutation.normalizedTarget)
     }
@@ -11360,7 +11654,16 @@ class AppStore(
             (mutation.pinnedServerUrl == mutation.normalizedTarget && activeEndpoint.isNotBlank())
         applyBridgeEndpointMutation(mutation, reconnectIfActiveChanged = shouldReconnect, affectedOldUrl = oldUrl.trim())
         if (!shouldReconnect) {
-            ioScope.launch { probeBridgeEndpoints(mutation.serverUrls) }
+            if (mutation.pinnedServerUrl.isEmpty() &&
+                mutation.serverUrls.size > 1 &&
+                !manuallyDisconnected &&
+                Ed25519Auth.isValidPrivateKeyHex(prefsState.bridgeConfig.privateKey) &&
+                activeEndpoint.isNotBlank()
+            ) {
+                scheduleAutoEndpointEvaluation(force = true, aggressive = false)
+            } else {
+                ioScope.launch { probeBridgeEndpoints(mutation.serverUrls) }
+            }
         }
         return Result.success(mutation.normalizedTarget)
     }
@@ -11402,6 +11705,7 @@ class AppStore(
         }
         endpointLatencies = endpointLatencies.filterKeys { it in cleanUrls && it != affectedOldUrl }
         endpointUnreachable = endpointUnreachable.filterTo(mutableSetOf()) { it in cleanUrls && it != affectedOldUrl }
+        syncEndpointMonitorLoop()
         onAccountIdentityChanged?.invoke(
             accountId,
             selfAccount?.uin ?: 0L,
@@ -11450,34 +11754,66 @@ class AppStore(
             disconnectBridge()
         } else if (autoConnect) {
             connectBridge()
+        } else {
+            syncEndpointMonitorLoop()
         }
     }
 
     suspend fun testBridgeConnection() {
+        endpointReevaluateJob?.cancel()
+        endpointReevaluateJob = null
         connectionState = ConnectionState.Testing
         isProbingEndpoints = true
         val seq = ++endpointProbeSeq
         val endpoints = prefsState.bridgeConfig.serverUrls
         try {
-            val results = healthClient.pingAll(endpoints)
+            val results = pingAllEndpoints(endpoints)
             val latencies = results.filterValues { it.ok }.mapValues { it.value.latencyMs }
             val unreachable = results.filterValues { !it.ok }.keys
-            endpointLatencies = latencies
-            endpointUnreachable = unreachable
-            val ordered = BridgeEndpointPolicy.order(
-                endpoints,
-                latencies,
-                unreachable,
-                prefsState.bridgeConfig.pinnedServerUrl,
-            )
-            val best = ordered.firstOrNull()?.let { results[it] }
-            connectionState = when {
-                best == null -> ConnectionState.Unreachable("没有可用的 Bridge 地址")
-                best.ok -> ConnectionState.Reachable(best.latencyMs, best.message)
-                else -> ConnectionState.Unreachable(best.message)
+            val done = CompletableDeferred<Unit>()
+            onMain {
+                runCatching {
+                    val liveCfg = prefsState.bridgeConfig
+                    if (seq == endpointProbeSeq && !closed) {
+                        endpointLatencies = latencies
+                        endpointUnreachable = unreachable
+                        lastEndpointProbeAtMs = endpointClockMs()
+                        val ordered = BridgeEndpointPolicy.order(
+                            endpoints,
+                            latencies,
+                            unreachable,
+                            liveCfg.pinnedServerUrl,
+                        )
+                        val best = ordered.firstOrNull()?.let { results[it] }
+                        connectionState = when {
+                            best == null -> ConnectionState.Unreachable("没有可用的 Bridge 地址")
+                            best.ok -> ConnectionState.Reachable(best.latencyMs, best.message)
+                            else -> ConnectionState.Unreachable(best.message)
+                        }
+                        if (!manuallyDisconnected &&
+                            liveCfg.autoSelectEndpoint &&
+                            endpoints.size > 1 &&
+                            liveCfg.serverUrls == endpoints &&
+                            activeEndpoint.isNotBlank() &&
+                            Ed25519Auth.isValidPrivateKeyHex(liveCfg.privateKey) &&
+                            sessionState !is BridgeSessionState.AuthFailed
+                        ) {
+                            maybeApplyAutoSwitch(
+                                endpoints = endpoints,
+                                latencies = latencies,
+                                unreachable = unreachable,
+                                ordered = ordered,
+                                force = true,
+                                aggressive = true,
+                            )
+                        }
+                    }
+                }
+                done.complete(Unit)
             }
+            done.await()
         } finally {
-            if (seq == endpointProbeSeq) isProbingEndpoints = false
+            onMain { if (seq == endpointProbeSeq) isProbingEndpoints = false }
         }
     }
 
@@ -13407,6 +13743,12 @@ class AppStore(
         if (closed) return
         closed = true
         endpointConnectJob?.cancel()
+        endpointConnectJob = null
+        endpointReevaluateJob?.cancel()
+        endpointReevaluateJob = null
+        endpointMonitorJob?.cancel()
+        endpointMonitorJob = null
+        endpointMonitorIntervalMs = 0L
         stopQrPolling()
         cancelAuthWaitTimeout()
         cancelLoginSubmitTimeout()
@@ -13518,7 +13860,11 @@ class AppStore(
         const val STICKER_FOREGROUND_COOLDOWN_MS = 3L * 60_000L
         const val MAX_CACHED_GROUP_MEMBER_ROOMS = 8
         const val MAX_DEFERRED_INCOMING_PER_ROOM = 200
-        const val FALLBACK_RECONNECT_ATTEMPTS = 3
+        const val FALLBACK_RECONNECT_ATTEMPTS = 2
+        const val ENDPOINT_MONITOR_FOREGROUND_INTERVAL_MS = 45_000L
+        const val ENDPOINT_MONITOR_BACKGROUND_INTERVAL_MS = 180_000L
+        const val ENDPOINT_PROBE_MIN_INTERVAL_MS = 15_000L
+        const val AUTO_SWITCH_COOLDOWN_MS = 60_000L
 
         val ROOM_DISPLAY_ORDER: Comparator<Room> = compareByDescending<Room> { it.isPinned }
             .thenByDescending { it.utime }

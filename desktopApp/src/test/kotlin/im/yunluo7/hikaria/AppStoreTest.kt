@@ -6,6 +6,7 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.AppTab
+import im.yunluo7.hikaria.data.BridgePingResult
 import im.yunluo7.hikaria.data.ChatDraft
 import im.yunluo7.hikaria.data.DesktopPreferences
 import im.yunluo7.hikaria.data.DraftReplyRef
@@ -15,6 +16,7 @@ import im.yunluo7.hikaria.data.shouldShowServerNotice
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.model.ConnectionState
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.HistorySyncProgress
@@ -2623,6 +2625,276 @@ class AppStoreTest {
             val rawKey = "  0X${"A".repeat(32)}\n${"b".repeat(32)}  "
             store.updateBridgePrivateKey(rawKey, autoConnect = false)
             assertEquals("a".repeat(32) + "b".repeat(32), store.prefsState.bridgeConfig.privateKey)
+        } finally {
+            store.close()
+        }
+    }
+
+    private fun awaitCondition(timeoutMs: Long = 2_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (predicate()) return
+            Thread.sleep(10L)
+        }
+        assertTrue("Condition was not met within ${timeoutMs}ms", predicate())
+    }
+
+    @Test
+    fun liveAutoEndpointSwitchRespectsCooldownAndBypassesWhenUnreachable() = runBlocking {
+        val wan = "https://wan.example.com"
+        val lan = "http://192.168.1.10:6789"
+        val key = "a".repeat(64)
+        var nowMs = 1_000_000L
+        var currentResults = mapOf(
+            wan to BridgePingResult(true, 10L, "ok"),
+            lan to BridgePingResult(false, 0L, "timeout"),
+        )
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            store.endpointClockMs = { nowMs }
+            store.endpointMonitorForegroundIntervalMs = 60_000L
+            store.endpointMonitorBackgroundIntervalMs = 60_000L
+            store.endpointProbeOverride = { urls -> urls.associateWith { currentResults[it] ?: BridgePingResult(false, 0L, "miss") } }
+            store.endpointConnectHandlerForTest = {}
+
+            store.updateBridgeEndpoints(listOf(wan, lan), pinnedServerUrl = "", privateKey = key, autoConnect = true)
+            awaitCondition { store.activeEndpoint == wan }
+            store.bridgeConnectedOverrideForTest = true
+
+            // Fast LAN appears -> passive re-evaluation switches immediately
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 80L, "ok"),
+                lan to BridgePingResult(true, 5L, "ok"),
+            )
+            assertTrue(store.reevaluateBridgeEndpoint(force = false, aggressive = false))
+            assertEquals(lan, store.activeEndpoint)
+
+            // Cooldown suppresses passive optimization switch
+            nowMs += 10_000L
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 5L, "ok"),
+                lan to BridgePingResult(true, 120L, "ok"),
+            )
+            assertFalse(store.reevaluateBridgeEndpoint(force = false, aggressive = false))
+            assertEquals(lan, store.activeEndpoint)
+
+            // Current endpoint unreachable bypasses cooldown
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 45L, "ok"),
+                lan to BridgePingResult(false, 0L, "unreachable"),
+            )
+            assertTrue(store.reevaluateBridgeEndpoint(force = false, aggressive = false))
+            assertEquals(wan, store.activeEndpoint)
+
+            // After cooldown elapses, passive optimization switch works again
+            nowMs += 65_000L
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 90L, "ok"),
+                lan to BridgePingResult(true, 5L, "ok"),
+            )
+            assertTrue(store.reevaluateBridgeEndpoint(force = false, aggressive = false))
+            assertEquals(lan, store.activeEndpoint)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun setAppInForegroundReprobesAndSwitchesInAutoMode() {
+        val wan = "https://wan.example.com"
+        val lan = "http://192.168.1.10:6789"
+        val key = "b".repeat(64)
+        var nowMs = 1_000_000L
+        var currentResults = mapOf(
+            wan to BridgePingResult(true, 30L, "ok"),
+            lan to BridgePingResult(false, 0L, "timeout"),
+        )
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            store.endpointClockMs = { nowMs }
+            store.endpointMonitorForegroundIntervalMs = 60_000L
+            store.endpointMonitorBackgroundIntervalMs = 60_000L
+            store.endpointProbeOverride = { urls -> urls.associateWith { currentResults[it] ?: BridgePingResult(false, 0L, "miss") } }
+            store.endpointConnectHandlerForTest = {}
+            store.setAppInForeground(false)
+            store.updateBridgeEndpoints(listOf(wan, lan), pinnedServerUrl = "", privateKey = key, autoConnect = true)
+            awaitCondition { store.activeEndpoint == wan }
+            store.bridgeConnectedOverrideForTest = true
+
+            nowMs += 20_000L
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 90L, "ok"),
+                lan to BridgePingResult(true, 4L, "ok"),
+            )
+            store.setAppInForeground(true)
+            awaitCondition { store.activeEndpoint == lan }
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun testBridgeConnectionSelectAutoAndAddEndpointSwitchAppropriately() = runBlocking {
+        val wan = "https://wan.example.com"
+        val lan = "http://192.168.1.10:6789"
+        val lan2 = "http://192.168.1.20:6789"
+        val key = "c".repeat(64)
+        var currentResults = mapOf(
+            wan to BridgePingResult(true, 50L, "ok"),
+            lan to BridgePingResult(true, 60L, "ok"),
+            lan2 to BridgePingResult(true, 4L, "ok"),
+        )
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            store.endpointMonitorForegroundIntervalMs = 60_000L
+            store.endpointMonitorBackgroundIntervalMs = 60_000L
+            store.endpointProbeOverride = { urls -> urls.associateWith { currentResults[it] ?: BridgePingResult(false, 0L, "miss") } }
+            store.endpointConnectHandlerForTest = {}
+            store.updateBridgeEndpoints(listOf(wan, lan), pinnedServerUrl = "", privateKey = key, autoConnect = true)
+            awaitCondition { store.activeEndpoint == wan }
+            store.bridgeConnectedOverrideForTest = true
+
+            // Manual speed test in auto mode switches aggressively
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 50L, "ok"),
+                lan to BridgePingResult(true, 40L, "ok"),
+                lan2 to BridgePingResult(true, 4L, "ok"),
+            )
+            store.testBridgeConnection()
+            assertEquals(lan, store.activeEndpoint)
+            assertTrue(store.connectionState is ConnectionState.Reachable)
+
+            // Re-tapping auto mode when already in auto re-probes and switches aggressively
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 30L, "ok"),
+                lan to BridgePingResult(true, 40L, "ok"),
+                lan2 to BridgePingResult(true, 4L, "ok"),
+            )
+            store.selectBridgeEndpoint("")
+            awaitCondition { store.activeEndpoint == wan }
+
+            // Adding a much faster endpoint triggers auto-switch
+            assertTrue(store.addBridgeEndpoint(lan2).isSuccess)
+            awaitCondition { store.activeEndpoint == lan2 }
+
+            // Pinned mode never switches on manual testBridgeConnection
+            store.selectBridgeEndpoint(wan)
+            awaitCondition { store.activeEndpoint == wan }
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 120L, "ok"),
+                lan to BridgePingResult(true, 10L, "ok"),
+                lan2 to BridgePingResult(true, 4L, "ok"),
+            )
+            store.testBridgeConnection()
+            assertEquals(wan, store.activeEndpoint)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun ensureConnectedFromBackgroundReprobesAndPassiveSwitchDefersDuringLoginDialog() = runBlocking {
+        val wan = "https://wan.example.com"
+        val lan = "http://192.168.1.10:6789"
+        val key = "d".repeat(64)
+        var currentResults = mapOf(
+            wan to BridgePingResult(true, 20L, "ok"),
+            lan to BridgePingResult(false, 0L, "timeout"),
+        )
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            store.endpointMonitorForegroundIntervalMs = 60_000L
+            store.endpointMonitorBackgroundIntervalMs = 60_000L
+            store.endpointProbeOverride = { urls -> urls.associateWith { currentResults[it] ?: BridgePingResult(false, 0L, "miss") } }
+            store.endpointConnectHandlerForTest = {}
+            store.updateBridgeEndpoints(listOf(wan, lan), pinnedServerUrl = "", privateKey = key, autoConnect = true)
+            awaitCondition { store.activeEndpoint == wan }
+
+            // Background reconnect re-probes in auto mode
+            store.bridgeConnectedOverrideForTest = false
+            store.setSessionStateForTest(BridgeSessionState.Disconnected)
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 90L, "ok"),
+                lan to BridgePingResult(true, 3L, "ok"),
+            )
+            store.ensureConnectedFromBackground()
+            awaitCondition { store.activeEndpoint == lan }
+
+            // Safety guard defers passive optimization switch during login dialog
+            store.bridgeConnectedOverrideForTest = true
+            store.setSessionStateForTest(
+                BridgeSessionState.Connected(
+                    account = OnlineAccountInfo(uin = 10001L, nick = "Test"),
+                    bridgeVersion = "1.0.0",
+                    protocolVersion = "2.26.10",
+                    searchCursor = false,
+                    historyCursor = false,
+                ),
+            )
+            store.openLoginDialog()
+            assertTrue(store.showLoginDialog)
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 5L, "ok"),
+                lan to BridgePingResult(true, 120L, "ok"),
+            )
+            assertFalse(store.reevaluateBridgeEndpoint(force = false, aggressive = false))
+            assertEquals(lan, store.activeEndpoint)
+
+            store.dismissLoginDialog()
+            assertTrue(store.reevaluateBridgeEndpoint(force = false, aggressive = false))
+            assertEquals(wan, store.activeEndpoint)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun periodicEndpointMonitorSwitchesInForegroundAndBackgroundAndStopsOnDisconnect() {
+        val wan = "https://wan.example.com"
+        val lan = "http://192.168.1.10:6789"
+        val key = "e".repeat(64)
+        var nowMs = 2_000_000L
+        val probeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        var currentResults = mapOf(
+            wan to BridgePingResult(true, 20L, "ok"),
+            lan to BridgePingResult(false, 0L, "timeout"),
+        )
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            store.endpointClockMs = { nowMs }
+            store.endpointMonitorForegroundIntervalMs = 40L
+            store.endpointMonitorBackgroundIntervalMs = 40L
+            store.endpointProbeOverride = { urls ->
+                probeCalls.incrementAndGet()
+                urls.associateWith { currentResults[it] ?: BridgePingResult(false, 0L, "miss") }
+            }
+            store.endpointConnectHandlerForTest = {}
+            store.bridgeConnectedOverrideForTest = true
+            store.setAppInForeground(true)
+            store.updateBridgeEndpoints(listOf(wan, lan), pinnedServerUrl = "", privateKey = key, autoConnect = true)
+            awaitCondition { store.activeEndpoint == wan }
+
+            // Foreground periodic monitor switches to LAN
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 90L, "ok"),
+                lan to BridgePingResult(true, 4L, "ok"),
+            )
+            awaitCondition { store.activeEndpoint == lan }
+
+            // Background periodic monitor switches back to WAN after cooldown
+            store.setAppInForeground(false)
+            nowMs += 65_000L
+            currentResults = mapOf(
+                wan to BridgePingResult(true, 5L, "ok"),
+                lan to BridgePingResult(true, 110L, "ok"),
+            )
+            awaitCondition { store.activeEndpoint == wan }
+
+            // Disconnecting stops the periodic monitor loop
+            store.disconnectBridge()
+            val probesAfterDisconnect = probeCalls.get()
+            Thread.sleep(150L)
+            assertEquals(probesAfterDisconnect, probeCalls.get())
         } finally {
             store.close()
         }

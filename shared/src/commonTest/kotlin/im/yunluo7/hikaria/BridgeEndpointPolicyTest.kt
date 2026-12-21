@@ -155,4 +155,146 @@ class BridgeEndpointPolicyTest {
         assertEquals(BridgeEndpointStatus.UNKNOWN, unknown.status)
         assertEquals("未测速", unknown.label)
     }
+
+    @Test
+    fun selectAutoSwitchTargetRespectsPinningHysteresisUnreachableAndAggressiveMode() {
+        val wan = "https://wan.example.com"
+        val lan = "http://192.168.1.10:6789"
+        val endpoints = listOf(wan, lan)
+
+        // Single endpoint, pinned mode, already best, or all unreachable never switch
+        assertEquals(
+            null,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(listOf(wan), wan, mapOf(wan to 100L), emptySet()),
+        )
+        assertEquals(
+            null,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = wan,
+                latencies = mapOf(wan to 120L, lan to 5L),
+                unreachable = emptySet(),
+                pinned = wan,
+                aggressive = true,
+            ),
+        )
+        assertEquals(
+            null,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = "$lan/",
+                latencies = mapOf(wan to 120L, lan to 5L),
+                unreachable = emptySet(),
+            ),
+        )
+        assertEquals(
+            null,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = wan,
+                latencies = emptyMap(),
+                unreachable = setOf(wan, lan),
+            ),
+        )
+
+        // Unreachable current endpoint switches immediately even in passive mode
+        assertEquals(
+            lan,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = wan,
+                latencies = mapOf(lan to 80L),
+                unreachable = setOf(wan),
+                aggressive = false,
+            ),
+        )
+
+        // Standard hysteresis: >= 30ms and >= 25% faster
+        assertEquals(
+            lan,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = wan,
+                latencies = mapOf(wan to 120L, lan to 85L),
+                unreachable = emptySet(),
+                aggressive = false,
+            ),
+        )
+        assertEquals(
+            null,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = wan,
+                latencies = mapOf(wan to 200L, lan to 160L),
+                unreachable = emptySet(),
+                aggressive = false,
+            ),
+        )
+
+        // Fast-path hysteresis: >= 15ms and >= 2x faster (e.g. WAN 35ms -> LAN 3ms)
+        assertEquals(
+            lan,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = wan,
+                latencies = mapOf(wan to 35L, lan to 3L),
+                unreachable = emptySet(),
+                aggressive = false,
+            ),
+        )
+
+        // Minor jitter does not switch in passive mode
+        assertEquals(
+            null,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = wan,
+                latencies = mapOf(wan to 50L, lan to 40L),
+                unreachable = emptySet(),
+                aggressive = false,
+            ),
+        )
+        assertEquals(
+            null,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = wan,
+                latencies = mapOf(wan to 12L, lan to 5L),
+                unreachable = emptySet(),
+                aggressive = false,
+            ),
+        )
+
+        // Aggressive mode switches on any strictly lower latency
+        assertEquals(
+            lan,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = wan,
+                latencies = mapOf(wan to 50L, lan to 40L),
+                unreachable = emptySet(),
+                aggressive = true,
+            ),
+        )
+
+        // Empty or removed active endpoint picks the best reachable endpoint
+        assertEquals(
+            lan,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = "",
+                latencies = mapOf(wan to 80L, lan to 10L),
+                unreachable = emptySet(),
+            ),
+        )
+        assertEquals(
+            lan,
+            BridgeEndpointPolicy.selectAutoSwitchTarget(
+                endpoints = endpoints,
+                activeEndpoint = "http://removed.example.com",
+                latencies = mapOf(wan to 80L, lan to 10L),
+                unreachable = emptySet(),
+            ),
+        )
+    }
 }

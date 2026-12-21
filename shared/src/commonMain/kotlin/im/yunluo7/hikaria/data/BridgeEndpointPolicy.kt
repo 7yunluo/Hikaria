@@ -32,6 +32,9 @@ data class BridgeEndpointMutation(
 object BridgeEndpointPolicy {
 
     const val MAX_ENDPOINTS = 8
+    const val AUTO_SWITCH_MIN_GAIN_MS = 30L
+    const val AUTO_SWITCH_MIN_GAIN_PERCENT = 25L
+    const val AUTO_SWITCH_FAST_PATH_MIN_GAIN_MS = 15L
     private const val GOOD_LATENCY_MAX_MS = 99L
     private const val MODERATE_LATENCY_MAX_MS = 299L
 
@@ -180,6 +183,71 @@ object BridgeEndpointPolicy {
             )
             .map { it.first }
         return if (pinnedUrl != null) listOf(pinnedUrl) + rest else rest
+    }
+
+    /**
+     * 在自动选择模式下评估是否需要从当前地址切换到更优候选地址。
+     * - [aggressive] 为 true（如用户主动点击测速或重新点击自动选择）时，只要有严格更低延迟即切换；
+     * - 否则采用滞回阈值避免网络抖动导致的频繁断线重连，但如果当前地址已不可达则立即切换。
+     */
+    fun selectAutoSwitchTarget(
+        endpoints: List<String>,
+        activeEndpoint: String,
+        latencies: Map<String, Long>,
+        unreachable: Set<String>,
+        pinned: String? = null,
+        aggressive: Boolean = false,
+    ): String? {
+        val cleanEndpoints = endpoints.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanEndpoints.size <= 1) return null
+        val cleanPinned = pinned?.trim().orEmpty()
+        if (cleanPinned.isNotEmpty() && cleanPinned in cleanEndpoints) return null
+
+        val ordered = order(cleanEndpoints, latencies, unreachable, pinned = null)
+        val best = ordered.firstOrNull() ?: return null
+
+        fun latencyOf(url: String): Long? {
+            val clean = url.trim()
+            val normalized = normalizeUrl(clean)
+            return latencies[clean] ?: normalized?.let { latencies[it] }
+        }
+
+        fun isUnreachable(url: String): Boolean {
+            val clean = url.trim()
+            val normalized = normalizeUrl(clean)
+            return clean in unreachable || (normalized != null && normalized in unreachable)
+        }
+
+        fun sameEndpoint(a: String, b: String): Boolean {
+            val ca = a.trim()
+            val cb = b.trim()
+            if (ca == cb) return true
+            val na = normalizeUrl(ca)
+            val nb = normalizeUrl(cb)
+            return na != null && na == nb
+        }
+
+        val bestMs = latencyOf(best) ?: return null
+        val current = activeEndpoint.trim()
+        if (current.isNotEmpty() && sameEndpoint(current, best)) return null
+        if (current.isEmpty() || cleanEndpoints.none { sameEndpoint(it, current) }) {
+            return best
+        }
+
+        val currentMs = latencyOf(current)
+        if (currentMs == null || isUnreachable(current)) {
+            return best
+        }
+
+        val gainMs = currentMs - bestMs
+        if (gainMs <= 0L) return null
+        if (aggressive) return best
+
+        val meetsStandardGain = gainMs >= AUTO_SWITCH_MIN_GAIN_MS &&
+            bestMs * 100L <= currentMs * (100L - AUTO_SWITCH_MIN_GAIN_PERCENT)
+        val meetsFastPathGain = gainMs >= AUTO_SWITCH_FAST_PATH_MIN_GAIN_MS &&
+            bestMs * 2L <= currentMs
+        return if (meetsStandardGain || meetsFastPathGain) best else null
     }
 
     fun encodeUrls(urls: List<String>): String {

@@ -162,10 +162,18 @@ class BridgeHealthClient(
         }
 
         private fun defaultClient(noProxy: Boolean): OkHttpClient = OkHttpClient.Builder()
-            .apply { if (noProxy) proxy(Proxy.NO_PROXY) }
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(8, TimeUnit.SECONDS)
+            .apply {
+                if (noProxy) {
+                    proxy(Proxy.NO_PROXY)
+                    connectTimeout(2, TimeUnit.SECONDS)
+                    readTimeout(2500, TimeUnit.MILLISECONDS)
+                    callTimeout(3500, TimeUnit.MILLISECONDS)
+                } else {
+                    connectTimeout(5, TimeUnit.SECONDS)
+                    readTimeout(5, TimeUnit.SECONDS)
+                    callTimeout(8, TimeUnit.SECONDS)
+                }
+            }
             .build()
     }
 }
