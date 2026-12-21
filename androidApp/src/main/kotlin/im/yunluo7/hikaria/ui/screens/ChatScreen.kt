@@ -228,6 +228,10 @@ import im.yunluo7.hikaria.model.ReplyPreview
 import androidx.compose.ui.zIndex
 import im.yunluo7.hikaria.ui.animation.ComposerDropletStyle
 import im.yunluo7.hikaria.ui.animation.ComposerDropletVisibility
+import im.yunluo7.hikaria.ui.animation.ComposerListDisplacement
+import im.yunluo7.hikaria.ui.animation.ComposerPanelDisplacementHandle
+import im.yunluo7.hikaria.ui.animation.ComposerPanelDisplacementSlice
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionConfig
 import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
 import im.yunluo7.hikaria.ui.animation.DropletAdhesionState
 import im.yunluo7.hikaria.ui.animation.DropletAnchorBarController
@@ -657,6 +661,8 @@ fun ChatScreen(
         dismissImmediately = dismissStickerPanelImmediately || !dropletAnimationEnabled,
     )
     val stickerPanelSlideProgress = remember(room.roomId) { Animatable(0f) }
+    val attachDisplacement = remember(room.roomId) { ComposerPanelDisplacementHandle() }
+    val replyDisplacement = remember(room.roomId) { ComposerPanelDisplacementHandle() }
     var isStickerPanelInLayout by remember(room.roomId) { mutableStateOf(false) }
     var isStickerPanelSettledOpen by remember(room.roomId) { mutableStateOf(false) }
     var syncListWithStickerPanel by remember(room.roomId) { mutableStateOf(true) }
@@ -2338,7 +2344,13 @@ fun ChatScreen(
     LaunchedEffect(prefEmojiPanelHeightDp) {
         emojiPanelHeightDp = prefEmojiPanelHeightDp
     }
-    val composerChromeOnlyDp = (composerDockHeightDp - stickerPanelLayoutHeightDp).coerceAtLeast(56.dp)
+    val composerChromeOnlyDp = ComposerListDisplacement.computeBaseChromeDp(
+        totalMeasuredDockDp = composerDockHeightDp,
+        minChromeDp = 56.dp,
+        stickerPanelLayoutHeightDp,
+        attachDisplacement.activeLayoutHeightDp,
+        replyDisplacement.activeLayoutHeightDp,
+    )
     val effectiveMaxEmojiPanelHeightDp = computeEffectiveMaxEmojiPanelHeightDp(
         containerHeightDp = chatContainerHeightDp,
         topReservedDp = listTopPadding.value,
@@ -2360,9 +2372,38 @@ fun ChatScreen(
         pendingImeAfterStickerPanel = pendingImeAfterStickerPanel,
         syncListWithStickerPanel = syncListWithStickerPanel,
     )
-    val settledBottomDockDp = bottomSpace.settledBottomDockDp
+    val settledBottomDockDp = bottomSpace.settledBottomDockDp +
+        attachDisplacement.settledBottomDp +
+        replyDisplacement.settledBottomDp
     val holdListSpaceForHandoff = bottomSpace.holdListSpaceForHandoff
     val reservedHandoffInsetDp = bottomSpace.reservedHandoffInsetDp
+
+    fun Density.computeAllComposerPanelsListTranslationPx(): Float =
+        ComposerListDisplacement.computeTotalTranslationPx(
+            ComposerPanelDisplacementSlice(
+                heightPx = stickerPanelTotalHeightDp.toPx(),
+                progress = resolveStickerPanelProgress(
+                    dropletAnimationEnabled = dropletAnimationEnabled,
+                    dropletProgress = emojiDropletState.frame.p,
+                    slideProgress = stickerPanelSlideProgress.value,
+                ),
+                isInLayout = isStickerPanelInLayout,
+                isSettledOpen = isStickerPanelSettledOpen,
+                syncListWithPanel = syncListWithStickerPanel,
+            ),
+            ComposerPanelDisplacementSlice(
+                heightPx = attachDisplacement.effectiveHeightDp.toPx(),
+                progress = attachDisplacement.progress,
+                isInLayout = attachDisplacement.isInLayout,
+                isSettledOpen = attachDisplacement.isSettledOpen,
+            ),
+            ComposerPanelDisplacementSlice(
+                heightPx = replyDisplacement.effectiveHeightDp.toPx(),
+                progress = replyDisplacement.progress,
+                isInLayout = replyDisplacement.isInLayout,
+                isSettledOpen = replyDisplacement.isSettledOpen,
+            ),
+        )
     val listContentPadding = remember(
         listTopPadding,
         settledBottomDockDp,
@@ -2455,17 +2496,7 @@ fun ChatScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                translationY = computeStickerPanelListTranslationPx(
-                                    panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                                    progress = resolveStickerPanelProgress(
-                                        dropletAnimationEnabled = dropletAnimationEnabled,
-                                        dropletProgress = emojiDropletState.frame.p,
-                                        slideProgress = stickerPanelSlideProgress.value,
-                                    ),
-                                    isInLayout = isStickerPanelInLayout,
-                                    isSettledOpen = isStickerPanelSettledOpen,
-                                    syncListWithPanel = syncListWithStickerPanel,
-                                )
+                                translationY = computeAllComposerPanelsListTranslationPx()
                             }
                             .verticalScrollbar(searchListState),
                         contentPadding = listContentPadding,
@@ -2683,17 +2714,7 @@ fun ChatScreen(
                             .fillMaxSize()
                             .graphicsLayer {
                                 val p = contentReveal.value
-                                val panelShiftY = computeStickerPanelListTranslationPx(
-                                    panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                                    progress = resolveStickerPanelProgress(
-                                        dropletAnimationEnabled = dropletAnimationEnabled,
-                                        dropletProgress = emojiDropletState.frame.p,
-                                        slideProgress = stickerPanelSlideProgress.value,
-                                    ),
-                                    isInLayout = isStickerPanelInLayout,
-                                    isSettledOpen = isStickerPanelSettledOpen,
-                                    syncListWithPanel = syncListWithStickerPanel,
-                                )
+                                val panelShiftY = computeAllComposerPanelsListTranslationPx()
                                 alpha = p
                                 translationY = 14.dp.toPx() * (1f - p) + panelShiftY
                             }
@@ -3412,7 +3433,7 @@ fun ChatScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .windowInsetsPadding(imeInsets)
-                .height((composerDockHeightDp - stickerPanelLayoutHeightDp).coerceAtLeast(56.dp) + navBarBottomDp + 18.dp)
+                .height(composerChromeOnlyDp + navBarBottomDp + 18.dp)
                 .edgeFadeBackground(
                     wallpaperBackdrop = wallpaperBackdrop,
                     edgeColor = wallpaperStyle.bottomEdgeFadeColor,
@@ -3472,17 +3493,7 @@ fun ChatScreen(
                     .align(Alignment.BottomEnd)
                     .windowInsetsPadding(bottomSystemInsets)
                     .graphicsLayer {
-                        translationY = computeStickerPanelListTranslationPx(
-                            panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                            progress = resolveStickerPanelProgress(
-                                dropletAnimationEnabled = dropletAnimationEnabled,
-                                dropletProgress = emojiDropletState.frame.p,
-                                slideProgress = stickerPanelSlideProgress.value,
-                            ),
-                            isInLayout = isStickerPanelInLayout,
-                            isSettledOpen = isStickerPanelSettledOpen,
-                            syncListWithPanel = syncListWithStickerPanel,
-                        )
+                        translationY = computeAllComposerPanelsListTranslationPx()
                     }
                     .padding(end = 14.dp, bottom = settledBottomDockDp + 12.dp),
             )
@@ -3522,17 +3533,7 @@ fun ChatScreen(
                         .align(Alignment.BottomEnd)
                         .windowInsetsPadding(bottomSystemInsets)
                         .graphicsLayer {
-                            translationY = computeStickerPanelListTranslationPx(
-                                panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                                progress = resolveStickerPanelProgress(
-                                    dropletAnimationEnabled = dropletAnimationEnabled,
-                                    dropletProgress = emojiDropletState.frame.p,
-                                    slideProgress = stickerPanelSlideProgress.value,
-                                ),
-                                isInLayout = isStickerPanelInLayout,
-                                isSettledOpen = isStickerPanelSettledOpen,
-                                syncListWithPanel = syncListWithStickerPanel,
-                            )
+                            translationY = computeAllComposerPanelsListTranslationPx()
                         }
                         .padding(end = 14.dp, bottom = settledBottomDockDp + 14.dp),
                 )
@@ -3828,6 +3829,8 @@ fun ChatScreen(
                     dropletAnimationEnabled = dropletAnimationEnabled,
                     emojiDropletState = emojiDropletState,
                     stickerPanelSlideProgress = stickerPanelSlideProgress,
+                    attachDisplacement = attachDisplacement,
+                    replyDisplacement = replyDisplacement,
                     isStickerPanelInLayout = isStickerPanelInLayout,
                     isStickerPanelSettledOpen = isStickerPanelSettledOpen,
                     onToggleStickerPanel = {
@@ -7218,6 +7221,8 @@ private fun ChatComposer(
     dropletAnimationEnabled: Boolean,
     emojiDropletState: DropletAdhesionState,
     stickerPanelSlideProgress: Animatable<Float, *>,
+    attachDisplacement: ComposerPanelDisplacementHandle,
+    replyDisplacement: ComposerPanelDisplacementHandle,
     isStickerPanelInLayout: Boolean,
     isStickerPanelSettledOpen: Boolean,
     onToggleStickerPanel: () -> Unit,
@@ -7261,6 +7266,16 @@ private fun ChatComposer(
         isPlusButton = true,
         dismissImmediately = !isVoiceIdleForAttach,
     )
+    SideEffect {
+        if (attachDisplacement.state !== attachDropletState) {
+            attachDisplacement.state = attachDropletState
+        }
+    }
+    DisposableEffect(roomId, attachDisplacement) {
+        onDispose {
+            attachDisplacement.clearAttachment()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -7271,16 +7286,23 @@ private fun ChatComposer(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    translationY = if (isStickerPanelInLayout && !isStickerPanelSettledOpen) {
-                        val p = resolveStickerPanelProgress(
+                    val stickerCompPx = ComposerListDisplacement.computeUpperChromeCompensationPx(
+                        panelHeightPx = (emojiPanelHeightDp + EMOJI_PANEL_BOTTOM_PADDING_DP).dp.toPx(),
+                        progress = resolveStickerPanelProgress(
                             dropletAnimationEnabled = dropletAnimationEnabled,
                             dropletProgress = emojiDropletState.frame.p,
                             slideProgress = stickerPanelSlideProgress.value,
-                        )
-                        (emojiPanelHeightDp + EMOJI_PANEL_BOTTOM_PADDING_DP).dp.toPx() * (1f - p)
-                    } else {
-                        0f
-                    }
+                        ),
+                        isInLayout = isStickerPanelInLayout,
+                        isSettledOpen = isStickerPanelSettledOpen,
+                    )
+                    val attachCompPx = ComposerListDisplacement.computeUpperChromeCompensationPx(
+                        panelHeightPx = attachDisplacement.effectiveHeightDp.toPx(),
+                        progress = attachDisplacement.progress,
+                        isInLayout = attachDisplacement.isInLayout,
+                        isSettledOpen = attachDisplacement.isSettledOpen,
+                    )
+                    translationY = stickerCompPx + attachCompPx
                 },
         ) {
             ComposerUploadProgressSection(
@@ -7306,6 +7328,7 @@ private fun ChatComposer(
                 backdrop = backdrop,
                 transitionController = transitionController,
                 inputBarDropletController = inputBarDropletController,
+                replyDisplacement = replyDisplacement,
                 onCancelReply = onCancelReply,
             )
 
@@ -7351,6 +7374,7 @@ private fun ChatComposer(
 
         ComposerAttachPanelSection(
             attachDropletState = attachDropletState,
+            attachDisplacement = attachDisplacement,
             dismissImmediately = !isVoiceIdleForAttach,
             backdrop = backdrop,
             isGroup = isGroup,
@@ -7652,11 +7676,29 @@ private fun ComposerReplyBannerSection(
     backdrop: LayerBackdrop?,
     transitionController: MessageEnterTransitionController,
     inputBarDropletController: DropletAnchorBarController,
+    replyDisplacement: ComposerPanelDisplacementHandle,
     onCancelReply: () -> Unit,
 ) {
+    val density = LocalDensity.current
     val replyTo by remember(store, roomId) {
         derivedStateOf {
             store.replyingTo?.takeIf { it.roomId == roomId }?.let { ReplyPreview.fromMessage(it) }
+        }
+    }
+    val replyDropletState = rememberDropletAdhesionState(
+        targetOpen = replyTo != null,
+        resetKey = roomId,
+        config = DropletAdhesionConfig.InputBarOverlay,
+        dismissImmediately = transitionController.hasActiveReplyTransition,
+    )
+    SideEffect {
+        if (replyDisplacement.state !== replyDropletState) {
+            replyDisplacement.state = replyDropletState
+        }
+    }
+    DisposableEffect(roomId, replyDisplacement) {
+        onDispose {
+            replyDisplacement.clearAttachment()
         }
     }
     LaunchedEffect(replyTo == null) {
@@ -7673,6 +7715,10 @@ private fun ComposerReplyBannerSection(
         anchorBarController = inputBarDropletController,
         includeButtonCap = false,
         panelCornerRadius = 22.dp,
+        externalState = replyDropletState,
+        onMeasuredHeightPx = { heightPx ->
+            replyDisplacement.updateMeasuredHeight(with(density) { heightPx.toDp() })
+        },
         modifier = Modifier.fillMaxWidth(),
     ) { reply ->
         val cacheRevision = store.cacheRevision
@@ -8143,6 +8189,7 @@ private val ComposerAttachPanelShape = RoundedCornerShape(24.dp)
 @Composable
 private fun ComposerAttachPanelSection(
     attachDropletState: DropletAdhesionState,
+    attachDisplacement: ComposerPanelDisplacementHandle,
     dismissImmediately: Boolean = false,
     backdrop: LayerBackdrop?,
     isGroup: Boolean,
@@ -8153,6 +8200,7 @@ private fun ComposerAttachPanelSection(
     onPickFile: () -> Unit,
     onEnterVoiceReady: () -> Unit,
 ) {
+    val density = LocalDensity.current
     val actions = remember(
         isGroup,
         onQuickInsert,
@@ -8177,7 +8225,10 @@ private fun ComposerAttachPanelSection(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .zIndex(1f),
+            .zIndex(1f)
+            .onSizeChanged { size ->
+                attachDisplacement.updateMeasuredHeight(with(density) { size.height.toDp() })
+            },
         contentAlignment = Alignment.BottomEnd,
     ) {
         val availableWidthDp = maxWidth.value

@@ -6,6 +6,9 @@ package im.yunluo7.hikaria.ui.chat
 import top.yukonga.miuix.kmp.icon.extended.Send
 import im.yunluo7.hikaria.ui.animation.ComposerDropletStyle
 import im.yunluo7.hikaria.ui.animation.ComposerDropletVisibility
+import im.yunluo7.hikaria.ui.animation.ComposerListDisplacement
+import im.yunluo7.hikaria.ui.animation.ComposerPanelDisplacementHandle
+import im.yunluo7.hikaria.ui.animation.ComposerPanelDisplacementSlice
 import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
 import im.yunluo7.hikaria.ui.animation.DropletAdhesionState
 import im.yunluo7.hikaria.ui.animation.DropletExpandDirection
@@ -1109,8 +1112,67 @@ fun WindowScope.ChatPane(
 
     var topOverlayHeightDp by remember(topSafeInsetDp) { mutableStateOf(topSafeInsetDp + 54.dp) }
     var bottomOverlayHeightDp by remember(bottomSafeInsetDp) { mutableStateOf(bottomSafeInsetDp + 66.dp) }
+    val stickerDropletState = rememberDropletAdhesionState(
+        targetOpen = showStickerPanel,
+        resetKey = Unit,
+    )
+    LaunchedEffect(room.roomId) {
+        if (!showStickerPanel) {
+            stickerDropletState.snapTo(false)
+        }
+    }
+    val stickerDisplacement = remember { ComposerPanelDisplacementHandle(defaultExtraGapDp = 6.dp) }
+    SideEffect {
+        if (stickerDisplacement.state !== stickerDropletState) {
+            stickerDisplacement.state = stickerDropletState
+        }
+    }
+    val attachDisplacement = remember(room.roomId) { ComposerPanelDisplacementHandle() }
+    val replyDisplacement = remember(room.roomId) { ComposerPanelDisplacementHandle() }
+    val composerBaseBottomDp = ComposerListDisplacement.computeBaseChromeDp(
+        totalMeasuredDockDp = bottomOverlayHeightDp,
+        minChromeDp = bottomSafeInsetDp + 56.dp,
+        replyDisplacement.activeLayoutHeightDp,
+    )
+    val composerWithReplySettledDp = composerBaseBottomDp + replyDisplacement.settledBottomDp
+    val settledListBottomPaddingDp = composerWithReplySettledDp +
+        stickerDisplacement.settledBottomDp +
+        attachDisplacement.settledBottomDp
+
+    fun androidx.compose.ui.unit.Density.computeReplyPanelTranslationPx(): Float =
+        ComposerListDisplacement.computeSliceTranslationPx(
+            ComposerPanelDisplacementSlice(
+                heightPx = replyDisplacement.effectiveHeightDp.toPx(),
+                progress = replyDisplacement.progress,
+                isInLayout = replyDisplacement.isInLayout,
+                isSettledOpen = replyDisplacement.isSettledOpen,
+            ),
+        )
+
+    fun androidx.compose.ui.unit.Density.computeAllBottomPanelsListTranslationPx(): Float =
+        ComposerListDisplacement.computeTotalTranslationPx(
+            ComposerPanelDisplacementSlice(
+                heightPx = stickerDisplacement.effectiveHeightDp.toPx(),
+                progress = stickerDisplacement.progress,
+                isInLayout = stickerDisplacement.isInLayout,
+                isSettledOpen = stickerDisplacement.isSettledOpen,
+            ),
+            ComposerPanelDisplacementSlice(
+                heightPx = attachDisplacement.effectiveHeightDp.toPx(),
+                progress = attachDisplacement.progress,
+                isInLayout = attachDisplacement.isInLayout,
+                isSettledOpen = attachDisplacement.isSettledOpen,
+            ),
+            ComposerPanelDisplacementSlice(
+                heightPx = replyDisplacement.effectiveHeightDp.toPx(),
+                progress = replyDisplacement.progress,
+                isInLayout = replyDisplacement.isInLayout,
+                isSettledOpen = replyDisplacement.isSettledOpen,
+            ),
+        )
+
     val topFadeHeightDp = topOverlayHeightDp + 12.dp
-    val bottomFadeHeightDp = bottomOverlayHeightDp + 12.dp
+    val bottomFadeHeightDp = composerBaseBottomDp + 12.dp
     val rootBackdrop = LocalRootBackdrop.current
     val liquidRootBackdrop = LocalLiquidRootBackdrop.current
     val isLiquidMaterial = liuli.materialStyle == GlassMaterialStyle.LIQUID
@@ -1120,6 +1182,7 @@ fun WindowScope.ChatPane(
     val rootSinglePassBackdrop = (rootBackdrop as? SinglePassLayerBackdrop)
         ?: (liquidRootBackdrop as? SinglePassLayerBackdrop)
     val currentRoomIdForBackdropState = rememberUpdatedState(room.roomId)
+    val currentSettledBottomPaddingDpState = rememberUpdatedState(settledListBottomPaddingDp)
     val chatBackdropRegionSources = remember(
         rootSinglePassBackdrop,
         chatContentBackdrop,
@@ -1128,6 +1191,9 @@ fun WindowScope.ChatPane(
         selectionModeState,
         selectedIdsState,
         highlightedMessageIdState,
+        stickerDisplacement,
+        attachDisplacement,
+        replyDisplacement,
     ) {
         if (rootSinglePassBackdrop != null || chatContentBackdrop != null) {
             GlassBackdropRegionSources(
@@ -1152,9 +1218,15 @@ fun WindowScope.ChatPane(
                         selectionMode = selectionModeState.value,
                         selectedCount = selectedIdsState.value.size,
                         highlightedMessageId = highlightedMessageIdState.value,
+                        settledBottomPaddingDp = currentSettledBottomPaddingDpState.value.value.toInt(),
                     )
                 },
-                bypassCacheProvider = { listState.isScrollInProgress },
+                bypassCacheProvider = {
+                    listState.isScrollInProgress ||
+                        stickerDisplacement.isAnimating ||
+                        attachDisplacement.isAnimating ||
+                        replyDisplacement.isAnimating
+                },
             )
         } else {
             null
@@ -1285,7 +1357,7 @@ fun WindowScope.ChatPane(
                     }
                     .onSizeChanged { size ->
                         val fullDp = with(density) { size.height.toDp().value }
-                        val viewport = (fullDp - topOverlayHeightDp.value - bottomOverlayHeightDp.value).coerceAtLeast(120f)
+                        val viewport = (fullDp - topOverlayHeightDp.value - composerBaseBottomDp.value).coerceAtLeast(120f)
                         if (kotlin.math.abs(viewport - messageViewportHeightDpState.floatValue) >= 1f) {
                             messageViewportHeightDpState.floatValue = viewport
                         }
@@ -1305,10 +1377,11 @@ fun WindowScope.ChatPane(
                         .fillMaxSize()
                         .graphicsLayer {
                             val p = contentReveal.value
+                            val panelShiftY = computeAllBottomPanelsListTranslationPx()
                             alpha = p
-                            translationY = 14.dp.toPx() * (1f - p)
+                            translationY = 14.dp.toPx() * (1f - p) + panelShiftY
                         },
-                    contentPadding = PaddingValues(top = topOverlayHeightDp + 8.dp, bottom = bottomOverlayHeightDp + 10.dp),
+                    contentPadding = PaddingValues(top = topOverlayHeightDp + 8.dp, bottom = settledListBottomPaddingDp + 10.dp),
                     verticalArrangement = Arrangement.Bottom,
                 ) {
                     item(key = "bottom_anchor", contentType = "bottom_anchor") {
@@ -1585,7 +1658,7 @@ fun WindowScope.ChatPane(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = topOverlayHeightDp, bottom = bottomOverlayHeightDp),
+                        .padding(top = topOverlayHeightDp, bottom = settledListBottomPaddingDp),
                 ) {
                     DesktopVerticalScrollbarOverlay(
                         listState = listState,
@@ -1639,7 +1712,10 @@ fun WindowScope.ChatPane(
                     onClick = onJumpBackOrBottomCallback,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = bottomOverlayHeightDp + 10.dp),
+                        .graphicsLayer {
+                            translationY = computeAllBottomPanelsListTranslationPx()
+                        }
+                        .padding(end = 16.dp, bottom = settledListBottomPaddingDp + 10.dp),
                 )
 
                 // 贴纸表情面板浮层（跨会话常驻暖机 + 空闲首帧预测量，彻底消除首次弹出掉帧）
@@ -1649,15 +1725,6 @@ fun WindowScope.ChatPane(
                         delay(850L)
                         scrollMotionState.awaitSettled()
                         stickerPanelPrewarmed = true
-                    }
-                }
-                val stickerDropletState = rememberDropletAdhesionState(
-                    targetOpen = showStickerPanel,
-                    resetKey = Unit,
-                )
-                LaunchedEffect(room.roomId) {
-                    if (!showStickerPanel) {
-                        stickerDropletState.snapTo(false)
                     }
                 }
                 ChatStickerPanelHost(
@@ -1670,11 +1737,17 @@ fun WindowScope.ChatPane(
                     insertFaceRequestState = insertFaceRequestState,
                     backspaceSeqState = backspaceSeqState,
                     onClose = { currentOnSetShowStickerPanel(false) },
+                    onMeasuredHeightPx = { heightPx ->
+                        stickerDisplacement.updateMeasuredHeight(with(density) { heightPx.toDp() })
+                    },
                     stickerPanelContent = stickerPanelContent,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .zIndex(2f)
-                        .padding(start = 10.dp, end = 10.dp, bottom = bottomOverlayHeightDp + 6.dp),
+                        .graphicsLayer {
+                            translationY = computeReplyPanelTranslationPx()
+                        }
+                        .padding(start = 10.dp, end = 10.dp, bottom = composerWithReplySettledDp + 6.dp),
                 )
 
                 // 顶部透明标题栏（仅由常驻顶栏驱动 topOverlayHeightDp，避免搜索条水滴展开/收回时
@@ -1901,6 +1974,8 @@ fun WindowScope.ChatPane(
                             showStickerPanel = showStickerPanel,
                             onToggleStickerPanel = onToggleStickerPanelCallback,
                             stickerDropletState = stickerDropletState,
+                            attachDisplacement = attachDisplacement,
+                            replyDisplacement = replyDisplacement,
                             insertFaceRequestState = insertFaceRequestState,
                             backspaceSeqState = backspaceSeqState,
                             replaceDraftRequestState = replaceDraftRequestState,
@@ -2833,6 +2908,7 @@ private data class ChatBackdropRegionSnapshotKey(
     val selectionMode: Boolean = false,
     val selectedCount: Int = 0,
     val highlightedMessageId: String? = null,
+    val settledBottomPaddingDp: Int = 0,
 )
 
 @Composable
@@ -2846,6 +2922,7 @@ private fun ChatStickerPanelHost(
     insertFaceRequestState: MutableState<Pair<Long, String>?>,
     backspaceSeqState: MutableIntState,
     onClose: () -> Unit,
+    onMeasuredHeightPx: ((Int) -> Unit)? = null,
     stickerPanelContent: @Composable (onInsertFace: (String) -> Unit, onBackspace: () -> Unit, onClose: () -> Unit, maxHeightDp: Float, maxWidthDp: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2876,6 +2953,7 @@ private fun ChatStickerPanelHost(
             panelCornerRadius = 16.dp,
             anchorBelowGap = 8.dp,
             shadowBleed = 22.dp,
+            onMeasuredHeightPx = onMeasuredHeightPx,
             modifier = modifier.onPlaced { coords ->
                 if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
                     panelCoordsRef[0] = coords
@@ -3103,6 +3181,8 @@ private fun ChatBottomOverlayHost(
     showStickerPanel: Boolean,
     onToggleStickerPanel: () -> Unit,
     stickerDropletState: DropletAdhesionState? = null,
+    attachDisplacement: ComposerPanelDisplacementHandle? = null,
+    replyDisplacement: ComposerPanelDisplacementHandle? = null,
     insertFaceRequestState: MutableState<Pair<Long, String>?>,
     backspaceSeqState: MutableIntState,
     replaceDraftRequestState: MutableState<Pair<Long, String>?>,
@@ -3273,6 +3353,8 @@ private fun ChatBottomOverlayHost(
             showStickerPanel = showStickerPanel,
             onToggleStickerPanel = onToggleStickerPanel,
             stickerDropletState = stickerDropletState,
+            attachDisplacement = attachDisplacement,
+            replyDisplacement = replyDisplacement,
             externalInsertRequest = insertFaceRequestState.value,
             onConsumeExternalInsert = onConsumeExternalInsert,
             externalBackspaceRequest = backspaceSeqState.intValue.toLong(),

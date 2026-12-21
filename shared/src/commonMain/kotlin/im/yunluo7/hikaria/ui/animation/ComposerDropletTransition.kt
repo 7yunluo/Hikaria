@@ -7,6 +7,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -170,9 +171,11 @@ fun ComposerDropletVisibility(
     useExternalAnchorX: Boolean = true,
     panelCornerRadius: Dp? = null,
     bridgeColor: Color = Color.Transparent,
+    externalState: DropletAdhesionState? = null,
+    onMeasuredHeightPx: ((Int) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    val state = rememberDropletAdhesionState(
+    val state = externalState ?: rememberDropletAdhesionState(
         targetOpen = visible,
         resetKey = resetKey,
         config = if (anchorBarController != null || !includeButtonCap) {
@@ -183,6 +186,9 @@ fun ComposerDropletVisibility(
         dismissImmediately = dismissImmediately,
     )
     if (!visible && dismissImmediately) {
+        LaunchedEffect(Unit) {
+            onMeasuredHeightPx?.invoke(0)
+        }
         return
     }
     val cornerRadius = panelCornerRadius ?: if (style == ComposerDropletStyle.PANEL) 22.dp else 20.dp
@@ -201,6 +207,7 @@ fun ComposerDropletVisibility(
         useExternalAnchorX = useExternalAnchorX,
         dismissImmediately = dismissImmediately,
         bridgeColor = bridgeColor,
+        onMeasuredHeightPx = onMeasuredHeightPx,
         content = content,
     )
 }
@@ -227,6 +234,8 @@ fun <T : Any> ComposerDropletVisibility(
     useExternalAnchorX: Boolean = true,
     panelCornerRadius: Dp? = null,
     bridgeColor: Color = Color.Transparent,
+    externalState: DropletAdhesionState? = null,
+    onMeasuredHeightPx: ((Int) -> Unit)? = null,
     content: @Composable (T) -> Unit,
 ) {
     // Plain non-Compose cache holder: never mutates Compose MutableState during composition.
@@ -235,7 +244,7 @@ fun <T : Any> ComposerDropletVisibility(
         cache.value = targetState
     }
     val visible = targetState != null
-    val state = rememberDropletAdhesionState(
+    val state = externalState ?: rememberDropletAdhesionState(
         targetOpen = visible,
         resetKey = resetKey,
         config = if (anchorBarController != null || !includeButtonCap) {
@@ -247,6 +256,8 @@ fun <T : Any> ComposerDropletVisibility(
     )
     val stateVisible = state.isVisible
     val dismissNow = !visible && dismissImmediately
+    val activeState = targetState ?: cache.value
+    val mounted = !dismissNow && stateVisible && activeState != null
 
     SideEffect {
         if (!visible && (dismissNow || !stateVisible) && cache.value != null) {
@@ -254,9 +265,14 @@ fun <T : Any> ComposerDropletVisibility(
         }
     }
 
-    val activeState = targetState ?: cache.value
+    LaunchedEffect(mounted) {
+        if (!mounted) {
+            onMeasuredHeightPx?.invoke(0)
+        }
+    }
+
     val cornerRadius = panelCornerRadius ?: if (style == ComposerDropletStyle.PANEL) 22.dp else 20.dp
-    if (!dismissNow && stateVisible && activeState != null) {
+    if (mounted) {
         DropletAdhesionFrame(
             state = state,
             interactive = visible,
@@ -272,6 +288,7 @@ fun <T : Any> ComposerDropletVisibility(
             useExternalAnchorX = useExternalAnchorX,
             modifier = modifier,
             inLayout = true,
+            onMeasuredHeightPx = onMeasuredHeightPx,
         ) {
             content(activeState)
         }

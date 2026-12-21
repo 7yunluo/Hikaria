@@ -6,6 +6,9 @@ package im.yunluo7.hikaria.ui.chat
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.animation.ComposerDropletStyle
 import im.yunluo7.hikaria.ui.animation.ComposerDropletVisibility
+import im.yunluo7.hikaria.ui.animation.ComposerListDisplacement
+import im.yunluo7.hikaria.ui.animation.ComposerPanelDisplacementHandle
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionConfig
 import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
 import im.yunluo7.hikaria.ui.animation.DropletAdhesionState
 import im.yunluo7.hikaria.ui.animation.DropletAnchorBarController
@@ -71,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -424,6 +428,8 @@ fun ChatComposer(
     showStickerPanel: Boolean,
     onToggleStickerPanel: () -> Unit,
     stickerDropletState: DropletAdhesionState? = null,
+    attachDisplacement: ComposerPanelDisplacementHandle? = null,
+    replyDisplacement: ComposerPanelDisplacementHandle? = null,
     externalInsertRequest: Pair<Long, String>? = null,
     onConsumeExternalInsert: (Long) -> Unit = {},
     externalBackspaceRequest: Long = 0L,
@@ -1231,6 +1237,16 @@ fun ChatComposer(
         isPlusButton = true,
         dismissImmediately = recMode != VoiceRecordingMode.IDLE,
     )
+    SideEffect {
+        if (attachDisplacement != null && attachDisplacement.state !== attachDropletState) {
+            attachDisplacement.state = attachDropletState
+        }
+    }
+    DisposableEffect(room.roomId, attachDisplacement) {
+        onDispose {
+            attachDisplacement?.clearAttachment()
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -1240,7 +1256,22 @@ fun ChatComposer(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .zIndex(0f),
+                .zIndex(0f)
+                .graphicsLayer {
+                    translationY = if (replyDisplacement != null) {
+                        ComposerListDisplacement.computeUpperChromeCompensationPx(
+                            panelHeightPx = replyDisplacement.effectiveHeightDp.toPx(),
+                            progress = replyDisplacement.progress,
+                            isInLayout = replyDisplacement.isInLayout,
+                            isSettledOpen = replyDisplacement.isSettledOpen,
+                        )
+                    } else {
+                        0f
+                    }
+                }
+                .onSizeChanged { size ->
+                    attachDisplacement?.updateMeasuredHeight(with(density) { size.height.toDp() })
+                },
             contentAlignment = Alignment.BottomEnd,
         ) {
             val availableWidthDp = maxWidth.value.coerceAtLeast(0f)
@@ -1340,6 +1371,7 @@ fun ChatComposer(
                 ffmpegAvailable = ffmpegAvailable,
                 transitionController = transitionController,
                 inputBarDropletController = inputBarDropletController,
+                replyDisplacement = replyDisplacement,
                 onJumpToReply = onJumpToReply,
                 onCancelEditAndResend = { cancelEditAndResend() },
                 onRequestFocus = { requestComposerFocus() },
@@ -2435,14 +2467,32 @@ private fun ComposerAboveOverlayHost(
     ffmpegAvailable: Boolean,
     transitionController: MessageEnterTransitionController?,
     inputBarDropletController: DropletAnchorBarController,
+    replyDisplacement: ComposerPanelDisplacementHandle? = null,
     onJumpToReply: (String) -> Unit,
     onCancelEditAndResend: () -> Unit,
     onRequestFocus: () -> Unit,
     onPreviewImages: (urls: List<String>, initialIndex: Int) -> Unit,
     onPreviewVideo: (DesktopVideoViewerTarget) -> Unit,
 ) {
+    val density = LocalDensity.current
     val replyForRoom by remember(store, roomId) {
         derivedStateOf { store.replyingTo?.takeIf { it.roomId == roomId } }
+    }
+    val replyDropletState = rememberDropletAdhesionState(
+        targetOpen = replyForRoom != null,
+        resetKey = roomId,
+        config = DropletAdhesionConfig.InputBarOverlay,
+        dismissImmediately = transitionController?.hasActiveReplyTransition == true,
+    )
+    SideEffect {
+        if (replyDisplacement != null && replyDisplacement.state !== replyDropletState) {
+            replyDisplacement.state = replyDropletState
+        }
+    }
+    DisposableEffect(roomId, replyDisplacement) {
+        onDispose {
+            replyDisplacement?.clearAttachment()
+        }
     }
     val uploadProgressForRoom by remember(store, roomId) {
         derivedStateOf { store.fileUploadProgress?.takeIf { it.roomId == roomId } }
@@ -2616,6 +2666,13 @@ private fun ComposerAboveOverlayHost(
         anchorBarController = inputBarDropletController,
         includeButtonCap = false,
         panelCornerRadius = 20.dp,
+        externalState = replyDropletState,
+        onMeasuredHeightPx = { heightPx ->
+            replyDisplacement?.updateMeasuredHeight(
+                measuredHeightDp = with(density) { heightPx.toDp() },
+                inColumnSpacingDp = 6.dp,
+            )
+        },
         modifier = Modifier.fillMaxWidth(),
     ) { replyMsg ->
         val replyInfo = remember(replyMsg) {

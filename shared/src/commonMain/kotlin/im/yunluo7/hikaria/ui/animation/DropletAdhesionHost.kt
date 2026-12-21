@@ -1428,11 +1428,18 @@ fun DropletAdhesionPanelHost(
     dismissImmediately: Boolean = false,
     @Suppress("UNUSED_PARAMETER") bridgeColor: Color = Color.Transparent,
     @Suppress("UNUSED_PARAMETER") bridgeRimColor: Color = Color.Transparent,
+    onMeasuredHeightPx: ((Int) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val visible = state.isVisible
     val open = state.isOpen
-    if (!(dismissImmediately && !open) && visible) {
+    val mounted = !(dismissImmediately && !open) && visible
+    LaunchedEffect(mounted) {
+        if (!mounted) {
+            onMeasuredHeightPx?.invoke(0)
+        }
+    }
+    if (mounted) {
         DropletAdhesionFrame(
             state = state,
             interactive = open,
@@ -1448,6 +1455,7 @@ fun DropletAdhesionPanelHost(
             useExternalAnchorX = useExternalAnchorX,
             modifier = modifier,
             inLayout = true,
+            onMeasuredHeightPx = onMeasuredHeightPx,
             content = content,
         )
     }
