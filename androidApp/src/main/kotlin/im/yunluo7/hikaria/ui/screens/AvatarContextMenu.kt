@@ -28,18 +28,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +79,7 @@ import top.yukonga.miuix.kmp.icon.extended.Reply
 import top.yukonga.miuix.kmp.icon.extended.Tune
 import top.yukonga.miuix.kmp.icon.extended.Unlock
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal data class AvatarMenuAnchor(
@@ -85,6 +89,7 @@ internal data class AvatarMenuAnchor(
     val roleHint: String? = null,
     val titleHint: String? = null,
     val avatarBoundsInRoot: Rect,
+    val pressPositionInRoot: Offset? = null,
 )
 
 internal enum class AndroidAvatarMenuAction {
@@ -176,7 +181,8 @@ internal fun AvatarContextMenu(
             prev == null ||
             prev.userId != anchor.userId ||
             prev.isSelf != anchor.isSelf ||
-            prev.avatarBoundsInRoot != anchor.avatarBoundsInRoot
+            prev.avatarBoundsInRoot != anchor.avatarBoundsInRoot ||
+            prev.pressPositionInRoot != anchor.pressPositionInRoot
         sessionCache.displayed = anchor
         if (isNewSession) {
             sessionCache.sessionSeq += 1
@@ -252,6 +258,9 @@ internal fun AvatarContextMenu(
     }
     if (actions.isEmpty()) return
 
+    val resolvedPressInRoot = remember(currentAnchor) {
+        resolvePressPositionInRoot(currentAnchor.pressPositionInRoot, currentAnchor.avatarBoundsInRoot)
+    }
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val safeDrawingInsets = WindowInsets.safeDrawing
@@ -259,8 +268,6 @@ internal fun AvatarContextMenu(
     val fallbackOriginTop = safeDrawingInsets.getTop(density).toFloat()
     val chatColors = LocalChatColors.current
     val dangerColor = if (chatColors.isDark) Color(0xFFFF6B6B) else Color(0xFFE53935)
-    val menuPivotX = if (currentAnchor.isSelf) 0.88f else 0.12f
-    var menuAbove by remember(sessionKey) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -292,9 +299,53 @@ internal fun AvatarContextMenu(
                     }
                 },
         ) {
+            val overlayMaxWidthPx = with(density) { maxWidth.roundToPx() }
+            val overlayMaxHeightPx = with(density) { maxHeight.roundToPx() }
             val marginPx = with(density) { 8.dp.roundToPx() }
             val sidePadPx = with(density) { 12.dp.roundToPx() }
             val gapPx = with(density) { 8.dp.roundToPx() }
+            val spawnRadiusPx = with(density) { 18.dp.toPx() }
+            val maxSpawnOffsetPx = with(density) { 24.dp.toPx() }
+            val estMenuWPx = with(density) { 224.dp.roundToPx() }
+            val estMenuHPx = with(density) { (actions.size * 44 + 62).coerceIn(140, 460).dp.roundToPx() }
+            val estHasOverlayBounds = overlayBoundsInRoot.width > 0f && overlayBoundsInRoot.height > 0f
+            val estOriginLeft = if (estHasOverlayBounds) overlayBoundsInRoot.left else fallbackOriginLeft
+            val estOriginTop = if (estHasOverlayBounds) overlayBoundsInRoot.top else fallbackOriginTop
+            val initialPlacement = remember(sessionKey) {
+                val px = (resolvedPressInRoot.x - estOriginLeft).roundToInt()
+                val py = (resolvedPressInRoot.y - estOriginTop).roundToInt()
+                computeAndroidMessageMenuPlacement(
+                    overlayWidth = overlayMaxWidthPx,
+                    overlayHeight = overlayMaxHeightPx,
+                    pressX = px,
+                    pressY = py,
+                    reactionW = 0,
+                    reactionH = 0,
+                    menuW = estMenuWPx,
+                    menuH = estMenuHPx,
+                    sidePadPx = sidePadPx,
+                    marginPx = marginPx,
+                    gapPx = gapPx,
+                )
+            }
+            var menuAbove by remember(sessionKey) { mutableStateOf(initialPlacement.menuAbove) }
+            var menuPivotX by remember(sessionKey) { mutableFloatStateOf(initialPlacement.menuPivotX) }
+            var menuSpawnAnchorInRoot by remember(sessionKey) {
+                val px = (resolvedPressInRoot.x - estOriginLeft).roundToInt()
+                val py = (resolvedPressInRoot.y - estOriginTop).roundToInt()
+                mutableStateOf(
+                    buildClampedFingerAnchorRectInRoot(
+                        originLeft = estOriginLeft,
+                        originTop = estOriginTop,
+                        pressX = px,
+                        pressY = py,
+                        panelY = initialPlacement.menuY,
+                        panelH = estMenuHPx,
+                        radiusPx = spawnRadiusPx,
+                        maxVerticalOffsetPx = maxSpawnOffsetPx,
+                    ),
+                )
+            }
             val menuShape = RoundedCornerShape(16.dp)
 
             Layout(
@@ -309,7 +360,7 @@ internal fun AvatarContextMenu(
                             panelCornerRadius = 16.dp,
                             anchorBelowGap = 0.dp,
                             shadowBleed = 20.dp,
-                            anchorBoundsInRoot = currentAnchor.avatarBoundsInRoot,
+                            anchorBoundsInRoot = menuSpawnAnchorInRoot,
                             includeButtonCap = false,
                             enableBridge = false,
                         ) {
@@ -521,52 +572,49 @@ internal fun AvatarContextMenu(
                 val menuW = menuPlaceable.width
                 val menuH = menuPlaceable.height
 
-                val baseBounds = currentAnchor.avatarBoundsInRoot
-                val hasOverlayBounds = overlayBoundsInRoot.width > 0f && overlayBoundsInRoot.height > 0f
-                val originLeft = if (hasOverlayBounds) overlayBoundsInRoot.left else fallbackOriginLeft
-                val originTop = if (hasOverlayBounds) overlayBoundsInRoot.top else fallbackOriginTop
-
-                val anchorLeft = (baseBounds.left - originLeft).roundToInt()
-                val anchorTop = (baseBounds.top - originTop).roundToInt()
-                val anchorRight = (baseBounds.right - originLeft).roundToInt()
-                val anchorBottom = (baseBounds.bottom - originTop).roundToInt()
-
-                val safeTop = marginPx
-                val safeBottom = (constraints.maxHeight - marginPx).coerceAtLeast(safeTop)
-                val spaceBelow = safeBottom - anchorBottom - gapPx
-                val spaceAbove = anchorTop - safeTop - gapPx
-
-                val menuY: Int
-                val isMenuAbove: Boolean
-                when {
-                    spaceBelow >= menuH -> {
-                        menuY = anchorBottom + gapPx
-                        isMenuAbove = false
-                    }
-                    spaceAbove >= menuH -> {
-                        menuY = anchorTop - gapPx - menuH
-                        isMenuAbove = true
-                    }
-                    spaceBelow >= spaceAbove -> {
-                        menuY = (anchorBottom + gapPx).coerceIn(safeTop, (safeBottom - menuH).coerceAtLeast(safeTop))
-                        isMenuAbove = false
-                    }
-                    else -> {
-                        menuY = (anchorTop - gapPx - menuH).coerceIn(safeTop, (safeBottom - menuH).coerceAtLeast(safeTop))
-                        isMenuAbove = true
-                    }
-                }
-                if (menuAbove != isMenuAbove) {
-                    menuAbove = isMenuAbove
-                }
-
-                val maxX = (constraints.maxWidth - menuW - sidePadPx).coerceAtLeast(sidePadPx)
-                val desiredX = if (currentAnchor.isSelf) anchorRight - menuW else anchorLeft
-                val menuX = desiredX.coerceIn(sidePadPx, maxX)
-
                 layout(constraints.maxWidth, constraints.maxHeight) {
+                    val liveOrigin = coordinates?.takeIf { it.isAttached }?.positionInRoot()
+                    val hasOverlayBounds = overlayBoundsInRoot.width > 0f && overlayBoundsInRoot.height > 0f
+                    val originLeft = liveOrigin?.x ?: if (hasOverlayBounds) overlayBoundsInRoot.left else fallbackOriginLeft
+                    val originTop = liveOrigin?.y ?: if (hasOverlayBounds) overlayBoundsInRoot.top else fallbackOriginTop
+                    val pressX = (resolvedPressInRoot.x - originLeft).roundToInt()
+                    val pressY = (resolvedPressInRoot.y - originTop).roundToInt()
+
+                    val placement = computeAndroidMessageMenuPlacement(
+                        overlayWidth = constraints.maxWidth,
+                        overlayHeight = constraints.maxHeight,
+                        pressX = pressX,
+                        pressY = pressY,
+                        reactionW = 0,
+                        reactionH = 0,
+                        menuW = menuW,
+                        menuH = menuH,
+                        sidePadPx = sidePadPx,
+                        marginPx = marginPx,
+                        gapPx = gapPx,
+                    )
+                    if (menuAbove != placement.menuAbove) {
+                        menuAbove = placement.menuAbove
+                    }
+                    if (abs(menuPivotX - placement.menuPivotX) > 0.02f) {
+                        menuPivotX = placement.menuPivotX
+                    }
+                    val nextMenuAnchor = buildClampedFingerAnchorRectInRoot(
+                        originLeft = originLeft,
+                        originTop = originTop,
+                        pressX = pressX,
+                        pressY = pressY,
+                        panelY = placement.menuY,
+                        panelH = menuH,
+                        radiusPx = spawnRadiusPx,
+                        maxVerticalOffsetPx = maxSpawnOffsetPx,
+                    )
+                    if (rectsDifferByMoreThan(menuSpawnAnchorInRoot, nextMenuAnchor, 1f)) {
+                        menuSpawnAnchorInRoot = nextMenuAnchor
+                    }
+
                     if (menuPlaceable.width > 0 && menuPlaceable.height > 0) {
-                        menuPlaceable.placeRelative(menuX, menuY)
+                        menuPlaceable.placeRelative(placement.menuX, placement.menuY)
                     }
                 }
             }

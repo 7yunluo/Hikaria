@@ -612,12 +612,12 @@ fun ForwardMessagesDialog(
                                                 }
                                             },
                                             onToggleReaction = {},
-                                            onLongClick = { bounds ->
+                                            onLongClick = { bounds, pressInRoot ->
                                                 if (!msg.system) {
                                                     val canOpenMenu = !msg.deleted ||
                                                         shouldRenderAsRecalledBubble(msg, antiRecallEnabled)
                                                     if (canOpenMenu) {
-                                                        menuAnchor = MessageMenuAnchor(msg, bounds)
+                                                        menuAnchor = MessageMenuAnchor(msg, bounds, pressInRoot)
                                                     }
                                                 }
                                             },

@@ -2209,8 +2209,12 @@ fun ChatScreen(
                     }
                 }
             },
-            onLongClick = { msg, bounds ->
-                menuAnchorState.value = MessageMenuAnchor(message = msg, boundsInRoot = bounds)
+            onLongClick = { msg, bounds, pressInRoot ->
+                menuAnchorState.value = MessageMenuAnchor(
+                    message = msg,
+                    boundsInRoot = bounds,
+                    pressPositionInRoot = pressInRoot,
+                )
             },
         )
     }
@@ -5521,7 +5525,7 @@ private class ChatRowCallbacks(
     val onRetryPending: (Message) -> Unit,
     val onRepeatMessage: (Message) -> Unit = {},
     val onReEditRecalled: (Message) -> Unit = {},
-    val onLongClick: (Message, Rect) -> Unit,
+    val onLongClick: (Message, Rect, Offset) -> Unit,
 )
 
 private class LayoutCoordsHolder(var coords: LayoutCoordinates? = null)
@@ -5580,7 +5584,7 @@ private class BoundMessageRowHandlers(
     val onRetryPending: () -> Unit = { callbacks.onRetryPending(message) }
     val onRepeatMessage: () -> Unit = { callbacks.onRepeatMessage(message) }
     val onReEditRecalled: () -> Unit = { callbacks.onReEditRecalled(message) }
-    val onLongClick: (Rect) -> Unit = { bounds -> callbacks.onLongClick(message, bounds) }
+    val onLongClick: (Rect, Offset) -> Unit = { bounds, press -> callbacks.onLongClick(message, bounds, press) }
 }
 
 private val MessagePlacementAnimSpec = tween<IntOffset>(
@@ -6261,7 +6265,7 @@ internal fun MessageRow(
     onRepeatMessage: () -> Unit = {},
     showPlusOne: Boolean = false,
     onReEditRecalled: () -> Unit = {},
-    onLongClick: (Rect) -> Unit,
+    onLongClick: (Rect, Offset) -> Unit,
     canSwipeReply: Boolean = false,
     isListScrolling: () -> Boolean = { false },
     isMenuOpen: () -> Boolean = { false },
@@ -6285,7 +6289,7 @@ internal fun MessageRow(
     }
 
     if (message.system || (message.deleted && !showAsRecalledBubble)) {
-        val pillCoordsHolder = remember(message.id) { LayoutCoordsHolder() }
+        val pillPressTracker = remember(stableKey) { PressPositionTracker() }
         val systemPillText = remember(message.id, message.deleted, message.content, message.code, message.recallInfo, selfUin) {
             if (message.deleted) {
                 RecallInfoFormatter.formatRecallNotice(message, selfUin)
@@ -6335,7 +6339,7 @@ internal fun MessageRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
-                    .onPlaced { pillCoordsHolder.coords = it }
+                    .trackPressPositionInRoot(pillPressTracker)
                     .clip(CircleShape)
                     .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f))
                     .then(
@@ -6344,8 +6348,9 @@ internal fun MessageRow(
                                 onClick = {},
                                 onLongClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val bounds = pillCoordsHolder.coords?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
-                                    onLongClick(bounds)
+                                    val bounds = pillPressTracker.coords?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
+                                    val pressInRoot = resolvePressPositionInRoot(pillPressTracker.lastPressInRoot, bounds)
+                                    onLongClick(bounds, pressInRoot)
                                 },
                             )
                         } else {
@@ -6430,10 +6435,10 @@ internal fun MessageRow(
             if (showSenderAvatarSlot) {
                 if (showSenderAvatar) {
                     val incomingAvatarId = message.senderId.takeIf { it > 0L } ?: message.roomId.takeIf { it > 0L } ?: 0L
-                    val incomingAvatarCoordsHolder = remember(message.id) { LayoutCoordsHolder() }
+                    val incomingAvatarPressTracker = remember(stableKey) { PressPositionTracker() }
                     Box(
                         modifier = Modifier
-                            .onPlaced { incomingAvatarCoordsHolder.coords = it }
+                            .trackPressPositionInRoot(incomingAvatarPressTracker)
                             .clip(CircleShape)
                             .combinedClickable(
                                 onClick = {
@@ -6461,10 +6466,14 @@ internal fun MessageRow(
                                 onLongClick = if (!multiSelectMode && incomingAvatarId > 0L && message.title != "匿名") {
                                     {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        val bounds = incomingAvatarCoordsHolder.coords
+                                        val bounds = incomingAvatarPressTracker.coords
                                             ?.takeIf { it.isAttached }
                                             ?.boundsInRoot()
                                             ?: Rect.Zero
+                                        val pressInRoot = resolvePressPositionInRoot(
+                                            incomingAvatarPressTracker.lastPressInRoot,
+                                            bounds,
+                                        )
                                         onAvatarLongClick(
                                             AvatarMenuAnchor(
                                                 userId = incomingAvatarId,
@@ -6474,6 +6483,7 @@ internal fun MessageRow(
                                                 titleHint = message.title?.takeIf { it.isNotBlank() }
                                                     ?: senderMember?.title,
                                                 avatarBoundsInRoot = bounds,
+                                                pressPositionInRoot = pressInRoot,
                                             ),
                                         )
                                     }
@@ -6540,7 +6550,7 @@ internal fun MessageRow(
             val resolvedReplyTo = remember(message.replyTo, originalReplyMessage) {
                 message.replyTo?.let { ReplyPreviewFormatter.enrich(it, originalReplyMessage) }
             }
-            val bubbleCoordsHolder = remember(message.id) { LayoutCoordsHolder() }
+            val bubblePressTracker = remember(stableKey) { PressPositionTracker() }
             val isTrackingGeometry = transitionController?.isTracking(stableKey) == true
             val bottomEnterModifier = rememberMessageBottomEnterModifier(
                 controller = transitionController,
@@ -6562,12 +6572,13 @@ internal fun MessageRow(
             val fileUploadProgress by remember(message.id, isPendingUpload, fileUploadProgressFor) {
                 derivedStateOf { if (isPendingUpload) fileUploadProgressFor(message.id) else null }
             }
-            val onBubbleLongClick = remember(multiSelectMode, bubbleCoordsHolder, haptics, onLongClick) {
+            val onBubbleLongClick = remember(multiSelectMode, bubblePressTracker, haptics, onLongClick) {
                 {
                     if (!multiSelectMode) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        val bounds = bubbleCoordsHolder.coords?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
-                        onLongClick(bounds)
+                        val bounds = bubblePressTracker.coords?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
+                        val pressInRoot = resolvePressPositionInRoot(bubblePressTracker.lastPressInRoot, bounds)
+                        onLongClick(bounds, pressInRoot)
                     }
                 }
             }
@@ -6613,7 +6624,7 @@ internal fun MessageRow(
                 onLongClick = onBubbleLongClick,
                 modifier = Modifier
                     .then(bottomEnterModifier)
-                    .onPlaced { bubbleCoordsHolder.coords = it }
+                    .trackPressPositionInRoot(bubblePressTracker)
                     .then(
                         if (isTrackingGeometry) {
                             Modifier
@@ -6834,10 +6845,10 @@ internal fun MessageRow(
                     .takeIf { it.isNotBlank() && it != "我" && it != "You" }
                     ?: selfNick.takeIf { it.isNotBlank() }
                     ?: message.username.ifBlank { "我" }
-                val selfAvatarCoordsHolder = remember(message.id) { LayoutCoordsHolder() }
+                val selfAvatarPressTracker = remember(stableKey) { PressPositionTracker() }
                 Box(
                     modifier = Modifier
-                        .onPlaced { selfAvatarCoordsHolder.coords = it }
+                        .trackPressPositionInRoot(selfAvatarPressTracker)
                         .clip(CircleShape)
                         .combinedClickable(
                             onClick = {
@@ -6865,10 +6876,14 @@ internal fun MessageRow(
                             onLongClick = if (!multiSelectMode && avatarId > 0L) {
                                 {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val bounds = selfAvatarCoordsHolder.coords
+                                    val bounds = selfAvatarPressTracker.coords
                                         ?.takeIf { it.isAttached }
                                         ?.boundsInRoot()
                                         ?: Rect.Zero
+                                    val pressInRoot = resolvePressPositionInRoot(
+                                        selfAvatarPressTracker.lastPressInRoot,
+                                        bounds,
+                                    )
                                     onAvatarLongClick(
                                         AvatarMenuAnchor(
                                             userId = avatarId,
@@ -6878,6 +6893,7 @@ internal fun MessageRow(
                                             titleHint = message.title?.takeIf { it.isNotBlank() }
                                                 ?: senderMember?.title,
                                             avatarBoundsInRoot = bounds,
+                                            pressPositionInRoot = pressInRoot,
                                         ),
                                     )
                                 }
@@ -6968,6 +6984,7 @@ private fun WarmAnimatedEmojiPanelHost(
         }
     }
 
+    // 置于 ComposerInputRowSection (.zIndex(2f)) 后一层，使向下液桥与按钮帽自然藏在真实表情按钮下方
     WarmDropletAdhesionPanelHost(
         state = emojiDropletState,
         resetKey = roomId,
@@ -6980,7 +6997,7 @@ private fun WarmAnimatedEmojiPanelHost(
         shadowBleed = 20.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .zIndex(3f),
+            .zIndex(1f),
         onMeasuredHeightPx = { heightPx ->
             if (lastReportedHeightPx != heightPx) {
                 lastReportedHeightPx = heightPx
@@ -7122,6 +7139,7 @@ private fun ChatComposer(
         ComposerStickerPanelSection(
             store = store,
             roomId = roomId,
+            backdrop = backdrop,
             showStickerPanel = showStickerPanel,
             premountStickerPanel = premountStickerPanel,
             dismissStickerPanelImmediately = dismissStickerPanelImmediately,
@@ -7777,6 +7795,7 @@ private fun ComposerPendingAttachmentsSection(
 private fun ComposerStickerPanelSection(
     store: AppStore,
     roomId: Long,
+    backdrop: LayerBackdrop?,
     showStickerPanel: Boolean,
     premountStickerPanel: Boolean,
     dismissStickerPanelImmediately: Boolean,
@@ -7890,6 +7909,7 @@ private fun ComposerStickerPanelSection(
             resolveLocalStickerFile = resolveLocalStickerFile,
             initialTabKey = stickerIndex.lastPanelTabKey,
             isVisible = panelVisible,
+            backdrop = backdrop,
             panelHeightDp = emojiPanelHeightDp,
             minHeightDp = minEmojiPanelHeightDp,
             maxHeightDp = maxEmojiPanelHeightDp,

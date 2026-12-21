@@ -579,7 +579,7 @@ fun ChatScreenshotDialog(
                                         onMentionSender = { _, _ -> },
                                         onJumpToReply = {},
                                         onToggleReaction = {},
-                                        onLongClick = {},
+                                        onLongClick = { _, _ -> },
                                     )
                                 }
                             }

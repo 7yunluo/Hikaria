@@ -26,16 +26,19 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,6 +49,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -53,10 +57,16 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -116,6 +126,7 @@ import top.yukonga.miuix.kmp.icon.extended.SelectAll
 import top.yukonga.miuix.kmp.icon.extended.Undo
 import top.yukonga.miuix.kmp.icon.extended.Unpin
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val ExpandedReactionShape = RoundedCornerShape(20.dp)
@@ -126,7 +137,204 @@ private val CategoryChipShape = RoundedCornerShape(10.dp)
 internal data class MessageMenuAnchor(
     val message: Message,
     val boundsInRoot: Rect,
+    val pressPositionInRoot: Offset? = null,
 )
+
+internal class PressPositionTracker(
+    var coords: LayoutCoordinates? = null,
+    var lastPressInRoot: Offset? = null,
+)
+
+internal fun Modifier.trackPressPositionInRoot(tracker: PressPositionTracker): Modifier = this
+    .onPlaced { tracker.coords = it }
+    .pointerInput(tracker) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type == PointerEventType.Press || event.type == PointerEventType.Move) {
+                    val active = event.changes.firstOrNull { it.pressed } ?: continue
+                    val coords = tracker.coords?.takeIf { it.isAttached } ?: continue
+                    tracker.lastPressInRoot = coords.localToRoot(active.position)
+                }
+            }
+        }
+    }
+
+internal fun resolvePressPositionInRoot(
+    pressInRoot: Offset?,
+    boundsInRoot: Rect,
+    tolerancePx: Float = 64f,
+): Offset {
+    if (pressInRoot != null &&
+        pressInRoot.isSpecified &&
+        pressInRoot.x.isFinite() &&
+        pressInRoot.y.isFinite()
+    ) {
+        val hasBounds = boundsInRoot.width > 0f && boundsInRoot.height > 0f
+        if (!hasBounds || boundsInRoot.inflate(tolerancePx.coerceAtLeast(0f)).contains(pressInRoot)) {
+            return pressInRoot
+        }
+    }
+    return boundsInRoot.center
+}
+
+internal data class AndroidMessageMenuPlacement(
+    val reactionX: Int,
+    val reactionY: Int,
+    val menuX: Int,
+    val menuY: Int,
+    val reactionAbove: Boolean,
+    val menuAbove: Boolean,
+    val reactionPivotX: Float,
+    val menuPivotX: Float,
+)
+
+internal fun computeAndroidMessageMenuPlacement(
+    overlayWidth: Int,
+    overlayHeight: Int,
+    pressX: Int,
+    pressY: Int,
+    reactionW: Int,
+    reactionH: Int,
+    menuW: Int,
+    menuH: Int,
+    sidePadPx: Int,
+    marginPx: Int,
+    gapPx: Int,
+): AndroidMessageMenuPlacement {
+    val safeLeft = sidePadPx
+    val maxMenuX = (overlayWidth - menuW - sidePadPx).coerceAtLeast(safeLeft)
+    val maxReactionX = (overlayWidth - reactionW - sidePadPx).coerceAtLeast(safeLeft)
+    val menuX = (pressX - menuW / 2).coerceIn(safeLeft, maxMenuX)
+    val reactionX = if (reactionW > 0) {
+        (pressX - reactionW / 2).coerceIn(safeLeft, maxReactionX)
+    } else {
+        safeLeft
+    }
+
+    val safeTop = marginPx
+    val safeBottom = (overlayHeight - marginPx).coerceAtLeast(safeTop)
+    val maxMenuY = (safeBottom - menuH).coerceAtLeast(safeTop)
+    val spaceAbove = pressY - gapPx - safeTop
+    val spaceBelow = safeBottom - (pressY + gapPx)
+
+    val reactionY: Int
+    val menuY: Int
+    val reactionAbove: Boolean
+    val menuAbove: Boolean
+
+    if (reactionH <= 0) {
+        reactionY = safeTop
+        reactionAbove = true
+        when {
+            spaceBelow >= menuH -> {
+                menuY = pressY + gapPx
+                menuAbove = false
+            }
+            spaceAbove >= menuH -> {
+                menuY = pressY - gapPx - menuH
+                menuAbove = true
+            }
+            else -> {
+                val desired = if (spaceBelow >= spaceAbove) pressY + gapPx else pressY - gapPx - menuH
+                menuY = desired.coerceIn(safeTop, maxMenuY)
+                menuAbove = (menuY + menuH * 0.5f) < pressY
+            }
+        }
+    } else {
+        when {
+            // Case 1: 常规 — 表情回应在手指正上方，操作菜单在手指正下方
+            spaceAbove >= reactionH && spaceBelow >= menuH -> {
+                reactionY = pressY - gapPx - reactionH
+                menuY = pressY + gapPx
+                reactionAbove = true
+                menuAbove = false
+            }
+            // Case 2: 靠近底部 — 操作菜单在手指正上方，表情回应堆叠在菜单上方
+            spaceAbove >= menuH + gapPx + reactionH -> {
+                menuY = pressY - gapPx - menuH
+                reactionY = menuY - gapPx - reactionH
+                reactionAbove = true
+                menuAbove = true
+            }
+            // Case 3: 靠近顶部 — 表情回应在手指正下方，操作菜单堆叠在回应下方
+            spaceBelow >= reactionH + gapPx + menuH -> {
+                reactionY = pressY + gapPx
+                menuY = reactionY + reactionH + gapPx
+                reactionAbove = false
+                menuAbove = false
+            }
+            // Case 4: 兜底（矮视口等）— 上下安全区内排布，不互相遮挡
+            else -> {
+                val minMenuYWithReaction = (safeTop + reactionH + gapPx).coerceAtMost(maxMenuY)
+                val desiredMenuY = if (spaceBelow >= spaceAbove) pressY + gapPx else pressY - gapPx - menuH
+                menuY = desiredMenuY.coerceIn(minMenuYWithReaction, maxMenuY)
+                reactionY = (menuY - gapPx - reactionH).coerceAtLeast(safeTop)
+                menuAbove = (menuY + menuH * 0.5f) < pressY
+                reactionAbove = (reactionY + reactionH * 0.5f) < pressY
+            }
+        }
+    }
+
+    val menuPivotX = if (menuW > 0) {
+        ((pressX - menuX).toFloat() / menuW.toFloat()).coerceIn(0.06f, 0.94f)
+    } else {
+        0.5f
+    }
+    val reactionPivotX = if (reactionW > 0) {
+        ((pressX - reactionX).toFloat() / reactionW.toFloat()).coerceIn(0.06f, 0.94f)
+    } else {
+        0.5f
+    }
+
+    return AndroidMessageMenuPlacement(
+        reactionX = reactionX,
+        reactionY = reactionY,
+        menuX = menuX,
+        menuY = menuY,
+        reactionAbove = reactionAbove,
+        menuAbove = menuAbove,
+        reactionPivotX = reactionPivotX,
+        menuPivotX = menuPivotX,
+    )
+}
+
+internal fun buildClampedFingerAnchorRectInRoot(
+    originLeft: Float,
+    originTop: Float,
+    pressX: Int,
+    pressY: Int,
+    panelY: Int,
+    panelH: Int,
+    radiusPx: Float,
+    maxVerticalOffsetPx: Float,
+): Rect {
+    val safeRadius = radiusPx.coerceAtLeast(1f)
+    val safeMaxOffset = maxVerticalOffsetPx.coerceAtLeast(0f)
+    val minY = panelY.toFloat() - safeMaxOffset
+    val maxY = panelY.toFloat() + panelH.coerceAtLeast(0).toFloat() + safeMaxOffset
+    val localY = pressY.toFloat().coerceIn(minY, maxY)
+    val cx = originLeft + pressX.toFloat()
+    val cy = originTop + localY
+    return Rect(
+        left = cx - safeRadius,
+        top = cy - safeRadius,
+        right = cx + safeRadius,
+        bottom = cy + safeRadius,
+    )
+}
+
+internal fun rectsDifferByMoreThan(
+    a: Rect?,
+    b: Rect,
+    thresholdPx: Float,
+): Boolean {
+    if (a == null) return true
+    return abs(a.left - b.left) > thresholdPx ||
+        abs(a.top - b.top) > thresholdPx ||
+        abs(a.right - b.right) > thresholdPx ||
+        abs(a.bottom - b.bottom) > thresholdPx
+}
 
 internal data class AndroidExpandedReactionBounds(
     val x: Int,
@@ -347,8 +555,9 @@ internal fun MessageContextMenu(
             reactionExpanded = false
         }
     }
-    val pivotX = if (isSelf) 0.88f else 0.12f
-    val menuPivotX = if (isSelf) 0.90f else 0.10f
+    val resolvedPressInRoot = remember(currentAnchor) {
+        resolvePressPositionInRoot(currentAnchor.pressPositionInRoot, currentAnchor.boundsInRoot)
+    }
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val safeDrawingInsets = WindowInsets.safeDrawing
@@ -356,8 +565,6 @@ internal fun MessageContextMenu(
     val fallbackOriginTop = safeDrawingInsets.getTop(density).toFloat()
     val chatColors = LocalChatColors.current
 
-    var reactionAbove by remember(anchorKey) { mutableStateOf(true) }
-    var menuAbove by remember(anchorKey) { mutableStateOf(false) }
     val sizeCache = remember(anchorKey) {
         object {
             var collapsedReactionSize: IntSize = IntSize.Zero
@@ -408,9 +615,73 @@ internal fun MessageContextMenu(
         ) {
             val overlayMaxWidth = maxWidth
             val overlayMaxHeight = maxHeight
+            val overlayMaxWidthPx = with(density) { overlayMaxWidth.roundToPx() }
+            val overlayMaxHeightPx = with(density) { overlayMaxHeight.roundToPx() }
             val marginPx = with(density) { 8.dp.roundToPx() }
             val sidePadPx = with(density) { 12.dp.roundToPx() }
             val gapPx = with(density) { 8.dp.roundToPx() }
+            val spawnRadiusPx = with(density) { 16.dp.toPx() }
+            val maxSpawnOffsetPx = with(density) { 24.dp.toPx() }
+            val estMenuWPx = with(density) { 216.dp.roundToPx() }
+            val estMenuHPx = with(density) { 308.dp.roundToPx() }
+            val estReactionWPx = if (canReact) with(density) { 286.dp.roundToPx() } else 0
+            val estReactionHPx = if (canReact) with(density) { 46.dp.roundToPx() } else 0
+            val estHasOverlayBounds = overlayBoundsInRoot.width > 0f && overlayBoundsInRoot.height > 0f
+            val estOriginLeft = if (estHasOverlayBounds) overlayBoundsInRoot.left else fallbackOriginLeft
+            val estOriginTop = if (estHasOverlayBounds) overlayBoundsInRoot.top else fallbackOriginTop
+            val initialPlacement = remember(anchorKey) {
+                val px = (resolvedPressInRoot.x - estOriginLeft).roundToInt()
+                val py = (resolvedPressInRoot.y - estOriginTop).roundToInt()
+                computeAndroidMessageMenuPlacement(
+                    overlayWidth = overlayMaxWidthPx,
+                    overlayHeight = overlayMaxHeightPx,
+                    pressX = px,
+                    pressY = py,
+                    reactionW = estReactionWPx,
+                    reactionH = estReactionHPx,
+                    menuW = estMenuWPx,
+                    menuH = estMenuHPx,
+                    sidePadPx = sidePadPx,
+                    marginPx = marginPx,
+                    gapPx = gapPx,
+                )
+            }
+            var reactionAbove by remember(anchorKey) { mutableStateOf(initialPlacement.reactionAbove) }
+            var menuAbove by remember(anchorKey) { mutableStateOf(initialPlacement.menuAbove) }
+            var reactionPivotX by remember(anchorKey) { mutableFloatStateOf(initialPlacement.reactionPivotX) }
+            var menuPivotX by remember(anchorKey) { mutableFloatStateOf(initialPlacement.menuPivotX) }
+            var reactionSpawnAnchorInRoot by remember(anchorKey) {
+                val px = (resolvedPressInRoot.x - estOriginLeft).roundToInt()
+                val py = (resolvedPressInRoot.y - estOriginTop).roundToInt()
+                mutableStateOf(
+                    buildClampedFingerAnchorRectInRoot(
+                        originLeft = estOriginLeft,
+                        originTop = estOriginTop,
+                        pressX = px,
+                        pressY = py,
+                        panelY = initialPlacement.reactionY,
+                        panelH = estReactionHPx,
+                        radiusPx = spawnRadiusPx,
+                        maxVerticalOffsetPx = maxSpawnOffsetPx,
+                    ),
+                )
+            }
+            var menuSpawnAnchorInRoot by remember(anchorKey) {
+                val px = (resolvedPressInRoot.x - estOriginLeft).roundToInt()
+                val py = (resolvedPressInRoot.y - estOriginTop).roundToInt()
+                mutableStateOf(
+                    buildClampedFingerAnchorRectInRoot(
+                        originLeft = estOriginLeft,
+                        originTop = estOriginTop,
+                        pressX = px,
+                        pressY = py,
+                        panelY = initialPlacement.menuY,
+                        panelH = estMenuHPx,
+                        radiusPx = spawnRadiusPx,
+                        maxVerticalOffsetPx = maxSpawnOffsetPx,
+                    ),
+                )
+            }
 
             Layout(
                 modifier = Modifier.fillMaxSize(),
@@ -422,10 +693,11 @@ internal fun MessageContextMenu(
                             DropletAdhesionPanelHost(
                                 state = reactionDropletState,
                                 direction = if (reactionAbove) DropletExpandDirection.UP else DropletExpandDirection.DOWN,
-                                anchorPivotX = pivotX,
+                                anchorPivotX = reactionPivotX,
                                 panelCornerRadius = 24.dp,
                                 anchorBelowGap = 0.dp,
                                 shadowBleed = 18.dp,
+                                anchorBoundsInRoot = reactionSpawnAnchorInRoot,
                                 includeButtonCap = false,
                                 enableBridge = false,
                             ) {
@@ -515,7 +787,7 @@ internal fun MessageContextMenu(
                             DropletAdhesionPanelHost(
                                 state = expandedDropletState,
                                 direction = if (reactionAbove) DropletExpandDirection.UP else DropletExpandDirection.DOWN,
-                                anchorPivotX = pivotX,
+                                anchorPivotX = reactionPivotX,
                                 panelCornerRadius = 20.dp,
                                 anchorBelowGap = 0.dp,
                                 shadowBleed = 20.dp,
@@ -629,6 +901,7 @@ internal fun MessageContextMenu(
 
                     // Slot 2: Action menu (glass water-droplet morph)
                     Box {
+                        val menuScrollState = rememberScrollState()
                         val menuShape = ContextMenuShape
                         val dangerColor = if (chatColors.isDark) Color(0xFFFF6B6B) else Color(0xFFE53935)
                         DropletAdhesionPanelHost(
@@ -638,6 +911,7 @@ internal fun MessageContextMenu(
                             panelCornerRadius = 16.dp,
                             anchorBelowGap = 0.dp,
                             shadowBleed = 20.dp,
+                            anchorBoundsInRoot = menuSpawnAnchorInRoot,
                             includeButtonCap = false,
                             enableBridge = false,
                         ) {
@@ -646,7 +920,12 @@ internal fun MessageContextMenu(
                                 backdrop = backdrop,
                                 modifier = Modifier.width(216.dp),
                             ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScrollbar(menuScrollState, compact = true)
+                                        .verticalScroll(menuScrollState),
+                                ) {
                         if (msg.system) {
                             if (onLocateMessage != null) {
                                 MessageMenuRow(
@@ -842,130 +1121,100 @@ internal fun MessageContextMenu(
                 )
                 val quickReactionPlaceable = measurables[0].measure(loose)
                 val expandedReactionPlaceable = measurables[1].measure(loose)
-                val menuPlaceable = measurables[2].measure(loose)
 
                 if (quickReactionPlaceable.width > 0 && quickReactionPlaceable.height > 0) {
                     sizeCache.collapsedReactionSize = IntSize(quickReactionPlaceable.width, quickReactionPlaceable.height)
                 }
-                if (menuPlaceable.width > 0 && menuPlaceable.height > 0) {
-                    sizeCache.menuSize = IntSize(menuPlaceable.width, menuPlaceable.height)
-                }
                 val collapsedW = if (quickReactionPlaceable.width > 0) quickReactionPlaceable.width else sizeCache.collapsedReactionSize.width
                 val collapsedH = if (quickReactionPlaceable.height > 0) quickReactionPlaceable.height else sizeCache.collapsedReactionSize.height
 
-                val reactionH = collapsedH
+                val menuMaxH = (
+                    constraints.maxHeight -
+                        marginPx * 2 -
+                        if (collapsedH > 0) collapsedH + gapPx else 0
+                    ).coerceAtLeast(1)
+                val menuLoose = loose.copy(maxHeight = menuMaxH)
+                val menuPlaceable = measurables[2].measure(menuLoose)
+                if (menuPlaceable.width > 0 && menuPlaceable.height > 0) {
+                    sizeCache.menuSize = IntSize(menuPlaceable.width, menuPlaceable.height)
+                }
+
+                val menuW = if (menuPlaceable.width > 0) menuPlaceable.width else sizeCache.menuSize.width
                 val menuH = if (menuPlaceable.height > 0) menuPlaceable.height else sizeCache.menuSize.height
 
-                val baseBounds = currentAnchor.boundsInRoot
-                val hasOverlayBounds = overlayBoundsInRoot.width > 0f && overlayBoundsInRoot.height > 0f
-                val originLeft = if (hasOverlayBounds) overlayBoundsInRoot.left else fallbackOriginLeft
-                val originTop = if (hasOverlayBounds) overlayBoundsInRoot.top else fallbackOriginTop
-
-                val anchorLeft = (baseBounds.left - originLeft).roundToInt()
-                val anchorRight = (baseBounds.right - originLeft).roundToInt()
-                val anchorTop = (baseBounds.top - originTop).roundToInt()
-                val anchorBottom = (baseBounds.bottom - originTop).roundToInt()
-
-                val safeTop = marginPx
-                val safeBottom = (constraints.maxHeight - marginPx).coerceAtLeast(safeTop)
-
-                val spaceAbove = anchorTop - gapPx - safeTop
-                val spaceBelow = safeBottom - (anchorBottom + gapPx)
-
-                val reactionY: Int
-                val menuY: Int
-                val isReactionAbove: Boolean
-                val isMenuAbove: Boolean
-
-                if (reactionH == 0) {
-                    reactionY = safeTop
-                    isReactionAbove = true
-                    when {
-                        spaceBelow >= menuH -> {
-                            menuY = anchorBottom + gapPx
-                            isMenuAbove = false
-                        }
-                        spaceAbove >= menuH -> {
-                            menuY = anchorTop - gapPx - menuH
-                            isMenuAbove = true
-                        }
-                        else -> {
-                            menuY = (anchorBottom + gapPx).coerceIn(
-                                safeTop,
-                                (safeBottom - menuH).coerceAtLeast(safeTop),
-                            )
-                            isMenuAbove = menuY < anchorTop
-                        }
-                    }
-                } else {
-                    when {
-                        // Case 1: 常规 — 上方放表情回应，下方放操作菜单，原气泡完整露出在中间
-                        spaceAbove >= reactionH && spaceBelow >= menuH -> {
-                            reactionY = anchorTop - gapPx - reactionH
-                            menuY = anchorBottom + gapPx
-                            isReactionAbove = true
-                            isMenuAbove = false
-                        }
-                        // Case 2: 靠近底部 — 反应胶囊和菜单都放到原气泡上方
-                        spaceAbove >= reactionH + gapPx + menuH -> {
-                            menuY = anchorTop - gapPx - menuH
-                            reactionY = menuY - gapPx - reactionH
-                            isReactionAbove = true
-                            isMenuAbove = true
-                        }
-                        // Case 3: 靠近顶部 — 反应胶囊和菜单都放到原气泡下方
-                        spaceBelow >= reactionH + gapPx + menuH -> {
-                            reactionY = anchorBottom + gapPx
-                            menuY = reactionY + reactionH + gapPx
-                            isReactionAbove = false
-                            isMenuAbove = false
-                        }
-                        // Case 4: 兜底（超高图片等）— 上下安全区内排布，不互相遮挡
-                        else -> {
-                            val clampReactionY = (anchorTop - gapPx - reactionH).coerceIn(
-                                safeTop,
-                                (safeBottom - reactionH - gapPx - menuH).coerceAtLeast(safeTop),
-                            )
-                            val clampedMenuY = (clampReactionY + reactionH + gapPx).coerceIn(
-                                safeTop,
-                                (safeBottom - menuH).coerceAtLeast(safeTop),
-                            )
-                            reactionY = (clampedMenuY - gapPx - reactionH).coerceAtLeast(safeTop)
-                            menuY = clampedMenuY
-                            isReactionAbove = reactionY < anchorTop
-                            isMenuAbove = menuY < anchorTop
-                        }
-                    }
-                }
-
-                if (reactionAbove != isReactionAbove) {
-                    reactionAbove = isReactionAbove
-                }
-                if (menuAbove != isMenuAbove) {
-                    menuAbove = isMenuAbove
-                }
-
-                fun xFor(w: Int): Int {
-                    val maxX = (constraints.maxWidth - w - sidePadPx).coerceAtLeast(sidePadPx)
-                    val desired = if (isSelf) anchorRight - w else anchorLeft
-                    return desired.coerceIn(sidePadPx, maxX)
-                }
-
-                val collapsedReactionX = xFor(collapsedW)
-
                 layout(constraints.maxWidth, constraints.maxHeight) {
+                    val liveOrigin = coordinates?.takeIf { it.isAttached }?.positionInRoot()
+                    val hasOverlayBounds = overlayBoundsInRoot.width > 0f && overlayBoundsInRoot.height > 0f
+                    val originLeft = liveOrigin?.x ?: if (hasOverlayBounds) overlayBoundsInRoot.left else fallbackOriginLeft
+                    val originTop = liveOrigin?.y ?: if (hasOverlayBounds) overlayBoundsInRoot.top else fallbackOriginTop
+                    val pressX = (resolvedPressInRoot.x - originLeft).roundToInt()
+                    val pressY = (resolvedPressInRoot.y - originTop).roundToInt()
+
+                    val placement = computeAndroidMessageMenuPlacement(
+                        overlayWidth = constraints.maxWidth,
+                        overlayHeight = constraints.maxHeight,
+                        pressX = pressX,
+                        pressY = pressY,
+                        reactionW = collapsedW,
+                        reactionH = collapsedH,
+                        menuW = menuW,
+                        menuH = menuH,
+                        sidePadPx = sidePadPx,
+                        marginPx = marginPx,
+                        gapPx = gapPx,
+                    )
+
+                    if (reactionAbove != placement.reactionAbove) {
+                        reactionAbove = placement.reactionAbove
+                    }
+                    if (menuAbove != placement.menuAbove) {
+                        menuAbove = placement.menuAbove
+                    }
+                    if (abs(reactionPivotX - placement.reactionPivotX) > 0.02f) {
+                        reactionPivotX = placement.reactionPivotX
+                    }
+                    if (abs(menuPivotX - placement.menuPivotX) > 0.02f) {
+                        menuPivotX = placement.menuPivotX
+                    }
+                    val nextReactionAnchor = buildClampedFingerAnchorRectInRoot(
+                        originLeft = originLeft,
+                        originTop = originTop,
+                        pressX = pressX,
+                        pressY = pressY,
+                        panelY = placement.reactionY,
+                        panelH = collapsedH,
+                        radiusPx = spawnRadiusPx,
+                        maxVerticalOffsetPx = maxSpawnOffsetPx,
+                    )
+                    if (rectsDifferByMoreThan(reactionSpawnAnchorInRoot, nextReactionAnchor, 1f)) {
+                        reactionSpawnAnchorInRoot = nextReactionAnchor
+                    }
+                    val nextMenuAnchor = buildClampedFingerAnchorRectInRoot(
+                        originLeft = originLeft,
+                        originTop = originTop,
+                        pressX = pressX,
+                        pressY = pressY,
+                        panelY = placement.menuY,
+                        panelH = menuH,
+                        radiusPx = spawnRadiusPx,
+                        maxVerticalOffsetPx = maxSpawnOffsetPx,
+                    )
+                    if (rectsDifferByMoreThan(menuSpawnAnchorInRoot, nextMenuAnchor, 1f)) {
+                        menuSpawnAnchorInRoot = nextMenuAnchor
+                    }
+
                     if (quickReactionPlaceable.width > 0 && quickReactionPlaceable.height > 0) {
-                        quickReactionPlaceable.placeRelative(collapsedReactionX, reactionY)
+                        quickReactionPlaceable.placeRelative(placement.reactionX, placement.reactionY)
                     }
                     if (menuPlaceable.width > 0 && menuPlaceable.height > 0) {
-                        menuPlaceable.placeRelative(xFor(menuPlaceable.width), menuY)
+                        menuPlaceable.placeRelative(placement.menuX, placement.menuY)
                     }
                     if (expandedReactionPlaceable.width > 0 && expandedReactionPlaceable.height > 0) {
                         val expandedBounds = computeAndroidExpandedReactionBounds(
                             overlayWidth = constraints.maxWidth,
                             overlayHeight = constraints.maxHeight,
-                            anchorReactionX = collapsedReactionX,
-                            anchorReactionY = reactionY,
+                            anchorReactionX = placement.reactionX,
+                            anchorReactionY = placement.reactionY,
                             anchorReactionW = collapsedW,
                             anchorReactionH = collapsedH,
                             expandedW = expandedReactionPlaceable.width,

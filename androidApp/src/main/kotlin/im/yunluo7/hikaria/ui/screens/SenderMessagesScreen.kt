@@ -700,11 +700,11 @@ internal fun SenderMessagesSubScreen(
                                             }
                                         },
                                         onToggleReaction = {},
-                                        onLongClick = { bounds ->
+                                        onLongClick = { bounds, pressInRoot ->
                                             val canOpenMenu = msg.system || !msg.deleted ||
                                                 shouldRenderAsRecalledBubble(msg, antiRecallEnabled)
                                             if (canOpenMenu) {
-                                                menuAnchor = MessageMenuAnchor(msg, bounds)
+                                                menuAnchor = MessageMenuAnchor(msg, bounds, pressInRoot)
                                             }
                                         },
                                     )
