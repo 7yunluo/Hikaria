@@ -175,4 +175,52 @@ class ComposerListDisplacementTest {
         assertEquals(0.dp, handle.settledBottomDp)
         assertEquals(64.dp, handle.effectiveHeightDp) // cached for next open
     }
+
+    @Test
+    fun compositionSnapshotPreventsDoubleDisplacementAcrossSideEffectCloseStart() {
+        val state = DropletAdhesionState(
+            config = DropletAdhesionConfig.Default,
+            initialOpen = true,
+            initialDropletEnabled = true,
+        )
+        val handle = ComposerPanelDisplacementHandle()
+        handle.state = state
+        handle.updateMeasuredHeight(180.dp)
+
+        // Frame 0 composition captures settled-open snapshot BEFORE SideEffect runs setTarget(false)
+        val frame0Snapshot = handle.captureCompositionSnapshot()
+        assertTrue(frame0Snapshot.isSettledOpen)
+        assertEquals(180.dp, frame0Snapshot.settledBottomDp)
+
+        // Frame 0 SideEffect starts closing while frame.p is still 1.0f
+        state.setTarget(false)
+        assertFalse(handle.isSettledOpen)
+        assertEquals(1f, handle.progress, 0.01f)
+
+        // Frame 0 draw reads frame0Snapshot (NOT mutated handle.isSettledOpen) -> 0f translation -> NO double shift!
+        val frame0TranslationPx = ComposerListDisplacement.computeSliceTranslationPx(
+            ComposerPanelDisplacementSlice(
+                heightPx = frame0Snapshot.effectiveHeightDp.value * 2f,
+                progress = handle.progress,
+                isInLayout = frame0Snapshot.isInLayout,
+                isSettledOpen = frame0Snapshot.isSettledOpen,
+            ),
+        )
+        assertEquals(0f, frame0TranslationPx, 0.01f)
+
+        // Frame 1 composition captures closing snapshot: settledBottomDp=0, translationPx=-360px -> continuous!
+        val frame1Snapshot = handle.captureCompositionSnapshot()
+        assertFalse(frame1Snapshot.isSettledOpen)
+        assertTrue(frame1Snapshot.isInLayout)
+        assertEquals(0.dp, frame1Snapshot.settledBottomDp)
+        val frame1TranslationPx = ComposerListDisplacement.computeSliceTranslationPx(
+            ComposerPanelDisplacementSlice(
+                heightPx = frame1Snapshot.effectiveHeightDp.value * 2f,
+                progress = handle.progress,
+                isInLayout = frame1Snapshot.isInLayout,
+                isSettledOpen = frame1Snapshot.isSettledOpen,
+            ),
+        )
+        assertEquals(-360f, frame1TranslationPx, 0.01f)
+    }
 }

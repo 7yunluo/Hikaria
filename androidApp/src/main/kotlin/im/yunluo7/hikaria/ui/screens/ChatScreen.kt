@@ -2336,6 +2336,7 @@ fun ChatScreen(
         }
     }
     var composerDockHeightDp by remember { mutableStateOf(64.dp) }
+    var composerChromeHeightDp by remember { mutableStateOf(64.dp) }
     var chatContainerHeightDp by remember { mutableFloatStateOf(0f) }
     val prefEmojiPanelHeightDp by remember(store) {
         derivedStateOf { store.prefsState.emojiPanelHeightDp }
@@ -2344,13 +2345,13 @@ fun ChatScreen(
     LaunchedEffect(prefEmojiPanelHeightDp) {
         emojiPanelHeightDp = prefEmojiPanelHeightDp
     }
-    val composerChromeOnlyDp = ComposerListDisplacement.computeBaseChromeDp(
-        totalMeasuredDockDp = composerDockHeightDp,
-        minChromeDp = 56.dp,
-        stickerPanelLayoutHeightDp,
-        attachDisplacement.activeLayoutHeightDp,
-        replyDisplacement.activeLayoutHeightDp,
-    )
+    val attachSnapshot = attachDisplacement.captureCompositionSnapshot()
+    val replySnapshot = replyDisplacement.captureCompositionSnapshot()
+    val composerChromeOnlyDp = if (multiSelectMode || showSearch) {
+        composerDockHeightDp.coerceAtLeast(56.dp)
+    } else {
+        composerChromeHeightDp.coerceAtLeast(56.dp)
+    }
     val effectiveMaxEmojiPanelHeightDp = computeEffectiveMaxEmojiPanelHeightDp(
         containerHeightDp = chatContainerHeightDp,
         topReservedDp = listTopPadding.value,
@@ -2373,8 +2374,8 @@ fun ChatScreen(
         syncListWithStickerPanel = syncListWithStickerPanel,
     )
     val settledBottomDockDp = bottomSpace.settledBottomDockDp +
-        attachDisplacement.settledBottomDp +
-        replyDisplacement.settledBottomDp
+        attachSnapshot.settledBottomDp +
+        replySnapshot.settledBottomDp
     val holdListSpaceForHandoff = bottomSpace.holdListSpaceForHandoff
     val reservedHandoffInsetDp = bottomSpace.reservedHandoffInsetDp
 
@@ -2392,16 +2393,16 @@ fun ChatScreen(
                 syncListWithPanel = syncListWithStickerPanel,
             ),
             ComposerPanelDisplacementSlice(
-                heightPx = attachDisplacement.effectiveHeightDp.toPx(),
+                heightPx = attachSnapshot.effectiveHeightDp.toPx(),
                 progress = attachDisplacement.progress,
-                isInLayout = attachDisplacement.isInLayout,
-                isSettledOpen = attachDisplacement.isSettledOpen,
+                isInLayout = attachSnapshot.isInLayout,
+                isSettledOpen = attachSnapshot.isSettledOpen,
             ),
             ComposerPanelDisplacementSlice(
-                heightPx = replyDisplacement.effectiveHeightDp.toPx(),
+                heightPx = replySnapshot.effectiveHeightDp.toPx(),
                 progress = replyDisplacement.progress,
-                isInLayout = replyDisplacement.isInLayout,
-                isSettledOpen = replyDisplacement.isSettledOpen,
+                isInLayout = replySnapshot.isInLayout,
+                isSettledOpen = replySnapshot.isSettledOpen,
             ),
         )
     val listContentPadding = remember(
@@ -3861,6 +3862,11 @@ fun ChatScreen(
                     },
                     onCloseStickerPanel = { closeStickerPanel(immediately = false) },
                     onStickerPanelLayoutHeightChanged = { stickerPanelLayoutHeightDp = it },
+                    onChromeHeightChanged = { measured ->
+                        if (measured > 0.dp && abs((measured - composerChromeHeightDp).value) >= 0.5f) {
+                            composerChromeHeightDp = measured
+                        }
+                    },
                     emojiPanelHeightDp = clampedEmojiPanelHeightDp,
                     minEmojiPanelHeightDp = MIN_EMOJI_PANEL_HEIGHT_DP,
                     maxEmojiPanelHeightDp = effectiveMaxEmojiPanelHeightDp,
@@ -7228,6 +7234,7 @@ private fun ChatComposer(
     onToggleStickerPanel: () -> Unit,
     onCloseStickerPanel: () -> Unit,
     onStickerPanelLayoutHeightChanged: (Dp) -> Unit = {},
+    onChromeHeightChanged: (Dp) -> Unit = {},
     emojiPanelHeightDp: Float = DEFAULT_EMOJI_PANEL_HEIGHT_DP,
     minEmojiPanelHeightDp: Float = MIN_EMOJI_PANEL_HEIGHT_DP,
     maxEmojiPanelHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
@@ -7276,6 +7283,19 @@ private fun ChatComposer(
             attachDisplacement.clearAttachment()
         }
     }
+    val density = LocalDensity.current
+    val currentOnChromeHeightChanged by rememberUpdatedState(onChromeHeightChanged)
+    val chromePartHeightsPx = remember(roomId) { intArrayOf(0, 0, 0) }
+    val dispatchChromeHeight: () -> Unit = remember(roomId, density) {
+        {
+            val inputPx = chromePartHeightsPx[2]
+            if (inputPx > 0) {
+                val totalDp = with(density) { (chromePartHeightsPx[0] + chromePartHeightsPx[1] + inputPx).toDp() } + 16.dp
+                currentOnChromeHeightChanged(totalDp)
+            }
+        }
+    }
+    val attachSnapshot = attachDisplacement.captureCompositionSnapshot()
 
     Column(
         modifier = Modifier
@@ -7297,30 +7317,41 @@ private fun ChatComposer(
                         isSettledOpen = isStickerPanelSettledOpen,
                     )
                     val attachCompPx = ComposerListDisplacement.computeUpperChromeCompensationPx(
-                        panelHeightPx = attachDisplacement.effectiveHeightDp.toPx(),
+                        panelHeightPx = attachSnapshot.effectiveHeightDp.toPx(),
                         progress = attachDisplacement.progress,
-                        isInLayout = attachDisplacement.isInLayout,
-                        isSettledOpen = attachDisplacement.isSettledOpen,
+                        isInLayout = attachSnapshot.isInLayout,
+                        isSettledOpen = attachSnapshot.isSettledOpen,
                     )
                     translationY = stickerCompPx + attachCompPx
                 },
         ) {
-            ComposerUploadProgressSection(
-                store = store,
-                roomId = roomId,
-                backdrop = backdrop,
-                inputBarDropletController = inputBarDropletController,
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { size ->
+                        if (chromePartHeightsPx[0] != size.height) {
+                            chromePartHeightsPx[0] = size.height
+                            dispatchChromeHeight()
+                        }
+                    },
+            ) {
+                ComposerUploadProgressSection(
+                    store = store,
+                    roomId = roomId,
+                    backdrop = backdrop,
+                    inputBarDropletController = inputBarDropletController,
+                )
 
-            ComposerMentionPopupSection(
-                store = store,
-                roomId = roomId,
-                isGroup = isGroup,
-                groupMembers = groupMembers,
-                backdrop = backdrop,
-                inputBarDropletController = inputBarDropletController,
-                onAddPendingMention = onAddPendingMention,
-            )
+                ComposerMentionPopupSection(
+                    store = store,
+                    roomId = roomId,
+                    isGroup = isGroup,
+                    groupMembers = groupMembers,
+                    backdrop = backdrop,
+                    inputBarDropletController = inputBarDropletController,
+                    onAddPendingMention = onAddPendingMention,
+                )
+            }
 
             ComposerReplyBannerSection(
                 store = store,
@@ -7332,20 +7363,31 @@ private fun ChatComposer(
                 onCancelReply = onCancelReply,
             )
 
-            ComposerPendingAttachmentsSection(
-                roomId = roomId,
-                backdrop = backdrop,
-                inputBarDropletController = inputBarDropletController,
-                pendingAttachments = pendingAttachments,
-                sendOriginalImages = sendOriginalImages,
-                sendOriginalVideos = sendOriginalVideos,
-                onToggleSendOriginalImages = onToggleSendOriginalImages,
-                onToggleSendOriginalVideos = onToggleSendOriginalVideos,
-                onPreviewPendingAttachment = onPreviewPendingAttachment,
-                onRemovePendingAttachment = onRemovePendingAttachment,
-                onClearPendingAttachments = onClearPendingAttachments,
-                onPickImage = onPickImage,
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { size ->
+                        if (chromePartHeightsPx[1] != size.height) {
+                            chromePartHeightsPx[1] = size.height
+                            dispatchChromeHeight()
+                        }
+                    },
+            ) {
+                ComposerPendingAttachmentsSection(
+                    roomId = roomId,
+                    backdrop = backdrop,
+                    inputBarDropletController = inputBarDropletController,
+                    pendingAttachments = pendingAttachments,
+                    sendOriginalImages = sendOriginalImages,
+                    sendOriginalVideos = sendOriginalVideos,
+                    onToggleSendOriginalImages = onToggleSendOriginalImages,
+                    onToggleSendOriginalVideos = onToggleSendOriginalVideos,
+                    onPreviewPendingAttachment = onPreviewPendingAttachment,
+                    onRemovePendingAttachment = onRemovePendingAttachment,
+                    onClearPendingAttachments = onClearPendingAttachments,
+                    onPickImage = onPickImage,
+                )
+            }
         }
 
         ComposerStickerPanelSection(
@@ -7386,30 +7428,42 @@ private fun ChatComposer(
             onEnterVoiceReady = onEnterVoiceReady,
         )
 
-        ComposerInputRowSection(
-            store = store,
-            roomId = roomId,
-            backdrop = backdrop,
-            chatFontSizeSp = chatFontSizeSp,
-            hasPendingAttachments = pendingAttachments.isNotEmpty(),
-            showAttachPanel = showAttachPanel,
-            stickerPanelActiveIndicator = stickerPanelActiveIndicator,
-            emojiDropletState = emojiDropletState,
-            attachDropletState = attachDropletState,
-            inputFocusRequester = inputFocusRequester,
-            voiceRecorder = voiceRecorder,
-            voicePlayer = voicePlayer,
-            transitionController = transitionController,
-            onDraftChange = onDraftChange,
-            onSend = onSend,
-            onSendVoiceRecord = onSendVoiceRecord,
-            onToggleStickerPanel = onToggleStickerPanel,
-            onToggleAttachPanel = onToggleAttachPanel,
-            onPickImage = onPickImage,
-            onInputFocused = onInputFocused,
-            onBeginVoiceCapture = onBeginVoiceCapture,
-            inputBarDropletController = inputBarDropletController,
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .zIndex(2f)
+                .onSizeChanged { size ->
+                    if (chromePartHeightsPx[2] != size.height) {
+                        chromePartHeightsPx[2] = size.height
+                        dispatchChromeHeight()
+                    }
+                },
+        ) {
+            ComposerInputRowSection(
+                store = store,
+                roomId = roomId,
+                backdrop = backdrop,
+                chatFontSizeSp = chatFontSizeSp,
+                hasPendingAttachments = pendingAttachments.isNotEmpty(),
+                showAttachPanel = showAttachPanel,
+                stickerPanelActiveIndicator = stickerPanelActiveIndicator,
+                emojiDropletState = emojiDropletState,
+                attachDropletState = attachDropletState,
+                inputFocusRequester = inputFocusRequester,
+                voiceRecorder = voiceRecorder,
+                voicePlayer = voicePlayer,
+                transitionController = transitionController,
+                onDraftChange = onDraftChange,
+                onSend = onSend,
+                onSendVoiceRecord = onSendVoiceRecord,
+                onToggleStickerPanel = onToggleStickerPanel,
+                onToggleAttachPanel = onToggleAttachPanel,
+                onPickImage = onPickImage,
+                onInputFocused = onInputFocused,
+                onBeginVoiceCapture = onBeginVoiceCapture,
+                inputBarDropletController = inputBarDropletController,
+            )
+        }
     }
 }
 

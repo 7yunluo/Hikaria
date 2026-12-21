@@ -25,6 +25,23 @@ data class ComposerPanelDisplacementSlice(
 )
 
 /**
+ * Immutable composition-phase snapshot of a [ComposerPanelDisplacementHandle].
+ *
+ * Capturing this snapshot during composition and passing it to BOTH settled bottom padding AND
+ * `graphicsLayer` draw lambdas guarantees they never disagree across `SideEffect` mutations on
+ * the same frame (preventing 1-frame double-displacement flickers when closing starts).
+ */
+@Immutable
+data class ComposerPanelDisplacementSnapshot(
+    val effectiveHeightDp: Dp,
+    val isInLayout: Boolean,
+    val isSettledOpen: Boolean,
+) {
+    val settledBottomDp: Dp
+        get() = ComposerListDisplacement.computeSettledDp(effectiveHeightDp, isSettledOpen)
+}
+
+/**
  * Shared state holder bridging a [DropletAdhesionState]-driven composer panel/overlay with
  * message-list displacement math across both Android and Desktop.
  */
@@ -66,6 +83,13 @@ class ComposerPanelDisplacementHandle(
     val settledBottomDp: Dp
         get() = ComposerListDisplacement.computeSettledDp(
             panelHeightDp = effectiveHeightDp,
+            isSettledOpen = isSettledOpen,
+        )
+
+    fun captureCompositionSnapshot(): ComposerPanelDisplacementSnapshot =
+        ComposerPanelDisplacementSnapshot(
+            effectiveHeightDp = effectiveHeightDp,
+            isInLayout = isInLayout,
             isSettledOpen = isSettledOpen,
         )
 

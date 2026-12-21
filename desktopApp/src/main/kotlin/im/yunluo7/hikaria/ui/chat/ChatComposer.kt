@@ -19,7 +19,10 @@ import im.yunluo7.hikaria.ui.animation.rememberDropletAnchorBarController
 import im.yunluo7.hikaria.ui.animation.ReplyTransitionSnapshot
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.animateColorAsState
@@ -418,6 +421,7 @@ private const val DESKTOP_ATTACH_POPOVER_WIDTH_DP = 248f
 private const val DESKTOP_ATTACH_POPOVER_END_PADDING_DP = 54f
 private val DESKTOP_ATTACH_POPOVER_SHADOW_BLEED = 24.dp
 internal val DESKTOP_COMPOSER_OVERLAY_SHADOW_BLEED = 22.dp
+private const val DESKTOP_REPLY_BANNER_LAYOUT_ID = "desktop_composer_reply_banner"
 
 @Composable
 fun ChatComposer(
@@ -1248,6 +1252,8 @@ fun ChatComposer(
         }
     }
 
+    val replySnapshot = replyDisplacement?.captureCompositionSnapshot()
+
     Column(
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -1258,12 +1264,12 @@ fun ChatComposer(
                 .fillMaxWidth()
                 .zIndex(0f)
                 .graphicsLayer {
-                    translationY = if (replyDisplacement != null) {
+                    translationY = if (replyDisplacement != null && replySnapshot != null) {
                         ComposerListDisplacement.computeUpperChromeCompensationPx(
-                            panelHeightPx = replyDisplacement.effectiveHeightDp.toPx(),
+                            panelHeightPx = replySnapshot.effectiveHeightDp.toPx(),
                             progress = replyDisplacement.progress,
-                            isInLayout = replyDisplacement.isInLayout,
-                            isSettledOpen = replyDisplacement.isSettledOpen,
+                            isInLayout = replySnapshot.isInLayout,
+                            isSettledOpen = replySnapshot.isSettledOpen,
                         )
                     } else {
                         0f
@@ -1324,16 +1330,30 @@ fun ChatComposer(
             }
         }
 
-        Column(
+        val currentOnCoreHeightChanged by rememberUpdatedState(onCoreHeightChanged)
+        val coreHeightTrackerPx = remember(room.roomId) { intArrayOf(0, -1) }
+        val flushCoreHeight: () -> Unit = {
+            val pendingPx = coreHeightTrackerPx[0]
+            if (pendingPx > 0 && pendingPx != coreHeightTrackerPx[1]) {
+                coreHeightTrackerPx[1] = pendingPx
+                currentOnCoreHeightChanged(with(density) { pendingPx.toDp() })
+            }
+        }
+        SideEffect { flushCoreHeight() }
+
+        DesktopComposerCoreColumnLayout(
+            spacing = 6.dp,
+            verticalPaddingTotal = 14.dp,
+            onBaseCoreHeightPxMeasured = { basePx ->
+                coreHeightTrackerPx[0] = basePx
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .zIndex(2f)
-                .onSizeChanged { size ->
-                    val h = with(density) { size.height.toDp() }
-                    if (h > 0.dp) onCoreHeightChanged(h)
-                }
                 .padding(top = 4.dp, bottom = 10.dp)
+                .onPlaced { flushCoreHeight() }
                 .onGloballyPositioned { coords ->
+                    flushCoreHeight()
                     val bounds = coords.boundsInRoot()
                     if (composerBoundsInRoot != bounds) {
                         composerBoundsInRoot = bounds
@@ -1343,7 +1363,6 @@ fun ChatComposer(
                         )
                     }
                 },
-            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             // @ 提及自动补全浮层（独立隔离，正常打字不触发 ChatComposer 重组）
             if (room.isGroup) {
@@ -2044,6 +2063,67 @@ fun ChatComposer(
 }
 
 @Composable
+private fun DesktopComposerCoreColumnLayout(
+    spacing: Dp,
+    verticalPaddingTotal: Dp,
+    onBaseCoreHeightPxMeasured: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(
+        content = content,
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val spacingPx = spacing.roundToPx()
+        val extraPadPx = verticalPaddingTotal.roundToPx()
+        val childConstraints = constraints.copy(minHeight = 0)
+        val placeables = ArrayList<androidx.compose.ui.layout.Placeable>(measurables.size)
+        val isReplyFlags = BooleanArray(measurables.size)
+        var maxWidth = constraints.minWidth
+        var totalHeight = 0
+        var visibleCount = 0
+        var baseHeight = 0
+        var baseVisibleCount = 0
+
+        for (i in measurables.indices) {
+            val measurable = measurables[i]
+            val isReply = measurable.layoutId == DESKTOP_REPLY_BANNER_LAYOUT_ID
+            isReplyFlags[i] = isReply
+            val placeable = measurable.measure(childConstraints)
+            placeables.add(placeable)
+            if (placeable.width > maxWidth) maxWidth = placeable.width
+            if (placeable.height > 0) {
+                if (visibleCount > 0) totalHeight += spacingPx
+                totalHeight += placeable.height
+                visibleCount += 1
+                if (!isReply) {
+                    if (baseVisibleCount > 0) baseHeight += spacingPx
+                    baseHeight += placeable.height
+                    baseVisibleCount += 1
+                }
+            }
+        }
+        onBaseCoreHeightPxMeasured(baseHeight + extraPadPx)
+
+        val layoutW = maxWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
+        val layoutH = totalHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(layoutW, layoutH) {
+            var y = 0
+            var placed = 0
+            for (i in placeables.indices) {
+                val placeable = placeables[i]
+                if (placeable.height > 0) {
+                    if (placed > 0) y += spacingPx
+                    placeable.placeRelative(0, y)
+                    y += placeable.height
+                    placed += 1
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DesktopComposerHeightHandle(
     onDragDeltaDp: (Float) -> Unit,
 ) {
@@ -2673,7 +2753,9 @@ private fun ComposerAboveOverlayHost(
                 inColumnSpacingDp = 6.dp,
             )
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .layoutId(DESKTOP_REPLY_BANNER_LAYOUT_ID),
     ) { replyMsg ->
         val replyInfo = remember(replyMsg) {
             ReplyPreviewFormatter.resolve(ReplyPreview.fromMessage(replyMsg))

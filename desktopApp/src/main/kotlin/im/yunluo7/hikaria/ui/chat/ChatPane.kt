@@ -1129,45 +1129,44 @@ fun WindowScope.ChatPane(
     }
     val attachDisplacement = remember(room.roomId) { ComposerPanelDisplacementHandle() }
     val replyDisplacement = remember(room.roomId) { ComposerPanelDisplacementHandle() }
-    val composerBaseBottomDp = ComposerListDisplacement.computeBaseChromeDp(
-        totalMeasuredDockDp = bottomOverlayHeightDp,
-        minChromeDp = bottomSafeInsetDp + 56.dp,
-        replyDisplacement.activeLayoutHeightDp,
-    )
-    val composerWithReplySettledDp = composerBaseBottomDp + replyDisplacement.settledBottomDp
+    val stickerSnapshot = stickerDisplacement.captureCompositionSnapshot()
+    val attachSnapshot = attachDisplacement.captureCompositionSnapshot()
+    val replySnapshot = replyDisplacement.captureCompositionSnapshot()
+    val composerBaseBottomDp = bottomOverlayHeightDp.coerceAtLeast(bottomSafeInsetDp + 56.dp)
+    val composerWithReplySettledDp = composerBaseBottomDp + replySnapshot.settledBottomDp
     val settledListBottomPaddingDp = composerWithReplySettledDp +
-        stickerDisplacement.settledBottomDp +
-        attachDisplacement.settledBottomDp
+        stickerSnapshot.settledBottomDp +
+        attachSnapshot.settledBottomDp
 
     fun androidx.compose.ui.unit.Density.computeReplyPanelTranslationPx(): Float =
         ComposerListDisplacement.computeSliceTranslationPx(
             ComposerPanelDisplacementSlice(
-                heightPx = replyDisplacement.effectiveHeightDp.toPx(),
+                heightPx = replySnapshot.effectiveHeightDp.toPx(),
                 progress = replyDisplacement.progress,
-                isInLayout = replyDisplacement.isInLayout,
-                isSettledOpen = replyDisplacement.isSettledOpen,
+                isInLayout = replySnapshot.isInLayout,
+                isSettledOpen = replySnapshot.isSettledOpen,
             ),
         )
 
     fun androidx.compose.ui.unit.Density.computeAllBottomPanelsListTranslationPx(): Float =
         ComposerListDisplacement.computeTotalTranslationPx(
             ComposerPanelDisplacementSlice(
-                heightPx = stickerDisplacement.effectiveHeightDp.toPx(),
+                heightPx = stickerSnapshot.effectiveHeightDp.toPx(),
                 progress = stickerDisplacement.progress,
-                isInLayout = stickerDisplacement.isInLayout,
-                isSettledOpen = stickerDisplacement.isSettledOpen,
+                isInLayout = stickerSnapshot.isInLayout,
+                isSettledOpen = stickerSnapshot.isSettledOpen,
             ),
             ComposerPanelDisplacementSlice(
-                heightPx = attachDisplacement.effectiveHeightDp.toPx(),
+                heightPx = attachSnapshot.effectiveHeightDp.toPx(),
                 progress = attachDisplacement.progress,
-                isInLayout = attachDisplacement.isInLayout,
-                isSettledOpen = attachDisplacement.isSettledOpen,
+                isInLayout = attachSnapshot.isInLayout,
+                isSettledOpen = attachSnapshot.isSettledOpen,
             ),
             ComposerPanelDisplacementSlice(
-                heightPx = replyDisplacement.effectiveHeightDp.toPx(),
+                heightPx = replySnapshot.effectiveHeightDp.toPx(),
                 progress = replyDisplacement.progress,
-                isInLayout = replyDisplacement.isInLayout,
-                isSettledOpen = replyDisplacement.isSettledOpen,
+                isInLayout = replySnapshot.isInLayout,
+                isSettledOpen = replySnapshot.isSettledOpen,
             ),
         )
 
