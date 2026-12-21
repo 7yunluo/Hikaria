@@ -137,12 +137,17 @@ data class VoiceSignalMessage(
 )
 
 data class VoiceCallQuality(
-    val signalBars: Int = 4,
+    val signalBars: Int = 1,
     val rttMs: Int? = null,
     val iceState: String = "new",
     val remoteAudioLevel: Float = 0f,
     val localAudioLevel: Float = 0f,
-)
+    val txPackets: Long = 0L,
+    val rxPackets: Long = 0L,
+) {
+    val isMediaConnected: Boolean
+        get() = iceState == "connected" || iceState == "completed"
+}
 
 data class VoiceCallUiState(
     val phase: VoiceCallPhase = VoiceCallPhase.IDLE,
@@ -170,7 +175,10 @@ data class VoiceCallUiState(
     val loginQrBase64: String? = null,
     val participants: List<VoiceGroupParticipant> = emptyList(),
     val groupCallStatuses: Map<Long, VoiceGroupCallStatus> = emptyMap(),
-)
+) {
+    val isMediaReady: Boolean
+        get() = phase == VoiceCallPhase.ACTIVE && quality.isMediaConnected && connectedAtMs > 0L
+}
 
 fun formatCallDuration(seconds: Long): String {
     val safe = seconds.coerceAtLeast(0L)

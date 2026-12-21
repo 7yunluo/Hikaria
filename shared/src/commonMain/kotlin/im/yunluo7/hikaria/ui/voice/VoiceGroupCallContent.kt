@@ -194,10 +194,12 @@ fun VoiceGroupCallContent(
                     ) {
                         VoiceSignalBars(bars = state.quality.signalBars)
                         val meta = when {
-                            state.phase == VoiceCallPhase.ACTIVE && state.quality.rttMs != null ->
+                            state.isMediaReady && state.quality.rttMs != null ->
                                 "$participantCount 人参与 · ${formatCallDuration(state.elapsedSeconds)} · ${state.quality.rttMs}ms"
-                            state.phase == VoiceCallPhase.ACTIVE ->
+                            state.isMediaReady ->
                                 "$participantCount 人参与 · ${formatCallDuration(state.elapsedSeconds)}"
+                            state.phase == VoiceCallPhase.ACTIVE ->
+                                "$participantCount 人参与 · ${state.statusText.ifBlank { "正在连接语音媒体…" }}"
                             else -> state.statusText.ifBlank { "正在连接群语音…" }
                         }
                         BasicText(

@@ -177,7 +177,7 @@ fun VoiceFloatingPill(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     MiniEqualizer(
-                        active = state.phase == VoiceCallPhase.ACTIVE,
+                        active = state.isMediaReady,
                         energy = energy,
                         muted = state.muted,
                         pulse = ringPulse,
@@ -189,10 +189,10 @@ fun VoiceFloatingPill(
                         1,
                     )
                     val subtitle = when {
-                        isGroup && state.phase == VoiceCallPhase.ACTIVE -> "${groupCount}人 · ${formatCallDuration(state.elapsedSeconds)}"
-                        isGroup -> "${groupCount}人 · ${state.statusText.ifBlank { "群语音" }}"
-                        state.phase == VoiceCallPhase.ACTIVE -> formatCallDuration(state.elapsedSeconds)
-                        else -> state.statusText.ifBlank { "通话中" }
+                        isGroup && state.isMediaReady -> "${groupCount}人 · ${formatCallDuration(state.elapsedSeconds)}"
+                        isGroup -> "${groupCount}人 · ${state.statusText.ifBlank { "正在连接语音媒体…" }}"
+                        state.isMediaReady -> formatCallDuration(state.elapsedSeconds)
+                        else -> state.statusText.ifBlank { "正在建立语音媒体…" }
                     }
                     BasicText(
                         text = subtitle,

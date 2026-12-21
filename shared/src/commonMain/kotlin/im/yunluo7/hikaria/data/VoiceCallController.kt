@@ -66,6 +66,8 @@ interface VoiceMediaEngine {
     fun selectOutputDevice(id: String) = Unit
     fun refreshDevices(): Pair<List<VoiceAudioDevice>, List<VoiceAudioDevice>> = emptyList<VoiceAudioDevice>() to emptyList()
     fun availableAudioRoutes(): List<VoiceAudioRoute> = listOf(VoiceAudioRoute.EARPIECE, VoiceAudioRoute.SPEAKER)
+    fun prepareForCall(callKind: VoiceCallKind) = Unit
+    fun preferredAudioRoute(): VoiceAudioRoute = availableAudioRoutes().firstOrNull() ?: VoiceAudioRoute.DEFAULT
     fun playRingtone()
     fun playRingback()
     fun stopTones()
@@ -80,6 +82,7 @@ class VoiceCallController(
     private val mediaEngine: VoiceMediaEngine,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val endedDismissDelayMs: Long = 1_200L,
+    private val mediaConnectTimeoutMs: Long = 18_000L,
 ) {
     private val _state = MutableStateFlow(VoiceCallUiState())
     val state: StateFlow<VoiceCallUiState> = _state.asStateFlow()
@@ -89,21 +92,29 @@ class VoiceCallController(
     private var timerJob: Job? = null
     private var dismissJob: Job? = null
     private var mediaJob: Job? = null
+    private var mediaWatchdogJob: Job? = null
+    private var iceFailureJob: Job? = null
     private var activeMediaCallId: String? = null
     private val pendingIce = ArrayList<VoiceSignalMessage>()
     private var remoteAnswerApplied = false
 
     private fun beginAttempt(): Long {
         val next = attemptCounter.incrementAndGet()
-        val (oldMedia, oldDismiss) = synchronized(stateLock) {
+        val (oldMedia, oldDismiss, oldWatchdog, oldIceFail) = synchronized(stateLock) {
             val m = mediaJob
             mediaJob = null
             val d = dismissJob
             dismissJob = null
-            m to d
+            val w = mediaWatchdogJob
+            mediaWatchdogJob = null
+            val f = iceFailureJob
+            iceFailureJob = null
+            arrayOf(m, d, w, f)
         }
         oldMedia?.cancel()
         oldDismiss?.cancel()
+        oldWatchdog?.cancel()
+        oldIceFail?.cancel()
         return next
     }
 
@@ -176,18 +187,35 @@ class VoiceCallController(
     fun groupCallStatusFor(groupCode: Long): VoiceGroupCallStatus? =
         _state.value.groupCallStatuses[groupCode]?.takeIf { it.active && it.memberCount > 0 }
 
-    fun refreshAudioDevices() {
+    fun refreshAudioDevices(resetAudioRouteToPreferred: Boolean = false) {
         val (inputs, outputs) = mediaEngine.refreshDevices()
         val routes = mediaEngine.availableAudioRoutes()
+        val preferredRoute = mediaEngine.preferredAudioRoute()
+        var chosenInput: String? = null
+        var chosenOutput: String? = null
         _state.update {
+            chosenInput = it.selectedInputId?.takeIf { id -> inputs.any { d -> d.id == id } }
+                ?: inputs.firstOrNull { d -> d.isDefault }?.id
+                ?: inputs.firstOrNull()?.id
+            chosenOutput = it.selectedOutputId?.takeIf { id -> outputs.any { d -> d.id == id } }
+                ?: outputs.firstOrNull { d -> d.isDefault }?.id
+                ?: outputs.firstOrNull()?.id
+            val nextRoute = if (!resetAudioRouteToPreferred && it.audioRoute in routes) {
+                it.audioRoute
+            } else {
+                preferredRoute
+            }
             it.copy(
                 inputDevices = inputs,
                 outputDevices = outputs,
                 availableRoutes = routes,
-                selectedInputId = it.selectedInputId ?: inputs.firstOrNull { d -> d.isDefault }?.id ?: inputs.firstOrNull()?.id,
-                selectedOutputId = it.selectedOutputId ?: outputs.firstOrNull { d -> d.isDefault }?.id ?: outputs.firstOrNull()?.id,
+                audioRoute = nextRoute,
+                selectedInputId = chosenInput,
+                selectedOutputId = chosenOutput,
             )
         }
+        chosenInput?.let { mediaEngine.selectInputDevice(it) }
+        chosenOutput?.let { mediaEngine.selectOutputDevice(it) }
     }
 
     fun dial(peerUin: Long, peerName: String, avatarUrl: String) {
@@ -197,7 +225,9 @@ class VoiceCallController(
             return
         }
         val attempt = beginAttempt()
-        refreshAudioDevices()
+        mediaEngine.prepareForCall(VoiceCallKind.C2C)
+        mediaEngine.setMuted(false)
+        refreshAudioDevices(resetAudioRouteToPreferred = true)
         _state.value = VoiceCallUiState(
             phase = VoiceCallPhase.DIALING,
             callKind = VoiceCallKind.C2C,
@@ -205,9 +235,10 @@ class VoiceCallController(
             peerUin = peerUin,
             peerName = peerName.ifBlank { peerUin.toString() },
             avatarUrl = avatarUrl,
+            audioRoute = _state.value.audioRoute,
             presentationMode = VoicePresentationMode.FULL,
             statusText = "正在呼叫…",
-            availableRoutes = mediaEngine.availableAudioRoutes(),
+            availableRoutes = _state.value.availableRoutes.ifEmpty { mediaEngine.availableAudioRoutes() },
             inputDevices = _state.value.inputDevices,
             outputDevices = _state.value.outputDevices,
             selectedInputId = _state.value.selectedInputId,
@@ -287,7 +318,9 @@ class VoiceCallController(
             return
         }
         val attempt = beginAttempt()
-        refreshAudioDevices()
+        mediaEngine.prepareForCall(VoiceCallKind.GROUP)
+        mediaEngine.setMuted(startMuted)
+        refreshAudioDevices(resetAudioRouteToPreferred = true)
         val ongoing = current.groupCallStatuses[groupCode]
         val initialStatus = if (ongoing != null && ongoing.active) "正在加入群语音…" else "正在发起群语音…"
         _state.value = VoiceCallUiState(
@@ -299,9 +332,10 @@ class VoiceCallController(
             peerName = groupName.ifBlank { groupCode.toString() },
             avatarUrl = avatarUrl,
             muted = startMuted,
+            audioRoute = _state.value.audioRoute,
             presentationMode = VoicePresentationMode.FULL,
             statusText = initialStatus,
-            availableRoutes = mediaEngine.availableAudioRoutes(),
+            availableRoutes = _state.value.availableRoutes.ifEmpty { mediaEngine.availableAudioRoutes() },
             inputDevices = _state.value.inputDevices,
             outputDevices = _state.value.outputDevices,
             selectedInputId = _state.value.selectedInputId,
@@ -309,9 +343,6 @@ class VoiceCallController(
             sidecarStatus = _state.value.sidecarStatus,
             groupCallStatuses = _state.value.groupCallStatuses,
         )
-        if (startMuted) {
-            mediaEngine.setMuted(true)
-        }
 
         scope.launch {
             val result = try {
@@ -394,18 +425,24 @@ class VoiceCallController(
         val prevIsGroup = current.callKind == VoiceCallKind.GROUP
         mediaEngine.stopTones()
         mediaEngine.stopSession()
-        val (oldTimer, oldDismiss) = synchronized(stateLock) {
+        val (oldTimer, oldDismiss, oldWatchdog, oldIceFail) = synchronized(stateLock) {
             val t = timerJob
             timerJob = null
             val d = dismissJob
             dismissJob = null
+            val w = mediaWatchdogJob
+            mediaWatchdogJob = null
+            val f = iceFailureJob
+            iceFailureJob = null
             activeMediaCallId = null
             remoteAnswerApplied = false
             pendingIce.clear()
-            t to d
+            arrayOf(t, d, w, f)
         }
         oldTimer?.cancel()
         oldDismiss?.cancel()
+        oldWatchdog?.cancel()
+        oldIceFail?.cancel()
         _state.update { it.copy(phase = VoiceCallPhase.IDLE, callId = "", participants = emptyList()) }
         scope.launch {
             if (prevCallId != null) {
@@ -453,7 +490,9 @@ class VoiceCallController(
             return
         }
         beginAttempt()
-        refreshAudioDevices()
+        mediaEngine.prepareForCall(VoiceCallKind.C2C)
+        mediaEngine.setMuted(false)
+        refreshAudioDevices(resetAudioRouteToPreferred = true)
         val displayName = resolvedName?.takeIf { it.isNotBlank() }
             ?: incoming.peerName?.takeIf { it.isNotBlank() }
             ?: incoming.peerUin.toString()
@@ -465,9 +504,10 @@ class VoiceCallController(
             peerUin = incoming.peerUin,
             peerName = displayName,
             avatarUrl = resolvedAvatar.orEmpty(),
+            audioRoute = _state.value.audioRoute,
             presentationMode = VoicePresentationMode.FULL,
             statusText = "语音来电",
-            availableRoutes = mediaEngine.availableAudioRoutes(),
+            availableRoutes = _state.value.availableRoutes.ifEmpty { mediaEngine.availableAudioRoutes() },
             inputDevices = _state.value.inputDevices,
             outputDevices = _state.value.outputDevices,
             selectedInputId = _state.value.selectedInputId,
@@ -650,8 +690,19 @@ class VoiceCallController(
             VoiceCallPhase.ACTIVE -> {
                 if (current.phase == VoiceCallPhase.IDLE || current.phase == VoiceCallPhase.ENDED) return
                 mediaEngine.stopTones()
-                val connectedMs = if (current.connectedAtMs > 0L) current.connectedAtMs else nowMs()
+                val mediaConnected = _state.value.quality.isMediaConnected
+                val connectedMs = if (mediaConnected) {
+                    if (current.connectedAtMs > 0L) current.connectedAtMs else nowMs()
+                } else {
+                    0L
+                }
                 val isGroup = event.callKind == VoiceCallKind.GROUP || current.callKind == VoiceCallKind.GROUP
+                val nextStatus = when {
+                    mediaConnected && isGroup -> "群语音中"
+                    mediaConnected -> "通话中"
+                    isGroup -> "已进入房间，正在连接语音媒体…"
+                    else -> "对方已接听，正在建立语音媒体…"
+                }
                 _state.update {
                     it.copy(
                         callId = event.callId.ifEmpty { it.callId },
@@ -659,10 +710,13 @@ class VoiceCallController(
                         groupCode = if (event.groupCode > 0L) event.groupCode else it.groupCode,
                         phase = VoiceCallPhase.ACTIVE,
                         connectedAtMs = connectedMs,
-                        statusText = if (isGroup) "群语音中" else "通话中",
+                        elapsedSeconds = if (connectedMs > 0L) it.elapsedSeconds else 0L,
+                        statusText = nextStatus,
                     )
                 }
-                startTimerIfNeeded(connectedMs)
+                if (connectedMs > 0L) {
+                    startTimerIfNeeded(connectedMs)
+                }
             }
             VoiceCallPhase.ENDED, VoiceCallPhase.IDLE -> {
                 if (current.phase != VoiceCallPhase.IDLE && current.phase != VoiceCallPhase.ENDED) {
@@ -709,7 +763,16 @@ class VoiceCallController(
             "state" -> {
                 val ice = signal.iceConnectionState
                 if (!ice.isNullOrEmpty()) {
-                    _state.update { it.copy(quality = it.quality.copy(iceState = ice)) }
+                    val shouldUpdate = !_state.value.quality.isMediaConnected &&
+                        ice != "connected" &&
+                        ice != "completed"
+                    if (shouldUpdate) {
+                        _state.update { it.copy(quality = it.quality.copy(iceState = ice)) }
+                        if (ice == "failed") {
+                            val attempt = attemptCounter.get()
+                            scheduleIceFailureCheck(signal.callId, attempt)
+                        }
+                    }
                 }
             }
             "error" -> {
@@ -745,6 +808,55 @@ class VoiceCallController(
         }
     }
 
+    private fun failMediaCallForAttempt(callId: String, attempt: Long, message: String) {
+        if (!isCurrentAttempt(attempt)) return
+        val isGroup = _state.value.callKind == VoiceCallKind.GROUP
+        finishCallLocally(message)
+        scope.launch {
+            runCatching {
+                if (isGroup) {
+                    transport.leaveGroup(callId)
+                } else {
+                    transport.hangup(callId)
+                }
+            }
+        }
+    }
+
+    private fun scheduleIceFailureCheck(callId: String, attempt: Long) {
+        synchronized(stateLock) {
+            if (!isCurrentAttempt(attempt) || iceFailureJob?.isActive == true) return
+            iceFailureJob = scope.launch {
+                delay(2_000L)
+                if (isCurrentAttempt(attempt) &&
+                    !_state.value.quality.isMediaConnected &&
+                    _state.value.phase != VoiceCallPhase.IDLE &&
+                    _state.value.phase != VoiceCallPhase.ENDED
+                ) {
+                    failMediaCallForAttempt(callId, attempt, "语音媒体连接失败，请检查网络或穿透配置")
+                }
+            }
+        }
+    }
+
+    private fun startMediaWatchdog(callId: String, attempt: Long) {
+        if (mediaConnectTimeoutMs <= 0L) return
+        synchronized(stateLock) {
+            if (!isCurrentAttempt(attempt)) return
+            mediaWatchdogJob?.cancel()
+            mediaWatchdogJob = scope.launch {
+                delay(mediaConnectTimeoutMs)
+                if (isCurrentAttempt(attempt) &&
+                    !_state.value.quality.isMediaConnected &&
+                    _state.value.phase != VoiceCallPhase.IDLE &&
+                    _state.value.phase != VoiceCallPhase.ENDED
+                ) {
+                    failMediaCallForAttempt(callId, attempt, "语音媒体连接超时，请检查网络或穿透配置")
+                }
+            }
+        }
+    }
+
     private suspend fun startMedia(callId: String, attempt: Long) {
         val shouldStart = synchronized(stateLock) {
             if (!isCurrentAttempt(attempt) || activeMediaCallId == callId) {
@@ -758,20 +870,7 @@ class VoiceCallController(
         }
         if (!shouldStart) return
         val offerSent = CompletableDeferred<Boolean>()
-        fun failMediaCall(message: String) {
-            if (!isCurrentAttempt(attempt)) return
-            val isGroup = _state.value.callKind == VoiceCallKind.GROUP
-            finishCallLocally(message)
-            scope.launch {
-                runCatching {
-                    if (isGroup) {
-                        transport.leaveGroup(callId)
-                    } else {
-                        transport.hangup(callId)
-                    }
-                }
-            }
-        }
+        fun failMediaCall(message: String) = failMediaCallForAttempt(callId, attempt, message)
         try {
             val iceServers = transport.getIceServers()
             if (!isCurrentAttempt(attempt)) return
@@ -795,6 +894,8 @@ class VoiceCallController(
                         offerSent.complete(sent)
                         if (!sent && isCurrentAttempt(attempt)) {
                             failMediaCall("语音信令发送失败")
+                        } else if (sent && isCurrentAttempt(attempt) && !_state.value.quality.isMediaConnected) {
+                            startMediaWatchdog(callId, attempt)
                         }
                     }
                 },
@@ -817,12 +918,53 @@ class VoiceCallController(
                 },
                 onQualityUpdate = { quality ->
                     val currentMediaId = synchronized(stateLock) { activeMediaCallId }
-                    _state.update {
-                        if (isCurrentAttempt(attempt) && (it.callId == callId || currentMediaId == callId)) {
-                            it.copy(quality = quality)
-                        } else {
-                            it
+                    if (!isCurrentAttempt(attempt) || (_state.value.callId != callId && currentMediaId != callId)) {
+                        return@startOffer
+                    }
+                    var promotedConnectedMs = 0L
+                    _state.update { prev ->
+                        if (!isCurrentAttempt(attempt) || (prev.callId != callId && currentMediaId != callId)) {
+                            return@update prev
                         }
+                        val isGroup = prev.callKind == VoiceCallKind.GROUP
+                        when {
+                            quality.isMediaConnected && prev.phase == VoiceCallPhase.ACTIVE && prev.connectedAtMs == 0L -> {
+                                promotedConnectedMs = nowMs()
+                                prev.copy(
+                                    quality = quality,
+                                    connectedAtMs = promotedConnectedMs,
+                                    errorMessage = null,
+                                    statusText = if (isGroup) "群语音中" else "通话中",
+                                )
+                            }
+                            quality.isMediaConnected && prev.phase == VoiceCallPhase.ACTIVE && prev.statusText == "语音媒体重连中…" -> {
+                                prev.copy(
+                                    quality = quality,
+                                    errorMessage = null,
+                                    statusText = if (isGroup) "群语音中" else "通话中",
+                                )
+                            }
+                            quality.iceState == "disconnected" && prev.phase == VoiceCallPhase.ACTIVE -> {
+                                prev.copy(quality = quality, statusText = "语音媒体重连中…")
+                            }
+                            else -> prev.copy(quality = quality)
+                        }
+                    }
+                    if (quality.isMediaConnected) {
+                        val (oldWatchdog, oldIceFail) = synchronized(stateLock) {
+                            val w = mediaWatchdogJob
+                            mediaWatchdogJob = null
+                            val f = iceFailureJob
+                            iceFailureJob = null
+                            w to f
+                        }
+                        oldWatchdog?.cancel()
+                        oldIceFail?.cancel()
+                        if (promotedConnectedMs > 0L) {
+                            startTimerIfNeeded(promotedConnectedMs)
+                        }
+                    } else if (quality.iceState == "failed") {
+                        scheduleIceFailureCheck(callId, attempt)
                     }
                 },
                 onMediaError = { err ->
@@ -861,21 +1003,27 @@ class VoiceCallController(
 
     private fun finishCallLocally(statusText: String) {
         invalidateAttempt()
-        val (oldTimer, oldMedia, oldDismiss) = synchronized(stateLock) {
+        val (oldTimer, oldMedia, oldDismiss, oldWatchdog, oldIceFail) = synchronized(stateLock) {
             val t = timerJob
             timerJob = null
             val m = mediaJob
             mediaJob = null
             val d = dismissJob
             dismissJob = null
+            val w = mediaWatchdogJob
+            mediaWatchdogJob = null
+            val f = iceFailureJob
+            iceFailureJob = null
             activeMediaCallId = null
             remoteAnswerApplied = false
             pendingIce.clear()
-            Triple(t, m, d)
+            arrayOf(t, m, d, w, f)
         }
         oldTimer?.cancel()
         oldMedia?.cancel()
         oldDismiss?.cancel()
+        oldWatchdog?.cancel()
+        oldIceFail?.cancel()
         mediaEngine.stopTones()
         mediaEngine.stopSession()
 
@@ -919,6 +1067,8 @@ class VoiceCallController(
         code.contains("voice_disabled") -> "服务端未启用语音通话"
         code.contains("sidecar") -> "语音服务离线"
         code.contains("already_handled") -> "已在其他设备处理"
+        code.contains("group_av_window_not_opened") || code.contains("group_voice_btn_not_found") -> "未能拉起群语音窗口，请稍后重试"
+        code.contains("microphone_permission_denied") -> "未授予麦克风权限"
         else -> code
     }
 

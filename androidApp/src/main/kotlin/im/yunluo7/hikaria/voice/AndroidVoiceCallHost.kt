@@ -91,7 +91,21 @@ fun AndroidVoiceCallHost(
     ) { granted ->
         micPermissionRequestInFlight = false
         controller.onMicrophonePermissionResult(granted)
-        if (!granted && state.phase == VoiceCallPhase.ACTIVE) {
+        val active = state.phase != VoiceCallPhase.IDLE && state.phase != VoiceCallPhase.ENDED
+        if (granted && active) {
+            val displayTitle = if (state.callKind == VoiceCallKind.GROUP) {
+                "群语音 · ${state.peerName.ifBlank { state.groupCode.toString() }}"
+            } else {
+                state.peerName.ifBlank { state.peerUin.toString() }
+            }
+            VoiceCallForegroundService.sync(
+                context = context,
+                active = true,
+                peerName = displayTitle,
+                statusText = state.statusText.ifBlank { if (state.callKind == VoiceCallKind.GROUP) "群语音中" else "语音通话" },
+                isIncoming = state.phase == VoiceCallPhase.RINGING,
+            )
+        } else if (!granted && state.phase == VoiceCallPhase.ACTIVE) {
             controller.setMuted(true)
         }
     }

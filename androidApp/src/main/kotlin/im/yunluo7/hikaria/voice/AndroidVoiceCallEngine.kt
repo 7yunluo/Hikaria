@@ -15,8 +15,10 @@ import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import im.yunluo7.hikaria.data.VoiceMediaEngine
 import im.yunluo7.hikaria.model.VoiceAudioRoute
+import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallQuality
 import im.yunluo7.hikaria.model.VoiceIceServer
 import kotlinx.coroutines.CompletableDeferred
@@ -77,6 +79,8 @@ class AndroidVoiceCallEngine(
     private var currentIceState = "new"
     @Volatile
     private var qualityCallback: ((VoiceCallQuality) -> Unit)? = null
+    @Volatile
+    private var mediaErrorCallback: ((String) -> Unit)? = null
     private val initialized = AtomicBoolean(false)
     private val sessionLock = Any()
     private val sessionCounter = AtomicLong(0L)
@@ -115,6 +119,46 @@ class AndroidVoiceCallEngine(
                 val adm = JavaAudioDeviceModule.builder(appContext)
                     .setUseHardwareAcousticEchoCanceler(true)
                     .setUseHardwareNoiseSuppressor(true)
+                    .setAudioRecordErrorCallback(
+                        object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                            override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                                Log.e("AndroidVoiceCallEngine", "AudioRecord init error: $errorMessage")
+                                val cb = mediaErrorCallback ?: return
+                                scope.launch { cb("audio_record_error:${errorMessage ?: "init_failed"}") }
+                            }
+
+                            override fun onWebRtcAudioRecordStartError(
+                                errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                                errorMessage: String?,
+                            ) {
+                                Log.e("AndroidVoiceCallEngine", "AudioRecord start error ($errorCode): $errorMessage")
+                                val cb = mediaErrorCallback ?: return
+                                scope.launch { cb("audio_record_error:${errorMessage ?: errorCode?.name ?: "start_failed"}") }
+                            }
+
+                            override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                                Log.e("AndroidVoiceCallEngine", "AudioRecord runtime error: $errorMessage")
+                            }
+                        },
+                    )
+                    .setAudioTrackErrorCallback(
+                        object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                            override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                                Log.e("AndroidVoiceCallEngine", "AudioTrack init error: $errorMessage")
+                            }
+
+                            override fun onWebRtcAudioTrackStartError(
+                                errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
+                                errorMessage: String?,
+                            ) {
+                                Log.e("AndroidVoiceCallEngine", "AudioTrack start error ($errorCode): $errorMessage")
+                            }
+
+                            override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                                Log.e("AndroidVoiceCallEngine", "AudioTrack runtime error: $errorMessage")
+                            }
+                        },
+                    )
                     .createAudioDeviceModule()
                 val created = PeerConnectionFactory.builder()
                     .setAudioDeviceModule(adm)
@@ -127,6 +171,19 @@ class AndroidVoiceCallEngine(
             }
         }
     }
+
+    override fun prepareForCall(callKind: VoiceCallKind) {
+        val routes = availableAudioRoutes()
+        currentRoute = when {
+            VoiceAudioRoute.BLUETOOTH in routes -> VoiceAudioRoute.BLUETOOTH
+            VoiceAudioRoute.WIRED_HEADSET in routes -> VoiceAudioRoute.WIRED_HEADSET
+            callKind == VoiceCallKind.GROUP && VoiceAudioRoute.SPEAKER in routes -> VoiceAudioRoute.SPEAKER
+            VoiceAudioRoute.EARPIECE in routes -> VoiceAudioRoute.EARPIECE
+            else -> routes.firstOrNull() ?: VoiceAudioRoute.SPEAKER
+        }
+    }
+
+    override fun preferredAudioRoute(): VoiceAudioRoute = currentRoute
 
     override fun availableAudioRoutes(): List<VoiceAudioRoute> {
         val routes = ArrayList<VoiceAudioRoute>()
@@ -221,6 +278,7 @@ class AndroidVoiceCallEngine(
             activeSessionId = mySessionId
             activeCallId = callId
             qualityCallback = onQualityUpdate
+            mediaErrorCallback = onMediaError
             currentIceState = "new"
         }
         synchronized(remoteIceLock) {
@@ -253,9 +311,11 @@ class AndroidVoiceCallEngine(
                 override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                     if (activeSessionId != mySessionId) return
                     currentIceState = state?.name?.lowercase() ?: "unknown"
+                    val connected = state == PeerConnection.IceConnectionState.CONNECTED ||
+                        state == PeerConnection.IceConnectionState.COMPLETED
                     qualityCallback?.invoke(
                         VoiceCallQuality(
-                            signalBars = if (state == PeerConnection.IceConnectionState.FAILED) 1 else 4,
+                            signalBars = if (connected) 2 else 1,
                             iceState = currentIceState,
                         ),
                     )
@@ -380,10 +440,16 @@ class AndroidVoiceCallEngine(
                     }
                     override fun onCreateFailure(p0: String?) = Unit
                     override fun onSetFailure(p0: String?) {
+                        val errCb = synchronized(sessionLock) {
+                            if (activeSessionId == mySessionId && peerConnection === pc) mediaErrorCallback else null
+                        }
                         synchronized(remoteIceLock) {
                             if (activeSessionId != mySessionId || peerConnection !== pc) return
                             remoteDescriptionSet = false
                             pendingRemoteIce.clear()
+                        }
+                        if (errCb != null) {
+                            scope.launch { errCb(p0 ?: "set_remote_desc_failed") }
                         }
                     }
                 },
@@ -476,20 +542,56 @@ class AndroidVoiceCallEngine(
         statsJob = scope.launch {
             while (isActive && activeSessionId == sessionId && peerConnection === pc) {
                 pc.getStats { report ->
+                    var selectedPairId: String? = null
+                    for (stat in report.statsMap.values) {
+                        if (stat.type == "transport") {
+                            val pairId = stat.members["selectedCandidatePairId"] as? String
+                            if (!pairId.isNullOrEmpty()) {
+                                selectedPairId = pairId
+                                break
+                            }
+                        }
+                    }
+
                     var rttMs: Int? = null
+                    var bestPairScore = Long.MIN_VALUE
+                    var bestPairRtt: Int? = null
                     var remoteLvl = 0f
                     var localLvl = 0f
+                    var txPackets = 0L
+                    var rxPackets = 0L
+                    val iceConnected = currentIceState == "connected" || currentIceState == "completed"
+
                     for (stat in report.statsMap.values) {
                         val members = stat.members
                         when (stat.type) {
                             "candidate-pair" -> {
-                                if (members["state"] == "succeeded" && members["nominated"] == true) {
-                                    val rttSec = (members["currentRoundTripTime"] as? Number)?.toDouble()
-                                    if (rttSec != null) rttMs = (rttSec * 1000.0).toInt()
+                                val rttSec = (members["currentRoundTripTime"] as? Number)?.toDouble()
+                                val candidateRttMs = rttSec?.let { (it * 1000.0).toInt() }
+                                if (selectedPairId != null && stat.id == selectedPairId) {
+                                    if (iceConnected && candidateRttMs != null) {
+                                        rttMs = candidateRttMs
+                                    }
+                                } else if (selectedPairId == null && members["state"] == "succeeded") {
+                                    val writableBonus = if (members["writable"] == true) 1_000_000_000_000L else 0L
+                                    val nominatedBonus = if (members["nominated"] == true) 100_000_000_000L else 0L
+                                    val bytes = ((members["bytesSent"] as? Number)?.toLong() ?: 0L) +
+                                        ((members["bytesReceived"] as? Number)?.toLong() ?: 0L)
+                                    val score = writableBonus + nominatedBonus + bytes
+                                    if (score > bestPairScore) {
+                                        bestPairScore = score
+                                        bestPairRtt = candidateRttMs
+                                    }
+                                }
+                            }
+                            "outbound-rtp" -> {
+                                if (members["kind"] == "audio") {
+                                    txPackets = (members["packetsSent"] as? Number)?.toLong() ?: txPackets
                                 }
                             }
                             "inbound-rtp" -> {
                                 if (members["kind"] == "audio") {
+                                    rxPackets = (members["packetsReceived"] as? Number)?.toLong() ?: rxPackets
                                     val lvl = (members["audioLevel"] as? Number)?.toFloat()
                                     if (lvl != null) remoteLvl = lvl.coerceIn(0f, 1f)
                                 }
@@ -502,8 +604,12 @@ class AndroidVoiceCallEngine(
                             }
                         }
                     }
+                    if (rttMs == null && iceConnected) {
+                        rttMs = bestPairRtt
+                    }
                     val bars = when {
-                        rttMs == null -> if (currentIceState == "connected" || currentIceState == "completed") 4 else 3
+                        !iceConnected -> 1
+                        rttMs == null -> 2
                         rttMs < 90 -> 4
                         rttMs < 200 -> 3
                         rttMs < 400 -> 2
@@ -513,10 +619,12 @@ class AndroidVoiceCallEngine(
                         qualityCallback?.invoke(
                             VoiceCallQuality(
                                 signalBars = bars,
-                                rttMs = rttMs,
+                                rttMs = if (iceConnected) rttMs else null,
                                 iceState = currentIceState,
                                 remoteAudioLevel = remoteLvl,
                                 localAudioLevel = localLvl,
+                                txPackets = txPackets,
+                                rxPackets = rxPackets,
                             ),
                         )
                     }
@@ -550,14 +658,15 @@ class AndroidVoiceCallEngine(
             oldPc = peerConnection
             peerConnection = null
             qualityCallback = null
+            mediaErrorCallback = null
             currentIceState = "idle"
         }
         oldStats?.cancel()
         stopTones()
-        runCatching { oldTrack?.dispose() }
-        runCatching { oldSource?.dispose() }
         runCatching { oldPc?.close() }
         runCatching { oldPc?.dispose() }
+        runCatching { oldTrack?.dispose() }
+        runCatching { oldSource?.dispose() }
         synchronized(remoteIceLock) {
             remoteDescriptionSet = false
             pendingRemoteIce.clear()

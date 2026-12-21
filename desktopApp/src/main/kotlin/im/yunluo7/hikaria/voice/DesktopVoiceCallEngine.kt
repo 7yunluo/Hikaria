@@ -64,7 +64,13 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
     @Volatile
     private var currentIceState = "new"
     @Volatile
+    private var selectedInputId: String? = null
+    @Volatile
+    private var selectedOutputId: String? = null
+    @Volatile
     private var qualityCallback: ((VoiceCallQuality) -> Unit)? = null
+    @Volatile
+    private var mediaErrorCallback: ((String) -> Unit)? = null
     private val sessionLock = Any()
     private val sessionCounter = AtomicLong(0L)
     @Volatile
@@ -92,13 +98,71 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
         }
     }
 
+    private fun isLikelyVirtualCaptureDevice(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.contains("picostreaming") ||
+            lower.contains("pico streaming") ||
+            lower.contains("steam streaming") ||
+            lower.contains("oculus") ||
+            lower.contains("virtual") ||
+            lower.contains("vb-audio") ||
+            lower.contains("cable output") ||
+            lower.contains("stereo mix") ||
+            lower.contains("立体声混音") ||
+            lower.contains("what u hear")
+    }
+
+    private fun applyRecordingDevice(module: AudioDeviceModule, restartIfActive: Boolean) {
+        val devices = module.recordingDevices
+        if (devices.isEmpty()) return
+        val target = selectedInputId?.let { id -> devices.firstOrNull { it.descriptor == id } }
+            ?: devices.firstOrNull { !isLikelyVirtualCaptureDevice(it.name) }
+            ?: devices.first()
+        selectedInputId = target.descriptor
+        synchronized(sessionLock) {
+            if (restartIfActive && peerConnection != null) {
+                runCatching { module.stopRecording() }
+                module.setRecordingDevice(target)
+                runCatching { module.initRecording() }
+                runCatching { module.startRecording() }
+            } else {
+                runCatching { module.stopRecording() }
+                module.setRecordingDevice(target)
+            }
+        }
+    }
+
+    private fun applyPlayoutDevice(module: AudioDeviceModule, restartIfActive: Boolean) {
+        val devices = module.playoutDevices
+        if (devices.isEmpty()) return
+        val target = selectedOutputId?.let { id -> devices.firstOrNull { it.descriptor == id } }
+            ?: devices.first()
+        selectedOutputId = target.descriptor
+        synchronized(sessionLock) {
+            if (restartIfActive && peerConnection != null) {
+                runCatching { module.stopPlayout() }
+                module.setPlayoutDevice(target)
+                runCatching { module.initPlayout() }
+                runCatching { module.startPlayout() }
+            } else {
+                runCatching { module.stopPlayout() }
+                module.setPlayoutDevice(target)
+            }
+        }
+    }
+
     override fun availableAudioRoutes(): List<VoiceAudioRoute> = listOf(VoiceAudioRoute.DEFAULT)
 
     override fun refreshDevices(): Pair<List<VoiceAudioDevice>, List<VoiceAudioDevice>> = try {
-        val captures = MediaDevices.getAudioCaptureDevices().mapIndexed { idx, d ->
-            VoiceAudioDevice(id = d.descriptor, name = d.name, isDefault = idx == 0)
+        ensureFactory()
+        val rawCaptures = adm?.recordingDevices ?: MediaDevices.getAudioCaptureDevices()
+        val rawRenders = adm?.playoutDevices ?: MediaDevices.getAudioRenderDevices()
+        val preferredCaptureIdx = rawCaptures.indexOfFirst { !isLikelyVirtualCaptureDevice(it.name) }
+            .let { if (it >= 0) it else 0 }
+        val captures = rawCaptures.mapIndexed { idx, d ->
+            VoiceAudioDevice(id = d.descriptor, name = d.name, isDefault = idx == preferredCaptureIdx)
         }
-        val renders = MediaDevices.getAudioRenderDevices().mapIndexed { idx, d ->
+        val renders = rawRenders.mapIndexed { idx, d ->
             VoiceAudioDevice(id = d.descriptor, name = d.name, isDefault = idx == 0)
         }
         captures to renders
@@ -107,18 +171,20 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
     }
 
     override fun selectInputDevice(id: String) {
+        selectedInputId = id
+        ensureFactory()
         runCatching {
             val module = adm ?: return
-            val target = MediaDevices.getAudioCaptureDevices().firstOrNull { it.descriptor == id } ?: return
-            module.setRecordingDevice(target)
+            applyRecordingDevice(module, restartIfActive = true)
         }
     }
 
     override fun selectOutputDevice(id: String) {
+        selectedOutputId = id
+        ensureFactory()
         runCatching {
             val module = adm ?: return
-            val target = MediaDevices.getAudioRenderDevices().firstOrNull { it.descriptor == id } ?: return
-            module.setPlayoutDevice(target)
+            applyPlayoutDevice(module, restartIfActive = true)
         }
     }
 
@@ -136,6 +202,7 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
             activeSessionId = mySessionId
             activeCallId = callId
             qualityCallback = onQualityUpdate
+            mediaErrorCallback = onMediaError
             currentIceState = "new"
         }
         synchronized(remoteIceLock) {
@@ -147,6 +214,10 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
         if (f == null) {
             onMediaError("webrtc_native_init_failed")
             return
+        }
+        adm?.let { module ->
+            runCatching { applyRecordingDevice(module, restartIfActive = false) }
+            runCatching { applyPlayoutDevice(module, restartIfActive = false) }
         }
 
         val config = RTCConfiguration()
@@ -173,9 +244,10 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
                     override fun onIceConnectionChange(state: RTCIceConnectionState?) {
                         if (activeSessionId != mySessionId) return
                         currentIceState = state?.name?.lowercase() ?: "unknown"
+                        val connected = state == RTCIceConnectionState.CONNECTED || state == RTCIceConnectionState.COMPLETED
                         qualityCallback?.invoke(
                             VoiceCallQuality(
-                                signalBars = if (state == RTCIceConnectionState.FAILED) 1 else 4,
+                                signalBars = if (connected) 2 else 1,
                                 iceState = currentIceState,
                             ),
                         )
@@ -276,10 +348,16 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
                     }
 
                     override fun onFailure(error: String?) {
+                        val errCb = synchronized(sessionLock) {
+                            if (activeSessionId == mySessionId && peerConnection === pc) mediaErrorCallback else null
+                        }
                         synchronized(remoteIceLock) {
                             if (activeSessionId != mySessionId || peerConnection !== pc) return
                             remoteDescriptionSet = false
                             pendingRemoteIce.clear()
+                        }
+                        if (errCb != null) {
+                            scope.launch { errCb(error ?: "set_remote_desc_failed") }
                         }
                     }
                 },
@@ -376,20 +454,56 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
             while (isActive && activeSessionId == sessionId && peerConnection === pc) {
                 runCatching {
                     pc.getStats { report ->
+                        var selectedPairId: String? = null
+                        for (stat in report.stats.values) {
+                            if (stat.type.name == "TRANSPORT" || stat.type.name == "transport") {
+                                val pairId = stat.attributes["selectedCandidatePairId"] as? String
+                                if (!pairId.isNullOrEmpty()) {
+                                    selectedPairId = pairId
+                                    break
+                                }
+                            }
+                        }
+
                         var rttMs: Int? = null
+                        var bestPairScore = Long.MIN_VALUE
+                        var bestPairRtt: Int? = null
                         var remoteLvl = 0f
                         var localLvl = 0f
+                        var txPackets = 0L
+                        var rxPackets = 0L
+                        val iceConnected = currentIceState == "connected" || currentIceState == "completed"
+
                         for (stat in report.stats.values) {
                             val members = stat.attributes
                             when (stat.type.name) {
                                 "CANDIDATE_PAIR", "candidate-pair" -> {
-                                    if (members["state"] == "succeeded" && members["nominated"] == true) {
-                                        val rttSec = (members["currentRoundTripTime"] as? Number)?.toDouble()
-                                        if (rttSec != null) rttMs = (rttSec * 1000.0).toInt()
+                                    val rttSec = (members["currentRoundTripTime"] as? Number)?.toDouble()
+                                    val candidateRttMs = rttSec?.let { (it * 1000.0).toInt() }
+                                    if (selectedPairId != null && stat.id == selectedPairId) {
+                                        if (iceConnected && candidateRttMs != null) {
+                                            rttMs = candidateRttMs
+                                        }
+                                    } else if (selectedPairId == null && members["state"] == "succeeded") {
+                                        val writableBonus = if (members["writable"] == true) 1_000_000_000_000L else 0L
+                                        val nominatedBonus = if (members["nominated"] == true) 100_000_000_000L else 0L
+                                        val bytes = ((members["bytesSent"] as? Number)?.toLong() ?: 0L) +
+                                            ((members["bytesReceived"] as? Number)?.toLong() ?: 0L)
+                                        val score = writableBonus + nominatedBonus + bytes
+                                        if (score > bestPairScore) {
+                                            bestPairScore = score
+                                            bestPairRtt = candidateRttMs
+                                        }
+                                    }
+                                }
+                                "OUTBOUND_RTP", "outbound-rtp" -> {
+                                    if (members["kind"] == "audio") {
+                                        txPackets = (members["packetsSent"] as? Number)?.toLong() ?: txPackets
                                     }
                                 }
                                 "INBOUND_RTP", "inbound-rtp" -> {
                                     if (members["kind"] == "audio") {
+                                        rxPackets = (members["packetsReceived"] as? Number)?.toLong() ?: rxPackets
                                         val lvl = (members["audioLevel"] as? Number)?.toFloat()
                                         if (lvl != null) remoteLvl = lvl.coerceIn(0f, 1f)
                                     }
@@ -402,8 +516,12 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
                                 }
                             }
                         }
+                        if (rttMs == null && iceConnected) {
+                            rttMs = bestPairRtt
+                        }
                         val bars = when {
-                            rttMs == null -> if (currentIceState == "connected" || currentIceState == "completed") 4 else 3
+                            !iceConnected -> 1
+                            rttMs == null -> 2
                             rttMs < 90 -> 4
                             rttMs < 200 -> 3
                             rttMs < 400 -> 2
@@ -413,10 +531,12 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
                             qualityCallback?.invoke(
                                 VoiceCallQuality(
                                     signalBars = bars,
-                                    rttMs = rttMs,
+                                    rttMs = if (iceConnected) rttMs else null,
                                     iceState = currentIceState,
                                     remoteAudioLevel = remoteLvl,
                                     localAudioLevel = localLvl,
+                                    txPackets = txPackets,
+                                    rxPackets = rxPackets,
                                 ),
                             )
                         }
@@ -451,13 +571,20 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
             oldPc = peerConnection
             peerConnection = null
             qualityCallback = null
+            mediaErrorCallback = null
             currentIceState = "idle"
         }
         oldStats?.cancel()
         stopTones()
+        runCatching {
+            oldPc?.senders?.forEach { sender ->
+                runCatching { oldPc.removeTrack(sender) }
+                runCatching { sender.dispose() }
+            }
+        }
+        runCatching { oldPc?.close() }
         runCatching { oldTrack?.dispose() }
         runCatching { oldSource?.dispose() }
-        runCatching { oldPc?.close() }
         synchronized(remoteIceLock) {
             remoteDescriptionSet = false
             pendingRemoteIce.clear()

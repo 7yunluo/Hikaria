@@ -6,6 +6,7 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.data.VoiceCallController
 import im.yunluo7.hikaria.data.VoiceMediaEngine
 import im.yunluo7.hikaria.data.VoiceSignalingTransport
+import im.yunluo7.hikaria.model.VoiceAudioDevice
 import im.yunluo7.hikaria.model.VoiceAudioRoute
 import im.yunluo7.hikaria.model.VoiceCallJsonCodec
 import im.yunluo7.hikaria.model.VoiceCallKind
@@ -100,6 +101,27 @@ private class FakeMediaEngine : VoiceMediaEngine {
     var startOfferHook: (suspend (callId: String, onMediaError: (String) -> Unit) -> Boolean)? = null
     var inCallback = false
     var stopCalledReentrantly = false
+    var autoConnectOnOffer = true
+    var preparedCallKind: VoiceCallKind? = null
+    var selectedInputId: String? = null
+    var selectedOutputId: String? = null
+    var fakeInputs: List<VoiceAudioDevice> = emptyList()
+    var fakeOutputs: List<VoiceAudioDevice> = emptyList()
+    var lastQualityCallback: ((VoiceCallQuality) -> Unit)? = null
+
+    override fun prepareForCall(callKind: VoiceCallKind) {
+        preparedCallKind = callKind
+    }
+
+    override fun refreshDevices(): Pair<List<VoiceAudioDevice>, List<VoiceAudioDevice>> = fakeInputs to fakeOutputs
+
+    override fun selectInputDevice(id: String) {
+        selectedInputId = id
+    }
+
+    override fun selectOutputDevice(id: String) {
+        selectedOutputId = id
+    }
 
     override suspend fun startOffer(
         callId: String,
@@ -110,6 +132,7 @@ private class FakeMediaEngine : VoiceMediaEngine {
         onMediaError: (String) -> Unit,
     ) {
         startedOffer = true
+        lastQualityCallback = onQualityUpdate
         val hook = startOfferHook
         if (hook != null) {
             val proceed = hook(callId) { err ->
@@ -125,6 +148,9 @@ private class FakeMediaEngine : VoiceMediaEngine {
         activeCallId = callId
         onLocalOffer("v=0-offer")
         onLocalIce("candidate:1", "0", 0)
+        if (autoConnectOnOffer) {
+            onQualityUpdate(VoiceCallQuality(signalBars = 4, rttMs = 25, iceState = "connected"))
+        }
     }
     override fun applyRemoteAnswer(sdp: String) {
         appliedAnswer = sdp
@@ -494,6 +520,93 @@ class VoiceCallControllerTest {
             VoiceGroupCallStatus(groupCode = 555666777L, active = false, memberCount = 0),
         )
         assertEquals(null, controller.groupCallStatusFor(555666777L))
+        scope.cancel()
+    }
+
+    @Test
+    fun activeSignalingWaitsForWebRtcConnectedBeforeStartingMediaReadyAndTimer() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = FakeTransport()
+        val media = FakeMediaEngine().apply { autoConnectOnOffer = false }
+        var now = 10_000L
+        val controller = VoiceCallController(
+            scope = scope,
+            transport = transport,
+            mediaEngine = media,
+            nowMs = { now },
+            endedDismissDelayMs = 20L,
+            mediaConnectTimeoutMs = 0L,
+        )
+
+        controller.dial(peerUin = 20002L, peerName = "Tester", avatarUrl = "")
+        controller.onStateChanged(
+            VoiceStateEvent(callId = "call-100", peerUin = 20002L, peerName = "Tester", state = VoiceCallPhase.ACTIVE),
+        )
+
+        assertEquals(VoiceCallPhase.ACTIVE, controller.state.value.phase)
+        assertFalse(controller.state.value.isMediaReady)
+        assertEquals(0L, controller.state.value.connectedAtMs)
+        assertEquals(1, controller.state.value.quality.signalBars)
+        assertEquals("对方已接听，正在建立语音媒体…", controller.state.value.statusText)
+
+        now = 12_000L
+        media.lastQualityCallback?.invoke(VoiceCallQuality(signalBars = 4, rttMs = 32, iceState = "connected"))
+        assertTrue(controller.state.value.isMediaReady)
+        assertEquals(12_000L, controller.state.value.connectedAtMs)
+        assertEquals("通话中", controller.state.value.statusText)
+        assertEquals(32, controller.state.value.quality.rttMs)
+        scope.cancel()
+    }
+
+    @Test
+    fun mediaConnectTimeoutFailsStuckCallAndLeavesGroup() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = FakeTransport()
+        val media = FakeMediaEngine().apply { autoConnectOnOffer = false }
+        val controller = VoiceCallController(
+            scope = scope,
+            transport = transport,
+            mediaEngine = media,
+            endedDismissDelayMs = 20L,
+            mediaConnectTimeoutMs = 60L,
+        )
+
+        controller.joinGroupCall(groupCode = 888999L, groupName = "Grp", avatarUrl = "")
+        delay(160L)
+
+        assertEquals(1, transport.leaveGroupCount)
+        assertEquals(listOf<String?>("grp-300"), transport.leftGroupCallIds)
+        assertEquals(VoiceCallPhase.IDLE, controller.state.value.phase)
+        scope.cancel()
+    }
+
+    @Test
+    fun refreshAudioDevicesAppliesPreferredDevicesToMediaEngine() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = FakeTransport()
+        val media = FakeMediaEngine().apply {
+            fakeInputs = listOf(
+                VoiceAudioDevice(id = "virtual-mic", name = "PicoStreamingMicrophone", isDefault = false),
+                VoiceAudioDevice(id = "real-mic", name = "Senary Audio", isDefault = true),
+            )
+            fakeOutputs = listOf(
+                VoiceAudioDevice(id = "speaker-1", name = "Speakers", isDefault = true),
+            )
+        }
+        val controller = VoiceCallController(
+            scope = scope,
+            transport = transport,
+            mediaEngine = media,
+            endedDismissDelayMs = 0L,
+            mediaConnectTimeoutMs = 0L,
+        )
+
+        controller.dial(peerUin = 20002L, peerName = "Tester", avatarUrl = "")
+        assertEquals(VoiceCallKind.C2C, media.preparedCallKind)
+        assertEquals("real-mic", media.selectedInputId)
+        assertEquals("speaker-1", media.selectedOutputId)
+        assertEquals("real-mic", controller.state.value.selectedInputId)
+        assertEquals("speaker-1", controller.state.value.selectedOutputId)
         scope.cancel()
     }
 }

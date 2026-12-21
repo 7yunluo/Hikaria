@@ -180,10 +180,12 @@ fun VoiceCallScreenContent(
             Spacer(modifier = Modifier.height(8.dp))
 
             AnimatedContent(
-                targetState = if (state.phase == VoiceCallPhase.ACTIVE) {
+                targetState = if (state.isMediaReady) {
                     formatCallDuration(state.elapsedSeconds)
                 } else {
-                    state.statusText.ifBlank { defaultPhaseText(state.phase) }
+                    state.statusText.ifBlank {
+                        if (state.phase == VoiceCallPhase.ACTIVE) "正在建立语音媒体…" else defaultPhaseText(state.phase)
+                    }
                 },
                 transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
                 label = "callStatusText",
@@ -612,8 +614,9 @@ private fun DeviceRowItem(
 private fun buildHeaderSubtitle(state: VoiceCallUiState): String {
     val rtt = state.quality.rttMs
     return when {
-        state.phase == VoiceCallPhase.ACTIVE && rtt != null -> "语音通话 · ${rtt}ms"
-        state.phase == VoiceCallPhase.ACTIVE -> "语音通话"
+        state.isMediaReady && rtt != null -> "语音通话 · ${rtt}ms"
+        state.isMediaReady -> "语音通话 · 测速中"
+        state.phase == VoiceCallPhase.ACTIVE -> "媒体连接中…"
         state.phase == VoiceCallPhase.RINGING -> "收到来电"
         state.phase == VoiceCallPhase.CONNECTING -> "建立连接中"
         state.phase == VoiceCallPhase.DIALING -> "呼叫中"

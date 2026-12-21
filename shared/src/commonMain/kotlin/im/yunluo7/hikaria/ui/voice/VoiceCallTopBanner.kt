@@ -70,14 +70,14 @@ fun VoiceCallTopBanner(
     )
     val displayName = state.peerName.ifBlank { if (isGroup) state.groupCode.toString() else state.peerUin.toString() }
     val text = when {
-        isGroup && state.phase == VoiceCallPhase.ACTIVE ->
+        isGroup && state.isMediaReady ->
             "群语音 · $displayName · ${groupCount}人 · ${formatCallDuration(state.elapsedSeconds)}"
         isGroup ->
-            "群语音 · $displayName · ${state.statusText.ifBlank { "连接中" }}"
-        state.phase == VoiceCallPhase.ACTIVE ->
+            "群语音 · $displayName · ${state.statusText.ifBlank { "正在连接语音媒体…" }}"
+        state.isMediaReady ->
             "正在与 $displayName 通话 · ${formatCallDuration(state.elapsedSeconds)}"
         else ->
-            "$displayName · ${state.statusText.ifBlank { "语音通话中" }}"
+            "$displayName · ${state.statusText.ifBlank { "正在建立语音媒体…" }}"
     }
 
     Box(
